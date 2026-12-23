@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+gcp_project = "your-gcp-project-id"
+gcp_region  = "us-west1"
+gcp_zone    = "us-west1-a"
+
+# Optional overrides (defaults shown in variables.tf)
+# machine_type  = "e2-standard-2"   # 8 GB RAM; e2-medium (4 GB) is tight for Forge
+# spot          = false             # true = ~60-70% cheaper, but can be stopped by GCP
+# mc_type       = "FORGE"
+# mc_version    = "1.20.1"
+# forge_version = ""                # empty = recommended build for mc_version
+# mc_memory     = "6G"              # ~75% of VM RAM
+# world_disk_gb = 20
+# whitelist     = ["YourMinecraftName", "AFriend"]

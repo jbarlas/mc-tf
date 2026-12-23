@@ -1,4 +1,6 @@
 terraform {
+  required_version = ">= 1.5"
+
   required_providers {
     google = {
       source  = "hashicorp/google"
@@ -13,13 +15,40 @@ provider "google" {
   zone    = var.gcp_zone
 }
 
-// Configure static ip for vm
+locals {
+  network_tag = "minecraft-server"
+
+  // Environment for the itzg/minecraft-server container.
+  // See https://docker-minecraft-server.readthedocs.io/
+  mc_env = merge(
+    {
+      EULA                       = "TRUE"
+      TYPE                       = var.mc_type
+      VERSION                    = var.mc_version
+      MEMORY                     = var.mc_memory
+      DIFFICULTY                 = var.mc_difficulty
+      OVERRIDE_SERVER_PROPERTIES = "true"
+      MAX_TICK_TIME              = "-1"
+      ALLOW_FLIGHT               = "true"
+      ENABLE_COMMAND_BLOCK       = "true"
+    },
+    var.mc_type == "FORGE" && var.forge_version != "" ? { FORGE_VERSION = var.forge_version } : {},
+    length(var.whitelist) > 0 ? {
+      ENABLE_WHITELIST  = "true"
+      ENFORCE_WHITELIST = "true"
+      WHITELIST         = join(",", var.whitelist)
+    } : {},
+    var.extra_env,
+  )
+}
+
+// Static external IP so the server address never changes between stop/start.
 resource "google_compute_address" "minecraft_server_ip" {
-  name   = "my-static-ip"
+  name   = "minecraft-ip"
   region = var.gcp_region
 }
 
-// Configure ingress minecraft traffic on port 25565
+// Minecraft traffic on 25565 from anywhere (use var.whitelist to restrict players).
 resource "google_compute_firewall" "minecraft_firewall" {
   name    = "minecraft-firewall"
   network = "default"
@@ -29,100 +58,112 @@ resource "google_compute_firewall" "minecraft_firewall" {
     ports    = ["25565"]
   }
 
-  target_tags = ["minecraft-server"]
-
+  target_tags   = [local.network_tag]
   source_ranges = ["0.0.0.0/0"]
 }
 
+// SSH only through Identity-Aware Proxy (`gcloud compute ssh --tunnel-through-iap`).
+resource "google_compute_firewall" "minecraft_ssh_iap" {
+  name    = "minecraft-ssh-iap"
+  network = "default"
 
-// Provision gce instance with a static ip to host the minecraft server
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+
+  target_tags   = [local.network_tag]
+  source_ranges = ["35.235.240.0/20"]
+}
+
+// The world lives on its own persistent disk, NOT the boot disk, so it survives
+// VM replacement, `terraform destroy -target` of the VM, and stop/start.
+resource "google_compute_disk" "world" {
+  name = "minecraft-world"
+  type = "pd-balanced"
+  size = var.world_disk_gb
+  zone = var.gcp_zone
+
+  lifecycle {
+    // Deleting this disk deletes the world. Remove this line deliberately if you
+    // really want `terraform destroy` to take it (snapshot first).
+    prevent_destroy = true
+  }
+}
+
+// Daily snapshots of the world disk, kept for var.snapshot_retention_days.
+resource "google_compute_resource_policy" "world_snapshots" {
+  count  = var.enable_snapshots ? 1 : 0
+  name   = "minecraft-world-daily"
+  region = var.gcp_region
+
+  snapshot_schedule_policy {
+    schedule {
+      daily_schedule {
+        days_in_cycle = 1
+        start_time    = "10:00" // UTC
+      }
+    }
+    retention_policy {
+      max_retention_days    = var.snapshot_retention_days
+      on_source_disk_delete = "KEEP_AUTO_SNAPSHOTS"
+    }
+  }
+}
+
+resource "google_compute_disk_resource_policy_attachment" "world_snapshots" {
+  count = var.enable_snapshots ? 1 : 0
+  name  = google_compute_resource_policy.world_snapshots[0].name
+  disk  = google_compute_disk.world.name
+  zone  = var.gcp_zone
+}
+
 resource "google_compute_instance" "minecraft_server_instance" {
   name         = "minecraft-server-instance"
-  machine_type = "e2-medium" // f1-micro for terraform testing
+  machine_type = var.machine_type
   zone         = var.gcp_zone
+
+  // Lets terraform change machine_type by stopping the VM instead of failing.
+  allow_stopping_for_update = true
 
   boot_disk {
     initialize_params {
       image = "debian-cloud/debian-12"
+      size  = var.boot_disk_gb
+      type  = "pd-balanced"
     }
   }
 
+  attached_disk {
+    source      = google_compute_disk.world.id
+    device_name = "world" // appears in the VM as /dev/disk/by-id/google-world
+  }
+
   network_interface {
-    network = "default" // Use default gcp network
+    network = "default"
     access_config {
       nat_ip = google_compute_address.minecraft_server_ip.address
     }
   }
 
-  // Tag the vm to allow minecraft traffic
-  tags = ["minecraft-server"]
+  tags = [local.network_tag]
 
-  // Install docker, setup docker compose and run the minecraft server container
-  // See https://hub.docker.com/r/itzg/minecraft-server
-  metadata_startup_script = <<-EOS
-    #! /bin/bash
+  // `metadata.startup-script` (unlike `metadata_startup_script`) updates in place:
+  // editing the script does not destroy and recreate the VM. Changes apply on next boot.
+  metadata = {
+    enable-oslogin = "TRUE"
+    startup-script = templatefile("${path.module}/scripts/startup.sh.tftpl", {
+      mc_image = var.mc_image
+      mc_env   = local.mc_env
+    })
+    shutdown-script = file("${path.module}/scripts/shutdown.sh")
+  }
 
-    # Add Docker's official GPG key:
-    sudo apt-get update
-    sudo apt-get install ca-certificates curl gnupg
-    sudo install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/debian/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-    sudo chmod a+r /etc/apt/keyrings/docker.gpg
-
-    # Add the repository to Apt sources:
-    echo \
-      "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian \
-      $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-      sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-    sudo apt-get update
-
-    # Install Docker
-    yes Y | apt-get install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-
-    # Install Docker Compose
-    apt-get install -y docker-compose
-
-    # Start Docker daemon
-    systemctl start docker
-
-    # Pull the Minecraft server Docker image
-    docker pull itzg/minecraft-server
-
-    # Create the minecraft directory
-    mkdir -p /minecraft
-
-    # Create the Docker Compose file
-    cat <<EOF > /minecraft/docker-compose.yml
-    version: "3.8"
-
-    services:
-      mc:
-        image: itzg/minecraft-server
-        ports:
-        - "25565:25565"
-        environment:
-          EULA: "TRUE"
-          TYPE: FORGE
-          DEBUG: "true"
-          OVERRIDE_SERVER_PROPERTIES: "true"
-          DIFFICULTY: "hard"
-          MAX_TICK_TIME: "-1"
-          ALLOW_FLIGHT: "true"
-          ENABLE_COMMAND_BLOCK: "true"
-          MEMORY: "3G"
-        volumes:
-        - mc_forge:/data
-        - ./mods:/mods:ro
-
-    volumes:
-      mc_forge: {}
-    EOF
-
-    # Create a directory for mods (if you have any mods to include)
-    mkdir -p /minecraft/mods
-
-    # Navigate to the directory and start the Minecraft server
-    cd /minecraft
-    docker-compose up -d
-  EOS
+  scheduling {
+    provisioning_model          = var.spot ? "SPOT" : "STANDARD"
+    preemptible                 = var.spot
+    automatic_restart           = !var.spot
+    on_host_maintenance         = var.spot ? "TERMINATE" : "MIGRATE"
+    instance_termination_action = var.spot ? "STOP" : null
+  }
 }
