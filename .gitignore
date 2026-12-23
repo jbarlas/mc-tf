@@ -1,5 +1,13 @@
-.tfstate
-.tfstate.backup
+# Terraform state (contains IPs, resource IDs; never commit)
+*.tfstate
+*.tfstate.*
 .terraform.tfstate.lock.info
+crash.log
+crash.*.log
 
+# Local provider/module cache
 .terraform/
+
+# Real variable values (commit terraform.tfvars.example instead)
+terraform.tfvars
+*.auto.tfvars

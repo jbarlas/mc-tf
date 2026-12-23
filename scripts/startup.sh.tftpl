@@ -1,0 +1,69 @@
+#!/bin/bash
+# Runs as root on EVERY boot (GCE startup-script). Safe to re-run.
+# Rendered by terraform's templatefile(): only $${...} is terraform syntax here,
+# so shell variables are written as $NAME (no braces).
+set -euo pipefail
+exec > >(tee -a /var/log/mc-startup.log) 2>&1
+echo "=== mc startup $(date -Is) ==="
+
+# --- 1. Mount the persistent world disk -----------------------------------
+DEV=/dev/disk/by-id/google-world
+MNT=/mnt/world
+
+for i in $(seq 1 30); do [ -e "$DEV" ] && break; echo "waiting for $DEV"; sleep 2; done
+[ -e "$DEV" ] || { echo "world disk $DEV not attached"; exit 1; }
+
+# Format ONLY if the disk has no filesystem yet (first boot). Never reformat.
+if ! blkid "$DEV" >/dev/null 2>&1; then
+  echo "formatting new world disk"
+  mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard -F "$DEV"
+fi
+
+mkdir -p "$MNT"
+if ! grep -q "google-world" /etc/fstab; then
+  echo "$DEV $MNT ext4 discard,defaults,nofail 0 2" >> /etc/fstab
+fi
+mountpoint -q "$MNT" || mount "$MNT"
+# Grow the filesystem if the disk was resized in terraform.
+resize2fs "$DEV" || true
+mkdir -p "$MNT/data" "$MNT/mods"
+
+# --- 2. Install Docker (first boot only) -----------------------------------
+if ! command -v docker >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y ca-certificates curl gnupg
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg
+  chmod a+r /etc/apt/keyrings/docker.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+    > /etc/apt/sources.list.d/docker.list
+  apt-get update
+  apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+fi
+systemctl enable --now docker
+
+# --- 3. Write the compose file (regenerated each boot from terraform vars) --
+cat > "$MNT/compose.yml" <<'EOF'
+services:
+  mc:
+    image: ${mc_image}
+    container_name: mc
+    restart: unless-stopped
+    ports:
+      - "25565:25565"
+    tty: true
+    stdin_open: true
+    environment:
+%{ for k, v in mc_env ~}
+      ${k}: "${v}"
+%{ endfor ~}
+    volumes:
+      - /mnt/world/data:/data
+      - /mnt/world/mods:/mods:ro
+EOF
+
+# --- 4. Start the server ---------------------------------------------------
+docker compose -f "$MNT/compose.yml" pull
+docker compose -f "$MNT/compose.yml" up -d
+echo "=== mc server started ==="
