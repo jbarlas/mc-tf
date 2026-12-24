@@ -27,6 +27,16 @@ resource "google_firebase_hosting_site" "page" {
   project  = var.gcp_project
   site_id  = var.hosting_site_id
 
+  lifecycle {
+    // <project id> is the project's DEFAULT Hosting site. Firebase makes that one itself, so
+    // creating it here fails ("already exists"), and if it were imported, turning the feature
+    // off would try to delete a site that can't be deleted.
+    precondition {
+      condition     = var.hosting_site_id != var.gcp_project
+      error_message = "hosting_site_id can't be the project ID: that is the project's default Hosting site, which Firebase creates and Terraform can't. Pick another name (README \"A shorter address\")."
+    }
+  }
+
   depends_on = [google_project_service.apis]
 }
 
