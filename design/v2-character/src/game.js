@@ -277,7 +277,7 @@ function paint(dt) {
   // actors
   const dxs = snap(dog.x - cx), dys = snap(dog.y), pxs = snap(player.x - cx), pys = snap(player.y);
   const gd = groundBelow(dog), gp = groundBelow(player);
-  drawShadow(sc, dxs, gd, 12, gd === null ? 0 : gd - dog.y); drawShadow(sc, pxs, gp, 8, gp === null ? 0 : gp - player.y);
+  drawShadow(sc, dxs, gd, dogSize().shadow, gd === null ? 0 : gd - dog.y); drawShadow(sc, pxs, gp, 8, gp === null ? 0 : gp - player.y);
   drawDog(sc, dxs, dys, dog, clock);
   if (dog.mode === "sleep" && dog.pose.eye < 0.5) { const zt = (clock % 3) / 3; sc.globalAlpha = 1 - zt; sc.fillStyle = "#e6ecff"; const zx = dxs + 8 * dog.facing + zt * 4, zy = dys - 10 - zt * 10; sc.fillRect(zx, zy, 3, 1); sc.fillRect(zx + 1, zy + 1, 1, 1); sc.fillRect(zx, zy + 2, 3, 1); sc.globalAlpha = 1; }
   drawFigure(sc, partsFor(meName()), pxs, pys, player, clock);
@@ -424,7 +424,7 @@ function lookAway() { look.until = -1; }
 document.documentElement.addEventListener("pointerleave", (ev) => { if (ev.pointerType === "mouse") lookAway(); }); addEventListener("blur", lookAway);
 function egg() {   // a tap on the dog: hearts, a hop and a wag. The scene, time and light stay as they are.
   dog.hop = true; dog.happy = 1; wake();
-  hearts = hearts.concat(heartBurst(dog.x, dog.y - 15, Math.random));   // hearts.js is shared with the live page: same sprite, same timing
+  hearts = hearts.concat(heartBurst(dog.x, dog.y + dogSize().head, Math.random));   // hearts.js is shared with the live page: same sprite, same timing
   if (!animating()) {   // motion off: no loop runs, so show the burst as one still picture and clear it afterwards
     const mine = hearts; mine.forEach((h) => (h.t = 0.2));
     setTimeout(() => { if (hearts === mine && !animating()) { hearts = []; paint(0); } }, 1200);
