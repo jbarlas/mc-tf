@@ -380,7 +380,7 @@ function paintSeq() {
   $("pbar").setAttribute("aria-valuenow", String(pct));
   $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
   const showAddr = (k === "load" || k === "gen") && st && st.address;
-  $("loadAddr").classList.toggle("hide", !showAddr);
+  setCls($("loadAddr"), "ghost", !showAddr);   // keeps its space, so the bar above never moves
   if (showAddr) { $("loadAddrText").textContent = st.address; $("loadAddrText").setAttribute("aria-label", "Copy address " + st.address); }
   paintIpFallback();
   const warn = k === "warn" && st && st.phase && st.phase.name === "warn";

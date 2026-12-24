@@ -311,6 +311,9 @@ console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: boot
         # The text under the bar keeps its height (two lines reserved, steps never wrap), so the bar doesn't move.
         self.assertIn(".load-detail p { margin: 0 0 6px; color: #c9c2b3; min-height: 3em; }", css)
         self.assertIn(".load-detail li { break-inside: avoid; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", css)
+        self.assertIn('<div class="load-addr ghost" id="loadAddr">', html)        # space kept from the start
+        self.assertIn(".load-addr.ghost { visibility: hidden; }", css)
+        self.assertIn('setCls($("loadAddr"), "ghost", !showAddr)', js)
         self.assertEqual(js.count('localStorage.setItem("mc-boot-usual"'), 1)
         self.assertIn("usual !== seq.usualSaved", js)
         for banned in ("innerHTML", "document.", "window.", "fetch(", "localStorage"):
