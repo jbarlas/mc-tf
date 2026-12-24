@@ -129,3 +129,15 @@ function mcStepNote(st) {
   if (n.loader) return v + " (this server uses " + n.loader + ": install " + n.loader + v + ", and ask the owner which mods you need)";
   return n.version ? ", version " + n.version : "";
 }
+
+// ---- The Google sign-in running out (about an hour)
+const SIGNED_OUT_TEXT = "Signed out after an hour. Sign in again to get your tools back.";
+// `was`: { staff, expired } after the previous status. Expired = this tab had the tools and the
+// server now says the sign-in is no longer valid. Signing out on purpose, or an account that
+// isn't staff, is not "expired": there is nothing to get back.
+function signinWatch(was, st) {
+  const si = st && st.signin, isStaff = !!st && (st.role === "owner" || st.role === "moderator");
+  if (isStaff) return { staff: true, expired: false };
+  if (was && was.staff && si && si.state === "invalid") return { staff: true, expired: true };
+  return { staff: false, expired: false };
+}

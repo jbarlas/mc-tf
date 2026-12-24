@@ -266,7 +266,7 @@ class PlayersPane(unittest.TestCase):
     def test_empty_list_and_plain_checkbox_wording(self):
         app, pane = read("app.js"), section(read("index.html"), 'id="pane-players"', 'id="pane-backups"')
         self.assertIn('const NO_PLAYERS = "Nobody is on the list yet, so nobody can join. Add a Minecraft username below.";', read("tools.js"))
-        self.assertIn("if (st && !players.length) {", section(app, "function renderPlayers()", "\n}\n"))
+        self.assertIn("if (st && Array.isArray(st.players) && !players.length) {", section(app, "function renderPlayers()", "\n}\n"))
         self.assertIn("Check that this Minecraft account exists</label>", pane)
         self.assertNotIn("Mojang", pane)
 
@@ -457,6 +457,56 @@ class HowToJoinFirstTimers(unittest.TestCase):
         app = read("app.js")
         self.assertIn('$("helpBtn").onclick = () => { $("opsBox").open = false; openScreen("helpScreen"); };', app)
         self.assertNotIn('$("opsBox").open = staff()', app)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class SigninRunsOut(unittest.TestCase):
+    """#20: when the hour is up the tools don't just vanish, and signing in again returns to them."""
+
+    def test_expired_only_when_this_tab_had_the_tools(self):
+        owner, friend = {"role": "owner", "signin": {"state": "ok"}}, {"role": "friend", "signin": {"state": "invalid"}}
+        steps = [("fresh", None, friend), ("had", {"staff": True, "expired": False}, friend),
+                 ("still", {"staff": True, "expired": True}, friend), ("back", {"staff": True, "expired": True}, owner),
+                 ("signed out on purpose", {"staff": True, "expired": False}, {"role": "friend", "signin": {"state": "needed"}}),
+                 ("wrong account", {"staff": True, "expired": False}, {"role": "friend", "signin": {"state": "denied"}}),
+                 ("moderator", {"staff": False, "expired": False}, {"role": "moderator", "signin": {"state": "ok"}})]
+        got = js("JSON.parse(%s).map((c) => signinWatch(c[1], c[2]))" % json.dumps(json.dumps(steps)))
+        self.assertEqual(got, [{"staff": False, "expired": False}, {"staff": True, "expired": True}, {"staff": True, "expired": True},
+                               {"staff": True, "expired": False}, {"staff": False, "expired": False},
+                               {"staff": False, "expired": False}, {"staff": True, "expired": False}])
+        self.assertEqual(js("SIGNED_OUT_TEXT"), "Signed out after an hour. Sign in again to get your tools back.")
+
+    def test_the_user_stays_where_they_are(self):
+        app, html, css = read("app.js"), read("index.html"), read("app.css")
+        render = section(app, "function render() {", "function renderRoles")
+        self.assertIn('setCls(document.body, "expired", signedOut.expired);', render)
+        self.assertIn("&& !signedOut.expired) document.querySelector('.tabs .btn[data-tab=\"worlds\"]').click();", render)   # not thrown back to Worlds
+        self.assertIn("if (signedOut.expired && !before && !seq) say(SIGNED_OUT_TEXT, true);", app)                       # said on the sign, once
+        box = section(html, 'id="expiredBox"', "</div>")
+        self.assertIn("Signed out after an hour. Sign in again to get your tools back.", box)
+        self.assertIn('<button class="btn go" id="expiredSignin" type="button">SIGN IN AGAIN</button>', box)
+        self.assertIn('$("expiredSignin").onclick = () => $("gSignBtn").click();', app)   # still the one way to Google, on a press
+        self.assertLess(html.index('id="ownerScreen"'), html.index('id="expiredBox"'))
+        self.assertIn("body.expired .owner-only { display: grid;", css)                                                    # the tools button doesn't vanish
+        self.assertIn("body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none !important; }", css)
+        self.assertIn("#expiredBox", css)
+        self.assertNotIn("id=\"expiredBox\" class", html)
+        # hidden unless expired: .warnbox is display none until .on, and only body.expired shows this one
+        self.assertIn('<div class="warnbox calm" id="expiredBox" role="alert">', html)
+
+    def test_back_from_google_reopens_the_tools_tab(self):
+        app = read("app.js")
+        go = section(app, "async function goSignin()", "\n}\n")
+        self.assertLess(go.index("hideKey()"), go.index("keepPlace();"))
+        self.assertLess(go.index("keepPlace();"), go.index("location.assign(r.url);"))
+        keep = section(app, "function keepPlace()", "\n}\n")
+        self.assertIn('sessionStorage.setItem("mc-back", tab.dataset.tab)', keep)      # a tab name only, this tab only
+        self.assertNotRegex(keep, r"\bKEY\b|localStorage")
+        back = section(app, "function resumeTools()", "\n}\n")
+        self.assertIn('sessionStorage.removeItem("mc-back");', back)                   # once
+        self.assertIn("if (!tab || !staff()) return;", back)
+        self.assertIn("(!b.dataset.can || can(b.dataset.can))", back)                  # only a tab this account may use
+        self.assertIn('$("signOutBtn").onclick = async () => {\n  signedOut = { staff: false, expired: false };', app)
 
 
 if __name__ == "__main__":

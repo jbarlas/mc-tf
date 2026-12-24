@@ -220,7 +220,7 @@ class TitleLayout(unittest.TestCase):
         for el in ('id="gSignBtn"', 'id="ownerBtn"', 'id="sceneBtn"'):
             self.assertIn(el, corner, el)
         self.assertIn('aria-label="Scene settings"', corner)   # the sun has a name for screen readers
-        self.assertIn('setCls($("ownerBtn"), "hide", !staff());', self.js)
+        self.assertIn('setCls($("ownerBtn"), "hide", !(staff() || signedOut.expired));', self.js)   # stays when the sign-in runs out: the way back
         self.assertIn('$("ownerBtn").onclick = () => openScreen("ownerScreen");', self.js)
         self.assertIn(".corner-btns { position: absolute; top: 10px; right: 10px;", self.css)
         # Phone: just the G for sign-in (the label goes; the button keeps its accessible name).
@@ -265,7 +265,7 @@ class PhoneSceneAndNames(unittest.TestCase):
             self.assertNotIn(gone, html + js, gone)
         self.assertIn('aria-label="Server settings"', html)
         self.assertIn('const tools = "SERVER SETTINGS";', js)
-        self.assertIn('setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");', js)
+        self.assertIn('setText($("ownerTitle"), staff() || signedOut.expired ? "SERVER SETTINGS" : "WORLDS");', js)   # kept when the sign-in runs out
         with open(os.path.join(ROOT, "README.md")) as f:
             self.assertNotIn("Owner tools", f.read())
 

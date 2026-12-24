@@ -162,6 +162,12 @@
 <section class="screen menu-screen" id="ownerScreen" role="dialog" aria-modal="true" aria-labelledby="ownerTitle">
   <h2 class="screen-title" id="ownerTitle">SERVER SETTINGS</h2>
   <div class="menu-panel tools">
+    <!-- The Google sign-in ran out while the tools were in use: they stay here, behind this. -->
+    <div class="warnbox calm" id="expiredBox" role="alert">
+      <p>Signed out after an hour. Sign in again to get your tools back.</p>
+      <button class="btn go" id="expiredSignin" type="button">SIGN IN AGAIN</button>
+      <p class="err" id="expiredErr" role="status"></p>
+    </div>
     <div class="tabs" role="tablist">
       <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="create" data-can="world.create">NEW WORLD</button>

@@ -94,7 +94,7 @@ function loadSnap() {
 
 async function refresh() {
   clearTimeout(pollTimer);
-  try { st = await call("GET", "/api/status"); stAt = Date.now(); saveSnap(); render(); if (seq) followSeq(); }
+  try { st = await call("GET", "/api/status"); stAt = Date.now(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
     if (!st) unreachable();   // nothing to show yet: say so on the sign, and keep trying every few seconds
@@ -189,8 +189,10 @@ function render() {
   setCls(document.body, "can-switch", can("world.switch"));
   document.querySelectorAll("[data-can]").forEach((el) => setCls(el, "can", can(el.dataset.can)));
   // A tab this visitor can no longer use (signed out, or a moderator): back to Worlds.
+  // (Not when the sign-in has just run out: then the tools screen stays as it is, behind a "sign in again" box.)
+  setCls(document.body, "expired", signedOut.expired);
   const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
-  if (tab && tab.dataset.can && !can(tab.dataset.can)) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
+  if (tab && tab.dataset.can && !can(tab.dataset.can) && !signedOut.expired) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
   const shown = shownTitle(st);
   if (st && shown && titleFor !== shown) {
     titleFor = shown; drawTitle(shown);
@@ -233,7 +235,7 @@ function render() {
   const tools = "SERVER SETTINGS";   // owner and moderators alike
   setText($("ownerBtnText"), tools);
   if ($("ownerBtn").getAttribute("aria-label") !== tools) $("ownerBtn").setAttribute("aria-label", tools);
-  setCls($("ownerBtn"), "hide", !staff());
+  setCls($("ownerBtn"), "hide", !(staff() || signedOut.expired));   // the sign-in ran out: the way back to the tools stays
   // Under HOW TO JOIN: WORLDS (a friend who may switch) and STOP SERVER (only while it runs, for who may stop).
   const worlds = !staff() && can("world.switch"), stop = can("stop") && running();
   // Phone: the scene starts under these buttons, so for who may stop, STOP SERVER's row keeps its
@@ -245,7 +247,7 @@ function render() {
   setCls($("stopBtn"), "slot", slot);
   setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);
   setCls($("worldsBtn").parentNode, "slot-only", slot);
-  setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");
+  setText($("ownerTitle"), staff() || signedOut.expired ? "SERVER SETTINGS" : "WORLDS");
   setText($("versionText"), mcLabel(st));   // from the configuration: the same asleep and running, mod loader included
   document.querySelectorAll(".mcNeed").forEach((e) => setText(e, mcStepNote(st)));
   setText($("cornerStatus"), !st ? "" : cls === "ready"
@@ -279,7 +281,7 @@ function renderRoles() {
 // visitor is a friend. The account is checked on the server, on every request,
 // and it alone decides the role: owner, moderator, or (anyone else) friend.
 const SIGNIN_TEXT = {
-  invalid: "Your Google sign-in ran out (it lasts about an hour). Sign in again.",
+  invalid: SIGNED_OUT_TEXT,
   denied: "That Google account isn't an owner or moderator of this server. You can keep using the page as a friend, or sign in with another account.",
   error: "Couldn't check the sign-in with Google just now. Try again in a minute.",
 };
@@ -293,6 +295,28 @@ function hideKey() {
   try { history.replaceState(null, "", location.pathname); } catch (e) { /* checked below */ }
   return location.hash === "" && location.search === "" && !location.href.includes(KEY);
 }
+// A Google sign-in lasts about an hour, and the page can't renew it without the visitor (that
+// takes a trip to Google). So when it runs out mid-session the tools don't just vanish: the
+// sign says so, the tools button stays, and an open tools screen stays open behind a
+// "sign in again" box. After signing in the page reopens the tools on the tab they were on.
+let signedOut = { staff: false, expired: false };
+function watchSignin() {
+  const before = signedOut.expired;
+  signedOut = signinWatch(signedOut, st);
+  if (signedOut.expired && !before && !seq) say(SIGNED_OUT_TEXT, true);
+}
+function keepPlace() {   // on the way to Google: which tools tab was open (nothing else, and only for this tab)
+  try {
+    const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
+    if ($("ownerScreen").classList.contains("on") && tab) sessionStorage.setItem("mc-back", tab.dataset.tab); else sessionStorage.removeItem("mc-back");
+  } catch (e) { /* private mode */ }
+}
+function resumeTools() {   // back from Google and signed in: reopen the tools where they were
+  let tab = ""; try { tab = sessionStorage.getItem("mc-back") || ""; sessionStorage.removeItem("mc-back"); } catch (e) { return; }
+  if (!tab || !staff()) return;
+  const btn = Array.from(document.querySelectorAll(".tabs .btn")).find((b) => b.dataset.tab === tab && (!b.dataset.can || can(b.dataset.can)) && !b.classList.contains("hide"));
+  openScreen("ownerScreen"); if (btn) { btn.click(); btn.focus({ preventScroll: true }); }
+}
 const GOOGLE_SIGNIN = "https://accounts.google.com/o/oauth2/v2/auth?";
 let signinErr = "";
 async function goSignin() {
@@ -302,6 +326,7 @@ async function goSignin() {
     // Only ever Google's own sign-in address, and never with the key in it.
     if (typeof r.url !== "string" || !r.url.startsWith(GOOGLE_SIGNIN) || r.url.includes(KEY)) throw new Error("Bad sign-in address.");
     if (!hideKey()) throw new Error("This browser won't keep the link while you sign in (private mode?). Open the link in a normal window.");
+    keepPlace();
     location.assign(r.url);
     return;   // leaving the page
   } catch (e) { signinErr = e.message; }
@@ -314,6 +339,8 @@ function renderSignin() {
   setCls($("signOutBtn"), "hide", !(si && si.state === "ok"));
   // The box only appears when there is something to say; a visitor who never signed in sees just the button.
   const text = open ? signinErr || SIGNIN_TEXT[si.state] || "" : "";
+  setText($("expiredErr"), open ? signinErr : "");
+  setDis($("expiredSignin"), $("gSignBtn").disabled);
   setCls($("signinBox"), "hide", !text);
   if (!text) return;
   // Signed in at Google, but as nobody here (or the hour is up): let them drop that sign-in from this browser.
@@ -321,11 +348,13 @@ function renderSignin() {
   setText($("signinNote"), text);
 }
 $("gSignBtn").onclick = goSignin;
+$("expiredSignin").onclick = () => $("gSignBtn").click();   // the same one press, from inside the tools screen
 $("forgetBtn").onclick = async () => {
   try { await call("POST", "/api/signout", {}); } catch (e) { signinErr = e.message; }
   refresh();
 };
 $("signOutBtn").onclick = async () => {
+  signedOut = { staff: false, expired: false };   // on purpose: nothing to explain
   try { await call("POST", "/api/signout", {}); } catch (e) { say(e.message, true); }
   closeScreen(); refresh();
 };
@@ -923,7 +952,7 @@ function renderPlayers() {
   const players = (st && st.players) || [];
   if (!changed("players", [players, can("players.ops")])) return;
   const ul = $("playerList"); ul.textContent = ""; askBox = null;
-  if (st && !players.length) { const li = document.createElement("li"); li.className = "small empty"; li.textContent = NO_PLAYERS; ul.appendChild(li); }
+  if (st && Array.isArray(st.players) && !players.length) { const li = document.createElement("li"); li.className = "small empty"; li.textContent = NO_PLAYERS; ul.appendChild(li); }
   players.forEach((p) => {
     const li = document.createElement("li"); li.className = "player";
     const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;
