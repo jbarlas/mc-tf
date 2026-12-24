@@ -295,8 +295,10 @@ class PageSource(unittest.TestCase):
 
     def test_no_third_party_script_in_the_html(self):
         self.assertNotIn("google", self.html.lower().replace("google sign-in", ""))
-        self.assertEqual(re.findall(r'<script[^>]*src="([^"]+)"', self.html),
-                         ["/static/scene.js", "/static/title.js", "/static/app.js"])
+        srcs = re.findall(r"<script([^>]*)>", self.html)
+        self.assertTrue(srcs)
+        for attrs in srcs:  # every script is one of our own files
+            self.assertRegex(attrs, r'^ src="/static/[a-z]+\.js" defer$')
         self.assertNotIn('name="referrer"', self.html)  # the header decides (a meta tag would override it)
 
     def test_google_script_is_one_fixed_url_loaded_only_for_the_owner_link(self):
