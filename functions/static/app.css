@@ -351,3 +351,15 @@ select.tsel-native { display: none; }
 .name-only { display: none; } body.has-name .name-only { display: block; } body.has-name li.name-only { display: list-item; }
 body.has-name .ip-only { display: none; }
 .plaque .addrline .ipfallback { font: 10px/1.4 var(--body); color: #5a3d22; }
+
+/* ---------- the walkable character (character.js) ---------- */
+canvas#scene { display: none; position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+canvas#scene:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
+body.character canvas#scene { display: block; }
+body.character canvas#bg, body.character canvas#fg { display: none; }
+body.loading canvas#scene { visibility: hidden; }
+.corner.top { top: 8px; bottom: auto; left: 10px; opacity: .8; font-size: 8px; }
+@media (max-width: 520px) { .corner.top { top: auto; bottom: 40px; max-width: 94vw; font-size: 7px; } }   /* clear of the title lettering */
+.t-hint { display: none; }
+@media (hover: none) { .k-hint { display: none; } .t-hint { display: inline; } }
+#meGrp .addrow { margin-top: 2px; }

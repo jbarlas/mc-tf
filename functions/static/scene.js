@@ -493,7 +493,8 @@ function fireflies(sk) {
   bx.globalAlpha = 1;
 }
 
-function animating() { return S.motion && !document.hidden && !document.body.classList.contains("loading"); }
+// body.character: the walkable-character scene (character.js) is showing instead, so this one rests.
+function animating() { return S.motion && !document.hidden && !document.body.classList.contains("loading") && !document.body.classList.contains("character"); }
 function frame(now) {
   raf = requestAnimationFrame(frame);
   const minGap = 75;   // ~13 fps is plenty for clouds, water and weather

@@ -148,7 +148,7 @@ const TEXTURE_MAP = {
   planks:    { file: "oak_planks", css: "--tex-planks" },
   dirtCss:   { file: "dirt", css: "--tex-dirt" },
 };
-const TEXTURE_BASE = "textures/";
+const TEXTURE_BASE = typeof LIVE_TEXTURE_BASE === "string" ? LIVE_TEXTURE_BASE : "textures/";
 function loadImg(name) {
   if (typeof userTextures !== "undefined" && userTextures && userTextures[name]) return Promise.resolve(userTextures[name]);   // the viewer's own pack
   return new Promise((ok, fail) => {

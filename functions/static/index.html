@@ -14,10 +14,12 @@
 <script src="/static/title.js" defer></script>
 <script src="/static/controls.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script src="/static/character.js" defer></script>
 </head>
 <body>
 <canvas id="bg" aria-hidden="true"></canvas>
 <canvas id="fg" aria-label="A little dog sits in the scene. Tap it for a surprise."></canvas>
+<canvas id="scene" tabindex="0" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>
 
 <!-- ================= TITLE SCREEN ================= -->
 <main class="screen title-screen on" id="titleScreen">
@@ -52,6 +54,7 @@
     <div class="gbtn" id="gbtn"></div>
   </section>
 
+  <p class="corner top hide" id="playHint"><span class="k-hint">A/D or arrows walk · Space jumps · Shift sneaks</span><span class="t-hint">Tap to walk · tap yourself to jump · swipe down to sneak</span></p>
   <p class="corner left" id="versionText"></p>
   <p class="corner right" id="cornerStatus"></p>
 </main>
@@ -122,6 +125,14 @@
     <div class="grp"><span>MOTION</span><div class="opts" data-key="motion">
       <button class="btn" data-v="animate">ANIMATE</button><button class="btn" data-v="reduced">REDUCED</button></div>
       <p class="note" id="motionNote"></p></div>
+    <div class="grp"><span>CHARACTER</span><div class="opts" data-key="character">
+      <button class="btn" data-v="on">WALK AROUND</button><button class="btn" data-v="off">OFF</button></div></div>
+    <div class="grp" id="meGrp"><span>YOUR CHARACTER</span>
+      <form class="addrow" id="meForm" novalidate>
+        <input class="inp" id="meName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your Minecraft username" aria-label="Your Minecraft username">
+        <button class="btn go" type="submit">USE</button>
+      </form>
+      <p class="note" id="meNote">Type your username to walk around as your own skin.</p></div>
     <p class="small">Saved in this browser only.</p>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>

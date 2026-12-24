@@ -89,7 +89,8 @@ let clock = 0, flash = 0, restFrames = 0;
 const AMBIENT_AFTER = 12, REST_AFTER = 300;   // seconds without input: stroll on its own; later, stand still and redraw slowly
 function titleShown() { return document.getElementById("titleScreen").classList.contains("on"); }
 function typingTarget(a) { return a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable); }
-function controlsAllowed() { return S.motion && !document.hidden && titleShown() && !typingTarget(document.activeElement); }
+function sceneOn() { return typeof sceneActive !== "function" || sceneActive(); }   // the live page can switch this scene off
+function controlsAllowed() { return sceneOn() && S.motion && !document.hidden && titleShown() && !typingTarget(document.activeElement); }
 const WALK_KEYS = { a: -1, arrowleft: -1, d: 1, arrowright: 1 }, SNEAK_KEYS = { shift: 1, s: 1, arrowdown: 1 };
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || !controlsAllowed()) return;
@@ -306,7 +307,7 @@ function fireflies(sk) {
   sc.globalAlpha = 1;
 }
 
-function animating() { return S.motion && !document.hidden && !document.body.classList.contains("loading"); }
+function animating() { return sceneOn() && S.motion && !document.hidden && !document.body.classList.contains("loading"); }
 function advance(dt) {
   const n = Math.max(1, Math.ceil(dt * 120 - 1e-6));   // equal substeps of at most 1/120 s
   for (let i = 0; i < n; i++) update(dt / n);
@@ -322,6 +323,7 @@ function frame(now) {
 }
 function restartLoop() {
   cancelAnimationFrame(raf); raf = 0; lastNow = 0;
+  if (!sceneOn()) return;
   if (animating() && !MANUAL_CLOCK) raf = requestAnimationFrame(frame);
   else { player.vx = 0; paint(0); }   // reduced motion or loading: one still frame
 }
