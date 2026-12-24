@@ -62,6 +62,11 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
     last 14 days, and this month's cost next to the budget. Days and months are counted in UTC.
     The numbers come from the VM while it runs; with the server off, the page shows the last
     report it saw (after the page itself has been idle for a while, that is empty until the next start).
+  - **Logs:** a read-only view of the last ~500 lines of the Minecraft server log, what the VM's
+    settings agent did since boot, and the page's own recent problems. Filter by level
+    (info/warn/error), search, and jump to the latest line; it refreshes while open. IP addresses
+    are shown as `[ip]`. There is no command box: nothing can be sent to the server from here.
+    Like Activity, it shows the last copy the page received once the server is off.
 - Friends see only the current world, the status and who is online right now (heads and names, only
   for players on the allowlist). They never get play time, last-seen times or anyone's history from
   the page. Be aware that someone who keeps the page open can note when each name appears and
@@ -416,6 +421,18 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     reports a summary of at most 12 kB in the guest attribute `mc/stats`. The page reads `mc/state`
     and `mc/stats` in the same single call, validates every name and number again, and shows them
     with `textContent`. Deleting `mc-stats.json` resets the stats.
+  - **Log viewer.** The VM has no service account, so it can't write to a bucket, and giving it one
+    just for this would weaken that. Instead the agent publishes the log tail in one guest attribute
+    (`mclog/tail`; a value may hold up to 256 KiB, the agent keeps it under 200 kB), and the page
+    reads it with the permission it already has (`compute.instances.getGuestAttributes` on this one
+    VM). No new IAM. While the owner has the viewer open, the page's one guest read per 10 s fetches
+    all namespaces (`queryPath=`, checked against the live API) instead of just `mc/`, so the read rate doesn't go up. Lines are cleaned on the VM
+    and again on the page: escape sequences and control characters (including text-direction
+    marks) removed, IP addresses replaced with `[ip]`, 300 characters a line, 700 lines and 200 kB
+    at most; rows with an unknown source or level are dropped. The page shows them with
+    `textContent` only. `/api/logs` is GET-only and owner-only. The log does include players' chat.
+    The "page" lines are the function's own last 50 warnings and errors, kept in memory; reading
+    them back from Cloud Logging would need a project-level logging role, so that was left out.
   - While it switches worlds, the agent holds off the auto-off watcher with `/run/mc-agent.busy`,
     honoured for at most 15 minutes.
   - The VM sits in a dedicated VPC. Its only ingress rules are the game port and SSH from IAP's

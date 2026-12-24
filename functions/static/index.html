@@ -131,6 +131,7 @@
       <button class="btn" role="tab" aria-pressed="false" data-tab="players">PLAYERS</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="budget">BUDGET</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="activity">ACTIVITY</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="logs">LOGS</button>
     </div>
 
     <div class="pane on" id="pane-worlds">
@@ -218,6 +219,28 @@
       <h3>PLAYERS</h3>
       <ul class="players acts" id="actList"></ul>
       <p class="small" id="aNote"></p>
+    </div>
+
+    <div class="pane" id="pane-logs">
+      <div class="logbar">
+        <div class="logopts" role="group" aria-label="Which log">
+          <button class="btn" type="button" data-src="mc" aria-pressed="true">SERVER</button>
+          <button class="btn" type="button" data-src="agent" aria-pressed="false">AGENT</button>
+          <button class="btn" type="button" data-src="page" aria-pressed="false">PAGE</button>
+        </div>
+        <div class="logopts" role="group" aria-label="Levels shown">
+          <button class="btn" type="button" data-level="info" aria-pressed="true">INFO</button>
+          <button class="btn warn" type="button" data-level="warn" aria-pressed="true">WARN</button>
+          <button class="btn stop" type="button" data-level="error" aria-pressed="true">ERROR</button>
+        </div>
+      </div>
+      <div class="addrow">
+        <input class="inp" id="logSearch" type="search" maxlength="100" autocomplete="off" spellcheck="false" placeholder="Search these lines" aria-label="Search the log">
+        <button class="btn" id="logLatest" type="button">JUMP TO LATEST</button>
+      </div>
+      <div class="logbox" id="logBox" role="log" aria-label="Log lines" aria-live="off" tabindex="0"></div>
+      <p class="small" id="logNote" role="status"></p>
+      <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Agent: what the VM's settings agent did since it booted. Page: this page's own recent problems.</p>
     </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
