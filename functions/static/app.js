@@ -150,6 +150,7 @@ function render() {
   }
   // Fixed name (DuckDNS): How to join says "save the name once" instead of "copy every time".
   setCls(document.body, "has-name", st && st.fixed_name);
+  setCls(document.body, "dns-on", st && st.fixed_name_set);   // a fixed name is configured: the sign reserves its taller height from the start
   paintIpFallback();
   document.querySelectorAll(".fixedName").forEach((e) => setText(e, (st && st.fixed_name) || ""));
   const off = st && st.status === "TERMINATED";
@@ -385,7 +386,7 @@ function paintIpFallback() {
     const t = p.querySelector(".ipfbText");
     setText(t, ip);
     if (t.getAttribute("aria-label") !== "Copy backup address " + ip) t.setAttribute("aria-label", "Copy backup address " + ip);
-    t.tabIndex = ip ? 0 : -1;
+    if (t.tabIndex !== (ip ? 0 : -1)) t.tabIndex = ip ? 0 : -1;   // no DOM change on an unchanged poll
     setDis(p.querySelector(".minibtn"), !ip);
     setDis(p.querySelector(".infobtn"), !ip);
     if (!ip) closeIpTip(p);
@@ -422,17 +423,24 @@ document.addEventListener("keydown", (e) => {
 // the (i) button for touch screens. Escape or a tap elsewhere closes it.
 function closeIpTip(row) {
   setCls(row, "tip-open", false);
+  setCls(row, "tip-off", true);   // Escape wins over hover and focus too, until they leave
   const b = row.querySelector(".infobtn"); if (b.getAttribute("aria-expanded") !== "false") b.setAttribute("aria-expanded", "false");
 }
 document.querySelectorAll(".ipfb .infobtn").forEach((b) => {
   b.onclick = (e) => {
     e.stopPropagation();
     const row = b.closest(".ipfb"), open = !row.classList.contains("tip-open");
-    setCls(row, "tip-open", open); b.setAttribute("aria-expanded", String(open));
+    setCls(row, "tip-open", open); setCls(row, "tip-off", !open); b.setAttribute("aria-expanded", String(open));
   };
 });
+document.querySelectorAll(".ipfb-ip").forEach((ipl) => {
+  // Hover or focus show it again once the pointer or focus has left and come back.
+  const reset = () => setCls(ipl.closest(".ipfb"), "tip-off", false);
+  ipl.addEventListener("mouseleave", reset);
+  ipl.addEventListener("focusout", (e) => { if (!ipl.contains(e.relatedTarget)) reset(); });
+});
 document.addEventListener("click", () => document.querySelectorAll(".ipfb.tip-open").forEach(closeIpTip));
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".ipfb.tip-open").forEach(closeIpTip); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".ipfb").forEach(closeIpTip); });
 
 // ---------------------------------------------------------------- menu screens
 let returnFocus = null;

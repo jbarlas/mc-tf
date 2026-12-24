@@ -108,7 +108,7 @@ console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)]))
         sign = re.search(r"\.plaque \{ box-sizing: border-box; display: flex;[^}]*\}", css).group(0)
         for rule in ("flex-direction: column", "justify-content: center", "min-height: 114px"):
             self.assertIn(rule, sign)
-        self.assertIn("body.has-name .plaque { min-height: 158px; }", css)
+        self.assertIn("body.has-name .plaque, body.dns-on .plaque { min-height: 158px; }", css)
         self.assertIn(".plaque .ipfb.empty { display: none; }", css)
 
     def test_copyable_text_and_tooltip_behaviour(self):
@@ -120,6 +120,15 @@ console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)]))
         self.assertIn(".copyable:hover { text-decoration-line: underline; }", css)
         for show in (".ipfb-ip:hover ~ .ipfb-tip", ".ipfb-ip:focus-within ~ .ipfb-tip", ".ipfb.tip-open:not(.empty) .ipfb-tip"):
             self.assertIn(show, css)
+        # Escape hides it even while the IP or (i) is hovered or focused, until pointer or focus leave.
+        self.assertIn(".ipfb:not(.empty):not(.tip-off) .ipfb-ip:hover ~ .ipfb-tip", css)
+        self.assertIn('if (e.key === "Escape") document.querySelectorAll(".ipfb").forEach(closeIpTip);', js)
+        self.assertIn('ipl.addEventListener("mouseleave", reset);', js)
+        # Polls that change nothing touch nothing (#19): tabIndex only when it changes.
+        self.assertIn("if (t.tabIndex !== (ip ? 0 : -1))", js)
+        # A configured fixed name reserves the tall sign at once (no 114 -> 158 px growth later).
+        self.assertIn("body.has-name .plaque, body.dns-on .plaque { min-height: 158px; }", css)
+        self.assertIn('setCls(document.body, "dns-on", st && st.fixed_name_set);', js)
 
 
 def palette(name):

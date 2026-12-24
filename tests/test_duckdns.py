@@ -201,6 +201,7 @@ class WhatPeopleSee(DuckBase):
         self.secret = None                              # update can't work
         st = self.status(FRIEND)
         self.assertIsNone(st["fixed_name"])             # help keeps saying "copy the address"
+        self.assertTrue(st["fixed_name_set"])           # but the sign already reserves its height
         self.api.inst["status"] = "TERMINATED"
         self.assertIsNone(self.status(FRIEND)["fixed_name"])
 
@@ -265,6 +266,7 @@ class Disabled(unittest.TestCase):
         m.requests.get = lambda *a, **k: self.fail("no DuckDNS call when the feature is off")
         st = json.loads(m.page(FakeRequest("GET", "/api/status", OWNER, gtoken=id_token()))[0])
         self.assertEqual((st["fixed_name"], st["address"]), (None, "203.0.113.7"))
+        self.assertFalse(st["fixed_name_set"])
 
 
 class Terraform(unittest.TestCase):

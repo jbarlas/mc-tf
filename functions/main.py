@@ -1174,6 +1174,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "address": address,
         "ip_address": ip_address,
         "fixed_name": fixed if name_usable else None,
+        "fixed_name_set": bool(fixed),   # configured (layout only); the name itself is sent once it works
         "spot": (inst.get("scheduling") or {}).get("provisioningModel") == "SPOT",
         "budget_locked": labels.get(LOCK_LABEL) == "true",
         "started": inst.get("lastStartTimestamp") if status in RUNNING_STATES else None,

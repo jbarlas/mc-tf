@@ -164,7 +164,7 @@ canvas#fg:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
    the address; with a fixed name, the name plus "or" and the IP), so switching states never makes
    it jump (tests/test_static.py; heights measured in headless Chrome at 320-1280 px). */
 .plaque { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 114px; }
-body.has-name .plaque { min-height: 158px; }
+body.has-name .plaque, body.dns-on .plaque { min-height: 158px; }
 .plaque > * { max-width: 100%; }
 .addrline { font: 12px/1.5 var(--body); margin: 0; color: var(--ink-soft); }
 .addrline code { font: 15px/1.4 var(--pix); color: var(--ink); background: rgba(255,255,255,.25); padding: 2px 6px; }
@@ -386,7 +386,7 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
 .ipfb-tip { position: absolute; left: 50%; top: calc(100% + 6px); z-index: 30; transform: translateX(-50%); width: max-content; max-width: min(260px, 80vw);
   padding: 6px 9px; font: 12px/1.4 var(--body); color: #fff4dc; background: #1b120a; box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);
   white-space: normal; text-align: center; visibility: hidden; pointer-events: none; }
-.ipfb:not(.empty) .ipfb-ip:hover ~ .ipfb-tip, .ipfb:not(.empty) .ipfb-ip:focus-within ~ .ipfb-tip, .ipfb.tip-open:not(.empty) .ipfb-tip { visibility: visible; }
+.ipfb:not(.empty):not(.tip-off) .ipfb-ip:hover ~ .ipfb-tip, .ipfb:not(.empty):not(.tip-off) .ipfb-ip:focus-within ~ .ipfb-tip, .ipfb.tip-open:not(.empty) .ipfb-tip { visibility: visible; }
 /* On the sign: the same parchment panel as "Join at" (AA contrast: tests/test_static.py checks it).
    Fixed height, so it doesn't jump when the IP fills in. */
 .plaque .ipfb { box-sizing: border-box; width: fit-content; min-width: 180px; max-width: 100%; min-height: 52px; margin: 6px auto 0; padding: 4px 10px;
