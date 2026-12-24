@@ -286,17 +286,21 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .logopts { display: flex; gap: 4px; }
 .tools .logopts .btn { font-size: 8px; padding: 9px 8px; }
 #pane-logs .addrow { margin: 0 0 8px; }
-.logbox { height: min(52vh, 420px); overflow: auto; padding: 6px 8px; background: #000; box-shadow: inset 0 0 0 2px #555;
-  font: 12px/1.45 var(--body); color: #d8d2c4; overflow-wrap: anywhere; white-space: pre-wrap; }
+.logbox { height: min(52vh, 420px); overflow: auto; padding: 6px 8px 0; background: #000; box-shadow: inset 0 0 0 2px #555;
+  font: 12px/1.45 var(--body); color: #d8d2c4; overflow-wrap: anywhere; white-space: pre-wrap;
+  overflow-anchor: none; scrollbar-gutter: stable; }  /* the script keeps the reader's place; the scrollbar appearing moves nothing */
 .logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; outline: none; }
 .logbox div { padding-left: 8px; border-left: 3px solid transparent; }
 .logbox .lv-warn { color: #ffd36b; border-left-color: #e3b23c; }
 .logbox .lv-error { color: #ffb4a8; border-left-color: #d9453b; }
-.logbox .none { color: var(--light-soft); }
-.logbox .loading::after { content: "..."; display: inline-block; vertical-align: bottom; overflow: hidden; width: 0; animation: logdots 1.2s steps(4, end) infinite; }
-@keyframes logdots { to { width: 1.6em; } }
-@media (prefers-reduced-motion: reduce) { .logbox .loading::after { animation: none; width: auto; } }
-#logNote { min-height: 1.5em; }
+/* The status row: the panel's last line, in the log's own font, muted. It stays at the bottom
+   edge while the lines scroll behind it, and is one line always, so nothing moves when it changes. */
+.logbox .st { position: sticky; bottom: 0; padding-bottom: 6px; background: #000; color: #8f897c;
+  height: calc(1.45em + 6px); box-sizing: border-box; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.logbox .st.err { color: #ffb4a8; }
+.logbox .st.loading::after { content: "..."; display: inline-block; vertical-align: bottom; overflow: hidden; width: 0; animation: logdots 1.2s steps(4, end) infinite; }
+@keyframes logdots { to { width: 1.9em; } }
+@media (prefers-reduced-motion: reduce) { .logbox .st.loading::after { animation: none; width: auto; } }
 
 /* ---------- backups (owner) ---------- */
 .backups { max-height: 38vh; overflow: auto; }

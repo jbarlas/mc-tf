@@ -636,10 +636,16 @@ class FirstPaint(unittest.TestCase):
         app = read("app.js").decode()
         for fn, what in (("renderWorlds", "worlds"), ("renderPlayers", "players"), ("renderBackups", "backups"),
                          ("renderBudget", "budget"), ("renderOnline", "online"), ("renderActivity", "activity"),
-                         ("renderLogs", "logs"), ("renderRoles", "roles")):
+                         ("renderRoles", "roles")):
             body = app[app.index(f"function {fn}("):]
             body = body[:body.index("\n}\n")]
             self.assertIn(f'changed("{what}"', body, fn)
+        # The log panel goes further: it compares line by line and only adds or removes what differs.
+        logs = app[app.index("function drawLogs("):app.index("// What a refresh may not take away")]
+        self.assertIn("if (!same) {", logs)
+        self.assertNotIn(".textContent =", logs)
+        self.assertNotIn("innerHTML", logs)
+        self.assertIn("setText(status,", logs)
         render = app[app.index("function render() {"):app.index("function renderRoles")]
         self.assertNotIn(".textContent =", render.replace('al.textContent = ""', "").replace("al.textContent = line", "").replace("code.textContent", ""))
         self.assertNotIn("classList.toggle", render)
