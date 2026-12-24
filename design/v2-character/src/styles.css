@@ -261,3 +261,20 @@ body.owner .owner-only { display: grid; }
 .plaque .status { color: #fff4dc; text-shadow: 2px 2px 0 #2b1a0c; }
 .plaque .addrline { display: inline-block; padding: 3px 8px; color: #2b1a0c; background: rgba(255, 238, 205, .82); box-shadow: inset 0 0 0 2px rgba(43,26,12,.45); }
 .plaque .addrline code { background: none; }
+
+/* ---------- v2 polish: closer to the classic menu feel (layout numbers only; all art is ours) ---------- */
+/* Menu rhythm follows the game's: 200x20 buttons on a 24 px pitch, shown at 2x (400x40, 8 px gaps). */
+.menu-stack { gap: 8px; }
+.btn.wide { min-height: 40px; padding: 12px 10px; }
+.half .btn { min-height: 40px; }
+.btn { text-shadow: 2px 2px 0 #3f3f3f; }
+.btn:disabled { color: #a0a0a0; text-shadow: none; }
+/* soft dark bands top and bottom so the corner text and title read over any sky */
+.title-screen::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
+  background: linear-gradient(to bottom, rgba(0,0,0,.28), rgba(0,0,0,0) 22%, rgba(0,0,0,0) 86%, rgba(0,0,0,.42)); }
+.corner { text-shadow: 2px 2px 0 #3f3f3f; }
+/* menu screens: a darkened list area between light/dark separator lines, title on top, DONE below */
+.menu-screen { background: rgba(0,0,0,.5); }
+.menu-panel { box-shadow: none; background: rgba(0,0,0,.55);
+  border-top: 2px solid rgba(255,255,255,.22); border-bottom: 2px solid rgba(255,255,255,.22); outline: 2px solid rgba(0,0,0,.55); outline-offset: 0; }
+.screen-title { font-size: 14px; letter-spacing: 1px; text-shadow: 2px 2px 0 #3f3f3f; }

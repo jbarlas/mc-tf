@@ -397,7 +397,7 @@ function drawWeather(t, dt, weather, moving) {
 }
 function tint(sk, weather) {
   const n = 1 - sk.d;
-  if (n > 0.01) { sc.globalCompositeOperation = "multiply"; sc.fillStyle = rgb(mixc([255, 255, 255], [84, 84, 168], n)); sc.fillRect(0, VT, W, H - VT); sc.globalCompositeOperation = "source-over"; }
+  if (n > 0.01) { sc.globalCompositeOperation = "multiply"; sc.fillStyle = rgb(mixc([255, 255, 255], [118, 118, 196], n)); sc.fillRect(0, VT, W, H - VT); sc.globalCompositeOperation = "source-over"; }
   if (sk.s > 0.05) { sc.globalAlpha = sk.s * (sk.golden ? 0.16 : 0.12); sc.fillStyle = "#ff8a3d"; sc.fillRect(0, VT, W, H - VT); }
   if (weather === "rain") { sc.globalAlpha = 0.16; sc.fillStyle = "#2a3040"; sc.fillRect(0, VT, W, H - VT); }
   sc.globalAlpha = 1;

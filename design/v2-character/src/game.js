@@ -73,7 +73,7 @@ function placeDog(quiet) {
   let done = false;
   for (const off of [-20 * player.facing, 20 * player.facing, -34 * player.facing, 0]) {
     const x = player.x + off, c = Math.floor(x / TS), s = surfaceRow(c);
-    if (s > 0 && Math.abs(s * TS - player.y) <= TS && !hits(dog, x, s * TS)) { dog.x = x; dog.y = s * TS; done = true; break; }
+    if (s > 0 && Math.abs(s * TS - player.y) <= TS && !hits(dog, x, s * TS) && x - cam.x > 8 && x - cam.x < W - 8) { dog.x = x; dog.y = s * TS; done = true; break; }
   }
   if (!done) { dog.x = player.x; dog.y = player.y; }
   dog.vx = dog.vy = 0; dog.follow = false;
@@ -232,7 +232,7 @@ function update(dt) {
   updateDog(dt);
   stepParticles(dt);
   flash = Math.max(0, flash - dt * 2.2);
-  if (Math.abs(player.x) > PWPX * 4) { const s = Math.sign(player.x) * PWPX * 4; player.x -= s; player.safeX -= s; dog.x -= s; cam.x -= s; auto.stuckX -= s; if (input.goal !== null) input.goal -= s; particles.forEach((p) => (p.x -= s)); }
+  // positions are never wrapped: a double stays exact to far below a pixel for months of walking
 }
 function paint(dt) {
   const kind = sceneKind(), sk = skyState(kind, ticks()), snap = (v) => Math.round(v * K) / K;
@@ -347,7 +347,8 @@ cv.addEventListener("pointermove", (ev) => {
 cv.addEventListener("pointerdown", (ev) => {
   const [x, y] = toWorld(ev);
   cv.focus({ preventScroll: true });
-  if (onDog(x, y)) { egg(); return; }
+  const self = S.motion && onPlayer(x, y);
+  if (onDog(x, y) && !(self && Math.abs(x - player.x) < Math.abs(x - dog.x))) { egg(); return; }   // where they overlap, the nearer one wins
   if (!S.motion) return;
   input.last = clock;
   if (press.id !== null && press.id !== ev.pointerId) { input.jumpTap = true; return; }   // second finger
