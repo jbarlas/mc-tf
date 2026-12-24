@@ -257,7 +257,6 @@
       <div class="row-actions gap-below">
         <button class="btn go" id="bNow" type="button">BACK UP NOW</button>
         <button class="btn warn" id="bRestoreBtn" type="button" data-can="backup.restore" disabled>RESTORE...</button>
-        <button class="btn" id="bZip" type="button" data-can="backup.export">DOWNLOAD WORLD (.ZIP)</button>
       </div>
       <div class="warnbox" id="bRestoreBox">
         <p>Replace the <b>whole world disk</b> (every world) with the backup from <b id="bRestoreName"></b>? The server is stopped and the current disk is backed up first. Type the current world's folder name (<b id="bWorldName"></b>) to confirm.</p>
@@ -265,7 +264,14 @@
         <div class="row-actions gap-above"><button class="btn stop" id="bRestoreConfirm" type="button" disabled>RESTORE</button><button class="btn" id="bRestoreCancel" type="button">CANCEL</button></div>
       </div>
       <p class="toast" id="bToast" role="status"></p>
-      <p class="small">Automatic: at most hourly while people play, once more at shutdown, and before a world switch or delete. Operators can type <code>!backup</code> in chat. The .zip is the current world only, made while the server runs; its link lasts 10 minutes and the file is deleted after a day or two.</p>
+      <p class="small">Automatic: at most hourly while people play, once more at shutdown, and before a world switch or delete. Operators can type <code>!backup</code> in chat.</p>
+      <div class="block" data-can="backup.export">
+        <h3>DOWNLOAD THE CURRENT WORLD</h3>
+        <p id="bZipLine"></p>
+        <button class="btn" id="bZip" type="button" disabled>DOWNLOAD WORLD (.ZIP)</button>
+        <p class="small" id="bZipWhy" role="status"></p>
+        <p class="small">The download link lasts 10 minutes and the file is deleted after a day or two.</p>
+      </div>
     </div>
 
     <div class="pane" id="pane-budget">

@@ -263,7 +263,7 @@ function render() {
   // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
   const tabs = Array.from(document.querySelectorAll(".tabs .btn")).filter((t) => (!t.dataset.can || can(t.dataset.can)) && !t.classList.contains("hide"));
   setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
-  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
+  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
   layoutScene();
 }
 function renderRoles() {
@@ -1023,16 +1023,26 @@ $("bRestoreConfirm").onclick = async () => {
   } catch (e) { bToast(e.message, true); }
   loadBackups(); refresh();
 };
+// Download the current world: its own block, because it has nothing to do with the backup
+// picked in the list. It needs the running server, so the button is off (with the reason) otherwise.
+let zipBusy = false;
+function paintZip() {
+  const why = zipWhy(st);
+  setText($("bZipLine"), zipLine(shownTitle(st)));
+  setText($("bZipWhy"), why);
+  setDis($("bZip"), zipBusy || !!zipId || !!why);
+}
 $("bZip").onclick = async () => {
-  $("bZip").disabled = true;
+  zipBusy = true; paintZip();
   try { const r = await call("POST", "/api/backups/export", {}); zipId = r.export.id; bToast(r.message || "Zipping the world..."); refresh(); }
-  catch (e) { bToast(e.message, true); $("bZip").disabled = false; }
+  catch (e) { bToast(e.message, true); }
+  zipBusy = false; paintZip();
 };
 // The VM reports the .zip's progress in the status; when it's uploaded, fetch a short-lived link.
 async function followZip() {
   const ex = st && st.export;
   if (!zipId || !ex || ex.id !== zipId || ex.state === "zipping" || ex.state === "uploading") return;
-  const id = zipId; zipId = null; $("bZip").disabled = false;
+  const id = zipId; zipId = null; paintZip();
   if (ex.state !== "done") { bToast(ZIP_TEXT[ex.state] || ZIP_TEXT.failed, true); return; }
   try {
     const r = await call("POST", "/api/backups/download", { id });

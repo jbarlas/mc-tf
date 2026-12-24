@@ -327,6 +327,9 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 /* ---------- backups (owner) ---------- */
 .backups { max-height: 38vh; overflow: auto; }
 .badge.reason { background: #4a5a78; }
+/* A separate block inside a pane (Backups > Download the current world). */
+.block { margin: 16px 0 0; padding: 12px 0 0; box-shadow: inset 0 2px 0 rgba(255,255,255,.15); }
+.block .small:empty { display: none; }
 
 /* ================= themed form controls (controls.js) =================
    One look for every control: black field, 2px grey frame that turns white on

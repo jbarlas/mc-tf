@@ -197,5 +197,33 @@ class Confirmations(unittest.TestCase):
         self.assertIn(".warnbox .btn, .confirm-screen .btn { min-height: 40px; }", rule)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class DownloadWorld(unittest.TestCase):
+    """#13: the .zip is of the current world, not of the backup picked in the list."""
+
+    def test_its_own_block_away_from_the_backup_buttons(self):
+        pane = section(read("index.html"), 'id="pane-backups"', 'id="pane-budget"')
+        row = section(pane, '<div class="row-actions gap-below">', "</div>")
+        self.assertNotIn("bZip", row)                                       # not beside BACK UP NOW / RESTORE
+        block = section(pane, '<div class="block" data-can="backup.export">', "</div>")
+        self.assertIn("<h3>DOWNLOAD THE CURRENT WORLD</h3>", block)
+        self.assertIn('<button class="btn" id="bZip" type="button" disabled>', block)
+        self.assertLess(pane.index('id="backupList"'), pane.index('id="bZip"'))
+        self.assertEqual(pane.count(".zip"), 0)                             # nothing about it left for moderators, who can't make one
+        self.assertEqual(pane.count("(.ZIP)"), 1)
+
+    def test_says_what_it_is_and_why_it_is_off(self):
+        run = {"status": "RUNNING", "agent": True, "running_world": "world"}
+        got = js("[zipLine('World'), zipWhy(null), zipWhy({status: 'TERMINATED'}), zipWhy({status: 'RUNNING', agent: false}), zipWhy(%s)]"
+                 % json.dumps(run))
+        self.assertEqual(got, ["A .zip of World as it is right now (not a backup). The server must be running.",
+                               "Start the server first: the world is zipped on the server.",
+                               "Start the server first: the world is zipped on the server.",
+                               "The server is still starting. Try again when it says READY.", ""])
+        app = read("app.js")
+        self.assertIn('setDis($("bZip"), zipBusy || !!zipId || !!why);', app)
+        self.assertNotIn('$("bZip").disabled', app)                         # one place decides
+
+
 if __name__ == "__main__":
     unittest.main()

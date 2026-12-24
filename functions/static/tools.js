@@ -54,3 +54,11 @@ function switchWarning(n, title) {
 }
 function removeWarning(name) { return "Remove " + name + "? They won't be able to join until someone adds them again."; }
 function opWarning(name) { return "Make " + name + " an operator? Operators can do anything in the game, including stopping the server."; }
+
+// ---- Backups > Download the current world
+function zipLine(title) { return "A .zip of " + (title || "the world") + " as it is right now (not a backup). The server must be running."; }
+// Why the download can't be asked for right now ("" when it can): the world is zipped on the server itself.
+function zipWhy(st) {
+  if (!st || st.status !== "RUNNING") return "Start the server first: the world is zipped on the server.";
+  return st.agent && st.running_world ? "" : "The server is still starting. Try again when it says READY.";
+}
