@@ -899,30 +899,33 @@ setInterval(loadLogs, LOG_REFRESH);
 // ---------------------------------------------------------------- help
 const CMDS = [
   ["/gamemode <survival|creative|adventure|spectator> [player]", "Change how you (or someone else) plays: survive, build freely, adventure-map rules, or fly around as a ghost.", "/gamemode creative <player>"],
-  ["/whitelist add|remove <player>", "Let someone join, or take them off the list. Prefer Owner tools > Players: it is what the server reloads at every start.", "/whitelist add <player>"],
+  ["/whitelist add|remove <player>", "Let someone join, or take them off the list, until the server next starts. To make it last, the owner or a moderator changes the list in Owner tools > Players.", "/whitelist add <player>"],
   ["/whitelist list", "Show everyone who is allowed to join.", "/whitelist list"],
-  ["/op <player>  \u00b7  /deop <player>", "Give or take away operator rights (these commands). Like the allowlist, the Players list on this page is the lasting setting.", "/op <player>"],
+  ["/op <player>  \u00b7  /deop <player>", "Give or take away operator rights (these commands) until the server next starts. Only the owner can make it last, in Owner tools > Players. An operator can do anything in the game.", "/op <player>"],
   ["/tp <player> <other player | x y z>", "Teleport a player to someone else or to exact coordinates.", "/tp <player> 0 80 0"],
   ["/time set day", "Skip straight to morning.", "/time set day"],
   ["/weather clear", "Stop the rain or thunderstorm.", "/weather clear"],
-  ["/difficulty <peaceful|easy|normal|hard>", "Make mobs friendlier or tougher. Hardcore worlds stay on hard.", "/difficulty normal"],
+  ["/difficulty <peaceful|easy|normal|hard>", "Make mobs friendlier or tougher until the server next starts; then the world's own setting comes back. Hardcore worlds stay on hard.", "/difficulty normal"],
   ["/gamerule keepInventory true", "Keep your items and XP when you die (set false to turn it off again).", "/gamerule keepInventory true"],
   ["/give <player> <item> [amount]", "Hand items to a player. Item names autocomplete with Tab.", "/give <player> minecraft:torch 16"],
   ["/seed", "Show this world's seed, e.g. to make a copy of it elsewhere.", "/seed"],
   ["/kick <player> [reason]", "Send someone off the server for now; they can come back.", "/kick <player> taking a break"],
   ["/ban <player> [reason]", "Stop someone from joining until you undo it with /pardon <player>.", "/ban <player> broke the rules"],
+  ["!backup", "Typed in chat, without a slash: back up the world now. Works at most once every 10 minutes; the server answers in chat.", "!backup"],
 ];
+// One card per command: the command and a small COPY button (copies the example), the
+// description under it, then the example on its own line.
 function renderHelp() {
   const ul = $("cmdList"); ul.textContent = "";
+  const el = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text != null) e.textContent = text; return e; };
   CMDS.forEach(([syntax, desc, example]) => {
-    const li = document.createElement("li"); li.className = "cmd";
-    const c = document.createElement("code"); c.textContent = syntax;
-    const d = document.createElement("span"); d.className = "d"; d.textContent = desc;
-    const ex = document.createElement("span"); ex.className = "ex"; ex.textContent = "e.g. " + example;
-    const b = document.createElement("button"); b.className = "btn copy"; b.type = "button"; b.textContent = "COPY";
+    const li = el("li", "cmd"), top = el("div", "cmd-top"), ex = el("p", "cmd-ex");
+    const b = el("button", "minibtn", "COPY"); b.type = "button";
     b.setAttribute("aria-label", "Copy example: " + example);
-    b.onclick = async () => { const ok = await copyText(example); b.textContent = ok ? "COPIED!" : "FAILED"; b.classList.toggle("done", ok); setTimeout(() => { b.textContent = "COPY"; b.classList.remove("done"); }, 1400); };
-    li.append(c, b, d, ex); ul.appendChild(li);
+    b.onclick = async () => { const ok = await copyText(example); b.textContent = ok ? "COPIED" : "FAILED"; b.classList.toggle("done", ok); setTimeout(() => { b.textContent = "COPY"; b.classList.remove("done"); }, 1400); };
+    top.append(el("code", "cmd-syn", syntax), b);
+    ex.append(el("span", "cmd-eg", "e.g."), " ", el("code", "", example));
+    li.append(top, el("p", "cmd-desc", desc), ex); ul.appendChild(li);
   });
 }
 
