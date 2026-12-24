@@ -354,7 +354,7 @@ variable "export_max_gb" {
 }
 
 variable "hosting_site_id" {
-  description = "Optional: serve the start page at https://<this>.web.app through Firebase Hosting (README \"A shorter address\"). null = off. The project must already have Firebase added (console, once), the name must be free across all of Firebase, and Google sign-in needs the new address added to the OAuth client."
+  description = "Optional: serve the start page at https://<this>.web.app through Firebase Hosting (README \"A shorter address\"). null = off. The project must already have Firebase added (console, once), the name must be free across all of Firebase and can't be the project ID (that is the default site), and Google sign-in needs the new address added to the OAuth client."
   type        = string
   default     = null
 

@@ -14,7 +14,7 @@ from test_signin import cookies_of
 
 WEB = "milkbucket.web.app"
 RUN = "mc-start-page-abc123xyz-ue.a.run.app"       # the address Terraform prints (service_config.uri)
-RUN2 = "mc-start-page-123456789012.us-east1.run.app"  # the same service's other run.app address
+RUN2 = "mc-start-page-123456789012.us-east1.run.app"  # the same service's regional address (exact, from Terraform)
 
 
 def via_hosting(method, path, key=None, body=None, **kw):
@@ -25,7 +25,7 @@ def via_hosting(method, path, key=None, body=None, **kw):
 
 class Hosted(unittest.TestCase):
     def setUp(self):
-        self.main = load_main(K_SERVICE="mc-start-page", PAGE_HOSTS=WEB)
+        self.main = load_main(K_SERVICE="mc-start-page", PAGE_HOSTS=f"{WEB},{RUN2}")
         self.main._api = FakeCompute(self.main)
         self.main.ping_cached = lambda host, port: None
 
@@ -49,6 +49,12 @@ class Hosted(unittest.TestCase):
                 ("mc-start-page-abc.run.app.evil.example", None, None), ("evil.example", None, None),
                 ("mc-start-pagex-abc123-ue.a.run.app", None, None),
                 ("xmc-start-page-abc123-ue.a.run.app", None, None), ("mc-start-page-abc_123-ue.a.run.app", None, None),
+                # only the two exact shapes: <service>-<hash>-<region code>.a.run.app, and the regional one from the list
+                ("mc-start-page-999999999999.us-east1.run.app", None, None), ("mc-start-page-123456789012.us-west1.run.app", None, None),
+                ("mc-start-page-abc123xyz-ue.b.run.app", None, None), ("mc-start-page-abc123xyz-ue.x.a.run.app", None, None),
+                ("mc-start-page-abc123xyz.a.run.app", None, None), ("mc-start-page-abc-123-xyz-ue.a.run.app", None, None),
+                ("mc-start-page-abc123xyz-ue1.a.run.app", None, None), ("mc-start-page-abc-ue.a.run.app", None, None),
+                ("mc-start-page-abc123xyz-ue.a.run.app:8443", None, None),
                 # on Cloud Run there is no localhost
                 ("localhost:8080", None, None), ("127.0.0.1", None, None), (RUN, "localhost", None),
                 ("", None, None), ("a b", None, None), ("x" * 300 + ".run.app", None, None)):
@@ -190,6 +196,42 @@ class Hosted(unittest.TestCase):
         self.assertNotIn("__Host-", src.split('SESSION_COOKIE = "__session"')[1])   # no second cookie creeps back in
         self.assertEqual(len(re.findall(r"(?<!def )request_cookie\(request, (?!SESSION_COOKIE\))", src)), 0)
 
+    def test_a_sign_in_cant_be_started_over_a_session_worth_keeping(self):
+        """The attempt takes the session's place in the one cookie, so starting one and walking
+        away would sign the owner out. Refused; an expired or nobody's session may be replaced."""
+        for who, token, ok in (("owner", id_token(), False), ("moderator", id_token(email="mod@example.com"), False),
+                               ("nobody here", id_token(email="stranger@example.com"), True),
+                               ("expired", id_token(exp=1), True), ("not signed in", None, True)):
+            main = self.main = load_main(K_SERVICE="mc-start-page", PAGE_HOSTS=WEB, MODERATOR_EMAILS="mod@example.com")
+            out, code, headers = main.page(via_hosting("POST", "/api/signin/start", KEY, {}, gtoken=token))
+            self.assertEqual((code == 200, "Set-Cookie" in headers), (ok, ok), who)
+            if not ok:
+                self.assertEqual(code, 409, who)
+                self.assertNotIn("accounts.google.com", out, who)
+        os.environ.pop("MODERATOR_EMAILS", None)
+
+    def test_an_uncaught_error_still_leaves_with_the_headers(self):
+        def boom(*a, **k):
+            raise RuntimeError("secret detail 12345")
+        self.main.get_instance = boom
+        self.main.traceback.print_exc = lambda: None
+        out, code, headers = self.main.page(via_hosting("GET", "/api/status", KEY))
+        self.assertEqual((code, headers["Cache-Control"], headers["Content-Type"]), (500, "private, no-store", "application/json"))
+        self.assertNotIn("12345", out)
+        self.main._versioned = None
+        self.main.INDEX_HEADERS = None   # make the page itself fail
+        out, code, headers = self.main.page(via_hosting("GET", "/"))
+        self.assertEqual((code, headers["Cache-Control"], headers["X-Content-Type-Options"]), (500, "private, no-store", "nosniff"))
+        self.assertIn("Content-Security-Policy", headers)
+
+    def test_nothing_lives_under_the_prefix_firebase_keeps(self):
+        paths = [p for _, p in self.main.ROUTES] + list(self.main.STATIC) + list(self.main.ACTIONS) + ["/signin", "/"]
+        self.assertFalse([p for p in paths if p.startswith("/__")])
+        with open(os.path.join(ROOT, "functions", "static", "index.html")) as f:
+            self.assertNotIn('"/__', f.read())
+        body, code, headers = self.main.page(via_hosting("GET", "/__/firebase/init.json"))   # if one ever arrived: the plain 404
+        self.assertEqual((code, body, headers["Cache-Control"]), (404, self.main.NOT_FOUND_PAGE, "private, no-store"))
+
     def test_the_old_cookies_mean_nothing_now(self):
         out, code, _ = self.main.page(via_hosting("GET", "/api/status", KEY, cookies={"__Host-mc-g": id_token()}))
         self.assertEqual((code, json.loads(out)["role"]), (200, "friend"))
@@ -219,7 +261,11 @@ class Terraform(unittest.TestCase):
                 self.assertNotRegex(self.read(name), r'resource\s+"google_firebase_project"', name)
 
     def test_the_page_is_told_its_hosting_address_and_the_link_uses_it(self):
-        self.assertRegex(self.read("page.tf"), r'PAGE_HOSTS\s*=\s*local\.hosting \? local\.hosting_host : ""')
+        page = self.read("page.tf")
+        self.assertRegex(page, r'PAGE_HOSTS\s*=\s*join\(",", compact\(\[local\.hosting_host, local\.page_regional_host\]\)\)')
+        self.assertIn('"${local.page_function_name}-${data.google_project.this.number}.${var.gcp_region}.run.app"', page)
+        # the project's default site can't be made (or deleted) here
+        self.assertRegex(self.read("hosting.tf"), r"condition\s*=\s*var\.hosting_site_id != var\.gcp_project")
         self.assertRegex(self.read("hosting.tf"), r'hosting_host\s*=\s*local\.hosting \? "\$\{var\.hosting_site_id\}\.web\.app" : ""')
         out = self.read("outputs.tf")
         link = out.split('output "start_link"')[1].split("\noutput ")[0]

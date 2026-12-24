@@ -57,6 +57,7 @@ import socket
 import struct
 import threading
 import time
+import traceback
 import unicodedata
 from datetime import datetime
 from urllib.parse import parse_qs, quote, urlencode
@@ -1027,15 +1028,17 @@ LOCAL_HOST_RE = re.compile(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?\Z")
 MAX_FORM = 8192
 
 # The addresses this page answers on, and nothing else:
-# - PAGE_HOSTS, from Terraform: the Firebase Hosting address (<site>.web.app), if there is one.
-# - its own run.app address. Terraform can't hand that to the function it belongs to (the
-#   address is only known once the function exists), so it is recognised by the service's
-#   name, which Cloud Run puts in K_SERVICE: <service>-<project hash or number>...run.app.
+# - PAGE_HOSTS, from Terraform, exactly: the Firebase Hosting address (<site>.web.app), if
+#   there is one, and the page's regional address (<service>-<project number>.<region>.run.app).
+# - the run.app address Terraform prints, <service>-<hash>-<region code>.a.run.app. Terraform
+#   can't hand that one to the function it belongs to (the hash is only known once the
+#   function exists), so it is recognised by its exact shape and the service's own name,
+#   which Cloud Run puts in K_SERVICE.
 # - localhost, only when not on Cloud Run at all (the design server, design/v2-character).
 PAGE_HOSTS = frozenset(h for h in (x.strip().lower() for x in os.environ.get("PAGE_HOSTS", "").split(","))
                        if h and len(h) <= 253 and HOST_RE.fullmatch(h))
 _SERVICE = os.environ.get("K_SERVICE", "").strip().lower()
-OWN_RUN_HOST_RE = (re.compile(re.escape(_SERVICE) + r"-[a-z0-9-]{1,60}(\.[a-z0-9-]{1,30}){0,2}\.run\.app\Z")
+OWN_RUN_HOST_RE = (re.compile(re.escape(_SERVICE) + r"-[a-z0-9]{6,20}-[a-z]{2,4}\.a\.run\.app\Z")
                    if re.fullmatch(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?", _SERVICE) else None)
 
 
@@ -1112,6 +1115,11 @@ def signin_start(request, signin):
     redirect_uri = signin_redirect_uri(request)
     if signin is None or not SIGNIN_READY or redirect_uri is None:
         return _json(409, {"error": "Google sign-in isn't set up."})
+    if signin["state"] == "ok":
+        # The attempt takes the session's place in the one cookie, so a sign-in that is started
+        # and then abandoned would sign an owner or moderator out. The page never offers the
+        # button to them; whoever wants another account signs out first.
+        return _json(409, {"error": "You're already signed in. Sign out first to use another account."})
     flow, host = secrets.token_urlsafe(32), page_host(request)
     query = urlencode({
         "client_id": GOOGLE_CLIENT_ID, "response_type": "id_token", "response_mode": "form_post",
@@ -1119,7 +1127,8 @@ def signin_start(request, signin):
         "state": _flow_hash("state", flow, host), "nonce": _flow_hash("nonce", flow, host)})
     body, code, headers = _json(200, {"url": f"{GOOGLE_AUTH_URL}?{query}"})
     # SameSite=None: it has to come back with Google's cross-site POST. It is useless on its own.
-    # It takes the place of the session, if there was one: there is only the one cookie.
+    # It takes the place of whatever was in the one cookie: never a session that was worth
+    # anything (refused above), at most an expired one or an account that is nobody here.
     headers["Set-Cookie"] = _cookie(SESSION_COOKIE, FLOW_TAG + flow, FLOW_SECONDS, "None")
     return body, code, headers
 
@@ -2390,6 +2399,24 @@ def skin_response(request):
 
 @functions_framework.http
 def page(request):
+    """Every answer leaves with the security headers, a failure included: without this an
+    uncaught error would be the framework's bare 500, with no Cache-Control at all."""
+    try:
+        return _page(request)
+    except Exception:  # noqa: BLE001 - whatever it was, the caller is told nothing about it
+        traceback.print_exc()   # Cloud Logging
+        if (getattr(request, "path", "") or "").startswith("/api/"):
+            return _json(500, {"error": "Something went wrong on the server. Try again in a minute."})
+        return SERVER_ERROR_PAGE, 500, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+
+
+SERVER_ERROR_PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">"
+                     b"<title>Error</title></head><body><p>Something went wrong. Try again in a minute.</p></body></html>")
+
+
+def _page(request):
+    # Nothing here may live under /__/ : Firebase Hosting keeps that prefix for itself and never
+    # passes it on (tests/test_hosting.py checks the routes and the static files).
     path = request.path.rstrip("/") or "/"
     if request.method == "GET" and path == "/":
         return INDEX_HTML, 200, dict(INDEX_HEADERS)

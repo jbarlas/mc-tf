@@ -273,7 +273,7 @@ Google sign-in needs an OAuth client ID, which can only be created in the consol
 Terraform resource for it in a personal project). Do this once, in the same project, signed in to
 the console with your personal account:
 
-1. Get the page's address: `./scripts/tf.sh output -raw start_page`
+1. Get the page's own address: `./scripts/tf.sh output -raw start_page_run_app`
    (looks like `https://mc-start-page-xxxxxxxx-uw.a.run.app`).
 2. Open **Google Auth Platform** (console menu › APIs & Services › OAuth consent screen). If it asks
    you to get started: app name (anything, e.g. "Minecraft start page"), your e-mail as support and
@@ -381,7 +381,8 @@ service, so the page, the key, the roles and every check are the same on both ad
 1. **Add Firebase to the project, once, in the console**: <https://console.firebase.google.com> ›
    **Add project** › pick your existing Google Cloud project (no Analytics needed). Terraform
    doesn't do this step and never manages the Firebase project itself; it only adds a Hosting site.
-2. In `terraform.tfvars`: `hosting_site_id = "myserver"` (6–30 lowercase letters, digits, hyphens).
+2. In `terraform.tfvars`: `hosting_site_id = "myserver"` (6–30 lowercase letters, digits, hyphens;
+   not your project ID, which is the project's default site and can't be managed here).
    The name must be free across all of Firebase; if it is taken, the apply fails on the site and
    you pick another.
 3. **Tell Google sign-in about the new address** (only if you use [Owner sign-in](#4-owner-sign-in-google)).
@@ -399,6 +400,9 @@ Things to know:
 - **The two addresses are two separate sites to a browser.** A Google sign-in on one doesn't sign
   you in on the other, and anything the page remembers in the browser (scene settings, your
   Minecraft name, a remembered link) is kept per address. Pick one and stay on it.
+- **Addresses under `/__/` belong to Firebase** on the web.app address (it answers them itself,
+  for example `/__/firebase/init.json`, which shows the project's public Firebase settings and
+  nothing of the page's). The page uses none of them.
 - **Use `…web.app`, not `…firebaseapp.com`.** Firebase gives every site both names; the page only
   answers properly on the first (sign-in and every button are refused on any other address).
 - **Requests through Hosting are cut off after 60 seconds.** Nearly everything answers in a few
@@ -724,7 +728,9 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
       site can't use it to sign you out.
     - The accepted token then replaces the attempt in the same cookie (`SameSite=Lax`, one hour).
       The server holds no session: it checks the token's signature, audience, issuer, expiry and
-      verified e-mail again on every request. Starting a new sign-in ends the current one.
+      verified e-mail again on every request. A sign-in can't be started while an owner or
+      moderator is signed in (sign out first), so one that is begun and abandoned never costs
+      anybody their session.
     - **What the one cookie costs.** The two cookies it replaces had the `__Host-` name prefix,
       with which a browser itself refuses a cookie that isn't `Secure`, host-only and `Path=/`. A
       cookie called `__session` can't have it. The same three attributes are still set, and what
@@ -888,6 +894,10 @@ If you ever want GitHub Actions to apply, use **Workload Identity Federation**, 
 Keep tfvars values in GitHub environment secrets, and protect the environment with required reviewers.
 
 ## Upgrading to the one sign-in cookie
+
+**Run `./scripts/tf.sh init -backend-config=backend.hcl` once before the next plan**, even if you
+don't set `hosting_site_id`: this version adds the `google-beta` provider (used only by
+`hosting.tf`), and Terraform refuses to plan until it has been installed.
 
 The sign-in cookie changed name (to `__session`, see the Security model). After this version is
 applied, anyone signed in is a friend again until they press **Sign in with Google** once more;

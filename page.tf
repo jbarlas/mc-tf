@@ -217,8 +217,14 @@ resource "google_project_iam_member" "build_source" {
 
 // ---- The page itself -------------------------------------------------------
 
+locals {
+  page_function_name = "mc-start-page"
+  // Cloud Run's other address for the same service: <name>-<project number>.<region>.run.app
+  page_regional_host = "${local.page_function_name}-${data.google_project.this.number}.${var.gcp_region}.run.app"
+}
+
 resource "google_cloudfunctions2_function" "page" {
-  name     = "mc-start-page"
+  name     = local.page_function_name
   location = var.gcp_region
 
   build_config {
@@ -279,9 +285,11 @@ resource "google_cloudfunctions2_function" "page" {
       // page deploys and works before the owner has added the token.
       DUCKDNS_DOMAINS = join(",", var.duckdns_domains)
       DUCKDNS_SECRET  = length(var.duckdns_domains) > 0 ? google_secret_manager_secret.duckdns_token[0].secret_id : ""
-      // The addresses the page answers on besides its own run.app one (which it
-      // recognises itself: see PAGE_HOSTS in main.py). Empty without hosting.tf.
-      PAGE_HOSTS = local.hosting ? local.hosting_host : ""
+      // The addresses the page answers on, exactly: the Hosting one (if any) and
+      // its regional run.app one. The ...a.run.app address Terraform prints can't
+      // be listed here (it isn't known before the function exists); main.py
+      // recognises that one by its shape and the service's name.
+      PAGE_HOSTS = join(",", compact([local.hosting_host, local.page_regional_host]))
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.
