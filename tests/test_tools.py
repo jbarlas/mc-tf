@@ -563,5 +563,121 @@ class Keyboard(unittest.TestCase):
         self.assertIn("el.tabIndex >= 0 && el.getClientRects().length", trap)   # only what can take focus and is shown
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class RememberedKey(unittest.TestCase):
+    """The page key is remembered per device once it has worked: the bare address then opens the
+    page, with the key put back in the fragment. Run against tools.js's keyKeeper with a fake
+    browser: two storages and an address whose fragment can be replaced."""
+
+    SIM = """
+(() => {
+  const store = () => { const m = {}; return { m, get: (k) => m[k] || "", set: (k, v) => { m[k] = v; }, del: (k) => { delete m[k]; } }; };
+  const device = store();                                   // survives every visit below
+  let tab = store(), fragment = "", log = [];
+  // One page load: `link` is the key in the address ("" for the bare address); `sameTab` keeps the tab's storage.
+  const visit = (link, sameTab) => {
+    if (!sameTab) tab = store();
+    fragment = link ? "#k=" + link : "";
+    const k = keyKeeper({ link, tab, device, setFragment: (f) => { fragment = f; } });
+    return k;
+  };
+  const snap = (k) => ({ key: k.key, from: k.from, fragment, device: device.m["mc-key"] || "", remembered: k.remembered() });
+  const out = {};
+  %s
+  return out;
+})()
+"""
+
+    def sim(self, body):
+        return js(self.SIM % body)
+
+    def test_first_visit_keeps_the_key_only_once_it_has_worked(self):
+        got = self.sim("""
+  let k = visit("good-key"); out.before = snap(k);
+  k.accepted(); out.after = snap(k);
+""")
+        self.assertEqual(got["before"], {"key": "good-key", "from": "link", "fragment": "#k=good-key", "device": "", "remembered": False})
+        self.assertEqual(got["after"], {"key": "good-key", "from": "link", "fragment": "#k=good-key", "device": "good-key", "remembered": True})
+
+    def test_bare_address_revisit_uses_it_and_puts_it_back_in_the_fragment(self):
+        got = self.sim("""
+  visit("good-key").accepted();
+  let k = visit(""); out.revisit = snap(k);                 // a new tab, the address without #k
+  out.nothing = snap((() => { delete device.m["mc-key"]; return visit(""); })());
+""")
+        self.assertEqual(got["revisit"], {"key": "good-key", "from": "device", "fragment": "#k=good-key", "device": "good-key", "remembered": True})
+        self.assertEqual(got["nothing"], {"key": "", "from": "", "fragment": "", "device": "", "remembered": False})   # never visited: NO KEY, as before
+
+    def test_a_rejected_stored_key_is_cleared(self):
+        got = self.sim("""
+  visit("old-key").accepted();
+  let k = visit(""); k.rejected(); out.stored = snap(k);    // the server answers 404 for the kept key
+  out.next = snap(visit(""));
+  visit("good-key").accepted();
+  k = visit("typo-key"); k.rejected(); out.typo = snap(k);  // a wrong link doesn't cost the device its good key
+  k = visit("new-key"); k.accepted(); out.renewed = snap(k);   // a renewed link replaces the kept one
+""")
+        self.assertEqual(got["stored"], {"key": "old-key", "from": "device", "fragment": "", "device": "", "remembered": False})
+        self.assertEqual(got["next"]["key"], "")
+        self.assertEqual((got["typo"]["device"], got["typo"]["fragment"]), ("good-key", "#k=typo-key"))
+        self.assertEqual(got["renewed"]["device"], "new-key")
+        app = read("app.js")
+        bad = section(app, "function badLink()", "\n}\n")
+        self.assertIn("KEYS.rejected();", bad)
+        self.assertIn('setText($("statusText"), "LINK NOT VALID");', bad)
+        self.assertIn("if (e.status === 404) { badLink(); return; }", app)
+
+    def test_google_round_trip_still_works(self):
+        got = self.sim("""
+  let k = visit("good-key"); k.accepted();
+  // hideKey() in app.js, on the way to Google: the tab keeps the key and the address is stripped
+  tab.set("mc-k", k.key); fragment = "";
+  out.away = { fragment, tab: tab.m["mc-k"] };
+  k = visit("", true); out.back = snap(k);                   // Google sends the browser back to the bare address
+  delete device.m["mc-key"];
+  out.backWithoutDevice = snap(visit("", true));            // (a browser that keeps nothing per device: the tab's copy is enough)
+""")
+        self.assertEqual(got["away"], {"fragment": "", "tab": "good-key"})
+        self.assertEqual(got["back"], {"key": "good-key", "from": "tab", "fragment": "#k=good-key", "device": "good-key", "remembered": True})
+        self.assertEqual((got["backWithoutDevice"]["key"], got["backWithoutDevice"]["from"]), ("good-key", "tab"))
+        # app.js: hideKey is as it was (strip the address, keep it for the tab, check both), and it runs before leaving
+        app = read("app.js")
+        hide = section(app, "function hideKey()", "\n}\n")
+        self.assertIn('sessionStorage.setItem("mc-k", KEY)', hide)
+        self.assertIn('history.replaceState(null, "", location.pathname)', hide)
+        self.assertIn('return location.hash === "" && location.search === "" && !location.href.includes(KEY);', hide)
+
+    def test_forget_this_link_on_this_device(self):
+        got = self.sim("""
+  let k = visit("good-key"); k.accepted(); k.forget(); out.forgot = snap(k);
+  k.accepted(); out.stillForgotten = snap(k);               // the next poll in this tab doesn't put it back
+  out.sameTabReload = (() => { const r = visit("good-key", true); r.accepted(); return snap(r); })();
+  out.later = snap(visit(""));
+""")
+        self.assertEqual(got["forgot"], {"key": "good-key", "from": "link", "fragment": "#k=good-key", "device": "", "remembered": False})
+        self.assertEqual(got["stillForgotten"]["device"], "")
+        self.assertEqual(got["sameTabReload"]["device"], "")
+        self.assertEqual(got["later"]["key"], "")                 # the bare address needs the full link again
+        scene = section(read("index.html"), 'id="sceneScreen"', "</section>")
+        self.assertIn('<button class="linkbtn" id="forgetKeyBtn" type="button">FORGET THIS LINK ON THIS DEVICE</button>', scene)
+        self.assertIn('$("forgetKeyBtn").onclick = () => { KEYS.forget();', read("app.js"))
+
+    def test_never_in_a_query_string_never_logged_and_bounded(self):
+        app, tools = read("app.js"), read("tools.js")
+        keeper = section(tools, "function keyKeeper(env)", "\n}\n")
+        self.assertIn('env.setFragment("#k=" + encodeURIComponent(key));', keeper)
+        self.assertNotIn("?", keeper.replace("? \"link\"", "").replace("? \"tab\"", "").replace("? \"device\"", "").replace("? k : \"\"", ""))
+        self.assertIn("history.replaceState(null, \"\", location.pathname + location.search + f)", app)   # only ever appended as the fragment
+        self.assertNotRegex(app + tools, r"console\.(log|info|warn|error|debug)")
+        self.assertNotRegex(app, r"[?&]k=")
+        long = "x" * 257
+        got = self.sim('out.k = snap(visit(%s)); device.m["mc-key"] = %s; out.d = snap(visit(""));' % (json.dumps(long), json.dumps(long)))
+        self.assertEqual((got["k"]["key"], got["d"]["key"]), ("", ""))  # the server refuses longer keys anyway; nothing oversized is used or restored
+        # the key goes to the server only in the X-Key header of same-origin requests
+        self.assertEqual(len(re.findall(r'"X-Key": KEY', app)), 2)
+        snap = section(app, "function saveSnap", "function loadSnap")
+        self.assertNotRegex(snap, r"\bKEYS?\b")
+
+
 if __name__ == "__main__":
     unittest.main()

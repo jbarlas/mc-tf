@@ -151,3 +151,35 @@ function nextTab(key, at, count) {
   if (key === "End") return count - 1;
   return -1;
 }
+
+// ---- The page key, remembered on this device
+// The key arrives in the link's fragment (#k=...). Once the server has answered for it, it is
+// kept on this device, so opening the bare address later works too; it is then put back in the
+// fragment (never a query string), so the address bar still holds a link that can be copied.
+// Where it can come from, first match wins: the link itself; this tab (the way back from
+// Google lands on the bare address); this device. The browser's parts are passed in:
+//   env.link        the key in the address's fragment, or ""
+//   env.tab         this tab's storage,   { get(name), set(name, value), del(name) }
+//   env.device      this device's storage, the same shape
+//   env.setFragment(text)   replace the address's fragment ("" removes it)
+function keyKeeper(env) {
+  const ok = (k) => (typeof k === "string" && k.length > 0 && k.length <= 256 ? k : "");
+  const link = ok(env.link), tab = ok(env.tab.get("mc-k")), device = ok(env.device.get("mc-key"));
+  const key = link || tab || device, from = link ? "link" : tab ? "tab" : device ? "device" : "";
+  if (key && !link) env.setFragment("#k=" + encodeURIComponent(key));
+  return {
+    key, from,
+    remembered: () => ok(env.device.get("mc-key")) !== "",
+    // The server answered for this key: keep it on this device (not if this tab was told to forget it).
+    accepted() { if (key && !env.tab.get("mc-forget") && env.device.get("mc-key") !== key) env.device.set("mc-key", key); },
+    // The server doesn't know this key. Forget it wherever it was kept; a different key that
+    // this device holds (the link was a wrong or old one) is left alone.
+    rejected() {
+      if (env.device.get("mc-key") === key) env.device.del("mc-key");
+      env.tab.del("mc-k");
+      if (key && !link) env.setFragment("");
+    },
+    // "Forget this link on this device": the open tab keeps working, nothing is kept for next time.
+    forget() { env.device.del("mc-key"); env.tab.set("mc-forget", "1"); },
+  };
+}

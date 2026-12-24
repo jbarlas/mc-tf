@@ -10,9 +10,20 @@
 // action itself, so hiding is only for tidiness.
 
 const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
-// The key: from the link, or (after hideKey() below, on the way to Google) from this tab's storage.
-let KEY = new URLSearchParams(location.hash.slice(1)).get("k") || "";
-if (!KEY) { try { const k = sessionStorage.getItem("mc-k") || ""; if (k.length <= 256) KEY = k; } catch (e) { /* private mode */ } }
+// The key: from the link; or (after hideKey() below, on the way back from Google) from this
+// tab's storage; or, once it has worked here, from this device's storage, so the bare address
+// opens the page too. See keyKeeper in tools.js. It is never logged and never put in a query string.
+const safeStore = (pick) => ({
+  get: (k) => { try { return pick().getItem(k) || ""; } catch (e) { return ""; } },   // private mode: nothing kept
+  set: (k, v) => { try { pick().setItem(k, v); } catch (e) { /* not kept */ } },
+  del: (k) => { try { pick().removeItem(k); } catch (e) { /* nothing there */ } },
+});
+const KEYS = keyKeeper({
+  link: new URLSearchParams(location.hash.slice(1)).get("k") || "",
+  tab: safeStore(() => sessionStorage), device: safeStore(() => localStorage),
+  setFragment: (f) => { try { history.replaceState(null, "", location.pathname + location.search + f); } catch (e) { /* the page works without it */ } },
+});
+let KEY = KEYS.key;
 const $ = (id) => document.getElementById(id);
 const NAME_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
@@ -94,7 +105,7 @@ function loadSnap() {
 
 async function refresh() {
   clearTimeout(pollTimer);
-  try { st = await call("GET", "/api/status"); stAt = Date.now(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); }
+  try { st = await call("GET", "/api/status"); stAt = Date.now(); KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
     if (!st) unreachable();   // nothing to show yet: say so on the sign, and keep trying every few seconds
@@ -107,6 +118,7 @@ async function refresh() {
 function badLink() {
   const drawn = !!st; st = null;
   try { sessionStorage.removeItem("mc-st"); sessionStorage.removeItem("mc-k"); } catch (e) { /* private mode */ }
+  KEYS.rejected();   // and this device forgets it, if this is the key it kept
   if (drawn) { location.reload(); return; }   // an earlier answer is on screen: start clean (st is empty after it, so this happens once)
   setText($("statusText"), "LINK NOT VALID");
   setText($("addrLine"), "This link doesn't work any more. Ask the owner for a new one.");
@@ -664,7 +676,14 @@ function syncScene() {
   });
   $("todNote").textContent = S.loc === "camp" ? "Night camp is always night." : S.loc === "field" ? "Golden field is always golden hour." : "";
   $("motionNote").textContent = S.motionChosen ? "" : "Following your device's reduce-motion setting.";
+  // "This device remembers the link": shown while it does, and (with what happens next) right after forgetting.
+  setCls($("keyGrp"), "hide", !(KEYS.remembered() || keyForgotten));
+  setCls($("forgetKeyBtn"), "hide", !KEYS.remembered());
+  setText($("keyNote"), KEYS.remembered() ? "This device remembers the link, so the page opens from its plain address too. On a shared computer, forget it."
+    : "Forgotten. Next time, open the page with the full link.");
 }
+let keyForgotten = false;
+$("forgetKeyBtn").onclick = () => { KEYS.forget(); keyForgotten = true; syncScene(); $("sceneScreen").querySelector("[data-done]").focus({ preventScroll: true }); };
 document.querySelectorAll("#sceneScreen .opts .btn").forEach((b) => b.addEventListener("click", () => {
   const key = b.parentElement.dataset.key, v = b.dataset.v;
   if (key === "motion") { S.motion = v === "animate"; S.motionChosen = true; } else S[key] = v;
