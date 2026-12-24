@@ -177,11 +177,12 @@
         <p id="switchWarnText"></p>
         <div class="row-actions"><button class="btn warn" id="switchConfirm" type="button">SWITCH ANYWAY</button><button class="btn" id="switchCancel" type="button">CANCEL</button></div>
       </div>
-      <div class="row-actions gap-below">
+      <div class="row-actions">
         <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
         <button class="btn" id="renBtn" type="button" data-can="world.rename">RENAME...</button>
         <button class="btn stop" id="delBtn" type="button" data-can="world.delete">DELETE...</button>
       </div>
+      <p class="toast pane-say" id="wToast" role="status"></p>
       <form class="warnbox calm" id="renBox" novalidate>
         <label class="field"><span>DISPLAY NAME</span><input class="inp" id="renInput" maxlength="64" autocomplete="off" spellcheck="false"></label>
         <p class="err" id="renErr" role="status"></p>

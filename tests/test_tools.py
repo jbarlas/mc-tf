@@ -86,5 +86,26 @@ class LastWorldReport(unittest.TestCase):
         self.assertNotIn("size unknown", app + read("tools.js"))
 
 
+class WorldsStatusLine(unittest.TestCase):
+    """#5: what a delete or rename did is said in the Worlds pane, not on the Players tab."""
+
+    def test_the_pane_has_its_own_status_line_under_the_buttons(self):
+        pane = section(read("index.html"), 'id="pane-worlds"', 'id="pane-create"')
+        self.assertIn('<p class="toast pane-say" id="wToast" role="status"></p>', pane)
+        self.assertLess(pane.index('id="delBtn"'), pane.index('id="wToast"'))
+        self.assertLess(pane.index('id="wToast"'), pane.index('id="delBox"'))   # above the boxes, so it shows while one is open
+
+    def test_delete_and_rename_report_there_and_failures_stay(self):
+        app = read("app.js")
+        worlds = section(app, "let wSayTimer", "// ---------------------------------------------------------------- create")
+        self.assertNotRegex(worlds, r"\btoast\(")                      # the Players pane's line is never used here
+        self.assertIn('wSay(st.message || "Deleted.")', worlds)
+        self.assertIn('wSay(st.message || "Renamed.")', worlds)
+        self.assertIn("catch (e) { wSay(e.message, true); $(\"delConfirm\").disabled = $(\"delInput\").value !== selected; }", worlds)
+        say = section(worlds, "function wSay(", "\n}\n")
+        self.assertIn("if (msg && !isErr) wSayTimer = setTimeout(", say)   # only a success times out
+        self.assertGreaterEqual(worlds.count('wSay("")'), 4)              # cleared by the next action: pick, play, rename, delete
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -635,6 +635,14 @@ document.querySelectorAll(".tabs .btn").forEach((t) => t.addEventListener("click
 }));
 
 // ---------------------------------------------------------------- worlds
+// The Worlds pane's own status line, right under its buttons: what a rename or delete did.
+// A success goes away by itself; a failure stays until the next action in the pane.
+let wSayTimer = 0;
+function wSay(msg, isErr) {
+  clearTimeout(wSayTimer);
+  const t = $("wToast"); setText(t, msg || ""); setCls(t, "err", !!msg && !!isErr);
+  if (msg && !isErr) wSayTimer = setTimeout(() => wSay(""), 8000);
+}
 function renderWorlds() {
   const ul = $("worldList");
   const list = (st && st.worlds) || [];
@@ -652,7 +660,7 @@ function renderWorlds() {
     const m = document.createElement("span"); m.className = "wm";
     m.textContent = worldMeta(w, can("worlds.detail"), known);
     li.append(n, b, m);
-    const choose = () => { selected = w.name; ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
+    const choose = () => { selected = w.name; wSay(""); ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
     ul.appendChild(li);
   });
@@ -673,6 +681,7 @@ function doSwitch() {
   closeScreen(); act("switch", selected, false, "/api/world/switch", { name: selected }, worldTitle(st, selected));
 }
 $("switchBtn").onclick = () => {
+  wSay("");
   if (selected !== st.world && st.status === "RUNNING" && st.ready && (st.online || 0) > 0) {
     $("switchWarnText").textContent = st.online + (st.online === 1 ? " player is" : " players are") + " online on " + worldTitle(st, st.world) +
       ". They get a 30-second warning in chat, then the world is saved and they're disconnected.";
@@ -682,11 +691,12 @@ $("switchBtn").onclick = () => {
 };
 $("switchConfirm").onclick = doSwitch;
 $("switchCancel").onclick = () => $("switchWarn").classList.remove("on");
-$("delBtn").onclick = () => { $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delFolder").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
+$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delFolder").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
 $("delInput").oninput = () => { $("delConfirm").disabled = $("delInput").value !== selected; };
 $("delCancel").onclick = () => $("delBox").classList.remove("on");
 // Rename: the display name only (the folder never changes). Empty = back to the default.
 $("renBtn").onclick = () => {
+  wSay("");
   $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on");
   const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w) return;
   $("renFolder").textContent = selected; $("renInput").value = worldTitle(st, selected);
@@ -699,14 +709,14 @@ $("renBox").onsubmit = async (e) => {
   const title = $("renInput").value, err = titleProblem(title);
   $("renErr").textContent = err; if (err) return;
   $("renSave").disabled = true;
-  try { st = await call("POST", "/api/world/rename", { name: selected, title }); $("renBox").classList.remove("on"); render(); toast(st.message || "Renamed."); }
+  try { st = await call("POST", "/api/world/rename", { name: selected, title }); $("renBox").classList.remove("on"); render(); wSay(st.message || "Renamed."); }
   catch (ex) { $("renErr").textContent = ex.message; }
   $("renSave").disabled = false;
 };
 $("delConfirm").onclick = async () => {
   $("delConfirm").disabled = true;
-  try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value }); $("delBox").classList.remove("on"); selected = st.world; render(); toast(st.message || "Deleted."); }
-  catch (e) { toast(e.message, true); }
+  try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value }); $("delBox").classList.remove("on"); selected = st.world; render(); wSay(st.message || "Deleted."); }
+  catch (e) { wSay(e.message, true); $("delConfirm").disabled = $("delInput").value !== selected; }   // said here, and the box stays open to try again
 };
 
 // ---------------------------------------------------------------- create (same rules the server enforces)
