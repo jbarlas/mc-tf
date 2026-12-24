@@ -237,9 +237,11 @@ class Source(unittest.TestCase):
             js = f.read()
         part = js.split("logs (owner, read only)")[1].split("// ---------------------------------------------------------------- help")[0]
         self.assertNotIn("innerHTML", part)
-        self.assertIn('"Loading logs"', part)
+        self.assertIn('"loading logs"', part)
+        self.assertNotIn("textContent = \"\"", part)       # the panel is never emptied and rebuilt
+        self.assertEqual(part.count("replaceChildren"), 1)  # one swap, only when the lines aren't a continuation
         self.assertIn('"/api/logs" + (prev ? "?prev=1" : "")', part)
-        self.assertIn("Last session", part)
+        self.assertIn('"last session"', part)
 
     def test_terraform_scopes_the_grant_and_the_lifecycle(self):
         with open(os.path.join(ROOT, "backup.tf")) as f:
