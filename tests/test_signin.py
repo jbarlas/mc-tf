@@ -491,7 +491,7 @@ class Redirect(Base):
             self.assertEqual((code, body, headers["Content-Type"]), (404, self.main.NOT_FOUND_PAGE, "text/html; charset=utf-8"))
             self.assertEqual((headers["Cache-Control"], headers["X-Content-Type-Options"]), ("private, no-store", "nosniff"))
             self.assertNotIn("Set-Cookie", headers)
-        for word in (b"signin", b"google", b"key", b"<script", b"<style", b" style="):
+        for word in (b"signin", b"google", b"key", b"<script>", b"<style", b" style="):
             self.assertNotIn(word, self.main.NOT_FOUND_PAGE.lower())
         body, code, headers = self.main.page(FakeRequest("GET", "/api/nope"))   # the API keeps its JSON 404
         self.assertEqual((code, json.loads(body)), (404, {"error": "Not found."}))

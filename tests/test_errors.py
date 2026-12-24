@@ -122,7 +122,9 @@ class Pages(unittest.TestCase):
         for code, page in self.pages().items():
             html = page.decode()
             self.assertTrue(html.startswith("<!doctype html>"))
-            for banned in ("<script", "<style", " style=", "<iframe", "<form", "http://", "https://", "javascript:", " on", "#k=", "?k=", "key"):
+            self.assertEqual(re.findall(r"<script[^>]*>[^<]*</script>", html), [f'<script src="/static/error.js?v={self.main.STATIC_VERSIONS["/static/error.js"]}" defer></script>'])
+            self.assertEqual(html.count("<script"), 1)                              # that one file, nothing inline
+            for banned in ("<style", " style=", "<iframe", "<form", "http://", "https://", "javascript:", " on", "#k=", "?k=", "key"):
                 self.assertNotIn(banned, html.lower(), (code, banned))
             self.assertIn(f'<p class="code">{code}</p>', html)
             self.assertIn('<meta name="robots" content="noindex,nofollow">', html)
@@ -136,7 +138,7 @@ class Pages(unittest.TestCase):
     def test_assets_are_versioned_and_served(self):
         for page in self.pages().values():
             refs = re.findall(r'(?:href|src)="(/static/[^"?]+)(?:\?v=([0-9a-f]{10}))?"', page.decode())
-            self.assertEqual({p for p, _ in refs}, {"/static/error.css", "/static/dog-sit.png", "/static/favicon.svg", "/static/favicon-32.png"})
+            self.assertEqual({p for p, _ in refs}, {"/static/error.css", "/static/error.js", "/static/dogs/beagle.png", "/static/favicon.svg", "/static/favicon-32.png"})
             for path, version in refs:
                 self.assertEqual(version, self.main.STATIC_VERSIONS[path], path)
                 _, code, headers = self.main.page(FakeRequest("GET", path, args={"v": version}))
@@ -155,16 +157,53 @@ class Pages(unittest.TestCase):
 class Art(unittest.TestCase):
     """The dog on the error pages is the scene's own, drawn by character.js's code (scripts/make-error-dog.mjs)."""
 
-    def test_the_picture_is_a_png_shown_at_twice_its_size(self):
-        png = static("dog-sit.png")
-        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
-        w, h, depth, ctype = struct.unpack(">IIBB", png[16:26])
-        self.assertEqual((depth, ctype), (8, 6))                      # RGBA: the sky shows through around it
+    def breeds(self):
+        with open(os.path.join(ROOT, "functions", "static", "character.js"), encoding="utf-8") as f:
+            block = re.search(r"^const DOG_BREEDS = \{\n([\s\S]*?)^\};", f.read(), re.M).group(1)
+        return set(re.findall(r"^  (\w+): +\{", block, re.M))
+
+    def test_one_picture_for_every_breed_in_the_scene_settings(self):
+        breeds = self.breeds()
+        self.assertIn("beagle", breeds)
+        self.assertGreaterEqual(len(breeds), 9)
+        folder = os.path.join(ROOT, "functions", "static", "dogs")
+        self.assertEqual({f[:-4] for f in os.listdir(folder)}, breeds)      # a new breed: run the script again
         main = load_main()
+        self.assertEqual(set(main.ERROR_DOGS.values()), breeds)
+        listed = dict(pair.split("=") for pair in re.search(r'data-dogs="([^"]*)"', main.NOT_FOUND_PAGE.decode()).group(1).split(" "))
+        self.assertEqual(listed, {b: main.STATIC_VERSIONS[f"/static/dogs/{b}.png"] for b in breeds})
+        for b in breeds:
+            _, code, headers = main.page(FakeRequest("GET", f"/static/dogs/{b}.png", args={"v": listed[b]}))
+            self.assertEqual((code, headers["Content-Type"], headers["Cache-Control"]), (200, "image/png", "public, max-age=31536000, immutable"))
+
+    def test_the_pictures_are_pngs_of_one_size_shown_at_twice_that(self):
+        sizes = set()
+        for b in self.breeds():
+            png = static(f"dogs/{b}.png")
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            w, h, depth, ctype = struct.unpack(">IIBB", png[16:26])
+            self.assertEqual((depth, ctype), (8, 6))                      # RGBA: the sky shows through around it
+            self.assertLess(len(png), 20000)
+            sizes.add((w, h))
+        self.assertEqual(len(sizes), 1)                                   # swapping one for another moves nothing
+        (w, h), = sizes
+        main = load_main()
+        self.assertEqual(main.DOG_SIZE, (w * 2, h * 2))
         self.assertIn(f'width="{w * 2}" height="{h * 2}"'.encode(), main.NOT_FOUND_PAGE)
         self.assertIn(f"width: {w * 2}px; height: {h * 2}px;", static("error.css").decode())
         self.assertIn("image-rendering: pixelated", static("error.css").decode())   # enlarged with hard edges, as the scene looks
-        self.assertLess(len(png), 20000)
+
+    def test_the_script_only_swaps_to_a_listed_picture(self):
+        js = static("error.js").decode()
+        self.assertEqual(js.count('localStorage.getItem("mc-scene")'), 1)           # the Scene settings, as app.js saves them
+        self.assertIn('localStorage.setItem("mc-scene"', static("app.js").decode())
+        self.assertIn("breed: S.breed", static("app.js").decode())
+        for banned in ("innerHTML", "eval(", "Function(", "fetch(", "XMLHttpRequest", "setItem", "document.write", "location", "http", "cookie"):
+            self.assertNotIn(banned, js, banned)
+        self.assertEqual(re.findall(r"\.src = (.*);", js), ['"/static/dogs/" + breed + ".png?v=" + version'])   # the one thing it changes
+        self.assertIn('/^[a-z]{1,24}$/.test(breed)', js)
+        self.assertIn('/^[0-9a-f]{10}$/.test(version)', js)
+        self.assertIn("known.get(breed)", js)                                       # a Map: no inherited names
 
     def test_it_was_drawn_from_the_scene_dogs_current_code(self):
         # The same pieces of character.js the script cuts out, and the state it draws; the picture
@@ -181,9 +220,11 @@ class Art(unittest.TestCase):
         state = re.search(r"const STATE = \{ pose: \"(\w+)\", yaw: ([\d.]+), headYaw: ([\d.]+), headPitch: ([\d.]+), scale: (\d+) \};", script)
         self.assertEqual(state.group(1), "sit")
         as_json = '{"pose":"%s","yaw":%s,"headYaw":%s,"headPitch":%s,"scale":%s}' % state.groups()
-        recorded = re.search(rb"tEXtSource\x00([0-9a-f]{64})", static("dog-sit.png"))
-        self.assertIsNotNone(recorded)
-        self.assertEqual(recorded.group(1).decode(), hashlib.sha256((source + as_json).encode()).hexdigest())
+        want = hashlib.sha256((source + as_json).encode()).hexdigest()
+        for b in self.breeds():
+            recorded = re.search(rb"tEXtSource\x00([0-9a-f]{64})", static(f"dogs/{b}.png"))
+            self.assertIsNotNone(recorded, b)
+            self.assertEqual(recorded.group(1).decode(), want, b)
 
     def test_the_pose_is_one_the_scene_uses(self):
         with open(os.path.join(ROOT, "functions", "static", "character.js"), encoding="utf-8") as f:

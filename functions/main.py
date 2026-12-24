@@ -2639,11 +2639,22 @@ PRIVACY_HEADERS = {**INDEX_HEADERS, "X-Robots-Tag": "noindex"}
 ERROR_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
 
 
+# The pictures of the dog for the error pages, one for each breed in the Scene settings
+# (functions/static/dogs, made by scripts/make-error-dog.mjs): {address: breed}. All the same size.
+ERROR_DOGS = {p: m.group(1) for p in STATIC for m in [re.fullmatch(r"/static/dogs/([a-z]{1,24})\.png", p)] if m}
+DOG_SIZE = tuple(2 * n for n in struct.unpack(">II", STATIC["/static/dogs/beagle.png"][0][16:24]))   # shown at twice their size
+
+
 def error_page(code, title, say):
     """One error page: the sign, the scene's own dog (a still of it, scripts/make-error-dog.mjs) and the way back. Fixed text only:
     nothing from the request (its address, its method, a header) and nothing about what went
     wrong is ever written into it. The button goes to the bare page address; the link's key is
-    not in it (the page keeps a link that worked in the browser's own storage)."""
+    not in it (the page keeps a link that worked in the browser's own storage).
+
+    The picture is the beagle. data-dogs lists every breed there is a picture of, with the
+    version of its file; static/error.js (the pages' only script, same-origin, no inline code)
+    swaps in the one this browser chose in the Scene settings, if it is on that list."""
+    dogs = " ".join(f"{name}={STATIC_VERSIONS[path]}" for path, name in sorted(ERROR_DOGS.items()))
     return _versioned((
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
@@ -2651,9 +2662,9 @@ def error_page(code, title, say):
         f'<title>{title}</title>\n'
         '<link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">'
         '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">\n'
-        '<link rel="stylesheet" href="/static/error.css"></head>\n'
+        '<link rel="stylesheet" href="/static/error.css"><script src="/static/error.js" defer></script></head>\n'
         '<body><main class="oops">\n'
-        '<p class="pup"><img class="dog" src="/static/dog-sit.png" alt="" width="150" height="176">'
+        f'<p class="pup"><img class="dog" src="/static/dogs/beagle.png" alt="" width="{DOG_SIZE[0]}" height="{DOG_SIZE[1]}" data-dogs="{dogs}">'
         '<span class="mark" aria-hidden="true">?</span></p>\n'
         f'<div class="plaque"><p class="code">{code}</p><h1>{title}</h1><p class="say">{say}</p></div>\n'
         '<a class="btn" href="/">BACK TO THE PAGE</a>\n'

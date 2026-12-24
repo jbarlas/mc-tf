@@ -1,5 +1,5 @@
 /* The error pages (404, 405, 500; main.py error_page): the start page's night sky, its plank sign
-   and a stone button, with the scene's own dog as a still picture (scripts/make-error-dog.mjs). No script at all.
+   and a stone button, with the scene's own dog as a still picture (scripts/make-error-dog.mjs). One small script (error.js) picks the dog.
    The font is the page's own (see app.css); the planks are Pixel Perfection (CC BY-SA 4.0). */
 @font-face { font-family: "Press Start 2P"; src: url(/static/ps2p.ttf) format("truetype"); font-display: swap; }
 :root { --pix: "Press Start 2P", ui-monospace, Menlo, Consolas, monospace; --body: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
@@ -17,8 +17,8 @@ body { margin: 0; min-height: 100%; display: flex; align-items: center; justify-
 .oops { width: min(100%, 400px); display: flex; flex-direction: column; align-items: center; }
 /* The dog sits on the sign's top edge. */
 .pup { position: relative; margin: 0 0 -10px; z-index: 1; line-height: 0; }
-.dog { display: block; width: 150px; height: 176px; image-rendering: pixelated; image-rendering: crisp-edges; }
-.mark { position: absolute; left: 100%; top: -6px; margin-left: 2px; font: 28px/1 var(--pix); color: #f2c94c; text-shadow: 3px 3px 0 #000; }
+.dog { display: block; width: 202px; height: 230px; image-rendering: pixelated; image-rendering: crisp-edges; }
+.mark { position: absolute; left: 100%; top: 40px; margin-left: 4px; font: 28px/1 var(--pix); color: #f2c94c; text-shadow: 3px 3px 0 #000; }
 .plaque { width: 100%; padding: 22px 16px 18px; text-align: center; color: #2b1a0c;
   background: #c0905a url(/static/textures/oak_planks.png) 0 0 / 48px 48px repeat; image-rendering: pixelated;
   box-shadow: inset 0 0 0 3px #6b4320, inset 0 0 0 6px #43280f, 0 6px 0 rgba(0,0,0,.3); }

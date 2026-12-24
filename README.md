@@ -120,7 +120,7 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
 The block textures are Pixel Perfection by XSSheep (CC BY-SA 4.0), served from
 `functions/static/textures/` with their licence and credits
 ([CREDITS.md](functions/static/textures/CREDITS.md)). Everything else on the page (lettering,
-buttons, dog, scene, the grass-block tab icon drawn by `scripts/make-favicon.py`, and the still of the same dog on
+buttons, dog, scene, the grass-block tab icon drawn by `scripts/make-favicon.py`, and the stills of the same dogs on
 the error pages, made by `scripts/make-error-dog.mjs`) is our own,
 except the "G" on the sign-in buttons, which is Google's logo (a trademark of Google LLC), unaltered; the font is Press Start 2P (SIL OFL, licence beside it).
 

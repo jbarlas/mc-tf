@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Draw the dog for the error pages (404, 405, 500): functions/static/dog-sit.png.
+// Draw the dogs for the error pages (404, 405, 500): functions/static/dogs/<breed>.png, one for
+// every breed in character.js's DOG_BREEDS (the DOG choice in Scene settings).
 //
-// It is the scene's own beagle, not a second drawing: this script takes the dog's drawing code
+// They are the scene's own dogs, not second drawings: this script takes the dog's drawing code
 // out of functions/static/character.js (the box model, its painted texture, the poses, the
 // renderer) and runs exactly that, once, in a headless browser, in a state the scene dog is in
 // every day: sitting at rest in its three-quarter view, head turned a little towards you and
@@ -12,18 +13,18 @@
 //     node scripts/make-error-dog.mjs            # write the file
 //     node scripts/make-error-dog.mjs --check    # fail if the dog's code changed since
 //
-// The picture records a hash of the code it was drawn from (a PNG text entry, "Source");
+// Each picture records a hash of the code it was drawn from (a PNG text entry, "Source");
 // tests/test_errors.py compares that with character.js, so a change to the scene dog fails the
 // tests until this is run again. Needs Node 22+ and a Chromium (design/v2-character/tests/cdp.mjs;
 // never a visible window).
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, existsSync, rmSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { deflateSync, crc32 } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const SRC = join(ROOT, "functions", "static", "character.js"), OUT = join(ROOT, "functions", "static", "dog-sit.png");
+const SRC = join(ROOT, "functions", "static", "character.js"), OUT = join(ROOT, "functions", "static", "dogs");
 // What is drawn: the pose and angles are ones the scene uses (character.js: the "sit" pose, the
 // resting yaw of 0.87, a head turn inside its "looks about" range, a tip inside LOOK.tip).
 const STATE = { pose: "sit", yaw: 0.87, headYaw: 0.47, headPitch: 0.15, scale: 5 };
@@ -53,24 +54,40 @@ export function recorded(file) {
 async function main() {
   const text = readFileSync(SRC, "utf8"), hash = sourceHash(text);
   if (process.argv.includes("--check")) {
-    if (recorded(OUT) !== hash) { console.error("functions/static/dog-sit.png is out of date: run node scripts/make-error-dog.mjs"); process.exit(1); }
+    const files = existsSync(OUT) ? readdirSync(OUT).filter((f) => f.endsWith(".png")) : [];
+    if (!files.length || files.some((f) => recorded(join(OUT, f)) !== hash)) { console.error("functions/static/dogs/ is out of date: run node scripts/make-error-dog.mjs"); process.exit(1); }
     return;
   }
   const { launch } = await import(join(ROOT, "design", "v2-character", "tests", "cdp.mjs"));
   const page = await launch({ width: 400, height: 300 });
   try {
-    const got = await page.eval(`(() => { ${dogSource(text)}
-      const S = ${JSON.stringify(STATE)}, k = S.scale, c = document.createElement("canvas"); c.width = c.height = 64 * k;
-      const g = c.getContext("2d"); g.setTransform(k, 0, 0, k, 0, 0); g.imageSmoothingEnabled = false;   // as the scene sets it up
-      const dog = { pose: { ...DOG_POSE[S.pose] }, yaw: S.yaw, headYaw: S.headYaw, headPitch: S.headPitch, walkAmp: 0, phase: 0, air: 0, happy: 0, wagHz: 0 };
-      drawDog(g, 32, 48, dog, 0);
-      const d = g.getImageData(0, 0, c.width, c.height).data; let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
-      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-      const w = x1 - x0 + 1, h = y1 - y0 + 1, out = g.getImageData(x0, y0, w, h).data; let s = "";
-      for (let i = 0; i < out.length; i += 4096) s += String.fromCharCode.apply(null, out.subarray(i, i + 4096));
-      return { w, h, data: btoa(s) }; })()`);
-    writeFileSync(OUT, png(got.w, got.h, Buffer.from(got.data, "base64"), hash));
-    console.log(`dog-sit.png: ${got.w}x${got.h} (shown at ${got.w * 2}x${got.h * 2})`);
+    // One picture per breed in DOG_BREEDS, whatever is in that list today. All are cut to the same
+    // box (the smallest that holds every breed, feet on its bottom edge), so the page can swap one
+    // for another without anything moving.
+    const got = await page.eval(`(() => { const S = { breed: "beagle" };   // what breedNow() reads: the Scene setting
+      ${dogSource(text)}
+      const ST = ${JSON.stringify(STATE)}, k = ST.scale, W = 96 * k, H = 80 * k, shots = {}; let x0 = W, y0 = H, x1 = -1, y1 = -1;
+      for (const id of Object.keys(DOG_BREEDS)) {
+        S.breed = id;
+        const c = document.createElement("canvas"); c.width = W; c.height = H;
+        const g = c.getContext("2d"); g.setTransform(k, 0, 0, k, 0, 0); g.imageSmoothingEnabled = false;   // as the scene sets it up
+        const dog = { pose: { ...dogKit().poses[ST.pose] }, yaw: ST.yaw, headYaw: ST.headYaw, headPitch: ST.headPitch, walkAmp: 0, phase: 0, air: 0, happy: 0, wagHz: 0 };
+        drawDog(g, 48, 64, dog, 0);
+        const d = g.getImageData(0, 0, W, H).data;
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 3]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        shots[id] = g;
+      }
+      y1 = Math.max(y1, 64 * k - 1);   // the ground line, for every breed
+      const w = x1 - x0 + 1, h = y1 - y0 + 1, out = {};
+      for (const id in shots) { const px = shots[id].getImageData(x0, y0, w, h).data; let s = "";
+        for (let i = 0; i < px.length; i += 4096) s += String.fromCharCode.apply(null, px.subarray(i, i + 4096));
+        out[id] = btoa(s); }
+      return { w, h, out }; })()`);
+    const ids = Object.keys(got.out);
+    if (!ids.includes("beagle") || ids.some((id) => !/^[a-z]{1,24}$/.test(id))) throw new Error("unexpected breed names: " + ids.join());
+    rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT);
+    for (const id of ids) writeFileSync(join(OUT, id + ".png"), png(got.w, got.h, Buffer.from(got.out[id], "base64"), hash));
+    console.log(`dogs/: ${ids.join(" ")}; each ${got.w}x${got.h} (shown at ${got.w * 2}x${got.h * 2})`);
   } finally { await page.close(); }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
