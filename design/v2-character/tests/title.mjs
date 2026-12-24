@@ -1,0 +1,61 @@
+// The title screen layout: START SERVER inside the sign, the address copied from the sign (no
+// COPY ADDRESS button), HOW TO JOIN under the sign, and the top-right sun and account buttons, at
+// desktop and phone widths, with real clicks.
+//   python3 live_server.py 8813 &   then   node tests/title.mjs     exit code 1 on failure
+import { launch, sleep } from "./cdp.mjs";
+let failed = 0; const ok = (name, pass, detail = "") => { if (!pass) failed++; console.log((pass ? "PASS " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); };
+const URL = "http://127.0.0.1:" + (process.env.LIVE_PORT || 8813) + "/#k=friend-token";
+const READY = { status: "RUNNING", ready: true, address: "203.0.113.7", online: 1 };   // a documentation address
+const OWNER = { role: "owner", can: ["start", "stop", "world.switch", "budget.override"], signin: { state: "ok" } };
+
+for (const [width, height] of [[1280, 800], [390, 844]]) {
+  const phone = width < 600, p = await launch({ width, height, mobile: phone });
+  try {
+    await p.goto(URL, "typeof st !== 'undefined' && !!st");
+    await p.eval("window.A = { ...st }; navigator.clipboard.writeText = async (t) => { window.copied = t; }; 0");
+    const set = (patch) => p.eval(`(st = { ...A, ...${JSON.stringify(patch)} }, render(), 0)`);
+    const shown = (sel) => p.eval(`(() => { const e = document.querySelector("${sel}"); return !!e && e.getClientRects().length > 0; })()`);
+    const box = (sel) => p.eval(`(() => { const b = document.querySelector("${sel}").getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; })()`);
+    const centre = async (sel) => { const [l, t, r, b] = await box(sel); return [(l + r) / 2, (t + b) / 2]; };
+    const w = width + "px: ";
+
+    // Asleep: the button is on the sign, in place of the line of text.
+    await set({ status: "TERMINATED", ready: false, address: null, ip_address: null, signin: { state: "none" } });
+    const [pl, pt, pr, pb] = await box("#plaque"), [sl, st_, sr, sb] = await box("#startBtn");
+    ok(w + "asleep: START SERVER is inside the sign", sl >= pl && sr <= pr && st_ >= pt && sb <= pb);
+    ok(w + "asleep: no line of text beside it", !(await shown("#addrLine")));
+    // Centred vertically: the gap above the status and below the button match (within a few px).
+    const [, statT] = await box("#plaque .status"), gapTop = statT - pt, gapBottom = pb - sb;
+    ok(w + "asleep: the sign's content is centred", Math.abs(gapTop - gapBottom) <= 8, gapTop + " / " + gapBottom);
+    await set({ status: "TERMINATED", ready: false, address: null, budget_locked: true, signin: { state: "none" } });
+    ok(w + "budget used up, as a friend: the reason instead of the button", !(await shown("#startBtn")) && await shown("#addrLine"));
+
+    // Ready: the address copies from the sign; there is no COPY ADDRESS button anywhere.
+    await set({ ...READY, signin: { state: "none" } });
+    ok(w + "ready: no COPY ADDRESS button", !(await p.eval("[...document.querySelectorAll('button')].some((b) => /COPY ADDRESS/.test(b.textContent))")));
+    await p.click(...(await centre("#addrLine code"))); await sleep(150);
+    ok(w + "ready: tapping the address copies it", (await p.eval("window.copied")) === (await p.eval("st.address")) && (await p.eval("document.getElementById('addrCopy').textContent")) === "COPIED!");
+    const [, , , signBottom] = await box("#plaque"), [hl, ht, hr] = await box("#helpBtn");
+    ok(w + "HOW TO JOIN sits under the sign, as wide as it", ht > signBottom && Math.abs((hr - hl) - (pr - pl)) <= 2);
+
+    // Corner: the sun opens the scene settings; sign-in is a small button (just the G on a phone).
+    ok(w + "the corner buttons are top right", (await box(".corner-btns"))[1] <= 12 && (await box(".corner-btns"))[2] >= width - 12);
+    const label = await p.eval("getComputedStyle(document.querySelector('#gSignBtn .ilabel')).display");
+    ok(w + (phone ? "phone: sign-in is just the G" : "desktop: sign-in says Sign in"), phone ? label === "none" : label !== "none", label);
+    const [, titleTop, , ] = await box("#titleArt"), [, , , cornerBottom] = await box(".corner-btns"), [cl] = await box(".corner-btns"), [, , tr] = await box("#titleArt");
+    ok(w + "the corner buttons stay clear of the title lettering", titleTop >= cornerBottom || tr <= cl);
+    await p.click(...(await centre("#sceneBtn"))); await sleep(150);
+    ok(w + "the sun opens the scene settings", (await p.eval("document.querySelector('.screen.on').id")) === "sceneScreen");
+    ok(w + "the corner buttons go with the title screen", !(await shown(".corner-btns")));
+    await p.eval("closeScreen(), 0"); await sleep(100);
+
+    // Signed in as the owner: the same spot opens the owner's tools.
+    await set({ ...READY, ...OWNER });
+    ok(w + "owner: sign-in gives way to the tools button", !(await shown("#gSignBtn")) && await shown("#ownerBtn"));
+    await p.click(...(await centre("#ownerBtn"))); await sleep(150);
+    ok(w + "owner: the corner button opens the owner tools", (await p.eval("document.querySelector('.screen.on').id")) === "ownerScreen");
+    await p.eval("closeScreen(), 0");
+    ok(w + "no page errors", !p.errors.filter((e) => !/404 \(Not Found\)|api\/skin/.test(e)).length, p.errors.join(" | "));
+  } finally { await p.close(); }
+}
+process.exit(failed ? 1 : 0);

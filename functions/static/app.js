@@ -97,7 +97,7 @@ function badLink() {
   if (drawn) { location.reload(); return; }   // an earlier answer is on screen: start clean (st is empty after it, so this happens once)
   setText($("statusText"), "LINK NOT VALID");
   setText($("addrLine"), "This link doesn't work (any more). Ask the server's owner for the current one.");
-  setDis($("startBtn"), true); say("");
+  showStart(false); say("");
 }
 function transitional() {
   return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
@@ -133,6 +133,10 @@ function layoutTabs() {
   const cols = String(n <= 5 ? Math.max(n, 1) : Math.ceil(n / 2));
   if (tabs.style.getPropertyValue("--tab-cols") !== cols) tabs.style.setProperty("--tab-cols", cols);   // no DOM change when unchanged
 }
+function showStart(on) {   // the sign shows START SERVER or its line of text, never both
+  setCls($("startBtn"), "hide", !on); setDis($("startBtn"), !on);
+  setCls($("addrLine"), "hide", on);
+}
 function render() {
   const owner = st && st.role === "owner", override = can("budget.override");
   setCls(document.body, "owner", owner);
@@ -160,8 +164,11 @@ function render() {
       const code = document.createElement("code"); code.textContent = st.address; al.append(code);
       // Click or tap the address itself to copy it (same feedback as COPY ADDRESS).
       Object.assign(code, { className: "copyable", tabIndex: 0 });
-      code.setAttribute("role", "button"); code.dataset.copyBtn = "copyBtn";
+      code.setAttribute("role", "button"); code.dataset.copyBtn = "addrCopy";
       code.setAttribute("aria-label", "Copy address " + st.address);
+      // Its COPY button sits right after it (there is no separate COPY ADDRESS button).
+      const b = document.createElement("button"); Object.assign(b, { className: "minibtn", id: "addrCopy", type: "button", textContent: "COPY" });
+      b.setAttribute("aria-label", "Copy address"); copyButton(b, "COPY"); al.append(b);
     } else al.textContent = line || "";
   }
   // Fixed name (DuckDNS): How to join says "save the name once" instead of "copy every time".
@@ -169,13 +176,22 @@ function render() {
   setCls(document.body, "dns-on", st && st.fixed_name_set);   // a fixed name is configured: the sign reserves its taller height from the start
   paintIpFallback();
   document.querySelectorAll(".fixedName").forEach((e) => setText(e, (st && st.fixed_name) || ""));
+  // Asleep: START SERVER takes the place of the line under the status (when this visitor can start).
   const off = st && st.status === "TERMINATED";
-  setCls($("startBtn"), "hide", !off);
   setText($("startBtn"), override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER");
-  setDis($("startBtn"), !st || (st.budget_locked && !override));
-  setDis($("copyBtn"), !(st && st.address));
+  showStart(off && (!st.budget_locked || override));
   setDis($("stopBtn"), !running());
-  setText($("ownerBtn"), owner ? "OWNER TOOLS" : staff() ? "MOD TOOLS" : "WORLDS");
+  // The top-right account spot: owner and moderators open their tools there; a friend who may
+  // switch worlds gets WORLDS in the menu instead.
+  const tools = owner ? "OWNER TOOLS" : "MOD TOOLS";
+  setText($("ownerBtnText"), tools);
+  if ($("ownerBtn").getAttribute("aria-label") !== tools) $("ownerBtn").setAttribute("aria-label", tools);
+  setCls($("ownerBtn"), "hide", !staff());
+  // Under HOW TO JOIN: WORLDS (a friend who may switch) and STOP SERVER (only while it runs, for who may stop).
+  const worlds = !staff() && can("world.switch"), stop = can("stop") && running();
+  setCls($("worldsBtn"), "hide", !worlds);
+  setCls($("stopBtn"), "hide", !stop);
+  setCls($("worldsBtn").parentNode, "hide", !worlds && !stop);
   setText($("ownerTitle"), owner ? "OWNER TOOLS" : staff() ? "MODERATOR TOOLS" : "WORLDS");
   setText($("versionText"), st ? (st.version || st.profile || "") : "");
   setText($("cornerStatus"), !st ? "" : cls === "ready"
@@ -202,7 +218,7 @@ function renderRoles() {
 
 // ---------------------------------------------------------------- sign-in
 // The server adds `signin` to its answers when Google sign-in is set up. There
-// is one small button for it under the menu; until its state is "ok" the
+// is one small button for it in the top-right corner; until its state is "ok" the
 // visitor is a friend. The account is checked on the server, on every request,
 // and it alone decides the role: owner, moderator, or (anyone else) friend.
 const SIGNIN_TEXT = {
@@ -312,7 +328,7 @@ function followSeq() {
   if (idx > seq.at) seq.at = idx;
   if (k === "ready") {
     seq = null; render(); showScreen("titleScreen");
-    say("Ready! Copy the address and join."); $("copyBtn").focus({ preventScroll: true });
+    say("Ready! Copy the address and join."); if ($("addrCopy")) $("addrCopy").focus({ preventScroll: true });
     return;
   }
   if (st.status === "TERMINATED" && seq.at > seq.steps.indexOf("wake") && Date.now() - seq.began > 60000) {
@@ -438,7 +454,7 @@ function copyButton(btn, label, what) {
     setTimeout(() => { btn.textContent = label; btn.classList.remove("done"); }, 1600);
   };
 }
-copyButton($("copyBtn"), "COPY ADDRESS"); copyButton($("loadCopy"), "COPY ADDRESS");
+copyButton($("loadCopy"), "COPY");
 document.querySelectorAll(".ipfb .minibtn").forEach((b) => copyButton(b, "COPY", () => ipFallback(st)));
 
 // Address text that copies when clicked, tapped, or activated with Enter/Space. It runs its
@@ -496,7 +512,8 @@ document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = closeScreen
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.querySelector(".menu-screen.on")) closeScreen(); });
 $("helpBtn").onclick = () => { $("opsBox").open = staff(); openScreen("helpScreen"); };
 $("sceneBtn").onclick = () => { syncScene(); openScreen("sceneScreen"); };
-$("ownerBtn").onclick = () => { if (!staff()) document.querySelector('.tabs .btn[data-tab="worlds"]').click(); openScreen("ownerScreen"); };
+$("ownerBtn").onclick = () => openScreen("ownerScreen");
+$("worldsBtn").onclick = () => { document.querySelector('.tabs .btn[data-tab="worlds"]').click(); openScreen("ownerScreen"); };
 
 // ---------------------------------------------------------------- scene settings (saved in this browser)
 function loadScene() {

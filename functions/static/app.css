@@ -455,3 +455,24 @@ body.loading canvas#scene { visibility: hidden; }
 /* With a fixed name the line shows the IP first and the (longer) name later, which can take a
    second line on a phone: keep room for two from the start. */
 .load-addr.named > p:first-child { min-height: 3em; }
+
+/* Title screen: the sign holds the one thing to do (START SERVER asleep, the address with its COPY
+   when there is one); HOW TO JOIN is the one stone button under it; scene settings and the account
+   spot (Google sign-in, then the owner's or a moderator's tools) are small stone buttons top right. */
+.btn.insign { width: min(100%, 300px); margin: 2px auto 0; padding: 12px 10px; }
+.plaque .addrline .minibtn { margin-left: 8px; vertical-align: middle; }
+body.has-name .plaque .addrline .minibtn { margin: 4px 0 0; }
+.load-addr .minibtn { margin-left: 8px; vertical-align: middle; }
+.half.owner-only { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }   /* one or two buttons, always the full width */
+.corner-btns { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; z-index: 1; }
+.btn.iconbtn { width: auto; min-width: 44px; height: 44px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 9px; text-shadow: 1px 1px 0 #333; }
+.btn.iconbtn .gmark { width: 22px; height: 22px; box-shadow: 0 0 0 1px #111; }
+.btn.iconbtn .gmark img { width: 15px; height: 15px; }
+.btn.iconbtn .sun { display: block; image-rendering: pixelated; }
+.btn.iconbtn .ilabel.short { display: none; }
+/* Keep the title lettering clear of the corner buttons where they would overlap it. */
+@media (max-width: 1100px) { .title-screen { padding-top: 64px; } }
+@media (max-width: 520px) {
+  .btn.gsign.iconbtn .ilabel, .btn.iconbtn .ilabel.long { display: none; }   /* phone: just the G for sign-in */
+  .btn.iconbtn .ilabel.short { display: inline; }
+}

@@ -290,8 +290,9 @@ the console with your personal account:
    google_oauth_client_id = "123456789012-xxxxxxxx.apps.googleusercontent.com"
    ```
    then `./scripts/tf.sh apply`.
-5. Open the start link. Under the menu there is now a small **Sign in with Google** button. It takes you
-   to Google; pick the account from `owner_emails`, and you land back on the page with Owner tools.
+5. Open the start link. In the top-right corner there is now a small **Sign in** button (a G; just the G on a
+   phone). It takes you to Google; pick the account from `owner_emails`, and you land back on the page
+   with Owner tools in the same corner.
    Google can take a few minutes (sometimes longer) to accept a new redirect URI; until then
    Google shows "Error 400: redirect_uri_mismatch" instead of the account list.
 
@@ -348,8 +349,8 @@ entry is protected even when you are not an operator. A moderator who *is* an op
    moderator_emails = ["their-address@gmail.com"]
    ```
 4. `./scripts/tf.sh apply`
-5. They open the start link, press **Sign in with Google** under the menu and pick that account.
-   **Mod tools** appears in the menu.
+5. They open the start link, press **Sign in** (the G in the top-right corner) and pick that account.
+   **Mod tools** appears in the same corner.
 
 **Remove a moderator:**
 
@@ -823,7 +824,7 @@ start link, and the owner and moderators sign in with Google on it.
   password) and the `owner_link` output. Expect a few resources "to destroy" in the plan; that is
   this. If your tfvars sets `owner_token`, remove that line (Terraform only warns about it).
 - **Old owner links stop working** as soon as the new version is live: they show the same error as any wrong key. Open the start link instead (`./scripts/tf.sh output -raw start_link`) and
-  press **Sign in with Google**. Delete the old owner link from your bookmarks and notes.
+  press **Sign in** (top-right corner). Delete the old owner link from your bookmarks and notes.
 - Nothing changes in the Google console, and friends' links stay the same.
 
 ## Upgrading to owner sign-in

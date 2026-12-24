@@ -34,6 +34,8 @@
 
   <section class="plaque st-off" id="plaque" aria-live="polite">
     <p class="status"><span class="dot"></span><span id="statusText">LOADING...</span></p>
+    <!-- Asleep: the one thing to do sits on the sign, in place of the line under the status. -->
+    <button class="btn wide go insign hide" id="startBtn" type="button">START SERVER</button>
     <p class="addrline" id="addrLine">Checking the server...</p>
     <!-- With a fixed name: "or" and the raw IP as a fallback (space kept all session, so nothing jumps). -->
     <div class="ipfb" hidden>
@@ -46,20 +48,21 @@
   </section>
 
   <nav class="menu-stack" aria-label="Main menu">
-    <button class="btn wide go" id="startBtn" type="button">START SERVER</button>
-    <button class="btn wide" id="copyBtn" type="button" disabled>COPY ADDRESS</button>
-    <div class="half">
-      <button class="btn" id="helpBtn" type="button">HOW TO JOIN</button>
-      <button class="btn" id="sceneBtn" type="button">SCENE...</button>
-    </div>
+    <button class="btn wide" id="helpBtn" type="button">HOW TO JOIN</button>
     <div class="half owner-only">
-      <button class="btn" id="ownerBtn" type="button">OWNER TOOLS</button>
+      <button class="btn" id="worldsBtn" type="button">WORLDS</button>
       <button class="btn stop" id="stopBtn" type="button" data-can="stop">STOP SERVER</button>
     </div>
   </nav>
 
-  <!-- Google sign-in, for the owner and moderators (everyone uses the same link): see app.js "sign-in". -->
-  <button class="btn gsign small hide" id="gSignBtn" type="button"><span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span><span>SIGN IN WITH GOOGLE</span></button>
+  <!-- Top-right corner: the account spot and the scene settings. -->
+  <div class="corner-btns">
+    <!-- Google sign-in, for the owner and moderators (everyone uses the same link): see app.js "sign-in".
+         Signed in as one of them, the same spot opens their tools. -->
+    <button class="btn iconbtn gsign hide" id="gSignBtn" type="button" aria-label="Sign in with Google" title="Owner or moderator? Sign in with Google"><span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span><span class="ilabel">Sign in</span></button>
+    <button class="btn iconbtn hide" id="ownerBtn" type="button" aria-label="Owner tools"><span class="ilabel long" id="ownerBtnText">OWNER TOOLS</span><span class="ilabel short">TOOLS</span></button>
+    <button class="btn iconbtn" id="sceneBtn" type="button" aria-label="Scene settings" title="Scene settings"><svg class="sun" viewBox="0 0 10 10" width="22" height="22" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ffd84a" d="M3 0h1v1H3zM6 0h1v1H6zM1 1h1v1H1zM8 1h1v1H8zM0 3h1v1H0zM9 3h1v1H9zM0 6h1v1H0zM9 6h1v1H9zM1 8h1v1H1zM8 8h1v1H8zM3 9h1v1H3zM6 9h1v1H6z"/><path fill="#e8a317" d="M3 2h4v1H3zM2 3h1v4H2zM7 3h1v4H7zM3 7h4v1H3z"/><path fill="#fff27a" d="M3 3h4v4H3z"/></svg></button>
+  </div>
   <section class="signin hide" id="signinBox" aria-label="Sign in">
     <p class="signin-note" id="signinNote" role="status"></p>
     <button class="linkbtn mod-signin hide" id="forgetBtn" type="button">FORGET THIS ACCOUNT</button>
@@ -83,13 +86,12 @@
     </div>
     <p class="load-err hide" id="loadErr" role="alert"></p>
     <div class="load-addr ghost" id="loadAddr">
-      <p>Address is ready: <code id="loadAddrText" class="copyable" role="button" tabindex="0" data-copy-btn="loadCopy"></code></p>
+      <p>Address is ready: <code id="loadAddrText" class="copyable" role="button" tabindex="0" data-copy-btn="loadCopy"></code><button class="minibtn" id="loadCopy" type="button">COPY</button></p>
       <div class="ipfb" hidden>
         <p class="ipfb-or">or</p>
         <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip2"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip2" aria-expanded="false">i</button><button class="minibtn" type="button">COPY</button></p>
         <span class="ipfb-tip" role="tooltip" id="ipTip2">Backup address: changes every time the server starts</span>
       </div>
-      <button class="btn" id="loadCopy" type="button">COPY ADDRESS</button>
     </div>
     <button class="linkbtn" id="loadBack" type="button">BACK TO TITLE</button>
   </div>
@@ -101,16 +103,16 @@
   <div class="menu-panel">
     <h3>JOINING</h3>
     <ol class="ip-only">
-      <li>If the title screen says ASLEEP, press <b>Start server</b> and wait for <b>READY</b>. It usually takes 3 to 5 minutes; the loading screen shows how far along it is.</li>
-      <li>Press <b>Copy address</b>.</li>
+      <li>If the title screen says ASLEEP, press <b>Start server</b> on the sign and wait for <b>READY</b>. It usually takes 3 to 5 minutes; the loading screen shows how far along it is.</li>
+      <li>Tap the address on the sign (or its <b>Copy</b> button) to copy it.</li>
       <li>Open Minecraft <b>Java Edition</b>, on the version shown at the bottom left of this page. Go to <b>Multiplayer</b>.</li>
       <li><b>Direct Connection</b>: paste the address and press <b>Join Server</b>.</li>
     </ol>
     <p class="tipbox ip-only"><b>The address changes every session.</b> The server gets a new one each time it wakes up, so copy it from this page every time. A server saved with Add Server stops working after the next start unless you edit its address.</p>
     <ol class="name-only">
-      <li>If the title screen says ASLEEP, press <b>Start server</b> and wait for <b>READY</b>. It usually takes 3 to 5 minutes; the loading screen shows how far along it is.</li>
+      <li>If the title screen says ASLEEP, press <b>Start server</b> on the sign and wait for <b>READY</b>. It usually takes 3 to 5 minutes; the loading screen shows how far along it is.</li>
       <li>Open Minecraft <b>Java Edition</b>, on the version shown at the bottom left of this page. Go to <b>Multiplayer</b>.</li>
-      <li>The first time only: <b>Add Server</b>, put <code class="fixedName"></code> in Server Address (once this page says READY, <b>Copy address</b> copies it), and press <b>Done</b>.</li>
+      <li>The first time only: <b>Add Server</b>, put <code class="fixedName"></code> in Server Address (tap it on the sign to copy it), and press <b>Done</b>.</li>
       <li>Pick the server in your list and press <b>Join Server</b>. From now on it stays in your list.</li>
     </ol>
     <p class="tipbox name-only"><b>Shown as offline in Minecraft?</b> The server sleeps when nobody is playing, so press Start server here first. If this page says READY and the name still won't connect, use <b>Direct Connection</b> with the numbers shown under the name on the title screen; the name can take a minute to catch up.</p>
@@ -319,7 +321,7 @@
       <h3>MODERATORS</h3>
       <ul class="players roles" id="modList"></ul>
       <p class="small" id="modNote"></p>
-      <p class="small">Moderators open the normal start link, press <b>Moderator sign-in</b> and sign in with Google. They can add players and remove ordinary players, switch worlds, start and stop, take a backup, and read Logs and Activity. They can't make or remove operators, remove an operator or your own player, create, rename or delete worlds, restore a backup or download a world, see the budget or start past the budget lock, or see this list.</p>
+      <p class="small">Moderators open the normal start link, press <b>Sign in</b> (the G in the top-right corner) and sign in with Google. They can add players and remove ordinary players, switch worlds, start and stop, take a backup, and read Logs and Activity. They can't make or remove operators, remove an operator or your own player, create, rename or delete worlds, restore a backup or download a world, see the budget or start past the budget lock, or see this list.</p>
       <p class="small">Read only here. To change it: edit <code>moderator_emails</code> in <code>terraform.tfvars</code>, add the person as a test user of the Google sign-in app, then apply (README, "Moderators").</p>
     </div>
   </div>

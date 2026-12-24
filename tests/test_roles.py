@@ -464,7 +464,7 @@ class PageSource(unittest.TestCase):
     def test_a_refused_key_is_said_plainly_and_the_tab_forgets_it(self):
         fn = re.search(r"function badLink\(\) \{(.*?)\n\}", self.js, re.S).group(1)
         for needed in ('sessionStorage.removeItem("mc-st")', 'sessionStorage.removeItem("mc-k")', '"LINK NOT VALID"',
-                       'setDis($("startBtn"), true)', "st = null"):
+                       'showStart(false)', "st = null"):
             self.assertIn(needed, fn)
         # only the status poll decides it (that route always exists), and polling stops there
         self.assertEqual(self.js.count("badLink()"), 2)
@@ -479,7 +479,8 @@ class PageSource(unittest.TestCase):
         # Nothing on the page knows of two links, or asks which one it was opened with.
         for gone in ("modSignBtn", "wantSignin", "mc-mod", ".prompt", "Owner link", "owner link", "MODERATOR SIGN-IN"):
             self.assertNotIn(gone, self.js + self.html, gone)
-        self.assertEqual(self.html.count("SIGN IN WITH GOOGLE"), 1)
+        self.assertEqual(self.html.count('id="gSignBtn"'), 1)
+        self.assertEqual(self.html.count('aria-label="Sign in with Google"'), 1)
 
 
 if __name__ == "__main__":

@@ -115,7 +115,7 @@ console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)]))
         js, css = read("app.js").decode(), read("app.css").decode()
         self.assertIn('if (sel && !sel.isCollapsed && el.contains(sel.anchorNode)) return;', js)   # drag-select doesn't copy
         self.assertIn('e.key === "Enter" || e.key === " "', js)
-        self.assertIn('code.setAttribute("role", "button"); code.dataset.copyBtn = "copyBtn";', js)
+        self.assertIn('code.setAttribute("role", "button"); code.dataset.copyBtn = "addrCopy";', js)
         self.assertRegex(css, r"\.copyable \{ cursor: pointer;")
         self.assertIn(".copyable:hover { text-decoration-line: underline; }", css)
         for show in (".ipfb-ip:hover ~ .ipfb-tip", ".ipfb-ip:focus-within ~ .ipfb-tip", ".ipfb.tip-open:not(.empty) .ipfb-tip"):
@@ -163,6 +163,61 @@ def css_color(css, selector, prop):
         return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)), 1.0
     r, g, b, a = re.match(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", v).groups()
     return (int(r), int(g), int(b)), float(a)
+
+
+class TitleLayout(unittest.TestCase):
+    """The title screen (owner-approved option D): the sign holds START SERVER while asleep and the
+    address with tap-to-copy once there is one; HOW TO JOIN is the one wide button under it; scene
+    settings and the account spot (sign-in, then owner or moderator tools) are top-right buttons."""
+
+    def setUp(self):
+        self.html, self.js, self.css = (read(n).decode() for n in ("index.html", "app.js", "app.css"))
+        self.title = re.search(r'<main class="screen title-screen on" id="titleScreen">(.*?)</main>', self.html, re.S).group(1)
+
+    def section(self, start, end):
+        return self.title[self.title.index(start):self.title.index(end)]
+
+    def test_start_lives_inside_the_sign(self):
+        plaque = self.section('<section class="plaque', "</section>")
+        self.assertIn('<button class="btn wide go insign hide" id="startBtn" type="button">START SERVER</button>', plaque)
+        self.assertEqual(self.html.count('id="startBtn"'), 1)
+        fn = re.search(r"function showStart\(on\) \{(.*?)\n\}", self.js, re.S).group(1)
+        # START SERVER or the line of text, never both; a visitor who can't start sees the reason.
+        for rule in ('setCls($("startBtn"), "hide", !on)', 'setDis($("startBtn"), !on)', 'setCls($("addrLine"), "hide", on)'):
+            self.assertIn(rule, fn)
+        self.assertIn("showStart(off && (!st.budget_locked || override));", self.js)
+
+    def test_no_separate_copy_address_button(self):
+        for gone in ('id="copyBtn"', '$("copyBtn")', "COPY ADDRESS</button>"):
+            self.assertNotIn(gone, self.html + self.js, gone)
+        # The sign's address copies by tapping it, or with the small COPY right after it.
+        self.assertIn('Object.assign(b, { className: "minibtn", id: "addrCopy", type: "button", textContent: "COPY" })', self.js)
+        self.assertIn('copyButton(b, "COPY"); al.append(b);', self.js)
+        self.assertIn('<button class="minibtn" id="loadCopy" type="button">COPY</button>', self.html)
+
+    def test_how_to_join_is_the_one_wide_button(self):
+        nav = self.section('<nav class="menu-stack"', "</nav>")
+        self.assertIn('<button class="btn wide" id="helpBtn" type="button">HOW TO JOIN</button>', nav)
+        for elsewhere in ('id="sceneBtn"', 'id="gSignBtn"', 'id="ownerBtn"', 'id="startBtn"'):
+            self.assertNotIn(elsewhere, nav, elsewhere)
+        # What's left in the menu: WORLDS (a friend who may switch) and STOP SERVER (who may stop).
+        self.assertIn('const worlds = !staff() && can("world.switch"), stop = can("stop") && running();', self.js)
+        self.assertIn('setCls($("stopBtn"), "hide", !stop);', self.js)   # no dead STOP while asleep
+        self.assertIn('setCls($("worldsBtn").parentNode, "hide", !worlds && !stop);', self.js)
+        self.assertIn('data-can="stop">STOP SERVER</button>', nav)
+
+    def test_corner_buttons(self):
+        corner = self.section('<div class="corner-btns">', '<section class="signin')
+        for el in ('id="gSignBtn"', 'id="ownerBtn"', 'id="sceneBtn"'):
+            self.assertIn(el, corner, el)
+        self.assertIn('aria-label="Scene settings"', corner)   # the sun has a name for screen readers
+        self.assertIn('setCls($("ownerBtn"), "hide", !staff());', self.js)
+        self.assertIn('$("ownerBtn").onclick = () => openScreen("ownerScreen");', self.js)
+        self.assertIn(".corner-btns { position: absolute; top: 10px; right: 10px;", self.css)
+        # Phone: just the G for sign-in (the label goes; the button keeps its accessible name).
+        phone = self.css[self.css.rindex("@media (max-width: 520px) {\n  .btn.gsign.iconbtn"):]
+        self.assertIn(".btn.gsign.iconbtn .ilabel, .btn.iconbtn .ilabel.long { display: none; }", phone)
+        self.assertIn("@media (max-width: 1100px) { .title-screen { padding-top: 64px; } }", self.css)
 
 
 class IpFallbackContrast(unittest.TestCase):
