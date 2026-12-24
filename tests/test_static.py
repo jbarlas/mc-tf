@@ -600,9 +600,10 @@ class FirstPaint(unittest.TestCase):
         render = app[app.index("function render() {"):app.index("function renderRoles")]
         self.assertNotIn(".textContent =", render.replace('al.textContent = ""', "").replace("al.textContent = line", "").replace("code.textContent", ""))
         self.assertNotIn("classList.toggle", render)
-        # Google's button is created in one place, once
-        self.assertEqual(app.count("renderButton("), 1)
-        self.assertIn("if (gsi || !CLIENT_ID_RE.test(clientId", app)
+        # the sign-in box is change-only too (its button is plain HTML, never rebuilt)
+        signin = app[app.index("function renderSignin() {"):app.index('$("gSignBtn").onclick')]
+        self.assertNotIn("classList.toggle", signin)
+        self.assertNotIn(".textContent =", signin)
 
 
 if __name__ == "__main__":

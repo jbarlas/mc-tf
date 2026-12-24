@@ -211,13 +211,15 @@ class FakeCompute:
 
 
 class FakeRequest:
-    def __init__(self, method, path, key=None, body=None, raw=None, headers=None, gtoken=None, args=None):
+    def __init__(self, method, path, key=None, body=None, raw=None, headers=None, gtoken=None, args=None, cookies=None,
+                 host="page.example"):
         self.method = method
         self.path = path
         self.args = args or {}   # the query string
+        self.host = host
         self.headers = {**({"X-Key": key} if key else {}), **(headers or {})}
-        if gtoken:
-            self.headers["X-Google-Token"] = gtoken
+        # gtoken: the Google ID token, as the browser sends it once signed in (the session cookie)
+        self.cookies = {**({"__Host-mc-g": gtoken} if gtoken else {}), **(cookies or {})}
         self._raw = raw if raw is not None else (json.dumps(body).encode() if body is not None else b"")
         self.content_length = len(self._raw)
 

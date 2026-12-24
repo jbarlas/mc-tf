@@ -51,12 +51,12 @@ class Base(unittest.TestCase):
 class OwnerNeedsBoth(Base):
     def test_owner_key_and_sign_in_is_owner(self):
         st = self.status(OWNER, id_token())
-        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok", "prompt": True, "client_id": CLIENT_ID}))
+        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok", "prompt": True}))
         self.assertIn("players", st)
 
     def test_owner_key_alone_is_exactly_a_friend(self):
         owner_link, friend = self.status(OWNER), self.status(FRIEND)
-        self.assertEqual(owner_link.pop("signin"), {"state": "needed", "prompt": True, "client_id": CLIENT_ID})
+        self.assertEqual(owner_link.pop("signin"), {"state": "needed", "prompt": True})
         self.assertEqual(owner_link, friend)  # same role, same fields, no owner data
         self.assertEqual(friend["role"], "friend")
         for path, body in OWNER_POSTS:
@@ -274,13 +274,13 @@ class NotConfigured(Base):
 
     def test_nobody_is_owner_and_page_keeps_the_same_origin_csp(self):
         st = self.status(OWNER, id_token())
-        self.assertEqual((st["role"], st["signin"]), ("friend", {"state": "off", "prompt": True, "client_id": None}))
+        self.assertEqual((st["role"], st["signin"]), ("friend", {"state": "off", "prompt": True}))
         self.assertEqual(call(self.main, "POST", "/api/stop", OWNER, {}, id_token())[0], 403)
         self.assertEqual(self.jwt.calls, [])
         _, code, h = self.main.page(FakeRequest("GET", "/"))
         self.assertNotIn("google", h["Content-Security-Policy"])
         self.assertEqual(h["Referrer-Policy"], "no-referrer")
-        self.assertNotIn("Cross-Origin-Opener-Policy", h)
+        self.assertEqual(h["Cross-Origin-Opener-Policy"], "same-origin")
 
 
 class HalfConfigured(Base):
@@ -299,31 +299,225 @@ class HalfConfigured(Base):
 
 
 class Headers(Base):
-    def test_csp_adds_only_googles_documented_sources(self):
+    def test_sign_in_adds_nothing_to_the_headers(self):
         _, _, h = self.main.page(FakeRequest("GET", "/"))
         csp = dict(d.strip().split(" ", 1) for d in h["Content-Security-Policy"].split(";"))
         self.assertEqual(csp, {
-            "default-src": "'none'",
-            "script-src": "'self' https://accounts.google.com/gsi/client",
-            "style-src": "'self' https://accounts.google.com/gsi/style",
-            "img-src": "'self' data:",
-            "font-src": "'self'",
-            "connect-src": "'self' https://accounts.google.com/gsi/",
-            "frame-src": "https://accounts.google.com/gsi/",
-            "base-uri": "'none'",
-            "form-action": "'none'",
+            "default-src": "'none'", "script-src": "'self'", "style-src": "'self'", "img-src": "'self' data:",
+            "font-src": "'self'", "connect-src": "'self'", "base-uri": "'none'", "form-action": "'none'",
             "frame-ancestors": "'none'",
         })
-        self.assertNotIn("unsafe", h["Content-Security-Policy"])
-        # Google's button must learn the page's origin (only): the key is in the fragment, never in a referrer.
-        self.assertEqual(h["Referrer-Policy"], "strict-origin-when-cross-origin")
-        self.assertEqual(h["Cross-Origin-Opener-Policy"], "same-origin-allow-popups")
+        self.assertNotIn("google", h["Content-Security-Policy"])
+        self.assertEqual(h["Referrer-Policy"], "no-referrer")   # Google learns nothing about the page it came from
+        self.assertEqual(h["Cross-Origin-Opener-Policy"], "same-origin")   # no pop-up to talk to any more
         _, _, h = self.main.page(FakeRequest("GET", "/api/status", OWNER, gtoken=id_token()))
         self.assertEqual(h["Referrer-Policy"], "no-referrer")
 
 
+def cookies_of(headers):
+    """{name: (value, set of attributes)} from a response's Set-Cookie header(s)."""
+    items = headers.items() if isinstance(headers, dict) else headers
+    out = {}
+    for k, v in items:
+        if k == "Set-Cookie":
+            first, *attrs = [x.strip() for x in v.split(";")]
+            name, _, value = first.partition("=")
+            out[name] = (value, set(attrs))
+    return out
+
+
+class Redirect(Base):
+    """Signing in: to Google and back with a form POST; the token ends up in an HttpOnly cookie."""
+    env = {"MODERATOR_EMAILS": "mod@example.com"}
+    FLOW, SESSION = "__Host-mc-signin", "__Host-mc-g"
+
+    def start(self, key=OWNER, **kw):
+        out, code, headers = self.main.page(FakeRequest("POST", "/api/signin/start", key, {}, **kw))
+        return code, json.loads(out), headers
+
+    def begin(self, key=OWNER):
+        """Start a sign-in. Returns (the attempt cookie's value, Google's query parameters)."""
+        code, out, headers = self.start(key)
+        self.assertEqual(code, 200)
+        from urllib.parse import parse_qsl, urlsplit
+        url = urlsplit(out["url"])
+        self.assertEqual((url.scheme, url.netloc, url.path, url.fragment), ("https", "accounts.google.com", "/o/oauth2/v2/auth", ""))
+        return cookies_of(headers)[self.FLOW][0], dict(parse_qsl(url.query))
+
+    def finish(self, flow, form, **kw):
+        from urllib.parse import urlencode
+        cookies = {self.FLOW: flow} if flow is not None else {}
+        raw = form if isinstance(form, bytes) else urlencode(form).encode()
+        body, code, headers = self.main.page(FakeRequest("POST", "/signin", raw=raw, cookies=cookies, **kw))
+        return code, headers, cookies_of(headers)
+
+    def test_start_sends_the_browser_to_google_with_nothing_secret(self):
+        code, out, headers = self.start()
+        flow, q = self.begin()
+        self.assertEqual({k: q[k] for k in ("client_id", "response_type", "response_mode", "scope", "redirect_uri", "prompt")},
+                         {"client_id": CLIENT_ID, "response_type": "id_token", "response_mode": "form_post",
+                          "scope": "openid email", "redirect_uri": "https://page.example/signin", "prompt": "select_account"})
+        self.assertEqual(set(q), {"client_id", "response_type", "response_mode", "scope", "redirect_uri", "prompt", "state", "nonce"})
+        for secret in (OWNER, FRIEND, flow, "owner@example.com"):
+            self.assertNotIn(secret, out["url"])
+        self.assertRegex(q["state"], r"^[0-9a-f]{64}$")
+        self.assertRegex(q["nonce"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(q["state"], q["nonce"])
+        value, attrs = cookies_of(headers)[self.FLOW]
+        self.assertRegex(value, r"^[A-Za-z0-9_-]{43}$")
+        # SameSite=None: Google's POST back is cross-site, and a Lax cookie would not come with it.
+        self.assertEqual(attrs, {"Path=/", "Max-Age=600", "Secure", "HttpOnly", "SameSite=None"})
+        self.assertNotEqual(self.begin()[0], self.begin()[0])   # fresh every time
+
+    def test_start_needs_a_key_and_a_link_that_is_offered_sign_in(self):
+        self.assertEqual(self.start(None)[0], 404)
+        self.assertEqual(self.start("wrong")[0], 404)
+        self.assertEqual(self.start(FRIEND)[0], 200)            # moderators sign in from the friend link
+        main = load_main()                                       # no moderators: the friend link has no sign-in
+        out, code, headers = main.page(FakeRequest("POST", "/api/signin/start", FRIEND, {}))
+        self.assertEqual(code, 409)
+        self.assertNotIn("Set-Cookie", headers)
+        self.main = load_main(**self.env)
+        for host in ("evil.example/x", "a b", "", "x" * 300, "page.example@evil.example"):
+            self.assertEqual(self.start(host=host)[0], 409, host)
+        self.assertEqual(self.begin.__func__ and self.main.signin_redirect_uri(FakeRequest("POST", "/", host="127.0.0.1:8080")),
+                         "http://127.0.0.1:8080/signin")       # local testing only; everything else is https
+
+    def test_round_trip_makes_an_owner(self):
+        flow, q = self.begin()
+        token = id_token(nonce=q["nonce"])
+        code, headers, cookies = self.finish(flow, {"id_token": token, "state": q["state"]})
+        self.assertEqual((code, dict(headers)["Location"]), (303, "/"))
+        self.assertEqual(dict(headers)["Cache-Control"], "no-store")
+        self.assertEqual(cookies[self.SESSION], (token, {"Path=/", "Max-Age=3600", "Secure", "HttpOnly", "SameSite=Lax"}))
+        self.assertEqual(cookies[self.FLOW], ("", {"Path=/", "Max-Age=0", "Secure", "HttpOnly", "SameSite=None"}))  # single use
+        for k, v in headers:
+            if k != "Set-Cookie":
+                self.assertNotIn(token, v)                       # never in an address
+        code, st, _ = call(self.main, "GET", "/api/status", OWNER, gtoken=cookies[self.SESSION][0])
+        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok", "prompt": True}))
+        # the cookie without the key is nothing, and with the friend key the owner's account is a moderator
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", None, gtoken=token))
+        self.assertEqual(code, 404)
+        self.assertEqual(call(self.main, "GET", "/api/status", FRIEND, gtoken=token)[1]["role"], "moderator")
+
+    def test_only_the_browser_that_started_it_and_only_this_attempt(self):
+        flow, q = self.begin()
+        other_flow, other_q = self.begin()
+        good = {"id_token": id_token(nonce=q["nonce"]), "state": q["state"]}
+        refused = {
+            "no attempt cookie": (None, good),
+            "another browser's attempt": (other_flow, good),
+            "wrong state": (flow, dict(good, state="0" * 64)),
+            "no state": (flow, {"id_token": good["id_token"]}),
+            "malformed cookie": ("x" * 43 + "!", good),
+            "not a form": (flow, b"\xff\xfe"),
+            "too big": (flow, b"state=" + q["state"].encode() + b"&id_token=" + b"a" * 9000),
+        }
+        for why, (cookie, form) in refused.items():
+            code, headers, cookies = self.finish(cookie, form)
+            # on to the page, not signed in, and told nothing (a slow or doubled sign-in ends here too)
+            self.assertEqual((code, dict(headers)["Location"], set(cookies)), (303, "/", {self.FLOW}), why)
+            self.assertEqual(cookies[self.FLOW][0], "", why)
+        # a body of unknown or zero length is never read
+        for length in (None, 0, 9000):
+            req = FakeRequest("POST", "/signin", raw=b"x" * 20000, cookies={self.FLOW: flow})
+            req.content_length = length
+            req.get_data = lambda cache=True: self.fail("the body was read")
+            self.assertEqual(self.main.page(req)[1], 303, length)
+        not_signed_in = {
+            "token from another attempt (nonce)": id_token(nonce=other_q["nonce"]),
+            "no nonce": id_token(),
+            "nonce of the wrong type": id_token(nonce=5),
+            "forged": id_token(sig="bad", nonce=q["nonce"]),
+            "for another site": id_token(aud="someone-else.apps.googleusercontent.com", nonce=q["nonce"]),
+            "expired": id_token(exp=int(time.time()) - 100, nonce=q["nonce"]),
+            "wrong issuer": id_token(iss="https://evil.example", nonce=q["nonce"]),
+            "missing": "",
+        }
+        for why, token in not_signed_in.items():
+            code, headers, cookies = self.finish(flow, {"id_token": token, "state": q["state"]})
+            self.assertEqual((code, set(cookies)), (303, {self.FLOW}), why)   # back to the page, no session
+            self.assertEqual(cookies[self.FLOW][0], "", why)
+        # and the real one still works: none of the above used anything up on the server
+        self.assertIn(self.SESSION, self.finish(flow, good)[2])
+
+    def test_unverified_or_unknown_accounts_are_signed_in_as_nobody(self):
+        flow, q = self.begin()
+        for token, state in ((id_token(email="stranger@example.com", nonce=q["nonce"]), "denied"),
+                             (id_token(email_verified=False, nonce=q["nonce"]), "denied")):
+            code, headers, cookies = self.finish(flow, {"id_token": token, "state": q["state"]})
+            self.assertEqual(code, 303)
+            st = call(self.main, "GET", "/api/status", OWNER, gtoken=cookies[self.SESSION][0])[1]
+            self.assertEqual((st["role"], st["signin"]["state"]), ("friend", state))
+
+    def test_made_up_answers_never_reach_the_owners_log(self):
+        # Anyone can POST /signin without a key, with a cookie and state of their own making.
+        flow = "A" * 43
+        state = self.main._flow_hash("state", flow)
+        self.main.log_event("warn", "a real problem")
+        before, printed = list(self.main._events), []
+        self.main.print = lambda *a: printed.append(a)
+        try:
+            for i in range(self.main.PAGE_EVENTS * 3):
+                code, headers, cookies = self.finish(flow, {"id_token": "x.y.z", "state": state})
+                self.assertEqual((code, set(cookies)), (303, {self.FLOW}))
+        finally:
+            del self.main.print
+        self.assertEqual(list(self.main._events), before)   # nothing added, nothing pushed out
+        self.assertLessEqual(len(printed), 1)                # and at most one line a minute in Cloud Logging
+        self.assertEqual(call(self.main, "GET", "/api/logs", OWNER, gtoken=id_token())[1]["lines"][-1][2][-14:], "a real problem")
+
+    def test_unknown_addresses_get_one_plain_page(self):
+        pages = [self.main.page(FakeRequest(m, p, cookies={self.FLOW: "A" * 43}))
+                 for m, p in (("GET", "/signin"), ("GET", "/nope"), ("POST", "/nope"), ("GET", "/static/nope.js"), ("PUT", "/signin"))]
+        for body, code, headers in pages:
+            self.assertEqual((code, body, headers["Content-Type"]), (404, self.main.NOT_FOUND_PAGE, "text/html; charset=utf-8"))
+            self.assertEqual((headers["Cache-Control"], headers["X-Content-Type-Options"]), ("no-store", "nosniff"))
+            self.assertNotIn("Set-Cookie", headers)
+        for word in (b"signin", b"google", b"key", b"<script", b"style"):
+            self.assertNotIn(word, self.main.NOT_FOUND_PAGE.lower())
+        body, code, headers = self.main.page(FakeRequest("GET", "/api/nope"))   # the API keeps its JSON 404
+        self.assertEqual((code, json.loads(body)), (404, {"error": "Not found."}))
+
+    def test_callback_is_post_only_and_off_without_sign_in(self):
+        flow, q = self.begin()
+        form = {"id_token": id_token(nonce=q["nonce"]), "state": q["state"]}
+        out, code, headers = self.main.page(FakeRequest("GET", "/signin", cookies={self.FLOW: flow}))
+        self.assertEqual(code, 404)
+        main = load_main(GOOGLE_CLIENT_ID="")
+        from urllib.parse import urlencode
+        out, code, headers = main.page(FakeRequest("POST", "/signin", raw=urlencode(form).encode(), cookies={self.FLOW: flow}))
+        self.assertEqual((code, out), (404, main.NOT_FOUND_PAGE))
+        self.assertNotIn("Set-Cookie", headers)
+        self.assertEqual(main.page(FakeRequest("POST", "/api/signin/start", OWNER, {}))[1], 409)
+
+    def test_sign_out_removes_the_cookie(self):
+        out, code, headers = self.main.page(FakeRequest("POST", "/api/signout", OWNER, {}, gtoken=id_token()))
+        self.assertEqual(code, 200)
+        self.assertEqual(cookies_of(headers)[self.SESSION], ("", {"Path=/", "Max-Age=0", "Secure", "HttpOnly", "SameSite=Lax"}))
+        self.assertEqual(self.main.page(FakeRequest("POST", "/api/signout", None, {}))[1], 404)
+
+    def test_the_token_is_read_from_the_cookie_only(self):
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, headers={"X-Google-Token": id_token()}))
+        self.assertEqual(json.loads(out)["role"], "friend")
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, cookies={"mc-g": id_token(), "__Secure-mc-g": id_token()}))
+        self.assertEqual(json.loads(out)["role"], "friend")
+
+    def test_requests_from_another_site_are_refused_even_with_everything_else(self):
+        token = id_token()
+        for origin, code in (("https://page.example", 200), (None, 200), ("https://evil.example", 404), ("null", 404),
+                             ("http://page.example", 404), ("https://page.example.evil.example", 404)):
+            headers = {"Origin": origin} if origin else {}
+            for method, path, body in (("POST", "/api/stop", {}), ("GET", "/api/status", None), ("POST", "/api/signout", {}),
+                                       ("POST", "/api/signin/start", {})):
+                self.fresh() if hasattr(self, "fresh") else None
+                got = self.main.page(FakeRequest(method, path, OWNER, body, headers=headers, gtoken=token))[1]
+                self.assertEqual(got == 404, code == 404, (origin, path, got))
+
+
 class PageSource(unittest.TestCase):
-    """The page: Google's script only on demand, token only to this origin, nothing as HTML."""
+    """The page: nothing of Google's on it; it only ever sends the browser to Google's sign-in address."""
 
     def setUp(self):
         with open(os.path.join(ROOT, "functions", "static", "app.js")) as f:
@@ -338,27 +532,48 @@ class PageSource(unittest.TestCase):
         self.assertTrue(srcs)
         for attrs in srcs:  # every script is one of our own files
             self.assertRegex(attrs, r'^ src="/static/[a-z]+\.js" defer$')
-        self.assertNotIn('name="referrer"', self.html)  # the header decides (a meta tag would override it)
+        self.assertNotIn('name="referrer"', self.html)
 
-    def test_google_script_is_one_fixed_url_loaded_only_for_the_owner_link(self):
+    def test_no_google_script_anywhere(self):
         self.assertEqual(re.findall(r"https://[^\"' ]+", self.js.split("const CMDS")[0]),
-                         ["https://accounts.google.com/gsi/client"])
-        self.assertEqual(self.js.count("loadGsi("), 2)  # the definition and one call, inside renderSignin
+                         ["https://accounts.google.com/o/oauth2/v2/auth?"])
+        for gone in ("gsi", "createElement(\"script\")", "google.accounts", "X-Google-Token", "mc-gid", "gToken", "postMessage"):
+            self.assertNotIn(gone, self.js)
         self.assertRegex(self.js, r"const si = st && st\.signin")
         self.assertNotIn("innerHTML", self.js)
 
-    def test_key_leaves_the_url_before_googles_script_is_added(self):
-        fn = re.search(r"function loadGsi\(clientId\) \{(.*?)\n\}", self.js, re.S).group(1)
-        self.assertLess(fn.index("if (!hideKey())"), fn.index("createElement(\"script\")"))
-        self.assertEqual(self.js.count("GSI_SRC"), 2)  # defined once, used once: inside loadGsi
+    def test_key_is_kept_and_hidden_before_the_browser_leaves(self):
+        fn = re.search(r"async function goSignin\(\) \{(.*?)\n\}", self.js, re.S).group(1)
+        self.assertLess(fn.index("r.url.startsWith(GOOGLE_SIGNIN)"), fn.index("location.assign(r.url)"))
+        self.assertIn("r.url.includes(KEY)", fn)
+        self.assertLess(fn.index("if (!hideKey())"), fn.index("location.assign(r.url)"))
+        self.assertEqual(self.js.count("location.assign("), 1)
         hide = re.search(r"function hideKey\(\) \{(.*?)\n\}", self.js, re.S).group(1)
+        self.assertIn('sessionStorage.setItem("mc-k", KEY)', hide)
         self.assertIn("history.replaceState(null, \"\", location.pathname)", hide)
         self.assertIn("location.hash === \"\"", hide)
+        self.assertNotIn('localStorage.setItem("mc-k"', self.js)
 
-    def test_token_goes_only_in_the_header_and_session_storage(self):
-        self.assertEqual(self.js.count('"X-Google-Token"'), 1)
-        self.assertNotIn("localStorage.setItem(\"mc-gid\"", self.js)
-        self.assertNotRegex(self.js, r"console\.\w+\(.*gToken")
+    def test_sign_in_buttons_are_our_own_with_googles_mark_unaltered(self):
+        with open(os.path.join(ROOT, "functions", "static", "google-g.svg"), "rb") as f:
+            svg = f.read()
+        import hashlib
+        # Google's "G" exactly as Google publishes it: four paths, four colours, nothing else.
+        self.assertEqual(hashlib.sha256(svg).hexdigest(), "fc6f20c2f91e7da3ebf423a4ed710cc6ca05c0f5cc0f1b6382774b5409b5f541")
+        self.assertEqual(re.findall(rb'fill="(#[0-9A-F]{6})"', svg), [b"#EA4335", b"#4285F4", b"#FBBC05", b"#34A853"])
+        for banned in (b"<script", b"href", b"<style", b"<image", b"onload"):
+            self.assertNotIn(banned, svg)
+        mark = '<span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span>'
+        self.assertIn(f'<button class="btn wide gsign" id="gSignBtn" type="button">{mark}<span>SIGN IN WITH GOOGLE</span></button>', self.html)
+        self.assertIn(f'<button class="btn wide gsign hide" id="modSignBtn" type="button">{mark}<span>MODERATOR SIGN-IN</span></button>', self.html)
+        self.assertEqual(self.html.count("google-g.svg"), 2)
+        main = load_main()
+        body, code, h = main.page(FakeRequest("GET", "/static/google-g.svg"))
+        self.assertEqual((code, h["Content-Type"], body), (200, "image/svg+xml", svg))
+
+    def test_the_page_never_touches_the_token(self):
+        self.assertNotIn("document.cookie", self.js)
+        self.assertNotIn("id_token", self.js)
 
 
 if __name__ == "__main__":

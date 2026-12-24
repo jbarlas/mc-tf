@@ -98,7 +98,8 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
 The block textures are Pixel Perfection by XSSheep (CC BY-SA 4.0), served from
 `functions/static/textures/` with their licence and credits
 ([CREDITS.md](functions/static/textures/CREDITS.md)). Everything else on the page (lettering,
-buttons, dog, scene, and the grass-block tab icon drawn by `scripts/make-favicon.py`) is our own; the font is Press Start 2P (SIL OFL, licence beside it).
+buttons, dog, scene, and the grass-block tab icon drawn by `scripts/make-favicon.py`) is our own,
+except the "G" on the sign-in buttons, which is Google's logo (a trademark of Google LLC), unaltered; the font is Press Start 2P (SIL OFL, licence beside it).
 
 ## What it creates
 
@@ -242,8 +243,9 @@ Owner tools need **two things**: the owner link *and* a Google sign-in with an a
 `owner_emails`. The owner link on its own behaves exactly like the friend link, so a leaked or
 forwarded owner link can't stop the server, change worlds or players, or override the budget lock.
 **Until this step is done, Owner tools are off for everyone** (`./scripts/tf.sh output owner_signin`
-says which). Friend links never need a Google account, and load nothing from Google unless someone
-presses **Moderator sign-in** (see [Moderators](#5-moderators-optional)).
+says which). Friend links never need a Google account. Nothing from Google is ever loaded into the
+page: signing in takes the browser to Google's own sign-in page and back, so it doesn't depend on
+pop-ups, third-party cookies or a browser's tracking protection.
 
 Google sign-in needs an OAuth client ID, which can only be created in the console (there is no
 Terraform resource for it in a personal project). Do this once, in the same project, signed in to
@@ -256,23 +258,33 @@ the console with your personal account:
    contact address, audience **External**. Leave the app in **Testing** and add your own Google
    account under **Audience › Test users**. No logo, no extra scopes, no verification needed.
 3. **Clients › Create client**: application type **Web application**, any name. Under **Authorized
-   JavaScript origins** add the address from step 1 exactly (`https://…run.app`, no path, no trailing
-   slash). Leave redirect URIs empty. Create it and copy the **Client ID** (it ends in
-   `.apps.googleusercontent.com`). You don't need the client secret; don't download or save it.
+   redirect URIs** add the address from step 1 followed by `/signin`, exactly
+   (for example `https://mc-start-page-xxxxxxxx-ue.a.run.app/signin`: no trailing slash, nothing
+   after it). JavaScript origins can stay
+   empty. Create it and copy the **Client ID** (it ends in `.apps.googleusercontent.com`). You don't
+   need the client secret; don't download or save it.
 4. In `terraform.tfvars` (gitignored; never commit these):
    ```hcl
    owner_emails           = ["you@gmail.com"]
    google_oauth_client_id = "123456789012-xxxxxxxx.apps.googleusercontent.com"
    ```
    then `./scripts/tf.sh apply`.
-5. Open the owner link. Under the menu there is now a **Sign in with Google** button; sign in with
-   the account from `owner_emails` and Owner tools appear. Google can take a few minutes (sometimes
-   longer) to accept a new origin; until then the button doesn't show and the page says so.
+5. Open the owner link. Under the menu there is now a **Sign in with Google** button. It takes you
+   to Google; pick the account from `owner_emails`, and you land back on the page with Owner tools.
+   Google can take a few minutes (sometimes longer) to accept a new redirect URI; until then
+   Google shows "Error 400: redirect_uri_mismatch" instead of the account list.
 
-A sign-in lasts about an hour (that's how long Google's ID token is valid) and is kept for the
-browser tab only; after that the page asks you to sign in again. On the owner link the page takes
-the key out of the address bar once it has read it (it stays in that tab), so keep the link itself
-somewhere safe rather than copying it back from the browser. **Sign out** is at the bottom of Owner tools. To give someone else the full owner role, add their
+**Upgrading from the pop-up sign-in** (before this change the client had a *JavaScript origin* and
+no redirect URI): open the same client in the console, add `https://…run.app/signin` under
+**Authorized redirect URIs**, save, then apply. Nothing else changes; the client ID stays the same.
+Use the `run.app` address (the one Terraform prints). Sign-in doesn't work through the older
+`cloudfunctions.net/…` address, because the way back has to be `/signin` at the top of the site.
+
+A sign-in lasts about an hour (that's how long Google's ID token is valid); after that the page
+says so and you sign in again. It is kept in a cookie for this site that scripts can't read, so it
+is shared by the tabs of one browser. When you press the button, the page takes the key out of the
+address bar and keeps it for that tab, because the way back from Google lands on the bare page
+address; so keep the link itself somewhere safe rather than copying it back from the browser. **Sign out** is at the bottom of Owner tools. To give someone else the full owner role, add their
 address to `owner_emails` (and to the test users), apply, and give them the owner link. To let
 someone help without that much power, make them a moderator instead:
 
@@ -581,23 +593,28 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     remove an operator or the owner's own player (`owner_minecraft_name`). A
     permission that isn't in the table is refused for everyone, and the page only *hides* what a
     role can't do; the server refuses it regardless. A test checks every route against every role.
-  - The token is an identity proof only (no access to your Google account), is valid for about an
-    hour, and is kept in the tab's `sessionStorage`. There is no server session or cookie.
-  - Google's script is loaded only on the owner link, or on the friend link after a visitor
-    presses Moderator sign-in (shown only while there are moderators). With sign-in configured, the CSP adds
-    exactly the four sources Google documents (`https://accounts.google.com/gsi/client`,
-    `/gsi/style`, `/gsi/` for requests and its button frame); the page itself then sends its origin
-    (never a path) as referrer so Google can check the site, and allows Google's pop-up to answer.
-    Inline script and style stay blocked, Google's included. (The CSP is the same for both links,
-    because the server can't tell them apart when it sends the page; friend pages just never use
-    the Google sources.)
-  - **Google's script is third-party code running in the page** (owner link only). Before it is
-    added, the page removes the key from the address bar (and keeps it for the tab, so a reload
-    still works), so the key is never part of a URL or referrer that script could pass on. If the
-    address can't be cleared, the script isn't loaded. That stops accidental disclosure; code
-    running in the page could still read the key on purpose, which is why the key alone no longer
-    makes anyone the owner. Bookmark the owner link from Terraform's output, not from the address
-    bar after opening it.
+  - The token is an identity proof only (no access to your Google account; the only scopes asked
+    for are `openid email`) and is valid for about an hour.
+  - **Signing in is a plain redirect** (OpenID Connect, `response_mode=form_post`): the page asks
+    the server for Google's sign-in address, the browser goes there, and Google sends it back
+    with a form POST to `/signin`. No script, frame or style of Google's is ever on the page, so
+    the CSP is same-origin only, with or without sign-in, and nothing depends on pop-ups or
+    third-party cookies.
+    - The address sent to Google holds the public client ID, the return address and two hashes.
+      Never the key (it stays in the tab's `sessionStorage` while the browser is away), never an
+      e-mail address. The token comes back in a POST body, never in a URL.
+    - Each attempt has a random value in a cookie (`__Host-`, `Secure`, `HttpOnly`,
+      `SameSite=None` because Google's POST is cross-site, 10 minutes, removed on return). `/signin`
+      accepts an answer only if its `state` matches that cookie and the token's `nonce` matches it
+      too: only the browser that started a sign-in can finish it, and only with a token issued
+      for that attempt. Anything else (a made-up request, a sign-in that took longer than ten
+      minutes) just lands on the page, not signed in, and is not written to the owner's log viewer.
+    - The accepted token is then kept in a second cookie (`__Host-`, `Secure`, `HttpOnly`,
+      `SameSite=Lax`, one hour). The server holds no session: it checks the token's signature,
+      audience, issuer, expiry and verified e-mail again on every request.
+    - **The cookie alone does nothing.** Every request still needs the key in a header, which
+      another site can't send, and a request whose `Origin` is another site is refused as well.
+      **Sign out** removes the cookie.
   - If you lose access to the Google account, change `owner_emails` and apply; gcloud
     (`start_cmd`/`stop_cmd` outputs) never depends on the page.
   - Both tokens are 32 random characters, generated by Terraform (or supplied by you in tfvars), stored in

@@ -12,8 +12,8 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
     moderator: the allowlist (not operators, not the owner's own entry),
     switching worlds, start and stop, logs and activity; never deleting or
     creating worlds, the budget, or roles.
-  - OWNER_TOKEN *plus* a Google ID token for an account in OWNER_EMAILS (the
-    ``X-Google-Token`` header) is the owner, who may also stop, start despite
+  - OWNER_TOKEN *plus* a Google ID token for an account in OWNER_EMAILS (in the
+    sign-in cookie, see signin_start) is the owner, who may also stop, start despite
     the budget lock, create, switch and delete worlds, and edit the allowlist
     and operators. Owner-only data (worlds, seeds, disk, players, budget,
     activity) is only ever returned to the owner. OWNER_TOKEN without a valid sign-in is
@@ -56,7 +56,7 @@ import struct
 import threading
 import time
 from datetime import datetime
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode
 
 import functions_framework
 import google.auth
@@ -801,8 +801,11 @@ def _verified_claims(token, certs):
     return claims if isinstance(claims, dict) else None
 
 
-def google_account(token):
+def google_account(token, nonce=None):
     """Whose current Google sign-in is this ID token? Returns (state, e-mail).
+
+    With `nonce` (only when a sign-in comes back from Google, see signin_finish),
+    the token must also have been issued for that one sign-in attempt.
 
     The e-mail (lower case) is given only with state "ok". States are fixed:
 
@@ -837,10 +840,153 @@ def google_account(token):
         return "invalid", None
     if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp + CLOCK_SKEW <= time.time():
         return "invalid", None
+    if nonce is not None and not (isinstance(claims.get("nonce"), str)
+                                  and hmac.compare_digest(claims["nonce"].encode(), nonce.encode())):
+        return "invalid", None
     email = claims.get("email")
     if claims.get("email_verified") is not True or not isinstance(email, str) or not email:
         return "denied", None
     return "ok", email.lower()
+
+
+# ---- Signing in: a plain redirect to Google and back (OpenID Connect) ---------------
+# No script from Google runs on the page and nothing depends on pop-ups, frames
+# or third-party cookies, so it works the same in every browser:
+#
+#   1. The page (which has the key) asks POST /api/signin/start. The answer is
+#      Google's sign-in address; with it comes a cookie holding a fresh random
+#      value. The address carries only hashes of that value (state and nonce).
+#   2. The browser goes to Google. Google sends it back with a form POST to
+#      /signin: the ID token and the state. Never in a URL.
+#   3. signin_finish() accepts it only from the browser that started it (the
+#      cookie matches the state), only if the token is valid for this page and
+#      was issued for this attempt (the nonce), then keeps the token in a
+#      cookie the page's scripts can't read, and sends the browser to the page.
+#
+# From then on the token travels in that cookie and google_account() checks it
+# on every request, exactly as before. The cookie alone does nothing: every
+# API call still needs the key in a header, which another site can't send.
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+SESSION_COOKIE = "__Host-mc-g"     # the Google ID token (about an hour, like the token itself)
+FLOW_COOKIE = "__Host-mc-signin"   # one sign-in attempt
+SESSION_SECONDS, FLOW_SECONDS = 3600, 600
+FLOW_RE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?\Z")
+LOCAL_HOST_RE = re.compile(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?\Z")
+MAX_FORM = 8192
+
+
+def _flow_hash(what, value):
+    return hashlib.sha256(f"mc-signin:{what}:{value}".encode()).hexdigest()
+
+
+def _cookie(name, value, seconds, same_site):
+    """A cookie for this host only, over TLS only, that scripts can't read. seconds=0 removes it."""
+    return f"{name}={value}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite={same_site}"
+
+
+def request_cookie(request, name):
+    value = (getattr(request, "cookies", None) or {}).get(name)
+    return value if isinstance(value, str) else None
+
+
+def signin_redirect_uri(request):
+    """Where Google sends the browser back: this page's own address + /signin (registered in
+    the OAuth client; Google refuses anything else, so a made-up Host header gets nowhere)."""
+    host = (getattr(request, "host", "") or "").lower()
+    if not HOST_RE.fullmatch(host):
+        return None
+    return ("http://" if LOCAL_HOST_RE.fullmatch(host) else "https://") + host + "/signin"
+
+
+def same_origin(request):
+    """False for a request a browser says another site made. Every API call needs the key in a
+    header, which another site can't send; this is a second lock now that a cookie is involved.
+    (No Origin header at all: not a cross-site browser request. Browsers always send it there.)"""
+    origin = request.headers.get("Origin")
+    if origin is None:
+        return True
+    own = signin_redirect_uri(request)
+    return own is not None and origin == own[:-len("/signin")]
+
+
+def signin_start(request, signin):
+    """POST /api/signin/start (any valid key that is offered sign-in): where to send the browser."""
+    redirect_uri = signin_redirect_uri(request)
+    if signin is None or not SIGNIN_READY or redirect_uri is None:
+        return _json(409, {"error": "Google sign-in isn't set up for this link."})
+    flow = secrets.token_urlsafe(32)
+    query = urlencode({
+        "client_id": GOOGLE_CLIENT_ID, "response_type": "id_token", "response_mode": "form_post",
+        "scope": "openid email", "redirect_uri": redirect_uri, "prompt": "select_account",
+        "state": _flow_hash("state", flow), "nonce": _flow_hash("nonce", flow)})
+    body, code, headers = _json(200, {"url": f"{GOOGLE_AUTH_URL}?{query}"})
+    # SameSite=None: it has to come back with Google's cross-site POST. It is useless on its own.
+    headers["Set-Cookie"] = _cookie(FLOW_COOKIE, flow, FLOW_SECONDS, "None")
+    return body, code, headers
+
+
+def signin_finish(request):
+    """POST /signin: Google's answer (a form: id_token, state). No key here, the browser comes
+    straight from Google. Whatever arrives, the browser is sent on to the page and the attempt
+    is over; it is signed in only if this browser started the attempt (the cookie matches the
+    state) and the token is good. So a sign-in that took too long, or a made-up request, just
+    lands on the page, not signed in, and learns nothing."""
+    if not SIGNIN_READY:
+        return not_found()
+    cookies = [_cookie(FLOW_COOKIE, "", 0, "None")]
+    flow = request_cookie(request, FLOW_COOKIE)
+    size = request.content_length
+    result = "no attempt"
+    # The body is read only when its declared size is known and small (no chunked or oversized uploads).
+    if flow and FLOW_RE.fullmatch(flow) and isinstance(size, int) and 0 < size <= MAX_FORM:
+        raw = request.get_data(cache=False)[:MAX_FORM + 1]
+        try:
+            form = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=8) if len(raw) <= MAX_FORM else {}
+        except ValueError:
+            form = {}
+        state, token = (form.get("state") or [""])[0], (form.get("id_token") or [""])[0]
+        if hmac.compare_digest(state.encode(), _flow_hash("state", flow).encode()):
+            result, _ = google_account(token, nonce=_flow_hash("nonce", flow))
+            if result in ("ok", "denied"):   # a real Google sign-in for this page; who that is, caller_role() says on every request
+                cookies.append(_cookie(SESSION_COOKIE, token, SESSION_SECONDS, "Lax"))
+    if len(cookies) == 1:
+        signin_rejected(result)
+    headers = [(k, v) for k, v in SECURITY_HEADERS.items()] + [("Location", "/")] + [("Set-Cookie", c) for c in cookies]
+    return "", 303, headers
+
+
+_signin_rejects = {"count": 0, "said": 0.0}
+
+
+def signin_rejected(result):
+    """Count a sign-in answer that wasn't accepted. Anyone can cause these without a key (the
+    attempt cookie and state are values the caller picks), so they never go into the owner's log
+    viewer, where they could push real entries out, and Cloud Logging gets one line a minute at most."""
+    with _signin_lock:
+        _signin_rejects["count"] += 1
+        now = time.time()
+        if now - _signin_rejects["said"] < 60:
+            return
+        count, _signin_rejects["count"], _signin_rejects["said"] = _signin_rejects["count"], 0, now
+    print(f"sign-in: {count} answer(s) not accepted in the last minute (latest: {result})")
+
+
+_signin_lock = threading.Lock()
+NOT_FOUND_PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">"
+                  b"<title>Not found</title></head><body><p>Not found.</p><p><a href=\"/\">Back to the page</a></p></body></html>")
+
+
+def not_found():
+    """The 404 for an address a browser may be looking at (anything outside /api/): one fixed
+    page, the same whatever the reason. A sign-in that took too long ends here, hence the link."""
+    return NOT_FOUND_PAGE, 404, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+
+
+def signout():
+    body, code, headers = _json(200, {"message": "Signed out."})
+    headers["Set-Cookie"] = _cookie(SESSION_COOKIE, "", 0, "Lax")
+    return body, code, headers
 
 
 def caller_role(request):
@@ -868,7 +1014,7 @@ def caller_role(request):
         return None, None
     if key == "friend" and not MODERATOR_EMAILS:
         return "friend", None
-    state, email = google_account(request.headers.get("X-Google-Token"))
+    state, email = google_account(request_cookie(request, SESSION_COOKIE))
     role = "friend"
     if state == "ok":
         if key == "owner" and email in OWNER_EMAILS:
@@ -1904,18 +2050,12 @@ with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
 STATIC_CACHE_FOREVER = "public, max-age=31536000, immutable"
 
 # Same-origin only. 'data:' images: the page draws its fallback textures on a
-# canvas and uses them as CSS backgrounds.
-# With owner sign-in configured, exactly the four sources Google documents for
-# Google Identity Services are added (its script, button frame, style sheet
-# and endpoints); still no inline script or style, and nothing else. (Google's
-# script tries two inline styles for a placeholder button. They stay blocked:
-# app.css hides the placeholder, and the real button is Google's own frame.)
-_GSI = "https://accounts.google.com/gsi/"
-CSP = ("default-src 'none'; script-src 'self'{script}; style-src 'self'{style}; img-src 'self' data:; "
-       "font-src 'self'; connect-src 'self'{gsi}; {frame}base-uri 'none'; form-action 'none'; "
-       "frame-ancestors 'none'").format(
-    script=f" {_GSI}client" if SIGNIN_READY else "", style=f" {_GSI}style" if SIGNIN_READY else "",
-    gsi=f" {_GSI}" if SIGNIN_READY else "", frame=f"frame-src {_GSI}; " if SIGNIN_READY else "")
+# canvas and uses them as CSS backgrounds. Google sign-in adds nothing here:
+# it is a plain redirect to Google and back (signin_start), no script, frame
+# or style of theirs is ever on the page.
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+       "frame-ancestors 'none'")
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -1924,13 +2064,9 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": CSP,
 }
-# The page itself, when sign-in is on. Google's button needs to see which site
-# it is on (origin only: never the path, and the key is in the fragment, which
-# is never part of a referrer) and its pop-up must be able to answer the page.
-INDEX_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
-if SIGNIN_READY:
-    INDEX_HEADERS.update({"Referrer-Policy": "strict-origin-when-cross-origin",
-                          "Cross-Origin-Opener-Policy": "same-origin-allow-popups"})
+# The page opens no window and is opened by none it needs to talk to (sign-in is a redirect).
+INDEX_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8",
+                 "Cross-Origin-Opener-Policy": "same-origin"}
 MAX_BODY = 4096
 
 
@@ -1962,7 +2098,8 @@ ACTIONS = {
     "/api/backups/download": export_download,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
-           ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin")}
+           ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
+           ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
 
 
@@ -2008,20 +2145,25 @@ def page(request):
 
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.
     # (The route is checked first: nothing but a real route reads any header.)
+    if (request.method, path) == ("POST", "/signin"):
+        return signin_finish(request)
     if (request.method, path) not in ROUTES:
-        return _json(404, {"error": "Not found."})
+        return _json(404, {"error": "Not found."}) if path.startswith("/api/") else not_found()
     role, signin = caller_role(request)
-    if role is None:
+    if role is None or not same_origin(request):
         return _json(404, {"error": "Not found."})
+    if path == "/api/signin/start":
+        return signin_start(request, signin)
+    if path == "/api/signout":
+        return signout()
     if path == "/api/skin":  # any valid key (friend or owner); answers with an image, not JSON
         return skin_response(request)
 
     code, out = _dispatch(request, path, role)
     if signin is not None:
         # Lets the page offer (or re-offer) Google sign-in: always on the owner
-        # link, and on the friend link only while there are moderators. The
-        # client ID is public.
-        out["signin"] = {**signin, "client_id": GOOGLE_CLIENT_ID if SIGNIN_READY else None}
+        # link, and on the friend link only while there are moderators.
+        out["signin"] = signin
     return _json(code, out)
 
 

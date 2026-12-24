@@ -285,7 +285,7 @@ variable "owner_minecraft_name" {
 }
 
 variable "google_oauth_client_id" {
-  description = "OAuth 2.0 Web client ID for Google sign-in on the start page (ends in .apps.googleusercontent.com). Created once in the console: README \"Owner sign-in\". Not a secret, but keep it in terraform.tfvars."
+  description = "OAuth 2.0 Web client ID for Google sign-in on the start page (ends in .apps.googleusercontent.com). Created once in the console, with <page address>/signin as an authorized redirect URI: README \"Owner sign-in\". Not a secret, but keep it in terraform.tfvars."
   type        = string
   default     = ""
 

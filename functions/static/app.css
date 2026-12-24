@@ -260,12 +260,14 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 
 /* Owner sign-in (owner link only, until signed in) */
 .signin { width: min(92vw, 400px); flex: none; margin: 0; padding: 10px 12px; text-align: center; background: rgba(20, 14, 8, .78); border: 2px solid #1b120a; }
+/* Our own stone button for Google sign-in (the page only sends the browser to Google). The mark is
+   Google's "G" logo, unaltered, on its white tile; "Google" and the G logo are trademarks of Google LLC. */
+.btn.gsign { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; padding-top: 9px; padding-bottom: 9px; }
+.title-screen > .btn.gsign { width: min(92vw, 400px); }
+.gmark { flex: none; display: grid; place-items: center; width: 26px; height: 26px; background: #fff; box-shadow: 0 0 0 2px #111; }
+.gmark img { display: block; width: 18px; height: 18px; image-rendering: auto; }
+.btn.gsign:disabled .gmark { opacity: .6; }
 .signin-note { font: 12px/1.5 var(--body); margin: 0 0 8px; color: #ffe9c0; }
-.gbtn { display: flex; justify-content: center; min-height: 44px; overflow: hidden; }
-/* Google's script draws a placeholder button styled by an inline <style>, which our CSP blocks on
-   purpose. Hide the placeholder; the real button is Google's own frame, which replaces it. */
-.gbtn [role="button"] { display: none; }
-.gbtn iframe { color-scheme: light; }
 .owner-signout { display: block; margin: 10px auto 0; color: #ddd; }
 
 /* ---------- Owner tools > Logs (read only) ---------- */
