@@ -57,6 +57,35 @@ class Store(Base):
         self.assertEqual(self.role_of("helper.person@example.org"), "friend")
         self.assertLessEqual(self.main.ROLES_CACHE_SECONDS, 10)
 
+    def test_a_poll_racing_a_removal_cant_bring_the_moderator_back(self):
+        import copy
+        self.change("add", NEW)
+        stale = copy.deepcopy(self.main.get_instance())             # a status poll read the instance here...
+        self.change("remove", NEW)                                   # ...the owner removed them...
+        self.main.describe(stale, "owner")                           # ...and the poll answers with its old read
+        self.assertEqual(self.role_of("helper.person@example.org"), "friend")
+
+    def test_a_slow_read_cant_overwrite_a_newer_change(self):
+        # The role check's own read of the list is out when the owner removes someone: the list it
+        # brings back is older than the removal, so it's dropped.
+        import copy
+        self.change("add", NEW)
+        self.main._roles_cache[0] = 0.0                              # due for a fresh read
+        real = self.main.get_instance
+        owner = self
+
+        def slow_read():
+            before = copy.deepcopy(real())
+            self.main.get_instance = real
+            owner.change("remove", NEW)                              # finishes while the read is out
+            return before
+        self.main.get_instance = slow_read
+        try:
+            self.assertEqual(self.main.page_moderator_keys(), set())
+        finally:
+            self.main.get_instance = real
+        self.assertEqual(self.role_of("helper.person@example.org"), "friend")
+
     def test_unreadable_list_fails_closed(self):
         self.change("add", NEW)
         self.main._roles_cache[0] = 0.0
@@ -188,6 +217,17 @@ class Page(unittest.TestCase):
         self.assertIn('askPlayer(li, x, m.email + " stops being a moderator at once. Remove?", "REMOVE", "stop"', js)
         fn = js[js.index("function renderRoles()"):js.index("async function roleAction(")]
         self.assertNotIn("innerHTML", fn)
+
+
+class RemovedTab(unittest.TestCase):
+    def test_a_removed_moderators_open_tab_goes_back_to_the_title(self):
+        with open(os.path.join(ROOT, "functions", "static", "app.js")) as f:
+            js = f.read()
+        fn = js[js.index("function render() {"):js.index("function renderRoles()")]
+        self.assertIn('if (st && wasStaff && !staff() && st.signin && st.signin.state === "denied") {', fn)
+        self.assertIn('if ($("ownerScreen").classList.contains("on")) showScreen("titleScreen");', fn)
+        self.assertIn("say(\"Your account isn't a moderator here any more.\");", fn)
+        self.assertIn("if (st) wasStaff = staff();", fn)
 
 
 class Terraform(unittest.TestCase):

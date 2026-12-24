@@ -1256,6 +1256,14 @@ def signout():
     return body, code, headers
 
 
+_caller = threading.local()   # this request's signed-in account (email_key), for per-account limits
+
+
+def caller_account():
+    """The signed-in account of the request being answered (set by caller_role), or None."""
+    return getattr(_caller, "account", None)
+
+
 def caller_role(request):
     """THE authorisation check: (role, sign-in) for a request.
 
@@ -1275,6 +1283,7 @@ def caller_role(request):
     It is None when sign-in isn't configured: then nobody is offered it, and a
     token is never even looked at.
     """
+    _caller.account = None
     if not key_ok(request.headers.get("X-Key")):
         return None, None
     if not SIGNIN_READY:
@@ -1283,6 +1292,7 @@ def caller_role(request):
     role = "friend"
     if state == "ok":
         key = email_key(email)
+        _caller.account = key
         if key in OWNER_KEYS:
             role = "owner"
         elif key in SEED_KEYS or key in page_moderator_keys():
@@ -1302,7 +1312,12 @@ ROLE_HISTORY = 20            # changes kept for Activity
 ROLES_CACHE_SECONDS = 5      # how stale the list a role check uses can be
 EMAIL_RE = re.compile(r"[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}\Z")
 EMPTY_ROLES = {"moderators": [], "history": []}
-_roles_cache = [0.0, None]   # [time read, page_roles()]
+# What the role check uses: [time, list]. The time is when the read that produced it STARTED
+# (or, for the owner's own change, when the write finished): a read that started earlier can't
+# replace it, so the cache never moves backwards (a status poll racing a removal can't bring the
+# removed moderator back).
+_roles_cache = [0.0, None]
+_roles_lock = threading.Lock()
 
 
 def clean_email(value):
@@ -1336,20 +1351,34 @@ def parse_roles(raw):
 
 
 def page_roles(inst=None):
-    """The moderators added on the page. From `inst` when given, otherwise read at most every
-    ROLES_CACHE_SECONDS. If it can't be read, nobody added on the page is a moderator (fails closed)."""
-    if inst is None:
+    """The moderators added on the page.
+
+    With `inst` (an instance read earlier, to show the list): parsed from it, and the cache is
+    left alone. Without: the list the role check uses, read at most every ROLES_CACHE_SECONDS.
+    If it can't be read, nobody added on the page is a moderator (fails closed)."""
+    if inst is not None:
+        return parse_roles(metadata_items(inst).get(ROLES_KEY))
+    with _roles_lock:
         if _roles_cache[1] is not None and time.time() - _roles_cache[0] < ROLES_CACHE_SECONDS:
             return _roles_cache[1]
-        try:
-            inst = get_instance()
-        except Exception as exc:  # noqa: BLE001 - a role check must never crash the request
-            log_event("error", f"moderator list: couldn't read it ({type(exc).__name__}); page-added moderators are friends until it can be read")
-            _roles_cache[:] = [0.0, None]
-            return EMPTY_ROLES
+    started = time.time()
+    try:
+        inst = get_instance()
+    except Exception as exc:  # noqa: BLE001 - a role check must never crash the request
+        log_event("error", f"moderator list: couldn't read it ({type(exc).__name__}); page-added moderators are friends until it can be read")
+        return EMPTY_ROLES
     roles = parse_roles(metadata_items(inst).get(ROLES_KEY))
-    _roles_cache[:] = [time.time(), roles]
-    return roles
+    with _roles_lock:
+        if _roles_cache[1] is not None and _roles_cache[0] > started:
+            return _roles_cache[1]   # the owner changed the list while this read was out: theirs is newer
+        _roles_cache[:] = [started, roles]
+        return roles
+
+
+def remember_roles(roles):
+    """After the owner's own change: the role check uses the new list from now on."""
+    with _roles_lock:
+        _roles_cache[:] = [time.time(), roles]
 
 
 def page_moderator_keys():
@@ -1396,7 +1425,7 @@ def roles_change(role, body):
         history = ([{"at": int(time.time()), "op": action, "email": email}] + roles["history"])[:ROLE_HISTORY]
         new = {"v": 1, "moderators": mods, "history": history}
         set_metadata_key(inst, ROLES_KEY, json.dumps(new, separators=(",", ":"), sort_keys=True))
-        _roles_cache[:] = [time.time(), parse_roles(json.dumps(new))]
+        remember_roles(parse_roles(json.dumps(new)))
         print(f"roles: the owner {'added' if action == 'add' else 'removed'} a moderator")  # Cloud Logging; no address
         done = f"{email} is now a moderator." if action == "add" else f"{email} is no longer a moderator."
         return 200, {"message": done, **describe(get_instance(), role)}
@@ -2018,6 +2047,12 @@ def world_switch(role, body):
                                   f"Switching to {world_title(cfg, name)}.")
 
 
+def guest_fresh(inst, gs):
+    """Is `gs` (the VM's report) current: recent, and from this boot of the server?"""
+    return bool(inst.get("status") == "RUNNING" and gs and time.time() - gs["at"] < STATE_FRESH
+                and gs["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
+
+
 def world_create(role, body):
     no = denied(role, "world.create", "create worlds")
     if no:
@@ -2037,6 +2072,12 @@ def world_create(role, body):
         inst = get_instance()
         cfg, _ = load_config(inst)
         gs = guest_state() if inst.get("status") == "RUNNING" else None
+        # A folder copied onto the disk by hand isn't in the settings, and only the VM's report
+        # from this boot shows it. Creating a world with its name would use that folder, which
+        # is adopting it (owner only). So without a current report, only the owner may create.
+        if not may(role, "world.adopt") and not guest_fresh(inst, gs):
+            return _bad("Start the server first (and wait until it's ready): it checks that no folder "
+                        "on its disk has that name before a new world can be made.", 409)
         cfg = _prune_deletes(cfg, gs)
         if name in _known_worlds(cfg, gs) or name in cfg["delete"]:
             return _bad("A world with that name already exists (or is still being deleted).", 409)
@@ -2195,6 +2236,12 @@ EXPORT_MAX_BYTES = int(os.environ.get("EXPORT_MAX_GB", "20")) * 1_000_000_000
 EXPORT_PUT_SECONDS = 1800
 EXPORT_GET_SECONDS = 600    # the owner's download link
 EXPORT_MAX_AGE = 86400      # no download link for a .zip older than this (the bucket deletes it within a day more)
+# Zipping a whole world is heavy work on the VM: a few per hour for each signed-in account.
+# Kept in memory: the page runs as one instance (max_instance_count = 1 in page.tf).
+EXPORTS_PER_HOUR = 3
+_export_starts = {}          # account key -> times of its recent export starts
+_export_starts_lock = threading.Lock()
+NO_ACCOUNT = "(no account)"  # only reachable without sign-in configured, where nobody may export anyway
 RESTORE_LABEL = "mc-restore"  # on the VM while a restore runs: the time it was asked for
 PRE_BACKUP_TIMEOUT = 60
 WORLD_DEVICE = "world"      # device name of the world disk on the VM (vm.tf)
@@ -2401,18 +2448,37 @@ def parse_export(raw):
     return {"id": e["id"], "object": e["object"], "world": e["world"], "at": e["at"]}
 
 
+def export_rate_limited(now):
+    """None, or the refusal for the account making this request (caller_account())."""
+    who = caller_account() or NO_ACCOUNT
+    with _export_starts_lock:
+        recent = [t for t in _export_starts.get(who, []) if now - t < 3600]
+        _export_starts[who] = recent
+        if len(recent) >= EXPORTS_PER_HOUR:
+            at = time.strftime("%H:%M", time.gmtime(min(recent) + 3600))
+            return _bad(f"That's {EXPORTS_PER_HOUR} downloads in the last hour. Try again after {at} UTC.", 429)
+    return None
+
+
+def export_started(now):
+    with _export_starts_lock:
+        _export_starts.setdefault(caller_account() or NO_ACCOUNT, []).append(now)
+
+
+
 def export_start(role, body):
     no = denied(role, "backup.export", "download the world")
     if no:
         return no
+    limited = export_rate_limited(time.time())
+    if limited:
+        return limited
     if not (EXPORT_BUCKET and PAGE_SA):
         return _bad("World downloads aren't set up.", 409)
     with _action_lock:
         inst = get_instance()
         gs = guest_state() if inst.get("status") == "RUNNING" else None
-        fresh = bool(gs and time.time() - gs["at"] < STATE_FRESH
-                     and gs["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
-        if not fresh or not gs["world"]:
+        if not guest_fresh(inst, gs) or not gs["world"]:
             return _bad("Start the server first (and wait until it's ready): the world is zipped on the server.", 409)
         last = parse_export(metadata_items(inst).get(EXPORT_KEY))
         if last and gs["export"] and gs["export"]["id"] == last["id"] and gs["export"]["state"] in ("zipping", "uploading"):
@@ -2426,6 +2492,7 @@ def export_start(role, body):
         set_metadata_key(inst, EXPORT_KEY, json.dumps(
             {"v": 1, "id": export_id, "world": gs["world"], "object": obj, "at": now, "url": url,
              "max_bytes": EXPORT_MAX_BYTES}, separators=(",", ":"), sort_keys=True))
+        export_started(now)
     return 200, {"message": f"Zipping {gs['world']} on the server. The download starts when it's ready.",
                  "export": {"id": export_id, "state": "zipping"}}
 

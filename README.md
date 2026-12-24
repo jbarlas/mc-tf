@@ -334,12 +334,17 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
 | Logs and Activity | | yes | yes |
 | Backups: see the list, **Back up now** | | yes | yes |
-| Create a world (folder, display name, seed, mode, type), rename a world | | yes | yes |
-| Backups: download the current world (.zip) | | yes | yes |
+| Create a world (folder, display name, seed, mode, type), rename a world | | yes (create: while the server is running) | yes |
+| Backups: download the current world (.zip), 3 an hour per account | | yes | yes |
 | Delete a world, adopt a folder found on disk; world sizes, seeds and disk use | | | yes |
 | Backups: restore one | | | yes |
 | Budget: see spend, start past the budget lock | | | yes |
 | See who the moderators are, add or remove one | | | yes |
+
+A moderator creates worlds only while the server is running: a folder copied onto the disk by hand
+shows only in the server's report from its current boot, and making a world with that folder's name
+would take it over, which is the owner's call (the owner can create, or switch to a found folder,
+at any time).
 
 Owners are set only in `terraform.tfvars`. Moderators are added and removed by the owner in
 Server settings › **Roles** (no apply needed), or listed in `terraform.tfvars` as a starting point.

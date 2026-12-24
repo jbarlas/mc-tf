@@ -40,6 +40,7 @@ let st = null;          // last /api/status
 let stAt = 0;           // when it arrived (ms)
 let starting = false;   // START SERVER pressed, the server hasn't answered yet
 let wasRestoring = false;   // this page saw a restore running (to say when it ends)
+let wasStaff = false;       // the last status said owner or moderator (to notice a removal)
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
 let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
@@ -202,6 +203,14 @@ function layoutScene() {
 addEventListener("resize", layoutScene);
 function render() {
   const owner = st && st.role === "owner", override = can("budget.override");
+  // Taken off the moderator list: still signed in, but as an account that is nobody here now
+  // ("denied"). An open Server settings closes (back to the title) and the sign says why. A
+  // sign-in that ran out, or SIGN OUT, is different: see watchSignin.
+  if (st && wasStaff && !staff() && st.signin && st.signin.state === "denied") {
+    if ($("ownerScreen").classList.contains("on")) showScreen("titleScreen");
+    say("Your account isn't a moderator here any more.");
+  }
+  if (st) wasStaff = staff();
   setCls(document.body, "owner", owner);
   setCls(document.body, "staff", staff());
   setCls(document.body, "can-switch", can("world.switch"));

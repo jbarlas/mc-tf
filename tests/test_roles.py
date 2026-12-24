@@ -236,6 +236,12 @@ class Matrix(Base):
         self.api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(SECOND)})
         self.main._api = self.api
 
+    def running_with_report(self, worlds=(), others=()):
+        self.fresh(status="RUNNING", guest={"at": int(time.time()), "rev": 3, "world": "world", "phase": "idle",
+                                            "worlds": [{"name": n, "mb": 1, "played": 1} for n in worlds],
+                                            "others": list(others)})
+        self.api.inst["lastStartTimestamp"] = "2020-01-01T00:00:00+00:00"
+
     def did(self, *tails):
         return any(c[0] == "POST" and c[1] in tails for c in self.api.calls)
 
@@ -268,7 +274,8 @@ class Matrix(Base):
                                                 "worlds": [{"name": "found-it", "mb": 1, "played": 1}]})
             code = self.as_role(role, "POST", "/api/world/switch", {"name": "found-it"})[0]
             return (403 if code == 404 else code), self.did("/setMetadata")  # "no such world" is the refusal here
-        if action == "create world":
+        if action == "create world":   # with the server up and a current report (see Create below for when it's off)
+            self.running_with_report()
             code = self.as_role(role, "POST", "/api/world/create", {"name": "brand-new", **WORLD})[0]
             return code, self.did("/setMetadata")
         if action == "delete world":
@@ -330,12 +337,57 @@ class Matrix(Base):
 
     def test_a_moderator_at_the_world_limit_is_told_to_ask_the_owner(self):
         for role, want in (("moderator", "Ask the owner to delete one first."), ("owner", "Delete one first.")):
-            self.fresh()
+            self.running_with_report()
             self.main.MAX_WORLDS = 2   # "world" and "second" already exist
             code, out = self.as_role(role, "POST", "/api/world/create", {"name": "brand-new", **WORLD})
             self.assertEqual(code, 409, role)
             self.assertTrue(out["error"].endswith(" " + want), out["error"])
             self.assertFalse(self.did("/setMetadata"))
+
+    def test_a_moderator_cant_adopt_a_folder_by_creating_a_world(self):
+        # Server off: the disk can't be checked, so a moderator can't create (the name might be a
+        # folder copied in by hand, and creating would adopt it). The owner can: adopting is theirs.
+        self.fresh()
+        code, out = self.as_role("moderator", "POST", "/api/world/create", {"name": "copied-in", **WORLD})
+        self.assertEqual(code, 409)
+        self.assertIn("Start the server first", out["error"])
+        self.assertFalse(self.did("/setMetadata"))
+        self.fresh()
+        self.assertEqual(self.as_role("owner", "POST", "/api/world/create", {"name": "copied-in", **WORLD})[0], 200)
+        # Server on with a current report: a name that is a folder there is refused either way.
+        for kw in ({"worlds": ["copied-in"]}, {"others": ["copied-in"]}):
+            self.running_with_report(**kw)
+            code, out = self.as_role("moderator", "POST", "/api/world/create", {"name": "copied-in", **WORLD})
+            self.assertEqual(code, 409, kw)
+            self.assertIn("already", out["error"])   # refused for the folder, not for a missing report
+            self.assertFalse(self.did("/setMetadata"))
+        # A report from before this boot proves nothing.
+        self.running_with_report()
+        self.api.inst["lastStartTimestamp"] = "2999-01-01T00:00:00+00:00"
+        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create", {"name": "brand-new", **WORLD})[0], 409)
+
+    def test_a_few_downloads_an_hour_for_each_account(self):
+        self.running_with_report()
+        self.api.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps(
+            {"v": 1, "moderators": ["mod2@example.org"], "history": []})})
+        for i in range(self.main.EXPORTS_PER_HOUR):
+            self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200, i)
+        code, out = self.as_role("moderator", "POST", "/api/backups/export", {})
+        self.assertEqual(code, 429)
+        self.assertRegex(out["error"], r"^That's 3 downloads in the last hour\. Try again after \d\d:\d\d UTC\.$")
+        # Each account has its own allowance.
+        self.assertEqual(self.call("POST", "/api/backups/export", KEY, "mod2@example.org", {})[0], 200)
+        self.assertEqual(self.as_role("owner", "POST", "/api/backups/export", {})[0], 200)
+        # An hour on, the first account may again.
+        self.main._export_starts[self.main.email_key(MOD_EMAIL)] = [t - 3601 for t in self.main._export_starts[self.main.email_key(MOD_EMAIL)]]
+        self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200)
+
+    def test_a_refused_download_doesnt_count(self):
+        self.fresh()   # server off: refused before anything is zipped
+        for _ in range(self.main.EXPORTS_PER_HOUR + 1):
+            self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 409)
+        self.running_with_report()
+        self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200)
 
     def test_matrix_covers_every_route(self):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
