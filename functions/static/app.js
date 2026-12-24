@@ -9,7 +9,7 @@
 // the server's list of what this visitor may do; the server checks every
 // action itself, so hiding is only for tidiness.
 
-const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
+const S = { loc: "meadow", tod: "cycle", weather: "clear", breed: "beagle", motion: true, motionChosen: false };
 // The key: from the link; or (after hideKey() below, on the way back from Google) from this
 // tab's storage; or, once it has worked here, from this device's storage, so the bare address
 // opens the page too. See keyKeeper in tools.js. It is never logged and never put in a query string.
@@ -670,12 +670,13 @@ function loadScene() {
     if (["meadow", "island", "camp", "field"].includes(v.loc)) S.loc = v.loc;
     if (["cycle", "day", "sunset", "night"].includes(v.tod)) S.tod = v.tod;
     if (["clear", "rain", "snow"].includes(v.weather)) S.weather = v.weather;
+    if (typeof v.breed === "string" && Object.prototype.hasOwnProperty.call(DOG_BREEDS, v.breed)) S.breed = v.breed;
     if (typeof v.motion === "boolean") { S.motion = v.motion; S.motionChosen = true; }
   } catch (e) { /* ignore bad storage */ }
   if (!S.motionChosen) S.motion = !reduceMQ.matches;
 }
 function saveScene() {
-  try { localStorage.setItem("mc-scene", JSON.stringify({ loc: S.loc, tod: S.tod, weather: S.weather, ...(S.motionChosen ? { motion: S.motion } : {}) })); } catch (e) { /* private mode */ }
+  try { localStorage.setItem("mc-scene", JSON.stringify({ loc: S.loc, tod: S.tod, weather: S.weather, breed: S.breed, ...(S.motionChosen ? { motion: S.motion } : {}) })); } catch (e) { /* private mode */ }
 }
 function syncScene() {
   document.querySelectorAll("#sceneScreen .opts").forEach((g) => {
@@ -685,6 +686,7 @@ function syncScene() {
       if (key === "tod") b.disabled = S.loc === "camp" || S.loc === "field";
     });
   });
+  if ($("breedSel").value !== S.breed) $("breedSel").value = S.breed;
   $("todNote").textContent = S.loc === "camp" ? "Night camp is always night." : S.loc === "field" ? "Golden field is always golden hour." : "";
   $("motionNote").textContent = S.motionChosen ? "" : "Following your device's reduce-motion setting.";
   // "This device remembers the link": shown while it does, and (with what happens next) right after forgetting.
@@ -701,6 +703,13 @@ document.querySelectorAll("#sceneScreen .opts .btn").forEach((b) => b.addEventLi
   saveScene(); syncScene();
   if (key === "motion") restartLoop(); else applyScene();
 }));
+
+// The dog's breed: both scenes draw the one chosen here (scene.js and character.js each have the list).
+$("breedSel").onchange = () => {
+  const v = $("breedSel").value;
+  if (!Object.prototype.hasOwnProperty.call(DOG_BREEDS, v)) return;
+  S.breed = v; saveScene(); applyScene();
+};
 
 // ---------------------------------------------------------------- tabs
 // Real tabs: aria-selected, one Tab stop for the whole bar (the chosen tab), and Left/Right/Home/End

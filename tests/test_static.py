@@ -526,7 +526,7 @@ console.log(JSON.stringify({ t0: at(0), t5: at(0.5), t8: at(0.8), t99: at(0.99),
 
     def test_scene_uses_the_shared_hearts(self):
         js = read("scene.js").decode()
-        self.assertIn("heartBurst(dog.x, dog.y - 15, Math.random)", js)
+        self.assertIn("heartBurst(dog.x, dog.y - dogHeight(dogBreed(S.breed)), Math.random)", js)   # from the top of the head, whatever the breed
         self.assertIn("stepHearts(hearts, dt)", js)
         self.assertIn("drawHearts(fx, hearts, camX)", js)
         self.assertNotIn("drawHeart(", js)
@@ -617,8 +617,163 @@ class DogLooks(unittest.TestCase):
         self.assertIn('dog.asleep = mode === "sleep";', scene)
         # the still scene's dog only ever sits or sleeps, and the tilt is drawn for the sitting pose alone
         sit = scene[scene.index('if (mode === "sit") {'):scene.index("const lift = frame")]
-        self.assertIn("tilt", sit)
-        self.assertEqual(scene.count("+ h"), sit.count("+ h"))
+        self.assertIn("const h = tilt || 0;", sit)
+        self.assertEqual(scene.count("tilt || 0"), 1)
+
+
+# The still scene's beagle (sit, walk, sleep) as it was drawn before there were breeds: taken from the old code.
+BEAGLE_STILL_SHA = "6e85a6b7ecf252fd4fabe4bd863b8b996fa6e5eb25d88479cd7db235f1f9269c"
+
+
+class DogBreeds(unittest.TestCase):
+    """Scene settings > DOG: nine breeds, our own art, the same list in both scenes, saved in this browser."""
+
+    IDS = ["beagle", "collie", "golden", "chihuahua", "corgi", "husky", "dachshund", "lab", "poodle"]
+
+    def node(self, script, *files):
+        out = subprocess.run(["node", "-e", script, *files], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def still(self):
+        js = read("scene.js").decode()
+        return js[js.index("// ---------------------------------------------------------------- dog companion"):js.index("// Hearts: sprite, timing")]
+
+    def test_one_list_everywhere(self):
+        html, scene, char = (read(n).decode() for n in ("index.html", "scene.js", "character.js"))
+        # wrapped in a label whose span names it: controls.js gives that name to the themed box (see ThemedControls)
+        sel = re.search(r'<label class="grp"><span>DOG</span>\s*<select class="inp" id="breedSel">(.*?)</select></label>', html, re.S).group(1)
+        ctl = read("controls.js").decode()
+        self.assertIn('const label = select.closest("label");', ctl)
+        self.assertIn('combo.setAttribute("aria-labelledby", text.id); list.setAttribute("aria-labelledby", text.id);', ctl)
+        # no select on the page is left for the themed box to announce without a name
+        for m in re.finditer(r"<select\b[^>]*>", html):
+            before = html[:m.start()]
+            inside_label = before.rfind("<label") > before.rfind("</label>") and "<span>" in before[before.rfind("<label"):]
+            self.assertTrue(inside_label or "aria-label=" in m.group(0), m.group(0))
+        opts = re.findall(r'<option value="([a-z]+)">([^<]+)</option>', sel)
+        self.assertEqual([o[0] for o in opts], self.IDS)            # the beagle first: it is the default
+        self.assertNotIn("selected", sel)
+        names = dict(opts)
+        self.assertEqual(names["collie"], "Border Collie")
+        still = self.node('const fs=require("fs");const o=new Function("S",process.argv[1]+";return DOG_BREEDS")({});'
+                          'console.log(JSON.stringify(Object.entries(o).map(([k,v])=>[k,v.name])))', self.still())
+        self.assertEqual(dict(still), names)
+        self.assertEqual([k for k, _ in still], self.IDS)
+        rig = char[char.index("const DOG_BREEDS = {"):char.index("function breedNow")]
+        self.assertEqual(re.findall(r"^  ([a-z]+): +\{", rig, re.M), self.IDS)
+        got = dict(re.findall(r'([a-z]+): "([^"]+)"', rig[rig.index("const DOG_BREED_NAMES"):]))
+        self.assertEqual(got, names)
+
+    def test_saved_with_the_scene_and_never_trusted(self):
+        js = read("app.js").decode()
+        self.assertIn('breed: "beagle"', js[js.index("const S = {"):].split("\n")[0])
+        self.assertIn('if (typeof v.breed === "string" && Object.prototype.hasOwnProperty.call(DOG_BREEDS, v.breed)) S.breed = v.breed;', js)
+        self.assertIn("weather: S.weather, breed: S.breed,", js)
+        change = js[js.index('$("breedSel").onchange'):].split("};")[0]
+        self.assertIn("if (!Object.prototype.hasOwnProperty.call(DOG_BREEDS, v)) return;", change)
+        self.assertIn("S.breed = v; saveScene(); applyScene();", change)
+        # an unknown or odd name in storage draws the beagle in both scenes
+        scene, char = read("scene.js").decode(), read("character.js").decode()
+        self.assertIn("Object.prototype.hasOwnProperty.call(DOG_BREEDS, id) ? DOG_BREEDS[id] : DOG_BREEDS.beagle", scene)
+        self.assertIn('return Object.prototype.hasOwnProperty.call(DOG_BREEDS, b) ? b : "beagle"; }', char)
+
+    def test_still_scene_art(self):
+        res = self.node(r"""
+const o = new Function("S", process.argv[1] + ";return {DOG_BREEDS, DOGC, dogBreed, dogRects, dogHeight}")({});
+const out = {};
+for (const id of Object.keys(o.DOG_BREEDS).concat(["constructor", "nope"])) {
+  const B = o.dogBreed(id), C = { ...o.DOGC, ...B.c }, r = { bad: [], box: {}, px: {} };
+  for (const mode of ["sit", "walk", "sleep"]) for (const frame of [0, 1]) for (const wag of [false, true]) for (const tilt of [-1, 0, 1]) {
+    const R = o.dogRects(mode, frame, wag, tilt, B); let x0 = 99, x1 = -99, y0 = 99, y1 = -99; const m = {};
+    for (const [x, y, w, h, k] of R) {
+      if (![x, y, w, h].every(Number.isInteger) || w < 1 || h < 1 || !/^#[0-9a-f]{6}$/.test(C[k] || "")) r.bad.push([mode, x, y, w, h, k]);
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x + w); y0 = Math.min(y0, y); y1 = Math.max(y1, y + h);
+      for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) m[(x + i) + "," + (y + j)] = C[k];
+    }
+    r.box[mode] = [x0, x1, y0, y1];
+    if (!frame && !wag && !tilt) r.px[mode] = Object.keys(m).sort().map((k) => k + m[k]).join(";");
+  }
+  r.height = o.dogHeight(B); out[id] = r;
+}
+console.log(JSON.stringify(out));""", self.still())
+        for bid in self.IDS:
+            r = res[bid]
+            self.assertEqual(r["bad"], [], bid)
+            for mode, (x0, x1, y0, y1) in r["box"].items():
+                self.assertTrue(-14 <= x0 and x1 <= 16 and -26 <= y0 and y1 <= 0, (bid, mode, x0, x1, y0, y1))
+            self.assertLess(-r["box"]["sleep"][2], -r["box"]["sit"][2], bid)           # asleep it lies low
+            self.assertGreaterEqual(-r["box"]["sit"][2], r["height"] - 1, bid)   # (the last pose drawn has its head a pixel down)
+        # the default dog is the one the page has always had, to the pixel
+        digest = hashlib.sha256("|".join(res["beagle"]["px"][m] for m in ("sit", "walk", "sleep")).encode()).hexdigest()
+        self.assertEqual(digest, BEAGLE_STILL_SHA)
+        self.assertEqual(res["nope"]["px"], res["beagle"]["px"])
+        self.assertEqual(res["constructor"]["px"], res["beagle"]["px"])
+        # proportions that read: a tiny chihuahua, a low corgi and dachshund, a big golden
+        h = {b: res[b]["height"] for b in self.IDS}
+        self.assertLess(h["chihuahua"], h["beagle"]); self.assertLess(h["corgi"], h["beagle"]); self.assertGreater(h["golden"], h["beagle"])
+        w = {b: res[b]["box"]["walk"][1] - res[b]["box"]["walk"][0] for b in self.IDS}
+        self.assertGreater(w["dachshund"], w["beagle"]); self.assertLess(w["chihuahua"], w["beagle"])
+        self.assertEqual(len({res[b]["px"]["sit"] for b in self.IDS}), 9)
+
+    def test_walk_around_rig(self):
+        char = read("character.js").decode()
+        part = char[char.index("const DOGC = {"):char.index("function paintDog")]
+        res = self.node(r"""
+const boxFaces = (b) => b, S = { breed: "beagle" };
+const o = new Function("boxFaces", "S", process.argv[1] + ";return {DOG_BASE, DOG_BREEDS, DOG_POSE, breedPoses, breedBoxes, breedNow}")(boxFaces, S);
+const out = {};
+for (const id in o.DOG_BREEDS) {
+  const B = { ...o.DOG_BASE, ...o.DOG_BREEDS[id] }, P = o.breedPoses(B), X = o.breedBoxes(B), r = { odd: [], nan: [], uv: [] };
+  for (const m in P) for (const f in P[m]) if (!Number.isFinite(P[m][f])) r.nan.push(m + "." + f);
+  for (const k in X) { const b = X[k];
+    for (const v of [...b.f, ...b.y, ...b.r]) if (!Number.isInteger(v * 4)) r.odd.push(k);
+    for (const ax of [b.f, b.y, b.r]) if (!Number.isInteger((ax[1] - ax[0]) * 2) || ax[1] <= ax[0]) r.odd.push(k);   // whole texture pixels
+    const d = b.f[1] - b.f[0], w = b.r[1] - b.r[0], h = b.y[1] - b.y[0];
+    if (b.uv[0] < 0 || b.uv[1] < 0 || b.uv[0] + 4 * (d + w) > 256 || b.uv[1] + 2 * (d + h) > 128) r.uv.push(k);
+  }
+  // no two nets overlap on the texture (the two ears and the legs of a pair share one on purpose)
+  const ks = Object.keys(X).filter((k) => !/^(ear|leg)L$/.test(k)), rect = (b) => [b.uv[0], b.uv[1], 4 * (b.f[1] - b.f[0] + b.r[1] - b.r[0]), 2 * (b.f[1] - b.f[0] + b.y[1] - b.y[0])];
+  for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) { const a = rect(X[ks[i]]), c = rect(X[ks[j]]);
+    if (a[0] < c[0] + c[2] && c[0] < a[0] + a[2] && a[1] < c[1] + c[3] && c[1] < a[1] + a[3]) r.uv.push(ks[i] + "/" + ks[j]); }
+  r.sc = B.sc; r.stand = -P.stand.ky * B.sc; r.sitFl = P.sit.fl; r.lean = -P.sit.br; r.len = B.bl * B.sc; r.eye = [P.stand.eye, P.sit.eye, P.sleep.eye];
+  r.same = id === "beagle" ? JSON.stringify(P) === JSON.stringify(o.DOG_POSE) || ["stand", "sleep"].every((m) => Object.keys(P[m]).every((f) => Math.abs(P[m][f] - o.DOG_POSE[m][f]) < 1e-9)) : null;
+  out[id] = r;
+}
+const names = []; for (const b of ["husky", "", "nope", "constructor", "__proto__", 7]) { S.breed = b; names.push(o.breedNow()); }
+console.log(JSON.stringify({ out, names }));""", part)
+        self.assertEqual(res["names"], ["husky", "beagle", "beagle", "beagle", "beagle", "beagle"])
+        out = res["out"]
+        self.assertEqual(list(out), self.IDS)
+        for bid, r in out.items():
+            self.assertEqual((r["odd"], r["nan"], r["uv"]), ([], [], []), bid)
+            self.assertEqual(r["eye"], [1, 1, 0], bid)                       # every breed sleeps with its eyes shut
+            self.assertTrue(0.05 <= r["lean"] <= 0.95 and r["sitFl"] >= 1.6, (bid, r))
+        self.assertTrue(out["beagle"]["same"])
+        self.assertIn('poses: id === "beagle" ? DOG_POSE : breedPoses(B)', char)   # the default dog's poses are the old numbers themselves
+        tall = {b: out[b]["stand"] for b in self.IDS}
+        self.assertLess(tall["chihuahua"], tall["beagle"]); self.assertLess(tall["corgi"], tall["beagle"])
+        self.assertLess(tall["dachshund"], tall["beagle"]); self.assertGreater(tall["golden"], tall["beagle"])
+        self.assertGreater(out["dachshund"]["len"], out["beagle"]["len"])
+        self.assertLess(out["corgi"]["lean"], out["beagle"]["lean"])           # short legs: a flatter back when sitting
+
+    def test_every_pose_and_the_look_work_for_every_breed(self):
+        char, scene = read("character.js").decode(), read("scene.js").decode()
+        # one rig and one set of rules: the breed changes only what is drawn, never how the dog behaves
+        self.assertIn("const to = dogKit().poses[mode]", char)
+        draw = char[char.index("function drawDog(g, x, y, dog, t) {"):char.index("function drawShadow")]
+        for part in ("dog.headPitch", "dog.headYaw", "dog.walkAmp", "P.eye > 0.5 ? kit.awake : kit.asleep", "wag"):
+            self.assertIn(part, draw)
+        self.assertNotIn("breed", char[char.index("function updateDog"):char.index("function update(dt)")].lower())
+        self.assertIn("const B = breed || dogBreed(S.breed)", scene)
+        self.assertNotIn("breed", scene[scene.index("function update(dt)"):scene.index("function paint(dt)")].lower())
+
+    def test_our_own_art_only(self):
+        for name in ("scene.js", "character.js"):
+            js = read(name).decode()
+            dog = js[js.index("dog companion (our own design)"):js.index("function drawShadow" if name == "character.js" else "// Hearts: sprite, timing")]
+            for bad in ("drawImage(im", "new Image", ".png", "fetch(", "http"):
+                self.assertNotIn(bad, dog, (name, bad))
 
 
 class ThemedControls(unittest.TestCase):
