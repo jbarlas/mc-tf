@@ -439,6 +439,35 @@ class StartFlow(PageBase):
         self.api.inst["disks"] = [{"deviceName": "persistent-disk-0", "boot": True}]   # world disk off: a restore
         self.assertTrue(status()["restoring"])
 
+    def test_a_failed_label_clean_up_never_fails_the_status(self):
+        name = self.main.backups.snap_name("shutdown", NOW)
+        self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 200)
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "done", "from": name, "at": NOW}}
+
+        def broken(inst, labels):
+            raise self.main.ComputeError("labels refused")
+        self.main.set_labels = broken
+        code, out = call(self.main, "GET", "/api/status", FRIEND)
+        self.assertEqual((code, out["restoring"]), (200, False))   # over, even though the label stays for now
+        self.assertIn("mc-restore", self.api.inst["labels"])
+        self.main._restore_seen["at"] = 0
+        self.answers["list"] = self.main.BackupError("down")       # can't tell: still a normal answer
+        self.assertEqual(call(self.main, "GET", "/api/status", FRIEND)[0], 200)
+
+    def test_one_restore_check_at_a_time(self):
+        name = self.main.backups.snap_name("shutdown", NOW)
+        self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 200)
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "pending", "from": name, "at": NOW}}
+        asked = len(self.asked)
+        self.assertTrue(self.main._restore_check_lock.acquire(blocking=False))   # another request is checking
+        try:
+            self.assertTrue(call(self.main, "GET", "/api/status", FRIEND)[1]["restoring"])   # the last answer
+            self.assertEqual(len(self.asked), asked)                                         # and no second check
+        finally:
+            self.main._restore_check_lock.release()
+        call(self.main, "GET", "/api/status", FRIEND)
+        self.assertEqual(self.asked[asked][0], "list")
+
 
 class PageExport(PageBase):
     def setUp(self):

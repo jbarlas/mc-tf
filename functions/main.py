@@ -1562,9 +1562,14 @@ def restore_in_progress(inst, timeout=20):
         return True
     if state and state["state"] == "pending":
         return True
-    set_labels(inst, {k: v for k, v in labels.items() if k != RESTORE_LABEL})
-    inst["labels"] = {k: v for k, v in labels.items() if k != RESTORE_LABEL}
-    inst["labelFingerprint"] = get_instance().get("labelFingerprint")
+    # Over: take the label off. If that fails the restore is still over; the label is just tried
+    # again next time (never a failed status poll or start because of it).
+    try:
+        set_labels(inst, {k: v for k, v in labels.items() if k != RESTORE_LABEL})
+        inst["labels"] = {k: v for k, v in labels.items() if k != RESTORE_LABEL}
+        inst["labelFingerprint"] = get_instance().get("labelFingerprint")
+    except ComputeError as exc:
+        log_event("error", f"restore label clean-up: {exc}")
     return False
 
 
@@ -1596,6 +1601,7 @@ FRIEND_ERROR = "Something went wrong on our side. Try again in a minute. If it k
 # taken off once someone asks (restore_in_progress), so the status asks too, at most this often.
 RESTORE_RECHECK = 30
 _restore_seen = {"at": 0.0, "pending": False}
+_restore_check_lock = threading.Lock()   # one check at a time; concurrent polls use the last answer
 
 
 def restoring_now(inst, ask=False):
@@ -1608,9 +1614,14 @@ def restoring_now(inst, ask=False):
         return False
     if not ask:
         return True
-    now = time.time()
-    if now - _restore_seen["at"] >= RESTORE_RECHECK:
-        _restore_seen.update(at=now, pending=restore_in_progress(inst, timeout=5))
+    if time.time() - _restore_seen["at"] >= RESTORE_RECHECK and _restore_check_lock.acquire(blocking=False):
+        try:
+            if time.time() - _restore_seen["at"] >= RESTORE_RECHECK:   # not done meanwhile by another request
+                _restore_seen.update(at=time.time(), pending=restore_in_progress(inst, timeout=5))
+        except Exception as exc:  # noqa: BLE001 -- the status poll must answer whatever happens here
+            log_event("error", f"restore check: {exc}")
+        finally:
+            _restore_check_lock.release()
     return _restore_seen["pending"]
 
 
