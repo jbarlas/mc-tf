@@ -271,5 +271,26 @@ class PlayersPane(unittest.TestCase):
         self.assertNotIn("Mojang", pane)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class EmptyStates(unittest.TestCase):
+    """#22: Activity and Budget with nothing to show don't read like lost data."""
+
+    def test_budget_without_a_figure(self):
+        got = js('[budgetSpent({amount: 15, currency: "USD", spent_cents: null}), budgetSpent({amount: 15, currency: "USD", spent_cents: 450}), '
+                 'budgetSpent({amount: 20, currency: "EUR", spent_cents: 0})]')
+        self.assertEqual(got, ["No figure yet \u00b7 limit $15.00", "$4.50 of $15.00", "EUR 0.00 of EUR 20.00"])
+        self.assertNotIn('"?"', read("app.js") + read("tools.js"))
+
+    def test_activity_without_a_report(self):
+        self.assertEqual(js("[activityEmpty(false), activityEmpty(true), HOURS_NOTE]"), [
+            "Play history shows here while the server is running.",
+            "No report from the server yet. Activity shows up about a minute after the server starts.",
+            "Hours are a little lower than Google's bill (start-up time isn't counted)."])
+        fn = section(read("app.js"), "function renderActivity()", "\n}\n")
+        self.assertIn('$("aNote").textContent = activityEmpty(running());', fn)
+        self.assertIn("!a && running()", fn)                                # redrawn when the server starts or stops
+        self.assertNotIn("end of each boot", fn)
+
+
 if __name__ == "__main__":
     unittest.main()

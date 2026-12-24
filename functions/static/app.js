@@ -1059,9 +1059,8 @@ async function followZip() {
 // ---------------------------------------------------------------- budget (owner)
 function budgetView(b) {
   // One reading of the budget numbers, shared by the Budget and Activity tabs.
-  const money = (cents) => (b.currency === "USD" ? "$" : b.currency + " ") + (cents / 100).toFixed(2);
   const pct = b.spent_cents == null || !(b.amount > 0) ? null : Math.round(b.spent_cents / (b.amount * 100) * 100);
-  return { pct, spent: (pct === null ? "?" : money(b.spent_cents)) + " of " + money(b.amount * 100), chip: b.locked ? "LOCKED" : "UNLOCKED" };
+  return { pct, spent: budgetSpent(b), chip: b.locked ? "LOCKED" : "UNLOCKED" };
 }
 function renderBudget() {
   const b = st && st.budget; if (!b || !changed("budget", b)) return;
@@ -1117,12 +1116,12 @@ function renderActivity() {
   if (!can("activity")) return;
   const a = st.activity, b = st.budget, ul = $("actList"), sp = $("aSpark");
   // `at` moves with every report from the server; it is only shown when the server is off.
-  if (!changed("activity", [a && { ...a, at: a.live ? 0 : a.at }, b, hourNow(), shownTitle(st)])) return;
+  if (!changed("activity", [a && { ...a, at: a.live ? 0 : a.at }, b, hourNow(), shownTitle(st), !a && running()])) return;
   if (b) { const v = budgetView(b); $("aCost").textContent = v.spent; $("aLock").textContent = v.chip; $("aLock").classList.toggle("locked", b.locked); }
   ul.textContent = ""; sp.textContent = "";
   if (!a) {
     $("aHours").textContent = "--"; $("aSparkText").textContent = ""; sp.setAttribute("aria-label", "No data yet");
-    $("aNote").textContent = "No report from the server yet. Activity shows up about a minute after the server starts.";
+    $("aNote").textContent = activityEmpty(running());
     return;
   }
   $("aHours").textContent = (a.month_seconds / 3600).toFixed(1) + " h";
@@ -1149,7 +1148,7 @@ function renderActivity() {
   });
   if (!a.players.length) { const li = document.createElement("li"); li.className = "player act"; const m = document.createElement("span"); m.className = "pm"; m.textContent = "Nobody has joined yet."; li.append(m); ul.appendChild(li); }
   $("aNote").textContent = "World: " + shownTitle(st) + ". " + (a.live ? "Live from the server log" : "Last report " + new Date(a.at * 1000).toLocaleString() + " (the server is off)") +
-    ". This week is the last 7 days; days and months are counted in UTC. Server hours count from the end of each boot, so a few minutes less per start than Google bills.";
+    ". This week is the last 7 days; days and months are counted in UTC. " + HOURS_NOTE;
 }
 
 // ---------------------------------------------------------------- logs (owner, read only)

@@ -77,3 +77,18 @@ function nameProblem(name) {
 
 // ---- Players
 const NO_PLAYERS = "Nobody is on the list yet, so nobody can join. Add a Minecraft username below.";
+
+// ---- Budget and Activity
+// "$4.50 of $15.00"; before Google's first figure of the month, the limit alone (never "? of").
+function budgetSpent(b) {
+  const money = (cents) => (b.currency === "USD" ? "$" : b.currency + " ") + (cents / 100).toFixed(2);
+  return b.spent_cents == null || !(b.amount > 0) ? "No figure yet \u00b7 limit " + money(b.amount * 100)
+    : money(b.spent_cents) + " of " + money(b.amount * 100);
+}
+// Nothing to show: the history lives on the server, and this page only has what it has seen
+// since it last woke up. So an empty Activity tab is not lost data.
+function activityEmpty(isRunning) {
+  return isRunning ? "No report from the server yet. Activity shows up about a minute after the server starts."
+    : "Play history shows here while the server is running.";
+}
+const HOURS_NOTE = "Hours are a little lower than Google's bill (start-up time isn't counted).";
