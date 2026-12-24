@@ -641,7 +641,16 @@ class DogBreeds(unittest.TestCase):
 
     def test_one_list_everywhere(self):
         html, scene, char = (read(n).decode() for n in ("index.html", "scene.js", "character.js"))
-        sel = re.search(r'<select class="inp" id="breedSel" aria-labelledby="breedLbl">(.*?)</select>', html, re.S).group(1)
+        # wrapped in a label whose span names it: controls.js gives that name to the themed box (see ThemedControls)
+        sel = re.search(r'<label class="grp"><span>DOG</span>\s*<select class="inp" id="breedSel">(.*?)</select></label>', html, re.S).group(1)
+        ctl = read("controls.js").decode()
+        self.assertIn('const label = select.closest("label");', ctl)
+        self.assertIn('combo.setAttribute("aria-labelledby", text.id); list.setAttribute("aria-labelledby", text.id);', ctl)
+        # no select on the page is left for the themed box to announce without a name
+        for m in re.finditer(r"<select\b[^>]*>", html):
+            before = html[:m.start()]
+            inside_label = before.rfind("<label") > before.rfind("</label>") and "<span>" in before[before.rfind("<label"):]
+            self.assertTrue(inside_label or "aria-label=" in m.group(0), m.group(0))
         opts = re.findall(r'<option value="([a-z]+)">([^<]+)</option>', sel)
         self.assertEqual([o[0] for o in opts], self.IDS)            # the beagle first: it is the default
         self.assertNotIn("selected", sel)

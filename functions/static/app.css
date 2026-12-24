@@ -225,6 +225,7 @@ body.owner .owner-only { display: grid; }
 .menu-panel p { font: 13px/1.6 var(--body); margin: 0 0 8px; }
 .menu-panel kbd { font: 10px/1 var(--pix); padding: 3px 5px; background: #000; color: #fff; box-shadow: inset 0 0 0 1px #888; }
 .menu-panel .grp { margin: 0 0 12px; }
+.menu-panel label.grp { display: block; }   /* a group that is one labelled control (the DOG picker) */
 .menu-panel .grp > span { display: block; font: 8px/1.4 var(--pix); color: var(--light-soft); margin: 0 0 6px; }
 .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; } .opts.three { grid-template-columns: 1fr 1fr 1fr; }
 .opts .btn { font-size: 8px; padding: 11px 4px; }
