@@ -94,7 +94,6 @@ ERROR_CODES = ("world_refused", "players_later", "apply_failed")
 CHG_FILE = MNT + "/.mc-backup-marker"   # the change marker; on the world disk, so it is restored with it
 EXPORT_DIR = MNT + "/.mc-exports"       # the .zip while it is built and uploaded
 EXPORT_LAST = MNT + "/.mc-export-last"  # id of the last export handled (never repeated)
-SERVER_LOG = DATA + "/logs/latest.log"
 CHAT_COOLDOWN = 600                     # one !backup per 10 minutes
 SAY_BACKUP_OK = "Backup requested. A snapshot of the world is taken within 5 minutes."
 SAY_BACKUP_WAIT = "A backup was already requested in the last 10 minutes. Try again later."
@@ -104,11 +103,13 @@ EXPORT_ID_RE = re.compile(r"^[a-f0-9]{16}\Z")
 EXPORT_URL_RE = re.compile(r"^https://storage\.googleapis\.com(/[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]/exports/"
                            r"[a-z0-9-]{1,80}\.zip\?[A-Za-z0-9%&=._~-]{1,3000})\Z")
 EXPORT_SPARE = 200_000_000              # free bytes to leave on the world disk
-# Server log lines (logs/latest.log), matched whole. Vanilla: "[12:00:00] [Server thread/INFO]: ...";
-# Forge adds a date and a logger name. The name is the sender Minecraft itself wrote.
-LOG_HEAD = r"^\[[^\]\n]{1,40}\] \[Server thread/INFO\](?: \[[^\]\n]{1,80}\])?: "
+# A chat line in the server log (logs/latest.log), matched whole. Vanilla: "[12:00:00] [Server
+# thread/INFO]: ..."; Forge, Fabric and NeoForge add a date and/or a logger name; Paper writes
+# "[12:00:00 INFO]: ...". The name is the sender Minecraft itself wrote. (Joins and leaves are
+# recognised by JOIN_RE below, shared with the usage stats; either moves the change marker.)
+LOG_HEAD = (r"^(?:\[[^\]\n]{1,40}\] \[Server thread/INFO\](?: \[[^\]\n]{1,120}\])?"
+            r"|\[[0-9]{2}:[0-9]{2}:[0-9]{2} INFO\]): ")
 CHAT_BACKUP_RE = re.compile(LOG_HEAD + r"(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> !backup\Z")
-JOIN_RE = re.compile(LOG_HEAD + r"[A-Za-z0-9_]{3,16} joined the game\Z")
 
 # ---- validation (keep identical to functions/main.py) -----------------------
 # Used with fullmatch; \Z (not $) as well, since "$" would accept a trailing newline.
@@ -391,8 +392,25 @@ def get_attributes(etag=None, wait=55):
 _scan = [0.0, [], []]  # time, worlds, others: walking big worlds is slow, so at most once a minute
 
 
+_report_lock = threading.RLock()
+_last_report = [None]  # (applied, phase, seconds, error) of the newest report
+
+
 def report(applied, phase="idle", seconds=0, error=None, rescan=True):
     """Write mc/state. error is one of ERROR_CODES (anything else is sent as apply_failed)."""
+    with _report_lock:  # the export thread reports too (report_again)
+        _last_report[0] = (applied, phase, seconds, error)
+        _report(applied, phase, seconds, error, rescan)
+
+
+def report_again():
+    """Send the newest report once more (same phase), e.g. with new .zip progress in it."""
+    with _report_lock:
+        if _last_report[0]:
+            _report(*_last_report[0], rescan=False)
+
+
+def _report(applied, phase, seconds, error, rescan):
     if error and error not in ERROR_CODES:
         error = "apply_failed"
     if rescan or time.time() - _scan[0] > REPORT_EVERY:
@@ -938,21 +956,24 @@ class BackupWatch:
         Lines already there when the agent starts are never replayed (an old
         !backup must not fire again); a new log file is read from its start.
         """
-        try:
-            st = os.stat(self.log_path)
-        except OSError:
+        # The container owns the logs folder: open_log refuses symlinks (folder and file) and
+        # anything that isn't a regular file (a FIFO would block), and never blocks.
+        fd = open_log(self.log_path)
+        if fd is None:
             self._seen_log, self._ino = True, None
             return []
-        if not self._seen_log:
-            self._seen_log, self._ino, self._pos = True, st.st_ino, st.st_size
-            return []
-        if st.st_ino != self._ino or st.st_size < self._pos:
-            self._ino, self._pos, self._buf, self._skip = st.st_ino, 0, b"", False
-        if st.st_size == self._pos:
-            return []
-        with open(self.log_path, "rb") as f:
-            f.seek(self._pos)
-            data = f.read(262144)
+        try:
+            st = os.fstat(fd)
+            if not self._seen_log:
+                self._seen_log, self._ino, self._pos = True, st.st_ino, st.st_size
+                return []
+            if st.st_ino != self._ino or st.st_size < self._pos:
+                self._ino, self._pos, self._buf, self._skip = st.st_ino, 0, b"", False
+            if st.st_size == self._pos:
+                return []
+            data = os.pread(fd, 262144, self._pos)
+        finally:
+            os.close(fd)
         self._pos += len(data)
         *lines, rest = (self._buf + data).split(b"\n")
         if self._skip and lines:  # the tail of an over-long line: not a line of its own
@@ -1024,6 +1045,7 @@ def world_changed():
 # ---- backups: the world .zip -------------------------------------------------------
 
 _export = {"id": None, "state": None}  # reported in mc/state
+_switching = False  # switch_world holds BUSY too; an export finishing meanwhile must leave it
 
 
 def parse_export(raw):
@@ -1128,10 +1150,27 @@ def do_export(exp, applied, set_state):
         return "failed"
     finally:
         shutil.rmtree(EXPORT_DIR, ignore_errors=True)
-        try:
-            os.remove(BUSY)
-        except OSError:
-            pass
+        if not _switching:
+            try:
+                os.remove(BUSY)
+            except OSError:
+                pass
+
+
+def run_export(exp, applied):
+    """The export thread: zipping and uploading a big world takes minutes, and settings
+    changes, world switches and the usage stats must not wait for it."""
+    def set_state(state):
+        _export.update(id=exp["id"], state=state)
+        report_again()
+    log(f"export {exp['id']}: zipping {exp['world']}")
+    try:
+        final = do_export(exp, applied, set_state)
+    except Exception as exc:  # noqa: BLE001 - always end in a final state
+        log(f"export failed: {exc}")
+        final = "failed"
+    set_state(final)
+    log(f"export {exp['id']}: {final}")
 
 
 def read_last_export():
@@ -1262,7 +1301,9 @@ def switch_world(applied, cfg, target):
     Progress is reported with the new rev (picked up) and the old world (still
     running), so the page can show the countdown and knows when it's done.
     """
+    global _switching
     picked = dict(applied, rev=cfg["rev"])
+    _switching = True
     open(BUSY, "w").close()
     try:
         online = online_players() if container_running() else 0
@@ -1279,6 +1320,7 @@ def switch_world(applied, cfg, target):
         report(dict(picked, world=target), "starting", rescan=False)
         compose("up", "-d", "--force-recreate", timeout=600)
     finally:
+        _switching = False
         try:
             os.remove(BUSY)
         except OSError:
@@ -1323,7 +1365,7 @@ def do_run():
     threading.Thread(target=WATCH.run, name="backup-watch", daemon=True).start()
     if container_running():
         rcon_fixed("save-on")  # in case a previous agent died between save-off and save-on
-    last_export = read_last_export()
+    last_export, exporting = read_last_export(), None
     report(applied, "error" if error else "idle", error=error)
     last = time.time()
     while True:
@@ -1352,18 +1394,12 @@ def do_run():
             report(applied, "error" if error else "idle", error=error)
             last = time.time()
         exp = parse_export(attrs.get("mc-export"))
-        if exp and exp["id"] != last_export:
-            last_export = exp["id"]
+        if exp and exp["id"] != last_export and not (exporting and exporting.is_alive()):
+            last_export = exp["id"]  # one at a time; never the same one twice
             write_atomic(EXPORT_LAST, exp["id"] + "\n", 0o600)
-
-            def set_state(state, exp=exp, applied=applied, error=error):
-                _export.update(id=exp["id"], state=state)
-                report(applied, "error" if error else "idle", error=error, rescan=False)
-            log(f"export {exp['id']}: zipping {exp['world']}")
-            set_state(do_export(exp, applied, set_state))
-            log(f"export {exp['id']}: {_export['state']}")
-            last = time.time()
-        elif time.time() - last >= REPORT_EVERY:
+            exporting = threading.Thread(target=run_export, args=(exp, dict(applied)), name="export", daemon=True)
+            exporting.start()
+        if time.time() - last >= REPORT_EVERY:
             report(applied, "error" if error else "idle", error=error)
             last = time.time()
 

@@ -551,7 +551,8 @@ async function followZip() {
   if (ex.state !== "done") { bToast(ZIP_TEXT[ex.state] || ZIP_TEXT.failed, true); return; }
   try {
     const r = await call("POST", "/api/backups/download", { id });
-    if (typeof r.url !== "string" || !r.url.startsWith("https://storage.googleapis.com/")) throw new Error("Bad download link.");
+    const u = new URL(r.url);   // only ever Cloud Storage, over TLS
+    if (u.protocol !== "https:" || u.hostname !== "storage.googleapis.com") throw new Error("Bad download link.");
     const a = document.createElement("a"); a.href = r.url; a.rel = "noreferrer noopener"; a.download = r.name || "world.zip";
     document.body.appendChild(a); a.click(); a.remove();
     bToast("Download started (" + (r.name || "world.zip") + "). The link works for " + (r.minutes || 10) + " minutes.");

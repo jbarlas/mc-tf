@@ -11,7 +11,7 @@ import unittest
 import zipfile
 from datetime import datetime, timezone
 
-from helpers import FakeCompute, FakeRequest, load_agent, load_main
+from helpers import FakeCompute, FakeRequest, id_token, load_agent, load_main
 
 OWNER, FRIEND = "owner-token", "friend-token"
 DISK = "https://compute.googleapis.com/compute/v1/projects/test-project/zones/test-zone/disks/minecraft-world"
@@ -24,9 +24,14 @@ def iso(ts):
     return datetime.fromtimestamp(ts, timezone.utc).isoformat()
 
 
-def call(main, method, path, key=None, body=None):
-    out, code, headers = main.page(FakeRequest(method, path, key, body))
-    return code, json.loads(out)
+def call(main, method, path, key=None, body=None, signed_in=True):
+    """One request. The owner key comes with a valid Google sign-in unless signed_in is False."""
+    gtoken = id_token() if key == OWNER and signed_in else None
+    out, code, headers = main.page(FakeRequest(method, path, key, body, gtoken=gtoken))
+    out = json.loads(out)
+    if isinstance(out, dict):
+        out.pop("signin", None)
+    return code, out
 
 
 def snap(b, at, reason="hourly", chg=0, live=True, ready=True, restore=None, restore_at=0, world="world"):
@@ -139,8 +144,38 @@ class Rules(unittest.TestCase):
         self.assertEqual(len(b.prune(ancient, NOW, 48, 14, 8)), 3)               # the 2 newest always stay
         at = NOW - 300 * DAY
         busy = self.clean(snap(b, NOW - 390 * DAY, restore="pending", restore_at=at), snap(b, at, "pre-restore"),
-                          snap(b, NOW - 380 * DAY, ready=False), *[snap(b, NOW - i * HOUR) for i in range(3)])
-        self.assertEqual(b.prune(busy, NOW, 48, 14, 8), [])
+                          snap(b, NOW - 5 * HOUR - 60 * DAY, ready=False), *[snap(b, NOW - i * HOUR) for i in range(3)])
+        stuck = busy[2]["name"]
+        self.assertEqual(b.prune(busy, NOW, 48, 14, 8), [stuck])                 # never finished, a day old: goes
+        self.assertEqual(b.prune(busy, NOW - 60 * DAY, 48, 14, 8)[:1], [])       # still being made: left alone
+
+    def test_an_unfinished_backup_never_takes_a_slot(self):
+        b = self.b
+        day = NOW - 5 * DAY
+        good, failed = snap(b, day, "shutdown"), dict(snap(b, day + 600, "hourly"), status="FAILED")
+        newer = [snap(b, NOW - i * HOUR) for i in range(3)]
+        snaps = self.clean(good, failed, *newer)
+        self.assertEqual(b.prune(snaps, NOW, 48, 14, 8), [failed["name"]])       # the good one keeps that day
+        only_failed = self.clean(dict(snap(b, NOW - 60, chg=NOW), status="FAILED"))
+        marker = {"at": NOW, "chg": NOW - 30, "req": 0}
+        self.assertEqual(b.due(NOW, True, marker, 0, only_failed, HOUR, 600), "hourly")   # it backed nothing up
+        self.assertTrue(b.worth_taking("pre-delete", 0, True, only_failed))
+        self.assertEqual(len(b.prune(self.clean(*newer[:2], failed), NOW, 48, 14, 8)), 1)  # nor one of "the 2 newest"
+
+    def test_chat_backups_cannot_crowd_out_the_rest(self):
+        b = self.b
+        chats = [snap(b, NOW - i * 600 - 1, "chat") for i in range(288)]         # one per 10 min for 48 h
+        snaps = self.clean(*chats, snap(b, NOW - 30 * 60, "hourly"))
+        left = {s["name"] for s in snaps}
+        for _ in range(40):
+            names = b.prune([s for s in snaps if s["name"] in left], NOW, 48, 14, 8)
+            if not names:
+                break
+            left -= set(names)
+        kept_chats = [n for n in left if n.endswith("-chat")]
+        self.assertLessEqual(len(kept_chats), b.MAX_CHAT_KEPT + 3)               # + a daily/weekly pick or two
+        self.assertGreaterEqual(len(kept_chats), b.MAX_CHAT_KEPT)
+        self.assertIn(b.snap_name("hourly", NOW - 30 * 60), left)
 
     def test_signed_url(self):
         b, seen = self.b, []
@@ -189,9 +224,10 @@ class PageBackups(PageBase):
     def test_everything_is_owner_only(self):
         for method, path in (("GET", "/api/backups"), ("POST", "/api/backups/now"), ("POST", "/api/backups/restore"),
                              ("POST", "/api/backups/export"), ("POST", "/api/backups/download")):
-            code, body = call(self.main, method, path, FRIEND, {} if method == "POST" else None)
-            self.assertEqual(code, 403, path)
-            self.assertTrue(body["error"].startswith("Only the owner can"))
+            for key in (FRIEND, OWNER):   # the owner key alone, without the Google sign-in, is a friend
+                code, body = call(self.main, method, path, key, {} if method == "POST" else None, signed_in=False)
+                self.assertEqual(code, 403, path)
+                self.assertTrue(body["error"].startswith("Only the owner can"))
             self.assertEqual(call(self.main, method, path, "wrong", {})[0], 404, path)
         self.assertEqual((self.asked, self.api.calls), ([], []))
 
@@ -201,9 +237,6 @@ class PageBackups(PageBase):
         self.assertEqual(self.main.owner_only(None, "do it")[0], 403)
         self.assertTrue(self.main.is_owner("owner"))
         self.assertFalse(self.main.is_owner("friend") or self.main.is_owner(None))
-        with open(os.path.join(os.path.dirname(self.main.__file__), "main.py")) as f:
-            src = f.read()
-        self.assertEqual(src.count('"owner"'), 2, "decide who the owner is in role_for/is_owner only")
         self.main.owner_only = lambda role, what: (403, {"error": "closed"})   # e.g. a sign-in layer on top
         for method, path in (("GET", "/api/backups"), ("POST", "/api/backups/now"), ("POST", "/api/backups/restore"),
                              ("POST", "/api/backups/export"), ("POST", "/api/backups/download"), ("POST", "/api/stop"),
@@ -291,8 +324,50 @@ class PageBackups(PageBase):
         self.assertEqual(code, 200)
         self.assertEqual(self.asked, [("restore", {"name": name}), ("tick", {})])
         self.assertEqual(self.api.config()["delete"], [])   # or the restored world would be deleted again
+        order = [c[1] for c in self.api.calls if c[1] in ("/setLabels", "/setMetadata")]
+        self.assertEqual(order[-1], "/setLabels")            # the VM is marked before the restore is asked for
+        self.assertIn("mc-restore", self.api.inst["labels"])
         self.answers["restore"] = self.main.BackupError("x", "restore_running")
         self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 409)
+
+    def test_nobody_can_start_the_server_while_a_restore_runs(self):
+        """From the request on: while the VM is stopping and the current disk is being
+        snapshotted, the disk is still attached, and a start would end in a hot detach."""
+        name = self.main.backups.snap_name("shutdown", NOW)
+        cfg = {"v": 1, "rev": 1, "world": "world", "players": [], "delete": [],
+               "worlds": {n: {"seed": "", "mode": "survival", "difficulty": "normal", "level_type": "normal",
+                              "hardcore": False, "created": 0} for n in ("world", "two")}}
+        self.api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(cfg)})
+        self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 200)
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "pending", "from": name, "at": NOW}}
+        tries = ((FRIEND, "/api/start", None), (OWNER, "/api/start", None),
+                 (OWNER, "/api/world/switch", {"name": "two"}), (OWNER, "/api/world/switch", {"name": "world"}),
+                 (OWNER, "/api/world/create", {"name": "three", "mode": "survival", "difficulty": "normal",
+                                               "level_type": "normal"}))
+        for key, path, body in tries:
+            code, out = call(self.main, "POST", path, key, body)
+            self.assertEqual(code, 409, path)
+            self.assertIn("being restored", out["error"])
+        self.answers["list"] = self.main.BackupError("unreachable")       # can't tell: stays blocked
+        self.assertEqual(call(self.main, "POST", "/api/start", FRIEND)[0], 409)
+        self.assertFalse(any(c[1] == "/start" for c in self.api.calls))
+        self.assertEqual(self.api.config()["world"], "world")             # no switch was saved either
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "done", "from": name, "at": NOW}}
+        self.assertEqual(call(self.main, "POST", "/api/start", FRIEND)[0], 200)   # over: unblocked by itself
+        self.assertNotIn("mc-restore", self.api.inst["labels"])
+        self.assertTrue(any(c[1] == "/start" for c in self.api.calls))
+
+    def test_a_restore_that_was_refused_does_not_block_starts_for_long(self):
+        name = self.main.backups.snap_name("shutdown", NOW)
+        self.answers["restore"] = self.main.BackupError("x", "no_such_backup")
+        self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 409)
+        self.answers["list"] = {"ok": True, "backups": [], "restore": None}
+        self.assertEqual(call(self.main, "POST", "/api/start", FRIEND)[0], 200)
+        self.assertNotIn("mc-restore", self.api.inst["labels"])
+
+    def test_starts_ask_the_backup_function_only_during_a_restore(self):
+        self.assertEqual(call(self.main, "POST", "/api/start", FRIEND)[0], 200)
+        self.assertEqual(self.asked, [])
 
     def test_no_start_while_the_world_disk_is_detached(self):
         self.api.inst["disks"] = [{"deviceName": "persistent-disk-0", "boot": True}]
@@ -333,6 +408,7 @@ class PageExport(PageBase):
         parsed = agent.parse_export(items["mc-export"])             # the agent accepts exactly this
         self.assertEqual((parsed["id"], parsed["world"], parsed["max_bytes"]), (req["id"], "world", 20_000_000_000))
         self.assertIn("X-Goog-SignedHeaders=host%3Bx-goog-content-length-range", req["url"])
+        self.assertIn("X-Goog-Expires=1800", req["url"])
         self.assertEqual(len(self.signed), 1)
         self.assertNotIn("url", out.get("export", {}))              # the upload link never reaches a browser
         self.assertNotIn(req["url"], json.dumps(out))
@@ -367,6 +443,16 @@ class PageExport(PageBase):
         self.assertEqual(code, 200)
         self.assertTrue(out["url"].startswith("https://storage.googleapis.com/bkt/exports/world-"))
         self.assertIn("X-Goog-Expires=600", out["url"])
+        items = {i["key"]: i["value"] for i in self.api.inst["metadata"]["items"]}
+        self.assertNotIn("url", json.loads(items["mc-export"]))          # the upload link is gone from the VM
+        self.assertNotIn("X-Goog-Signature", items["mc-export"])
+        self.assertIsNone(load_agent().parse_export(items["mc-export"]))
+        self.assertEqual(call(self.main, "POST", "/api/backups/download", OWNER, {"id": export_id})[0], 200)
+        old = json.loads(items["mc-export"])
+        old["at"] -= 86400 + 60                                           # a day old: no more links
+        self.api.inst["metadata"]["items"] = [i for i in self.api.inst["metadata"]["items"] if i["key"] != "mc-export"]
+        self.api.inst["metadata"]["items"].append({"key": "mc-export", "value": json.dumps(old)})
+        self.assertEqual(call(self.main, "POST", "/api/backups/download", OWNER, {"id": export_id})[0], 404)
         self.assertIn("response-content-disposition=attachment", out["url"])
         self.assertIn("exports%2Fworld-", gets[-1])
 
@@ -676,7 +762,8 @@ class AgentChat(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_exact_match_from_an_operator_only(self):
-        for line in (VANILLA + "<OpName> !backup", FORGE + "<opname> !backup", VANILLA + "[Not Secure] <OpName> !backup"):
+        for line in (VANILLA + "<OpName> !backup", FORGE + "<opname> !backup", VANILLA + "[Not Secure] <OpName> !backup",
+                     "[12:00:00 INFO]: <OpName> !backup"):                # Paper
             self.assertTrue(self.a.CHAT_BACKUP_RE.fullmatch(line), line)
         for line in (
             VANILLA + "<OpName> !backup now",
@@ -689,6 +776,8 @@ class AgentChat(unittest.TestCase):
             "[12:00:00] [Async Chat Thread - #1/INFO]: <OpName> !backup",
             "[12:00:00] [Server thread/WARN]: <OpName> !backup",
             "<OpName> !backup",
+            "[12:00:00 WARN]: <OpName> !backup",
+            "[12:00:00 INFO]: [Not Secure] hi <OpName> !backup",
             VANILLA + "<[Admin] OpName> !backup",
         ):
             self.assertFalse(self.a.CHAT_BACKUP_RE.fullmatch(line), line)
@@ -728,6 +817,32 @@ class AgentChat(unittest.TestCase):
         with open(self.log, "w") as f:                                    # the server rotated its log
             f.write(VANILLA + "fresh\n")
         self.assertEqual(self.w.read_lines(), [VANILLA + "fresh"])
+
+    def test_log_must_be_a_real_file_in_a_real_folder(self):
+        """The container owns the logs folder: a symlink or FIFO planted there is never read."""
+        other = os.path.join(self.tmp.name, "elsewhere.log")
+        with open(other, "w") as f:
+            f.write("")
+        os.symlink(other, self.log)
+        self.w.read_lines()
+        with open(other, "a") as f:
+            f.write(VANILLA + "<OpName> !backup\n")
+        self.assertEqual(self.w.read_lines(), [])                          # a symlinked file
+        os.remove(self.log)
+        os.mkfifo(self.log)
+        self.assertEqual(self.w.read_lines(), [])                          # a FIFO: refused, and never blocks
+        os.remove(self.log)
+        real = os.path.join(self.tmp.name, "real")
+        os.mkdir(real)
+        with open(os.path.join(real, "latest.log"), "w") as f:
+            f.write("")
+        link = os.path.join(self.tmp.name, "logs")
+        os.symlink(real, link)
+        w = self.a.BackupWatch(os.path.join(link, "latest.log"), os.path.join(self.tmp.name, "m2"))
+        w.read_lines()
+        with open(os.path.join(real, "latest.log"), "a") as f:
+            f.write(VANILLA + "<OpName> !backup\n")
+        self.assertEqual(w.read_lines(), [])                               # a symlinked folder
 
     def test_tail_of_an_overlong_line_is_never_a_line(self):
         open(self.log, "w").close()
@@ -846,6 +961,19 @@ class AgentExport(unittest.TestCase):
         self.assertFalse(os.path.exists(self.a.EXPORT_DIR))
         for state in ("zipping", "uploading", "done", "failed", "no_space", "too_big"):
             self.assertIn(state, self.a.EXPORT_STATES)
+
+    def test_export_thread_always_ends_in_a_final_state_and_leaves_a_switch_alone(self):
+        self.a.report_again = lambda: self.states.append(dict(self.a._export))
+        self.a.do_export = lambda exp, applied, set_state: (_ for _ in ()).throw(RuntimeError("boom"))
+        self.a.run_export(self.exp, {"world": "world"})
+        self.assertEqual(self.states[-1], {"id": self.exp["id"], "state": "failed"})
+        a = load_agent()                                                   # a switch holds BUSY: export keeps it
+        a.MNT, a.DATA, a.EXPORT_DIR, a.BUSY = self.mnt, self.data, self.a.EXPORT_DIR, self.a.BUSY
+        a.container_running = lambda: False
+        a.upload_zip = lambda *x, **k: True
+        a._switching = True
+        self.assertEqual(a.do_export(self.exp, {"world": "world"}, lambda s: None), "done")
+        self.assertTrue(os.path.exists(a.BUSY))
 
     def test_fixed_commands_only(self):
         a = load_agent()

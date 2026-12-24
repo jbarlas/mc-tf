@@ -969,6 +969,33 @@ def world_disk_attached(inst):
     return any(d.get("deviceName") == WORLD_DEVICE for d in inst.get("disks") or [])
 
 
+def restore_in_progress(inst):
+    """Must the VM stay off because a restore is running? Nobody may start it then (owner included).
+
+    The page labels the VM when the owner asks for a restore; that alone blocks every start,
+    from the request until the restore is over. While the label is there, each start attempt
+    asks the backup function whether the restore is still pending, and takes the label off once
+    it isn't. If the backup function can't be reached, the answer stays "yes". The detached-disk
+    check covers a restore the page doesn't know about.
+    """
+    if not world_disk_attached(inst):
+        return True
+    labels = inst.get("labels") or {}
+    if RESTORE_LABEL not in labels:
+        return False
+    try:
+        state = _clean_backup_list(call_backup("list", timeout=20))["restore"]
+    except BackupError as exc:
+        print(f"restore check: {exc}")
+        return True
+    if state and state["state"] == "pending":
+        return True
+    set_labels(inst, {k: v for k, v in labels.items() if k != RESTORE_LABEL})
+    inst["labels"] = {k: v for k, v in labels.items() if k != RESTORE_LABEL}
+    inst["labelFingerprint"] = get_instance().get("labelFingerprint")
+    return False
+
+
 def check_rate_limit(inst):
     since_start = time.time() - _parse_ts(inst.get("lastStartTimestamp"))
     if since_start < START_COOLDOWN:
@@ -985,8 +1012,9 @@ def check_rate_limit(inst):
 
 def start_checks(inst, role):
     """May `role` start the stopped VM now? Returns an error (code, body) or None."""
-    if not world_disk_attached(inst):
-        return 409, {"error": "A backup is being restored (the world disk is detached). Try again in a few minutes."}
+    if restore_in_progress(inst):
+        return 409, {"error": "A backup is being restored, so the server can't be started yet. "
+                              "Try again in a few minutes."}
     locked = (inst.get("labels") or {}).get(LOCK_LABEL) == "true"
     if locked and not is_owner(role):
         return 403, {"error": "Monthly budget reached; the owner has to start it."}
@@ -1246,8 +1274,16 @@ BACKUP_URL = os.environ.get("BACKUP_URL", "")        # empty: backups are off (t
 EXPORT_BUCKET = os.environ.get("EXPORT_BUCKET", "")
 PAGE_SA = os.environ.get("PAGE_SA", "")
 EXPORT_MAX_BYTES = int(os.environ.get("EXPORT_MAX_GB", "20")) * 1_000_000_000
-EXPORT_PUT_SECONDS = 3600   # the agent's upload link
+# The agent's upload link. It is readable by anything that can read the VM's metadata (the
+# server process and its mods, project viewers), so it is kept narrow: one object name, create
+# only (a second upload to that name is refused: this identity can't overwrite), a signed size
+# limit, 30 minutes, and the page takes it out of the metadata once the .zip is fetched. All it
+# allows is uploading a different .zip for the owner to download, by something that could
+# already put anything it likes in the world.
+EXPORT_PUT_SECONDS = 1800
 EXPORT_GET_SECONDS = 600    # the owner's download link
+EXPORT_MAX_AGE = 86400      # no download link for a .zip older than this (the bucket deletes it within a day more)
+RESTORE_LABEL = "mc-restore"  # on the VM while a restore runs: the time it was asked for
 PRE_BACKUP_TIMEOUT = 60
 WORLD_DEVICE = "world"      # device name of the world disk on the VM (vm.tf)
 METADATA_IDENTITY = ("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/"
@@ -1413,8 +1449,13 @@ def backup_restore(role, body):
             if cfg["delete"]:
                 # Pending deletions would remove those worlds again from the restored disk.
                 save_config(inst, dict(cfg, delete=[]))
+            # From here on nobody can start the VM (see restore_in_progress): labelled BEFORE
+            # the restore is asked for, so there is no moment when a start could slip in.
+            set_labels(inst, dict(inst.get("labels") or {}, **{RESTORE_LABEL: str(int(time.time()))}))
             call_backup("restore", name=name)
         except BackupError as exc:
+            # Not started (or unknown): the label stays, and the next start attempt checks with
+            # the backup function and removes it if no restore is pending.
             return _backup_fail(exc)
     _backup_cache[0] = 0.0
     kick_backup()
@@ -1477,8 +1518,9 @@ def export_download(role, body):
     denied = owner_only(role, "download the world")
     if denied:
         return denied
-    exp = parse_export(metadata_items(get_instance()).get(EXPORT_KEY))
-    if not exp or body.get("id") != exp["id"]:
+    inst = get_instance()
+    exp = parse_export(metadata_items(inst).get(EXPORT_KEY))
+    if not exp or body.get("id") != exp["id"] or time.time() - exp["at"] > EXPORT_MAX_AGE:
         return _bad("That download has expired. Start a new one.", 404)
     try:  # is the .zip there yet? (also: zips are deleted after 24 hours)
         _api("GET", f"https://storage.googleapis.com/storage/v1/b/{EXPORT_BUCKET}/o/"
@@ -1488,6 +1530,12 @@ def export_download(role, body):
     name = exp["object"].rsplit("/", 1)[-1]
     url = backups.signed_url(sign_blob, PAGE_SA, EXPORT_BUCKET, exp["object"], "GET", EXPORT_GET_SECONDS, time.time(),
                              query={"response-content-disposition": f'attachment; filename="{name}"'})
+    try:  # the upload link has done its job: take it out of the VM's metadata
+        if '"url"' in (metadata_items(inst).get(EXPORT_KEY) or ""):
+            with _action_lock:
+                set_metadata_key(inst, EXPORT_KEY, json.dumps(dict(exp, v=1), separators=(",", ":"), sort_keys=True))
+    except ComputeError as exc:
+        print(f"export: upload link not removed: {exc}")
     return 200, {"url": url, "name": name, "minutes": EXPORT_GET_SECONDS // 60}
 
 

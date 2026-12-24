@@ -336,9 +336,11 @@ look first. One gap remains: if the VM is preempted within 5 minutes of the firs
 session, that session's shutdown backup is skipped (the next session's backups cover it).
 
 **Retention** (variables; pruned by the same function, at most 20 deletions a run):
-every backup for `backup_keep_hours` (48); the last backup of each UTC day for `backup_keep_days`
+every backup for `backup_keep_hours` (48), except that of the ones asked for with `!backup` only
+the 12 newest count as recent; the last backup of each UTC day for `backup_keep_days`
 (14); the last of each ISO week for `backup_keep_weeks` (8). The two newest backups are always
-kept, however old, so an idle server never ends up with none. Only snapshots named `mc-world-*`,
+kept, however old, so an idle server never ends up with none. A snapshot that failed or never
+finished doesn't count for any of this and is deleted after a day. Only snapshots named `mc-world-*`,
 labelled `mc-backup=world` and made from this disk are ever listed, restored or deleted.
 
 **Restore** (Owner tools › Backups › pick one › Restore…, then type the current world's name).
@@ -350,18 +352,32 @@ It replaces the **whole disk**, so every world goes back to that moment:
    from the chosen snapshot, and attached again.
 
 Each step checks what is really there, so a timeout or crash resumes at the next check; a restore
-that hasn't started within 2 hours is dropped with the disk untouched. The page refuses to start
-the server while the disk is detached. It takes a few minutes; then press Start. To undo a
+that hasn't started within 2 hours is dropped with the disk untouched. **Nobody can start the
+server while a restore runs** (not friends, not the owner; world switches and creates are refused
+too): the page labels the VM `mc-restore` before it asks for the restore, every start attempt
+while that label is there checks with the backup function, and the label comes off once the
+restore is over. If the backup function can't be reached, starts stay refused. A detached world
+disk refuses starts as well. It takes a few minutes; then press Start. To undo a
 restore, restore the `pre-restore` backup. Pending world deletions are cancelled by a restore (or
 they'd delete the restored world again); a world that's back on disk but no longer in the list
 shows up under Worlds and can be switched to. Don't run `terraform apply` while a restore is running.
 
-**Download world (.zip).** Works while the server is running: the page signs a one-hour upload URL
+**Download world (.zip).** Works while the server is running: the page signs a 30-minute upload URL
 for one object in the private exports bucket and puts it in the VM's `mc-export` metadata. The
 agent turns autosave off, flushes, zips the current world (and its `_nether`/`_the_end` folders)
 onto the world disk, turns autosave back on, and uploads to that URL. The page then gives the owner
-a download link that works for 10 minutes. The .zip is deleted from the bucket after a day. It
-needs free disk space about the size of the world, and is capped at `export_max_gb` (20).
+a download link that works for 10 minutes. Links are given for 24 hours after the request; the
+bucket's lifecycle rule then deletes the .zip, which Cloud Storage does within about a day more
+(so the file exists for 24 to 48 hours). It needs free disk space about the size of the world, and
+is capped at `export_max_gb` (20). Zipping runs beside the agent's other work, so settings changes
+and world switches don't wait for it.
+
+The upload URL is readable by anything that can read the VM's metadata: the server process and
+its mods (through the metadata server) and anyone with `compute.instances.get` on the VM. It is
+kept narrow for that reason: one object name, create only (a second upload to the same name is
+refused), a signed size limit, 30 minutes, and the page removes it from the metadata when the
+.zip is fetched. The worst it allows is one upload of up to `export_max_gb` in place of the real
+.zip, by something that could already change the world itself.
 
 **What is granted** (`backup.tf`; the VM still has no service account):
 
@@ -474,17 +490,20 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
 - **Backups.**
   - The backup function has no public invoker: only Cloud Scheduler's and the page's service
     accounts can call it, and it accepts four fixed actions with strictly matched arguments.
-  - Backup actions on the page (list, back up now, restore, download) are owner-only, through the
-    same single owner check as every other owner action (`is_owner` / `owner_only` in `functions/main.py`).
+  - Backup actions on the page (list, back up now, restore, download) are owner-only: the owner
+    key **and** the Google sign-in, through the same check as every other owner action
+    (`caller_role`, then `is_owner` / `owner_only`, in `functions/main.py`).
   - What the function returns is re-validated by the page, and errors reach the browser only as
     fixed text. The agent reports .zip progress as fixed codes.
-  - `!backup` must be the whole chat message, on a line the server itself wrote for that sender,
-    and the sender must be an operator in the page's list. Replies are two fixed sentences.
+  - `!backup` must be the whole chat message, on a line the server itself wrote for that sender
+    (the vanilla, Forge, Fabric, NeoForge and Paper log formats), and the sender must be an
+    operator in the page's list. Replies are two fixed sentences. A plugin that rewrites chat
+    lines (nicknames, prefixes) makes it not match. The log is opened without following
+    symlinks and only if it is a regular file, since the server owns that folder.
   - The agent uploads only to an `https://storage.googleapis.com/<bucket>/exports/….zip` signed URL
     that carries the request's ID; anything else in `mc-export` is ignored. The upload link never
     reaches a browser, and the size is capped by a signed header. It can write that one object
-    and nothing else; the server process on the VM can read VM metadata too, so treat that link
-    as visible to mods for its one hour.
+    once and nothing else; see Backups for who can read it during its 30 minutes.
   - The agent's new commands are fixed too: `save-off`, `save-all flush`, `save-on`.
 - **Least privilege.**
   - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
@@ -590,8 +609,11 @@ is no gap.
 2. `./scripts/tf.sh apply`. It adds the backup function, the scheduler job, the exports bucket and
    the grants in the table under [Backups](#backups).
 3. `enable_snapshots` now defaults to **false**, so the apply removes the old daily schedule. The
-   snapshots it already made stay (and are no longer cleaned up): delete them by hand when you no
-   longer want them, or set `enable_snapshots = true` to keep the schedule as well.
+   snapshots it already made **stay forever** (nothing expires them any more, and the new
+   pruning never touches them). Delete them once, when the first new backups exist:
+   `gcloud compute snapshots list --filter="name~^minecraft-world-daily" --configuration personal`,
+   then `gcloud compute snapshots delete NAME … --configuration personal`. Or set
+   `enable_snapshots = true` to keep the schedule as well.
 4. Stop and start the server once so the VM gets the new agent. Until then there's no change
    marker, so only **Back up now** and the backups before a switch or delete are taken.
 

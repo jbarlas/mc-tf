@@ -42,6 +42,11 @@ SNAP_RE = re.compile(r"^mc-world-[0-9]{8}-[0-9]{6}-(?:" + "|".join(REASONS) + r"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}\Z")
 EXPORT_ID_RE = re.compile(r"^[a-f0-9]{16}\Z")
 MAX_BACKUPS = 300  # never create more than this many (a runaway guard)
+# Of the backups asked for in chat, only this many newest are kept "because they are recent".
+# (One per 10 minutes for 48 hours would be 288 and fill MAX_BACKUPS; older ones can still be
+# kept as a day's or a week's backup.)
+MAX_CHAT_KEPT = 12
+UNFINISHED_KEEP = 86400  # a snapshot that isn't READY is left alone this long, then pruned
 MAX_PRUNE = 20     # deletions per run
 
 
@@ -91,6 +96,7 @@ def clean_snapshot(raw, disk_suffix):
         "live": labels.get(LIVE_LABEL) == "1",
         "world": world if isinstance(world, str) and NAME_RE.fullmatch(world) else None,
         "ready": raw.get("status") == "READY",
+        "failed": raw.get("status") == "FAILED",
         "mb": int(size) // 1_000_000 if isinstance(size, str) and size.isdigit() and len(size) <= 15 else None,
         "disk_gb": int(gb) if isinstance(gb, str) and gb.isdigit() and len(gb) <= 6 else None,
         "restore": labels.get(RESTORE_LABEL) if labels.get(RESTORE_LABEL) in RESTORE_STATES else None,
@@ -112,7 +118,8 @@ def clean_marker(v):
 
 
 def max_chg(snaps, offline_only=False):
-    return max((s["chg"] for s in snaps if not (offline_only and s["live"])), default=0)
+    """The newest change marker a backup holds. A FAILED snapshot holds nothing."""
+    return max((s["chg"] for s in snaps if not s["failed"] and not (offline_only and s["live"])), default=0)
 
 
 def due(now, running, marker, seen, snaps, interval, chat_cooldown):
@@ -130,7 +137,7 @@ def due(now, running, marker, seen, snaps, interval, chat_cooldown):
         # An operator typed !backup: honoured once, while fresh, and at most once per cooldown.
         if req > max(chats, default=0) and now - req < 3600 and now - max(chats, default=0) >= chat_cooldown:
             return "chat"
-        last = max((s["at"] for s in snaps), default=0)
+        last = max((s["at"] for s in snaps if not s["failed"]), default=0)
         if marker["chg"] > max_chg(snaps) and now - last >= interval:
             return "hourly"
         return None
@@ -140,23 +147,34 @@ def due(now, running, marker, seen, snaps, interval, chat_cooldown):
 
 def worth_taking(reason, chg, live, snaps):
     """Should a backup the page asked for be taken? Manual: always. Before a switch/delete: only if changed."""
-    if reason == "manual" or not snaps:
+    if reason == "manual" or not [s for s in snaps if not s["failed"]]:
         return True
     return chg > max_chg(snaps, offline_only=not live)
 
 
 def prune(snaps, now, keep_hours, keep_days, keep_weeks, keep_min=2):
-    """Names to delete. Kept: everything younger than keep_hours; the newest backup of each UTC
-    day for keep_days; the newest of each ISO week for keep_weeks; the keep_min newest whatever
-    their age; anything not READY; anything a restore is using."""
+    """Names to delete. Kept: everything younger than keep_hours (of the ones asked for in chat,
+    only the MAX_CHAT_KEPT newest); the newest backup of each UTC day for keep_days; the newest
+    of each ISO week for keep_weeks; the keep_min newest whatever their age; anything a restore
+    is using. Only READY backups count for any of that: one that is still being made is left
+    alone for a day, and one that never finished (FAILED) is then deleted like any other."""
     ordered = sorted(snaps, key=lambda s: (s["at"], s["name"]), reverse=True)
-    keep = {s["name"] for s in ordered[:max(0, keep_min)]}
-    days, weeks = set(), set()
+    good = [s for s in ordered if s["ready"]]
+    keep = {s["name"] for s in good[:max(0, keep_min)]}
+    days, weeks, chats = set(), set(), 0
     for s in ordered:
         age = now - s["at"]
+        if not s["ready"]:
+            if age < UNFINISHED_KEEP or s["restore"] == "pending":
+                keep.add(s["name"])
+            continue
         d = datetime.fromtimestamp(s["at"], timezone.utc)
         day, week = d.date(), tuple(d.isocalendar()[:2])
-        if not s["ready"] or s["restore"] == "pending" or age < keep_hours * 3600:
+        recent = age < keep_hours * 3600
+        if recent and s["reason"] == "chat":
+            chats += 1
+            recent = chats <= MAX_CHAT_KEPT
+        if recent or s["restore"] == "pending":
             keep.add(s["name"])
         if day not in days:
             days.add(day)

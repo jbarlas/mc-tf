@@ -251,7 +251,8 @@ resource "google_storage_bucket" "world_exports" {
 
   lifecycle_rule {
     condition {
-      age = 1 // days: a .zip is gone about 24 hours after it was made
+      age = 1 // days. Cloud Storage acts on it within about a day more, so a .zip lives 24-48 h;
+      // the page stops giving links for it after 24 h.
     }
     action {
       type = "Delete"
