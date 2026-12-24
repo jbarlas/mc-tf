@@ -14,6 +14,10 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                       * deletions of worlds that aren't in use
                     It reports what it is doing in guest attribute mc/state,
                     which the start page reads.
+                    It also follows the server log for "joined/left the game"
+                    lines, keeps a small ledger of play time on the world disk
+                    (mc-stats.json) and reports a bounded summary in guest
+                    attribute mc/stats.
 
 Security notes
   * mc-config is written by the start page's service account (setMetadata) and
@@ -27,12 +31,19 @@ Security notes
   * Deletion only removes a direct child of /mnt/world/data that is a real
     directory (not a symlink) holding level.dat, plus its _nether/_the_end
     siblings, and never the current world or the one being switched to.
+  * Usage stats: the server log is written by the container, so it is treated
+    as untrusted. Only whole lines that fullmatch JOIN_RE count, and the only
+    thing taken from a line is the player name (USER_RE) and "joined"/"left".
+    Times are this agent's own clock. The ledger and the summary have fixed
+    size limits; the page validates the summary again.
 """
 
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -51,6 +62,9 @@ ARMED = "/run/mc-autooff.armed"     # startup script finished this boot
 MD = "http://metadata.google.internal/computeMetadata/v1/instance"
 HDR = {"Metadata-Flavor": "Google"}
 REPORT_EVERY = 60
+STATS = MNT + "/mc-stats.json"     # the ledger: on the world disk, outside the container's /data
+SERVER_LOG = DATA + "/logs/latest.log"
+STATS_EVERY = 20                    # seconds between looks at the server log
 COUNTDOWN = (30, 20, 10, 5, 4, 3, 2, 1)
 # Problems are reported to the page as one of these fixed codes (the page shows
 # its own text for each); details go to the journal (journalctl -u mc-agent).
@@ -341,6 +355,219 @@ def report(applied, phase="idle", seconds=0, error=None, rescan=True):
         log(f"report failed: {exc}")
 
 
+# ---- usage stats (server log -> ledger -> mc/stats) -----------------------------
+# One whole log line, as vanilla / Fabric / Forge / NeoForge ("[..] [Server
+# thread/INFO]: " with an optional logger name) or Paper ("[12:34:56 INFO]: ")
+# write it. Chat can't produce this: chat lines put "<name>", "[name]" or "*"
+# right after the colon. Used with fullmatch.
+JOIN_RE = re.compile(
+    r"\[(?:[^\]\n]{1,40}\] \[Server thread/INFO\](?: \[[^\]\n]{1,120}\])?|[0-9]{2}:[0-9]{2}:[0-9]{2} INFO\])"
+    r": ([A-Za-z0-9_]{3,16}) (joined|left) the game")
+DAY_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+MAX_STAT_PLAYERS = 200     # in the ledger
+MAX_SUMMARY_PLAYERS = 50   # reported to the page
+MAX_ONLINE = 40
+MAX_SUMMARY_BYTES = 12000  # a guest attribute value may be far larger; the page reads it every 10 s
+PLAYER_DAYS = 8            # per-player daily play time kept ("this week" = today and the 6 days before)
+SERVER_DAYS = 45           # daily server time and session counts kept
+SPARK_DAYS = 14
+MAX_LOG_READ = 1_000_000   # bytes of log per look
+MAX_LOG_LINE = 400
+MAX_SECONDS = 10 ** 10
+
+
+def _nat(v, hi=MAX_SECONDS):
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= hi else 0
+
+
+def utc_day(ts):
+    return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+
+def last_days(now, n):
+    """The n UTC days ending today, oldest first."""
+    return [utc_day(now - 86400 * i) for i in range(n - 1, -1, -1)]
+
+
+def new_ledger():
+    return {"v": 1, "log": {"ino": 0, "off": 0, "head": ""}, "open": {}, "players": {}, "days": {}}
+
+
+def clean_ledger(raw):
+    """The ledger as read from disk, re-validated (it is our own file, but never trusted blindly)."""
+    led = new_ledger()
+    if not isinstance(raw, dict) or raw.get("v") != 1:
+        return led
+    log = raw.get("log") if isinstance(raw.get("log"), dict) else {}
+    head = log.get("head")
+    led["log"] = {"ino": _nat(log.get("ino"), 2 ** 64), "off": _nat(log.get("off"), 2 ** 62),
+                  "head": head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{16}", head) else ""}
+    players = raw.get("players") if isinstance(raw.get("players"), dict) else {}
+    for key, p in list(players.items())[:MAX_STAT_PLAYERS]:
+        if not isinstance(p, dict) or not isinstance(p.get("name"), str) or not USER_RE.fullmatch(p["name"]) \
+                or key != p["name"].lower():
+            continue
+        days = p.get("days") if isinstance(p.get("days"), dict) else {}
+        led["players"][key] = {
+            "name": p["name"], "last": _nat(p.get("last")), "total": _nat(p.get("total")),
+            "sessions": _nat(p.get("sessions")),
+            "days": {d: _nat(v) for d, v in list(days.items())[:PLAYER_DAYS * 2]
+                     if isinstance(d, str) and DAY_RE.fullmatch(d)}}
+    days = raw.get("days") if isinstance(raw.get("days"), dict) else {}
+    for d, v in list(days.items())[:SERVER_DAYS * 2]:
+        if isinstance(d, str) and DAY_RE.fullmatch(d) and isinstance(v, dict):
+            led["days"][d] = {"up": _nat(v.get("up")), "sessions": _nat(v.get("sessions"))}
+    opened = raw.get("open") if isinstance(raw.get("open"), dict) else {}
+    led["open"] = {k: _nat(v) for k, v in opened.items() if k in led["players"]}
+    return led
+
+
+def load_ledger(path=None):
+    try:
+        with open(path or STATS) as f:
+            return clean_ledger(json.loads(f.read(4_000_000)))
+    except (OSError, ValueError):
+        return new_ledger()
+
+
+def read_log_events(led, path=None, limit=MAX_LOG_READ):
+    """New (name, "joined"|"left") events since the last look.
+
+    The position is kept in the ledger, so an agent restart doesn't count a
+    session twice. A different log file means the server was restarted: nobody
+    from the previous run is online any more.
+    """
+    try:
+        fd = os.open(path or SERVER_LOG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return []
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        return []
+    with os.fdopen(fd, "rb") as f:
+        first = f.readline(512)
+        head = hashlib.sha256(first).hexdigest()[:16] if first.endswith(b"\n") or len(first) == 512 else ""
+        log = led["log"]
+        if not (head and head == log["head"] and st.st_ino == log["ino"] and st.st_size >= log["off"]):
+            led["open"].clear()
+            log = led["log"] = {"ino": st.st_ino, "off": 0, "head": head}
+        if not head:
+            return []
+        f.seek(log["off"])
+        chunk = f.read(limit)
+    end = chunk.rfind(b"\n")
+    if end < 0:
+        if len(chunk) >= limit:  # one absurdly long line: step over it
+            log["off"] += len(chunk)
+        return []
+    log["off"] += end + 1
+    events = []
+    for line in chunk[:end].split(b"\n"):
+        if len(line) > MAX_LOG_LINE:
+            continue
+        m = JOIN_RE.fullmatch(line.decode("utf-8", "replace").rstrip("\r"))
+        if m:
+            events.append((m.group(1), m.group(2)))
+    return events
+
+
+def stats_event(led, name, what, now):
+    if not USER_RE.fullmatch(name) or what not in ("joined", "left"):
+        return
+    key, day = name.lower(), utc_day(now)
+    if what == "left":
+        if led["open"].pop(key, None) is not None and key in led["players"]:
+            led["players"][key]["last"] = int(now)
+        return
+    if key in led["open"]:
+        return
+    if key not in led["players"]:
+        if len(led["players"]) >= MAX_STAT_PLAYERS:
+            # Full: forget whoever has been away longest (never someone online).
+            gone = sorted((p["last"], k) for k, p in led["players"].items() if k not in led["open"])
+            if not gone:
+                return
+            del led["players"][gone[0][1]]
+        led["players"][key] = {"name": name, "last": 0, "total": 0, "sessions": 0, "days": {}}
+    p = led["players"][key]
+    p["name"], p["last"], p["sessions"] = name, int(now), p["sessions"] + 1
+    led["open"][key] = int(now)
+    led["days"].setdefault(day, {"up": 0, "sessions": 0})["sessions"] += 1
+
+
+def stats_tick(led, now, dt, path=None):
+    """Add dt seconds (since this process last looked) to the server and to everyone online, then read the log.
+
+    Play time is added as it happens rather than at "left the game", so a
+    crash or a Spot preemption can't lose or invent time. Returns the events.
+    """
+    dt, day = max(0, min(int(dt), 3600)), utc_day(now)
+    led["days"].setdefault(day, {"up": 0, "sessions": 0})["up"] += dt
+    # Read first: a new log file empties "open", so a previous run's players get no more time.
+    events = read_log_events(led, path)
+    for key in list(led["open"]):
+        p = led["players"].get(key)
+        if p is None:
+            del led["open"][key]
+            continue
+        p["total"] += dt
+        p["days"][day] = p["days"].get(day, 0) + dt
+        p["last"] = int(now)
+    for name, what in events:
+        stats_event(led, name, what, now)
+    keep = set(last_days(now, PLAYER_DAYS))
+    for p in led["players"].values():
+        p["days"] = {d: v for d, v in p["days"].items() if d in keep}
+    keep = set(last_days(now, SERVER_DAYS))
+    led["days"] = {d: v for d, v in led["days"].items() if d in keep}
+    return events
+
+
+def stats_summary(led, now):
+    """What the page gets: bounded, and nothing in it but validated names and numbers."""
+    day, week = utc_day(now), set(last_days(now, 7))
+    players = [{"name": p["name"], "online": k in led["open"], "last": p["last"],
+                "week": sum(v for d, v in p["days"].items() if d in week),
+                "total": p["total"], "sessions": p["sessions"]}
+               for k, p in led["players"].items()]
+    players.sort(key=lambda p: (not p["online"], -p["last"], p["name"]))
+    out = {"v": 1, "at": int(now), "day": day,
+           "online": [p["name"] for p in players if p["online"]][:MAX_ONLINE],
+           "players": players[:MAX_SUMMARY_PLAYERS],
+           "month_seconds": sum(v["up"] for d, v in led["days"].items() if d[:7] == day[:7]),
+           "spark": [led["days"].get(d, {}).get("sessions", 0) for d in last_days(now, SPARK_DAYS)]}
+    while out["players"] and len(json.dumps(out, separators=(",", ":"))) > MAX_SUMMARY_BYTES:
+        out["players"] = out["players"][:len(out["players"]) // 2]
+    return out
+
+
+_stats = {"led": None, "mono": None, "saved": 0.0, "sent": 0.0}
+
+
+def stats_step():
+    """One look at the log from the main loop. Never raises: stats must not get in the way of settings."""
+    try:
+        mono, now = int(time.monotonic()), time.time()
+        if _stats["led"] is None:
+            _stats["led"] = load_ledger()
+        elif mono - _stats["mono"] < STATS_EVERY - 5:  # the loop also wakes for settings changes
+            return
+        led = _stats["led"]
+        events = stats_tick(led, now, mono - _stats["mono"] if _stats["mono"] is not None else 0)
+        _stats["mono"] = mono
+        if events or now - _stats["saved"] >= REPORT_EVERY:
+            _stats["saved"] = now
+            write_atomic(STATS, json.dumps(led, separators=(",", ":")), 0o600)
+        if events or now - _stats["sent"] >= REPORT_EVERY:
+            _stats["sent"] = now
+            body = json.dumps(stats_summary(led, now), separators=(",", ":")).encode()
+            req = urllib.request.Request(MD + "/guest-attributes/mc/stats", data=body, headers=HDR, method="PUT")
+            urllib.request.urlopen(req, timeout=10).read()
+    except Exception as exc:  # noqa: BLE001 - log and carry on
+        log(f"stats: {exc}")
+
+
 # ---- the container ---------------------------------------------------------------
 
 def run(args, timeout=120):
@@ -557,8 +784,10 @@ def do_run():
     report(applied, "error" if error else "idle", error=error)
     last = time.time()
     while True:
+        stats_step()
         try:
-            attrs, etag = get_attributes(etag)
+            # A short long-poll, so the log is looked at every STATS_EVERY seconds.
+            attrs, etag = get_attributes(etag, wait=STATS_EVERY)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             log(f"metadata: {exc}")
             time.sleep(10)

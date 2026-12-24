@@ -10,7 +10,8 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
     switch worlds only if FRIENDS_CAN_SWITCH is on.
   - OWNER_TOKEN may also stop, start despite the budget lock, create, switch
     and delete worlds, and edit the allowlist and operators. Owner-only data
-    (worlds, seeds, disk, players, budget) is only ever returned to the owner.
+    (worlds, seeds, disk, players, budget, activity) is only ever returned to the
+    owner.
 * ``budget_stop``: Pub/Sub (billing budget notifications). Records the latest
   spend as VM labels. Once actual spend reaches the budget it stops the VM,
   closes the page to everyone (owner included) and labels the VM budget-locked;
@@ -357,31 +358,107 @@ def clean_state(v):
     }
 
 
+# --------------------------------------------------------------------------
+# Usage stats (guest attribute mc/stats, written by mc-agent from the server log)
+# --------------------------------------------------------------------------
+# The VM is not trusted with what the page shows: every name must fullmatch
+# USER_RE, everything else is a bounded integer, and the sizes are capped.
+
+DAY_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+MAX_STAT_PLAYERS = 50
+MAX_ONLINE = 40
+SPARK_DAYS = 14
+MAX_GUEST_VALUE = 32768
+
+
+def _names(v, limit):
+    out, seen = [], set()
+    for n in (v if isinstance(v, list) else [])[:limit]:
+        if isinstance(n, str) and USER_RE.fullmatch(n) and n.lower() not in seen:
+            seen.add(n.lower())
+            out.append(n)
+    return out
+
+
+def clean_stats(v):
+    if not isinstance(v, dict) or v.get("v") != 1 or not _int(v.get("at"), 1, 2**40):
+        return None
+    players, seen = [], set()
+    for p in (v.get("players") if isinstance(v.get("players"), list) else [])[:MAX_STAT_PLAYERS]:
+        name = p.get("name") if isinstance(p, dict) else None
+        if not isinstance(name, str) or not USER_RE.fullmatch(name) or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        players.append({"name": name, "online": p.get("online") is True,
+                        "last": _int(p.get("last"), 0, 2**40) or 0,
+                        "week": _int(p.get("week"), 0, 7 * 86400) or 0,
+                        "total": _int(p.get("total"), 0, 10**10) or 0,
+                        "sessions": _int(p.get("sessions"), 0, 10**10) or 0})
+    spark = [_int(n, 0, 10**6) or 0 for n in (v.get("spark") if isinstance(v.get("spark"), list) else [])[:SPARK_DAYS]]
+    day = v.get("day")
+    return {
+        "at": v["at"],
+        "day": day if isinstance(day, str) and DAY_RE.fullmatch(day) else None,
+        "online": _names(v.get("online"), MAX_ONLINE),
+        "players": players,
+        "month_seconds": _int(v.get("month_seconds"), 0, 32 * 86400) or 0,
+        "spark": [0] * (SPARK_DAYS - len(spark)) + spark,
+    }
+
+
 # Compute Engine allows only ~10 guest-attribute reads per minute per VM, and
-# every open page polls status. One cached read serves all viewers (the
-# function runs as a single instance), so reads stay at <= 6 a minute.
+# every open page polls status. One cached read of the whole mc/ namespace
+# (state and stats together) serves all viewers (the function runs as a single
+# instance), so reads stay at <= 6 a minute.
 GUEST_CACHE_SECONDS = 10
 _guest_cache = [0.0, None]
 _guest_lock = threading.Lock()
+# The last valid stats report. Guest attributes go away when the VM stops, so
+# this is what the owner's Activity tab shows while the server is off (until
+# this function instance is recycled).
+_stats_cache = [None]
 
 
-def _read_guest_state():
-    try:
-        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?variableKey=mc%2Fstate", timeout=8)
-        return clean_state(json.loads(r.get("variableValue") or "null"))
-    except (NotFound, ValueError):
+def _guest_json(items, key, clean):
+    raw = items.get(key)
+    if not isinstance(raw, str) or len(raw) > MAX_GUEST_VALUE:
         return None
+    try:
+        return clean(json.loads(raw))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _read_guest():
+    """(state, stats) from one API call; (None, None) if the VM hasn't reported."""
+    try:
+        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?queryPath=mc%2F", timeout=8)
+    except NotFound:
+        return None, None
     except ComputeError as exc:
         print(f"guest attributes: {exc}")
-        return None
+        return None, None
+    found = (r.get("queryValue") or {}).get("items") if isinstance(r, dict) else None
+    items = {i.get("key"): i.get("value") for i in (found if isinstance(found, list) else [])
+             if isinstance(i, dict) and i.get("namespace") == "mc"}
+    return _guest_json(items, "state", clean_state), _guest_json(items, "stats", clean_stats)
 
 
 def guest_state():
     with _guest_lock:
         if time.time() - _guest_cache[0] < GUEST_CACHE_SECONDS:
             return _guest_cache[1]
-        _guest_cache[:] = [time.time(), _read_guest_state()]
+        state, stats = _read_guest()
+        _guest_cache[:] = [time.time(), state]
+        if stats:
+            _stats_cache[0] = stats
         return _guest_cache[1]
+
+
+def guest_stats():
+    """The last stats report seen (possibly from before the VM stopped), or None."""
+    with _guest_lock:
+        return _stats_cache[0]
 
 
 # --------------------------------------------------------------------------
@@ -571,6 +648,12 @@ def describe(inst, role, gs=None, cfg=None):
         "running_world": gs["world"] if fresh else None,
         "friends_can_switch": FRIENDS_CAN_SWITCH,
     }
+    # Who is online, for the heads on the title screen: names only, and only
+    # while the server answers and the VM's report is from this boot and recent.
+    stats = guest_stats()
+    live = bool(stats and running and time.time() - stats["at"] < STATE_FRESH
+                and stats["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
+    out["online_players"] = stats["online"] if live and ping and ping["online"] else []
     on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
     if role == "owner":
         worlds = []
@@ -592,6 +675,10 @@ def describe(inst, role, gs=None, cfg=None):
             "budget": {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
                        "spent_cents": spent if spent_at else None, "at": spent_at,
                        "locked": out["budget_locked"]},
+            # Play time and history: owner only. "online" is only claimed while live.
+            "activity": {"at": stats["at"], "day": stats["day"], "live": live,
+                         "players": [dict(p, online=p["online"] and live) for p in stats["players"]],
+                         "month_seconds": stats["month_seconds"], "spark": stats["spark"]} if stats else None,
         })
     elif FRIENDS_CAN_SWITCH:
         out["worlds"] = [{"name": n, "played": on_disk.get(n, {}).get("played")} for n in cfg["worlds"]]

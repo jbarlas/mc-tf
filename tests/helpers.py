@@ -68,10 +68,11 @@ def load_agent():
 class FakeCompute:
     """Just enough of the Compute API for main.py, keyed on the URL suffix."""
 
-    def __init__(self, main, status="TERMINATED", items=None, labels=None, guest=None):
+    def __init__(self, main, status="TERMINATED", items=None, labels=None, guest=None, stats=None):
         self.main = main
         self.calls = []
         self.guest = guest
+        self.stats = stats
         self.inst = {
             "status": status,
             "labels": labels or {},
@@ -94,9 +95,13 @@ class FakeCompute:
         if method == "GET" and tail == "":
             return copy.deepcopy(self.inst)
         if tail.startswith("/getGuestAttributes"):
-            if self.guest is None:
+            assert tail == "/getGuestAttributes?queryPath=mc%2F", tail
+            if self.guest is None and self.stats is None:
                 raise self.main.NotFound("none")
-            return {"variableKey": "mc/state", "variableValue": json.dumps(self.guest)}
+            vals = {"state": self.guest, "stats": self.stats}
+            return {"queryPath": "mc/", "queryValue": {"items": [
+                {"namespace": "mc", "key": k, "value": v if isinstance(v, str) else json.dumps(v)}
+                for k, v in vals.items() if v is not None]}}
         if tail == "/setMetadata":
             body = kw["json"]
             assert body["fingerprint"] == self.inst["metadata"]["fingerprint"]
