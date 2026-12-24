@@ -6,7 +6,9 @@
 // script is loaded only when the server says this is the owner link.
 
 const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
-const KEY = new URLSearchParams(location.hash.slice(1)).get("k") || "";
+// The key: from the link, or (owner link, after hideKey() below) from this tab's storage.
+let KEY = new URLSearchParams(location.hash.slice(1)).get("k") || "";
+if (!KEY) { try { const k = sessionStorage.getItem("mc-k") || ""; if (k.length <= 256) KEY = k; } catch (e) { /* private mode */ } }
 const $ = (id) => document.getElementById(id);
 const NAME_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
@@ -115,8 +117,18 @@ function setToken(t) {
   gToken = ID_TOKEN_RE.test(t || "") ? t : "";
   try { if (gToken) sessionStorage.setItem("mc-gid", gToken); else sessionStorage.removeItem("mc-gid"); } catch (e) { /* private mode */ }
 }
+// Take the key out of the address bar before any third-party script is on the
+// page, so it can't travel anywhere as part of this page's URL. The tab keeps
+// it (sessionStorage) so a reload still works. Returns false if the URL still
+// shows it; then Google's script is not loaded at all.
+function hideKey() {
+  try { sessionStorage.setItem("mc-k", KEY); } catch (e) { /* private mode: a reload will need the link again */ }
+  try { history.replaceState(null, "", location.pathname); } catch (e) { /* checked below */ }
+  return location.hash === "" && location.search === "" && !location.href.includes(KEY);
+}
 function loadGsi(clientId) {
   if (gsi || !CLIENT_ID_RE.test(clientId || "")) return;
+  if (!hideKey()) { gsi = "failed"; return; }
   gsi = "loading";
   const s = document.createElement("script");
   s.src = GSI_SRC; s.async = true;

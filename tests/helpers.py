@@ -60,7 +60,26 @@ def _fake_jwt():
     return jwt
 
 
-def _stub_modules():
+def real_google_jwt():
+    """The real google.auth.jwt and google.auth.crypt (None, None if google-auth isn't installed).
+
+    Imported with our stubs out of the way; the modules keep working afterwards
+    because they hold their own references to what they imported.
+    """
+    saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "google" or k.startswith("google.")}
+    try:
+        import cryptography  # noqa: F401 - RS256 verification against x509 needs it
+        from google.auth import crypt, jwt
+        return jwt, crypt
+    except ImportError:
+        return None, None
+    finally:
+        for k in [k for k in sys.modules if k == "google" or k.startswith("google.")]:
+            del sys.modules[k]
+        sys.modules.update(saved)
+
+
+def _stub_modules(real_jwt=None):
     ff = types.ModuleType("functions_framework")
     ff.http = lambda f: f
     ff.cloud_event = lambda f: f
@@ -76,7 +95,7 @@ def _stub_modules():
     treq = types.ModuleType("google.auth.transport.requests")
     treq.AuthorizedSession = object
     google.auth = auth
-    auth.jwt = _fake_jwt()
+    auth.jwt = real_jwt or _fake_jwt()
     sys.modules["google.auth.jwt"] = auth.jwt
     sys.modules.update({"google": google, "google.auth": auth, "google.auth.transport": transport,
                         "google.auth.transport.requests": treq})
@@ -93,8 +112,9 @@ def _stub_modules():
     sys.modules["requests"] = req
 
 
-def load_main(**env):
-    _stub_modules()
+def load_main(real_jwt=None, **env):
+    """main.py with every Google module stubbed. `real_jwt`: use this (real) google.auth.jwt instead."""
+    _stub_modules(real_jwt)
     os.environ.update({"PROJECT": "test-project", "ZONE": "test-zone", "INSTANCE": "mc",
                        "START_TOKEN": "friend-token", "OWNER_TOKEN": "owner-token",
                        "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1",

@@ -308,6 +308,14 @@ class PageSource(unittest.TestCase):
         self.assertRegex(self.js, r"const si = st && st\.signin")
         self.assertNotIn("innerHTML", self.js)
 
+    def test_key_leaves_the_url_before_googles_script_is_added(self):
+        fn = re.search(r"function loadGsi\(clientId\) \{(.*?)\n\}", self.js, re.S).group(1)
+        self.assertLess(fn.index("if (!hideKey())"), fn.index("createElement(\"script\")"))
+        self.assertEqual(self.js.count("GSI_SRC"), 2)  # defined once, used once: inside loadGsi
+        hide = re.search(r"function hideKey\(\) \{(.*?)\n\}", self.js, re.S).group(1)
+        self.assertIn("history.replaceState(null, \"\", location.pathname)", hide)
+        self.assertIn("location.hash === \"\"", hide)
+
     def test_token_goes_only_in_the_header_and_session_storage(self):
         self.assertEqual(self.js.count('"X-Google-Token"'), 1)
         self.assertNotIn("localStorage.setItem(\"mc-gid\"", self.js)
