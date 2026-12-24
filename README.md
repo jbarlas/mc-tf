@@ -20,7 +20,9 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
    boots in under a minute; Minecraft is ready 2–5 minutes later (longer on the very first boot
    while Forge installs).
 2. **Join:** the page shows the address, e.g. `34.x.y.z`. In Minecraft, go to **Multiplayer › Direct
-   Connection** (or Add Server) and paste it. **The address changes every start**, so check the page each time.
+   Connection** (or Add Server) and paste it. **The IP changes every start**, so check the page each time.
+   With a [fixed server name](#fixed-server-name-optional-duckdns), the page shows that name instead:
+   save it once with Add Server, and it keeps working.
 3. **Auto-off:** the server stops after 15 minutes with nobody online, or 30 minutes after a start if nobody
    joins. The VM then powers itself off, so leaving it alone is all you need to do.
 4. If the page says *standard VM*, Spot capacity was unavailable that time. The server works the same, it
@@ -340,9 +342,10 @@ save `myserver.duckdns.org` in Minecraft once instead of copying a new address e
   timeouts and at most one try per check. If it fails, the page retries after 2, 4, 8, 16 and 32 s,
   then every 5 minutes. Starting the server never waits for it.
 - **What friends see:** once DuckDNS has the new IP, the page shows the name as the address to copy,
-  with the raw IP as a small fallback; until then it shows the IP. DNS caches can keep the old
-  address for about a minute, and the IP line covers that. *How to join* tells friends to save the
-  name only once an update has actually worked.
+  with "If that doesn't connect:" and the raw IP (with its own copy button) underneath, on the title
+  screen and while starting. Until then it shows the IP. DNS caches can keep the old address for
+  about a minute, and the IP line covers that. *How to join* tells friends to save the name only
+  once an update has worked.
 - **When the server stops,** the page clears the names, so they never point at an IP Google may give
   to someone else.
 - **Both depend on the page being open:** it does this work while it is checking status. After an
@@ -772,7 +775,8 @@ is no gap.
   itself (see Budget lock).
 - **Can't connect:**
   - Check the page says *on* and that a few minutes have passed since it started.
-  - Use the address the page shows **now**, because it changes every start.
+  - Use the address the page shows **now**, because the IP changes every start. With a fixed name,
+    try the IP shown under it ("If that doesn't connect"): a DNS cache may still hold the old address.
   - Make sure your username is on the whitelist.
 - **It shut down while we were playing:**
   - It may have been Spot preemption. The world is saved; press Start again.

@@ -35,3 +35,14 @@ function setTab(st) {
   const href = tabOnline(st) ? "/static/favicon-online.svg" : "/static/favicon.svg";
   if (icon && icon.getAttribute("href") !== href) icon.setAttribute("href", href);
 }
+
+// The raw IP to show as a fallback under the fixed name (DuckDNS), or "" when
+// the address shown already is the IP. ipFallbackRow: keep the row's space
+// whenever a fixed name is in use, so it never makes the layout jump.
+function ipFallback(st) {
+  return st && st.fixed_name && st.address && st.ip_address && st.ip_address !== st.address ? String(st.ip_address) : "";
+}
+
+function ipFallbackRow(st) {
+  return !!(st && st.fixed_name);
+}

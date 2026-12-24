@@ -95,14 +95,10 @@ function render() {
   if (line === null && st.address) {
     al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
     const code = document.createElement("code"); code.textContent = st.address; al.append(code);
-    if (st.ip_address && st.ip_address !== st.address) {
-      // The fixed name is the address; the raw IP is a fallback (e.g. if a router's DNS is slow).
-      const ipl = document.createElement("small"); ipl.className = "ipfallback";
-      ipl.textContent = "or IP " + st.ip_address; al.append(document.createElement("br"), ipl);
-    }
   } else al.textContent = line || "";
-  // Fixed name (DuckDNS): help and loading tips say "save the name once" instead of "copy every time".
+  // Fixed name (DuckDNS): How to join says "save the name once" instead of "copy every time".
   document.body.classList.toggle("has-name", !!(st && st.fixed_name));
+  paintIpFallback();
   document.querySelectorAll(".fixedName").forEach((e) => (e.textContent = (st && st.fixed_name) || ""));
   const off = st && st.status === "TERMINATED";
   $("startBtn").classList.toggle("hide", !off);
@@ -290,6 +286,7 @@ function paintSeq() {
   const showAddr = (k === "load" || k === "gen") && st && st.address;
   $("loadAddr").classList.toggle("hide", !showAddr);
   if (showAddr) $("loadAddrText").textContent = st.address;
+  paintIpFallback();
   const warn = k === "warn" && st && st.phase && st.phase.name === "warn";
   $("chatLine").classList.toggle("hide", !warn);
   if (warn) $("chatLine").textContent = "[Server] Switching to " + seq.world + " in " + (st.phase.seconds || 0) + " seconds";
@@ -325,16 +322,28 @@ async function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) { try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back */ } }
   return fallbackCopy(text);
 }
-function copyButton(btn, label) {
+// The raw-IP fallback rows (title plaque and loading screen): see ipFallback() in title.js.
+function paintIpFallback() {
+  const ip = ipFallback(st), row = ipFallbackRow(st);
+  document.querySelectorAll(".ipfb").forEach((p) => {
+    p.hidden = !row;
+    p.classList.toggle("empty", !ip);   // keeps its height, shows nothing
+    p.querySelector(".ipfbText").textContent = ip;
+    p.querySelector("button").disabled = !ip;
+  });
+}
+function copyButton(btn, label, what) {
   btn.onclick = async () => {
-    if (!st || !st.address) return;
-    const ok = await copyText(st.address);
-    btn.textContent = ok ? "COPIED!" : "COPY FAILED: " + st.address;
+    const text = what ? what() : st && st.address;
+    if (!text) return;
+    const ok = await copyText(text);
+    btn.textContent = ok ? "COPIED!" : "COPY FAILED: " + text;
     btn.classList.toggle("done", ok);
     setTimeout(() => { btn.textContent = label; btn.classList.remove("done"); }, 1600);
   };
 }
 copyButton($("copyBtn"), "COPY ADDRESS"); copyButton($("loadCopy"), "COPY ADDRESS");
+document.querySelectorAll(".ipfb button").forEach((b) => copyButton(b, "COPY", () => ipFallback(st)));
 
 // ---------------------------------------------------------------- menu screens
 let returnFocus = null;

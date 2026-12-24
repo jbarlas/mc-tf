@@ -45,6 +45,7 @@ accounts, which hold narrow permissions on this one VM and its world disk
 
 import base64
 import collections
+import hashlib
 import hmac
 import json
 import os
@@ -1151,7 +1152,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     with _dns_lock:
         name_ok = bool(fixed and running and ip and _dns["done"] == ip)
         # Tell people to save the name only once it has actually worked.
-        name_usable = bool(fixed and (name_ok or (not running and _dns["ever_ok"])))
+        name_usable = bool(fixed and (name_ok or _dns["ever_ok"]))
         dns_error = _dns["error"] if running else None  # nothing is retrying while it's off
     if name_ok:
         address = fixed  # the fixed name, once DuckDNS points it at this start's IP
@@ -1854,8 +1855,22 @@ def _load_static():
 
 
 STATIC = _load_static()
+
+
+def _versioned(html):
+    """Add ?v=<content hash> to every /static/ URL in the page, so a deploy is picked
+    up at once: the page itself is never cached, while assets are (max-age 3600).
+    Without this, a cached old app.js can run against the new page."""
+    def ver(m):
+        path = m.group(2).decode()
+        if path not in STATIC:
+            return m.group(0)
+        return m.group(1) + m.group(2) + b"?v=" + hashlib.sha256(STATIC[path][0]).hexdigest()[:10].encode() + m.group(3)
+    return re.sub(rb'((?:href|src)=")(/static/[^"?#]+)(")', ver, html)
+
+
 with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
-    INDEX_HTML = _f.read()
+    INDEX_HTML = _versioned(_f.read())
 
 # Same-origin only. 'data:' images: the page draws its fallback textures on a
 # canvas and uses them as CSS backgrounds.
