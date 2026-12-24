@@ -115,9 +115,15 @@ console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)]))
         js, css = read("app.js").decode(), read("app.css").decode()
         self.assertIn('if (sel && !sel.isCollapsed && el.contains(sel.anchorNode)) return;', js)   # drag-select doesn't copy
         self.assertIn('e.key === "Enter" || e.key === " "', js)
-        self.assertIn('code.setAttribute("role", "button"); code.dataset.copyBtn = "addrCopy";', js)
-        self.assertRegex(css, r"\.copyable \{ cursor: pointer;")
-        self.assertIn(".copyable:hover { text-decoration-line: underline; }", css)
+        self.assertIn('code.setAttribute("role", "button");', js)
+        # Discoverable without hover (phones): a dotted underline always, solid on hover and focus, a pointer.
+        self.assertRegex(css, r"\.copyable \{ position: relative; cursor: pointer; text-decoration-line: underline; text-decoration-style: dotted;")
+        self.assertIn(".copyable:hover, .copyable:focus-visible { text-decoration-style: solid; }", css)
+        # Feedback on the text itself, and for screen readers.
+        self.assertIn('.copyable[data-flash]::after { content: attr(data-flash);', css)
+        self.assertIn('el.dataset.flash = ok ? "COPIED!" : "COPY FAILED";', js)
+        self.assertIn('setText($("copyNote"), ok ? "Copied " + text', js)
+        self.assertIn('<p class="offscreen" id="copyNote" role="status"></p>', read("index.html").decode())
         for show in (".ipfb-ip:hover ~ .ipfb-tip", ".ipfb-ip:focus-within ~ .ipfb-tip", ".ipfb.tip-open:not(.empty) .ipfb-tip"):
             self.assertIn(show, css)
         # Escape hides it even while the IP or (i) is hovered or focused, until pointer or focus leave.
@@ -168,7 +174,7 @@ def css_color(css, selector, prop):
 class TitleLayout(unittest.TestCase):
     """The title screen (owner-approved option D): the sign holds START SERVER while asleep and the
     address with tap-to-copy once there is one; HOW TO JOIN is the one wide button under it; scene
-    settings and the account spot (sign-in, then owner or moderator tools) are top-right buttons."""
+    settings and the account spot (sign-in, then server settings for the owner or a moderator) are top-right buttons."""
 
     def setUp(self):
         self.html, self.js, self.css = (read(n).decode() for n in ("index.html", "app.js", "app.css"))
@@ -190,10 +196,13 @@ class TitleLayout(unittest.TestCase):
     def test_no_separate_copy_address_button(self):
         for gone in ('id="copyBtn"', '$("copyBtn")', "COPY ADDRESS</button>"):
             self.assertNotIn(gone, self.html + self.js, gone)
-        # The sign's address copies by tapping it, or with the small COPY right after it.
-        self.assertIn('Object.assign(b, { className: "minibtn", id: "addrCopy", type: "button", textContent: "COPY" })', self.js)
-        self.assertIn('copyButton(b, "COPY"); al.append(b);', self.js)
-        self.assertIn('<button class="minibtn" id="loadCopy" type="button">COPY</button>', self.html)
+        # No small COPY buttons either, on the sign or the starting screen: the address text copies.
+        sign = self.html[self.html.index('<section class="plaque'):self.html.index("</section>")]
+        load = self.html[self.html.index('id="loadAddr"'):self.html.index('id="loadBack"')]
+        self.assertNotIn("minibtn", sign + load)
+        for gone in ("addrCopy", "loadCopy", "data-copy-btn", "dataset.copyBtn"):
+            self.assertNotIn(gone, self.html + self.js, gone)
+        self.assertIn('Object.assign(code, { className: "copyable", tabIndex: 0, title: "Click to copy" });', self.js)
 
     def test_how_to_join_is_the_one_wide_button(self):
         nav = self.section('<nav class="menu-stack"', "</nav>")
@@ -218,6 +227,35 @@ class TitleLayout(unittest.TestCase):
         phone = self.css[self.css.rindex("@media (max-width: 520px) {\n  .btn.gsign.iconbtn"):]
         self.assertIn(".btn.gsign.iconbtn .ilabel, .btn.iconbtn .ilabel.long { display: none; }", phone)
         self.assertIn("@media (max-width: 1100px) { .title-screen { padding-top: 64px; } }", self.css)
+
+
+class PhoneSceneAndNames(unittest.TestCase):
+    """Phones: the scene starts below the title's sign and buttons. 'Server settings' everywhere."""
+
+    def test_scene_starts_below_the_controls_on_phones(self):
+        js, css, scene = read("app.js").decode(), read("app.css").decode(), read("scene.js").decode()
+        ch = read("character.js").decode()
+        self.assertIn('const PHONE = matchMedia("(max-width: 700px)");', js)
+        self.assertIn('title.querySelectorAll(".plaque, .menu-stack, #signinBox")', js)
+        self.assertIn('document.documentElement.style.setProperty("--scene-top", top + "px");', js)
+        self.assertIn('dispatchEvent(new Event("scenebox"));', js)
+        self.assertIn("canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px)); }", css)
+        self.assertIn("html, body { background: var(--sky-top, #0d1020); }", css)
+        # Both scenes size themselves to what is left, and redraw when it changes.
+        self.assertIn("W = Math.max(160, Math.round(H * innerWidth / Math.max(1, innerHeight - sceneTopPx())));", scene)
+        self.assertIn("cssH = Math.max(1, innerHeight - top);", ch)
+        for src in (scene, ch):
+            self.assertIn('addEventListener("scenebox", resizeCanvas);', src)
+
+    def test_server_settings_not_owner_tools(self):
+        html, js = read("index.html").decode(), read("app.js").decode()
+        for gone in ("OWNER TOOLS", "Owner tools", "MOD TOOLS", "MODERATOR TOOLS"):
+            self.assertNotIn(gone, html + js, gone)
+        self.assertIn('aria-label="Server settings"', html)
+        self.assertIn('const tools = "SERVER SETTINGS";', js)
+        self.assertIn('setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");', js)
+        with open(os.path.join(ROOT, "README.md")) as f:
+            self.assertNotIn("Owner tools", f.read())
 
 
 class IpFallbackContrast(unittest.TestCase):
@@ -806,7 +844,7 @@ class HowToJoin(unittest.TestCase):
         self.assertIn("owner or a moderator", help_)                 # either can add a player
         self.assertIn("Only the owner can make someone an operator", help_)
         cmds = js[js.index("const CMDS = ["):js.index("function renderHelp()")]
-        self.assertNotIn("Prefer Owner tools", cmds)
+        self.assertNotIn("Prefer Server settings", cmds)
         self.assertEqual(cmds.count("until the server next starts"), 3)   # /whitelist, /op, /difficulty
         self.assertIn('"!backup"', cmds)
         # Each entry is [syntax, description, example], all plain text.

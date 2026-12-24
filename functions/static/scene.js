@@ -399,6 +399,12 @@ function tint(sk, weather) {
   if (sk.s > 0.05) { bx.globalAlpha = sk.s * (sk.golden ? 0.16 : 0.12); bx.fillStyle = "#ff8a3d"; bx.fillRect(0, 0, W, H); }
   if (weather === "rain") { bx.globalAlpha = 0.18; bx.fillStyle = "#2a3040"; bx.fillRect(0, 0, W, H); }
   bx.globalAlpha = 1;
+  // The sky's top edge after the same tint: the colour for the strip above the scene (phones).
+  let c = weather === "rain" ? mixc(sk.top, [70, 76, 90], 0.55) : sk.top;
+  if (a > 0.01) c = mixc(c, [10, 16, 51], a);
+  if (sk.s > 0.05) c = mixc(c, [255, 138, 61], sk.s * (sk.golden ? 0.16 : 0.12));
+  if (weather === "rain") c = mixc(c, [42, 48, 64], 0.18);
+  setSkyTop(c, "scene");
 }
 
 // ---------------------------------------------------------------- dog companion (our own design)
@@ -535,14 +541,25 @@ function applyScene(rebuildOnly) {
   placeDog();
   if (!rebuildOnly) restartLoop(); else paint(0);
 }
+// On phones the scene sits below the title's sign and buttons: app.js sets --scene-top (CSS px)
+// to where they end, the canvases start there (app.css), and the strip above them is filled with
+// the colour of the sky's top edge (--sky-top), worked out from the same numbers the sky is drawn
+// with (no reading back from the canvas). The visible scene says it: this one, or the character's.
+function sceneTopPx() { return parseFloat(document.documentElement.style.getPropertyValue("--scene-top")) || 0; }
+function setSkyTop(c, who) {
+  if (!sceneTopPx() || (document.body.classList.contains("character") ? "character" : "scene") !== who) return;
+  const v = "rgb(" + c.map((x) => Math.max(0, Math.min(255, Math.round(x)))).join(", ") + ")", root = document.documentElement.style;
+  if (root.getPropertyValue("--sky-top") !== v) root.setProperty("--sky-top", v);
+}
 function resizeCanvas() {
-  W = Math.max(160, Math.round(H * innerWidth / innerHeight));
+  W = Math.max(160, Math.round(H * innerWidth / Math.max(1, innerHeight - sceneTopPx())));
   bgc.width = fgc.width = W; bgc.height = fgc.height = H;
   bx.imageSmoothingEnabled = false; fx.imageSmoothingEnabled = false;
   resetWeather(); if (layer) { placeDog(); paint(0); }
 }
 document.addEventListener("visibilitychange", restartLoop);
 addEventListener("resize", resizeCanvas);
+addEventListener("scenebox", resizeCanvas);   // --scene-top changed (app.js)
 
 // ---------------------------------------------------------------- touch + the dog
 // Tapping the dog only makes the dog react (hop, hearts, a fast wag, a toast).

@@ -453,6 +453,13 @@ function tint(sk, weather) {
   if (sk.s > 0.05) { sc.globalAlpha = sk.s * (sk.golden ? 0.16 : 0.12); sc.fillStyle = "#ff8a3d"; sc.fillRect(0, VT, W, H - VT); }
   if (weather === "rain") { sc.globalAlpha = 0.16; sc.fillStyle = "#2a3040"; sc.fillRect(0, VT, W, H - VT); }
   sc.globalAlpha = 1;
+  if (typeof setSkyTop === "function") {   // live page (scene.js): the sky strip above the scene on phones
+    let c = weather !== "clear" ? mixc(sk.top, sk.d > 0.3 ? [84, 90, 104] : [20, 22, 30], 0.6) : sk.top;
+    if (n > 0.01) { const m = mixc([255, 255, 255], [118, 118, 196], n); c = c.map((v, i) => v * m[i] / 255); }
+    if (sk.s > 0.05) c = mixc(c, [255, 138, 61], sk.s * (sk.golden ? 0.16 : 0.12));
+    if (weather === "rain") c = mixc(c, [42, 48, 64], 0.16);
+    setSkyTop(c, "character");
+  }
 }
 
 // ======== src/actors.js
@@ -1103,7 +1110,10 @@ function applyScene(keepPlace) {
   restartLoop();
 }
 function resizeCanvas() {
-  const cssW = Math.max(1, innerWidth), cssH = Math.max(1, innerHeight);
+  // Live page, phones: the canvas starts at --scene-top, below the title's sign and buttons (scene.js
+  // has sceneTopPx and the sky-colour strip above it; the prototype has neither).
+  const top = typeof sceneTopPx === "function" ? sceneTopPx() : 0;
+  const cssW = Math.max(1, innerWidth), cssH = Math.max(1, innerHeight - top);
   const dpr = Math.min(devicePixelRatio || 1, Math.sqrt(4.2e6 / (cssW * cssH)));   // cap the backing store at about 4 megapixels
   const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
   K = Math.max(1, Math.floor(ph / H + 0.3));
@@ -1114,6 +1124,7 @@ function resizeCanvas() {
 }
 document.addEventListener("visibilitychange", () => { input.keys.clear(); input.jumpHeld = false; restartLoop(); });
 addEventListener("resize", resizeCanvas);
+addEventListener("scenebox", resizeCanvas);   // live page: --scene-top changed (app.js)
 
 // ---------------------------------------------------------------- pointer: touch, pen and mouse
 // Press and hold, or drag: walk towards the finger. A quick tap: walk to that spot. Tap yourself,

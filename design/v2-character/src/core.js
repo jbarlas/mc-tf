@@ -414,4 +414,11 @@ function tint(sk, weather) {
   if (sk.s > 0.05) { sc.globalAlpha = sk.s * (sk.golden ? 0.16 : 0.12); sc.fillStyle = "#ff8a3d"; sc.fillRect(0, VT, W, H - VT); }
   if (weather === "rain") { sc.globalAlpha = 0.16; sc.fillStyle = "#2a3040"; sc.fillRect(0, VT, W, H - VT); }
   sc.globalAlpha = 1;
+  if (typeof setSkyTop === "function") {   // live page (scene.js): the sky strip above the scene on phones
+    let c = weather !== "clear" ? mixc(sk.top, sk.d > 0.3 ? [84, 90, 104] : [20, 22, 30], 0.6) : sk.top;
+    if (n > 0.01) { const m = mixc([255, 255, 255], [118, 118, 196], n); c = c.map((v, i) => v * m[i] / 255); }
+    if (sk.s > 0.05) c = mixc(c, [255, 138, 61], sk.s * (sk.golden ? 0.16 : 0.12));
+    if (weather === "rain") c = mixc(c, [42, 48, 64], 0.16);
+    setSkyTop(c, "character");
+  }
 }

@@ -351,7 +351,10 @@ function applyScene(keepPlace) {
   restartLoop();
 }
 function resizeCanvas() {
-  const cssW = Math.max(1, innerWidth), cssH = Math.max(1, innerHeight);
+  // Live page, phones: the canvas starts at --scene-top, below the title's sign and buttons (scene.js
+  // has sceneTopPx and the sky-colour strip above it; the prototype has neither).
+  const top = typeof sceneTopPx === "function" ? sceneTopPx() : 0;
+  const cssW = Math.max(1, innerWidth), cssH = Math.max(1, innerHeight - top);
   const dpr = Math.min(devicePixelRatio || 1, Math.sqrt(4.2e6 / (cssW * cssH)));   // cap the backing store at about 4 megapixels
   const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
   K = Math.max(1, Math.floor(ph / H + 0.3));
@@ -362,6 +365,7 @@ function resizeCanvas() {
 }
 document.addEventListener("visibilitychange", () => { input.keys.clear(); input.jumpHeld = false; restartLoop(); });
 addEventListener("resize", resizeCanvas);
+addEventListener("scenebox", resizeCanvas);   // live page: --scene-top changed (app.js)
 
 // ---------------------------------------------------------------- pointer: touch, pen and mouse
 // Press and hold, or drag: walk towards the finger. A quick tap: walk to that spot. Tap yourself,

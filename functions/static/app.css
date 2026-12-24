@@ -82,7 +82,7 @@ canvas#bg { position: fixed; inset: 0; width: 100%; height: 100%; image-renderin
 .btn.copy { min-width: 96px; } .btn.copy.done { color: #b6ff8f; }
 .btn[aria-pressed="true"] { color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
 
-/* ---------- dark dirt menu panels (owner tools, scene menu, help) ---------- */
+/* ---------- dark dirt menu panels (server settings, scene menu, help) ---------- */
 .dirt {
   position: relative; color: var(--light);
   background: #2e2016 var(--tex-dirt) 0 0 / 48px 48px repeat; image-rendering: pixelated;
@@ -247,7 +247,7 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .menu-panel summary { font: 10px/1.5 var(--pix); color: #ffd36b; cursor: pointer; margin: 14px 0 8px; }
 #agentErr { color: #ffb4a8; font: 12px/1.5 var(--body); margin: 0 0 8px; } #agentErr:empty { display: none; }
 
-/* ---------- who is online (title screen) and Owner tools > Activity ---------- */
+/* ---------- who is online (title screen) and Server settings > Activity ---------- */
 .heads { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 8px 0 0; padding: 0; }
 .heads li { display: flex; }
 .heads .head { width: 24px; height: 24px; box-shadow: 0 0 0 2px #43280f; }
@@ -283,7 +283,7 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .signin .linkbtn { margin-top: 8px; }
 .owner-signout { display: block; margin: 10px auto 0; color: #ddd; }
 
-/* ---------- Owner tools > Logs (read only) ---------- */
+/* ---------- Server settings > Logs (read only) ---------- */
 .logbar { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 8px; }
 .logopts { display: flex; gap: 4px; }
 .tools .logopts .btn { font-size: 8px; padding: 9px 8px; }
@@ -392,10 +392,15 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
 .ipfb-or::before, .ipfb-or::after { content: ""; width: 24px; height: 2px; background: currentColor; opacity: .5; }
 .ipfb-ip { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; white-space: nowrap; }
 .ipfb code { font: 11px/1.4 var(--pix); padding: 1px 4px; }
-/* Address text that copies on click: pointer, a subtle underline on hover, a visible focus ring. */
-.copyable { cursor: pointer; text-underline-offset: 3px; text-decoration-thickness: 1px; }
-.copyable:hover { text-decoration-line: underline; }
+/* Address text that copies on click or tap (there are no copy buttons): a dotted underline always,
+   so it reads as something to press, solid on hover and focus; a pointer; a visible focus ring;
+   "COPIED!" flashes just above it. */
+.copyable { position: relative; cursor: pointer; text-decoration-line: underline; text-decoration-style: dotted; text-underline-offset: 3px; text-decoration-thickness: 2px; }
+.copyable:hover, .copyable:focus-visible { text-decoration-style: solid; }
 .copyable:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.copyable[data-flash]::after { content: attr(data-flash); position: absolute; left: 50%; bottom: calc(100% + 4px); z-index: 31; transform: translateX(-50%);
+  padding: 4px 6px; font: 8px/1 var(--pix); color: #fff; background: #3f7a2a; box-shadow: 0 0 0 2px #1b120a; white-space: nowrap; pointer-events: none; text-shadow: none; }
+.copyable.copy-failed[data-flash]::after { background: #8a2b20; }
 /* (i): opens the tooltip on touch screens; hover and focus open it too. */
 .infobtn { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; font: bold 11px/18px Georgia, serif; font-style: italic;
   color: #fff4dc; background: #5a3d22; box-shadow: inset 0 0 0 1px rgba(0,0,0,.35); }
@@ -413,7 +418,7 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
 .load-addr .ipfb { font: 13px/1.5 var(--body); color: #e6e0d4; margin: 0 0 8px; } .load-addr .ipfb code { font-size: 12px; color: #ffef3a; background: none; }
 .load-addr .infobtn { color: #1b120a; background: #e6d3b0; }
 @media (max-width: 400px) { .plaque .addrline code { font-size: 12px; } }   /* the name fits inside the sign on phones */
-@media (max-width: 400px) { .ipfb code, .plaque .ipfb code, .load-addr .ipfb code { font-size: 9px; } }   /* IP + port + COPY on one line (after the rules above) */
+@media (max-width: 400px) { .ipfb code, .plaque .ipfb code, .load-addr .ipfb code { font-size: 9px; } }   /* IP + port + (i) on one line (after the rules above) */
 @media (max-width: 340px) { .plaque .ipfb { padding: 4px 5px; gap: 4px 4px; } .plaque .ipfb code { padding: 1px 0; } }
 .minibtn { font: 8px/1 var(--pix); padding: 6px 7px; cursor: pointer; color: var(--light, #fff); background: #555; border: 0;
   box-shadow: inset 0 0 0 2px #1b1b1b, inset 2px 2px 0 rgba(255,255,255,.3); text-shadow: 1px 1px 0 #000; }
@@ -460,9 +465,6 @@ body.loading canvas#scene { visibility: hidden; }
    when there is one); HOW TO JOIN is the one stone button under it; scene settings and the account
    spot (Google sign-in, then the owner's or a moderator's tools) are small stone buttons top right. */
 .btn.insign { width: min(100%, 300px); margin: 2px auto 0; padding: 12px 10px; }
-.plaque .addrline .minibtn { margin-left: 8px; vertical-align: middle; }
-body.has-name .plaque .addrline .minibtn { margin: 4px 0 0; }
-.load-addr .minibtn { margin-left: 8px; vertical-align: middle; }
 .half.owner-only { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }   /* one or two buttons, always the full width */
 .corner-btns { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; z-index: 1; }
 .btn.iconbtn { width: auto; min-width: 44px; height: 44px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 9px; text-shadow: 1px 1px 0 #333; }
@@ -476,3 +478,8 @@ body.has-name .plaque .addrline .minibtn { margin: 4px 0 0; }
   .btn.gsign.iconbtn .ilabel, .btn.iconbtn .ilabel.long { display: none; }   /* phone: just the G for sign-in */
   .btn.iconbtn .ilabel.short { display: inline; }
 }
+
+/* Phones: the scene (ground, character, dog) starts below the title's sign and buttons, never behind
+   them. app.js sets --scene-top where they end; above it, the sky's own colour (--sky-top). */
+html, body { background: var(--sky-top, #0d1020); }
+canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px)); }

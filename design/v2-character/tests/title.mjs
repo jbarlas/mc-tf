@@ -34,7 +34,17 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     await set({ ...READY, signin: { state: "none" } });
     ok(w + "ready: no COPY ADDRESS button", !(await p.eval("[...document.querySelectorAll('button')].some((b) => /COPY ADDRESS/.test(b.textContent))")));
     await p.click(...(await centre("#addrLine code"))); await sleep(150);
-    ok(w + "ready: tapping the address copies it", (await p.eval("window.copied")) === (await p.eval("st.address")) && (await p.eval("document.getElementById('addrCopy').textContent")) === "COPIED!");
+    ok(w + "ready: tapping the address copies it, with COPIED! on the text", (await p.eval("window.copied")) === (await p.eval("st.address")) && (await p.eval("document.querySelector('#addrLine code').dataset.flash")) === "COPIED!");
+    ok(w + "ready: no small COPY buttons on the sign", !(await p.eval("!!document.querySelector('#plaque .minibtn')")));
+    await p.mouse("mouseMoved", 5, height - 5); await p.eval("document.activeElement && document.activeElement.blur(), 0"); await sleep(100);
+    ok(w + "ready: the address looks pressable (dotted underline, pointer)", (await p.eval("(() => { const c = getComputedStyle(document.querySelector('#addrLine code')); return c.textDecorationStyle + ' ' + c.cursor; })()")) === "dotted pointer");
+    await p.eval("document.querySelector('#addrLine code').focus(), window.copied = null, 0"); await p.tapKey("Enter"); await sleep(150);
+    ok(w + "ready: Enter on the focused address copies it", (await p.eval("window.copied")) === (await p.eval("st.address")));
+    // Phones: the scene (ground, character, dog) starts below the sign and buttons; desktop: the whole window.
+    const canvasTop = await p.eval("(() => { const c = [...document.querySelectorAll('canvas#scene, canvas#fg')].find((e) => e.getClientRects().length); return c.getBoundingClientRect().top; })()");
+    const [, , , menuBottom] = await box(".menu-stack");
+    ok(w + (phone ? "phone: the scene starts below the sign and buttons" : "desktop: the scene fills the window"), phone ? canvasTop >= menuBottom : canvasTop === 0, canvasTop + " / " + menuBottom);
+    if (phone) { await sleep(2200); await p.eval("(window.dispatchEvent(new Event('scenebox')), 0)"); await sleep(300); ok(w + "phone: the strip above the scene is sky-coloured", /^rgb/.test(await p.eval("document.documentElement.style.getPropertyValue('--sky-top')"))); }
     const [, , , signBottom] = await box("#plaque"), [hl, ht, hr] = await box("#helpBtn");
     ok(w + "HOW TO JOIN sits under the sign, as wide as it", ht > signBottom && Math.abs((hr - hl) - (pr - pl)) <= 2);
 
@@ -53,7 +63,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     await set({ ...READY, ...OWNER });
     ok(w + "owner: sign-in gives way to the tools button", !(await shown("#gSignBtn")) && await shown("#ownerBtn"));
     await p.click(...(await centre("#ownerBtn"))); await sleep(150);
-    ok(w + "owner: the corner button opens the owner tools", (await p.eval("document.querySelector('.screen.on').id")) === "ownerScreen");
+    ok(w + "owner: the corner button opens the server settings", (await p.eval("document.querySelector('.screen.on').id")) === "ownerScreen");
     await p.eval("closeScreen(), 0");
     ok(w + "no page errors", !p.errors.filter((e) => !/404 \(Not Found\)|api\/skin/.test(e)).length, p.errors.join(" | "));
   } finally { await p.close(); }

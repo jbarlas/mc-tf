@@ -126,7 +126,7 @@ function plaqueState() {
 // What this visitor may do, as the server's last status said (see PERMS in main.py).
 function can(perm) { return !!(st && Array.isArray(st.can) && st.can.includes(perm)); }
 const staff = () => !!st && (st.role === "owner" || st.role === "moderator");
-// Owner/mod tools tabs: one row for up to 5, otherwise two even rows (see .tabs in app.css).
+// Server settings tabs: one row for up to 5, otherwise two even rows (see .tabs in app.css).
 function layoutTabs() {
   const tabs = document.querySelector("#ownerScreen .tabs"); if (!tabs) return;
   const n = [...tabs.querySelectorAll(".btn")].filter((b) => !b.classList.contains("hide") && (!b.dataset.can || b.classList.contains("can"))).length;
@@ -137,6 +137,29 @@ function showStart(on) {   // the sign shows START SERVER or its line of text, n
   setCls($("startBtn"), "hide", !on); setDis($("startBtn"), !on);
   setCls($("addrLine"), "hide", on);
 }
+// Phones: where the title's sign, buttons and sign-in note end, so the scene can start below them
+// (scene.js, character.js and app.css read --scene-top). Measured while the title screen shows;
+// kept as it is while a menu is open. Wider screens: the scene fills the window as before.
+const PHONE = matchMedia("(max-width: 700px)");
+let sceneTop = 0;
+function layoutScene() {
+  const title = $("titleScreen");
+  let top = 0;
+  if (PHONE.matches) {
+    if (!title.classList.contains("on")) return;
+    let bottom = 0;
+    title.querySelectorAll(".plaque, .menu-stack, #signinBox").forEach((el) => {
+      if (el.getClientRects().length) bottom = Math.max(bottom, el.getBoundingClientRect().bottom + title.scrollTop);
+    });
+    top = Math.max(0, Math.min(Math.round(bottom + 12), innerHeight - 200));   // the scene keeps at least 200 px
+  }
+  if (top === sceneTop) return;
+  sceneTop = top;
+  if (top) document.documentElement.style.setProperty("--scene-top", top + "px");
+  else document.documentElement.style.removeProperty("--scene-top");
+  dispatchEvent(new Event("scenebox"));
+}
+addEventListener("resize", layoutScene);
 function render() {
   const owner = st && st.role === "owner", override = can("budget.override");
   setCls(document.body, "owner", owner);
@@ -163,12 +186,10 @@ function render() {
       al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
       const code = document.createElement("code"); code.textContent = st.address; al.append(code);
       // Click or tap the address itself to copy it (same feedback as COPY ADDRESS).
-      Object.assign(code, { className: "copyable", tabIndex: 0 });
-      code.setAttribute("role", "button"); code.dataset.copyBtn = "addrCopy";
+      // Click or tap the address itself to copy it (there is no copy button).
+      Object.assign(code, { className: "copyable", tabIndex: 0, title: "Click to copy" });
+      code.setAttribute("role", "button");
       code.setAttribute("aria-label", "Copy address " + st.address);
-      // Its COPY button sits right after it (there is no separate COPY ADDRESS button).
-      const b = document.createElement("button"); Object.assign(b, { className: "minibtn", id: "addrCopy", type: "button", textContent: "COPY" });
-      b.setAttribute("aria-label", "Copy address"); copyButton(b, "COPY"); al.append(b);
     } else al.textContent = line || "";
   }
   // Fixed name (DuckDNS): How to join says "save the name once" instead of "copy every time".
@@ -183,7 +204,7 @@ function render() {
   setDis($("stopBtn"), !running());
   // The top-right account spot: owner and moderators open their tools there; a friend who may
   // switch worlds gets WORLDS in the menu instead.
-  const tools = owner ? "OWNER TOOLS" : "MOD TOOLS";
+  const tools = "SERVER SETTINGS";   // owner and moderators alike
   setText($("ownerBtnText"), tools);
   if ($("ownerBtn").getAttribute("aria-label") !== tools) $("ownerBtn").setAttribute("aria-label", tools);
   setCls($("ownerBtn"), "hide", !staff());
@@ -192,7 +213,7 @@ function render() {
   setCls($("worldsBtn"), "hide", !worlds);
   setCls($("stopBtn"), "hide", !stop);
   setCls($("worldsBtn").parentNode, "hide", !worlds && !stop);
-  setText($("ownerTitle"), owner ? "OWNER TOOLS" : staff() ? "MODERATOR TOOLS" : "WORLDS");
+  setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");
   setText($("versionText"), st ? (st.version || st.profile || "") : "");
   setText($("cornerStatus"), !st ? "" : cls === "ready"
     ? (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves"
@@ -207,6 +228,7 @@ function render() {
   setCls($("backupsTab"), "hide", !(can("backup.list") && st.backups));
   layoutTabs();
   renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
+  layoutScene();
 }
 function renderRoles() {
   const mods = (st && Array.isArray(st.moderators)) ? st.moderators : [];
@@ -288,6 +310,7 @@ const STEP_TEXT = {
 };
 function showScreen(id) {
   document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("on", s.id === id));
+  if (id === "titleScreen") layoutScene();
   const loading = id === "loadingScreen";
   if (document.body.classList.contains("loading") !== loading) { document.body.classList.toggle("loading", loading); restartLoop(); }
 }
@@ -328,7 +351,7 @@ function followSeq() {
   if (idx > seq.at) seq.at = idx;
   if (k === "ready") {
     seq = null; render(); showScreen("titleScreen");
-    say("Ready! Copy the address and join."); if ($("addrCopy")) $("addrCopy").focus({ preventScroll: true });
+    say("Ready! Tap the address to copy it, then join."); const a = $("addrLine").querySelector(".copyable"); if (a) a.focus({ preventScroll: true });
     return;
   }
   if (st.status === "TERMINATED" && seq.at > seq.steps.indexOf("wake") && Date.now() - seq.began > 60000) {
@@ -439,7 +462,6 @@ function paintIpFallback() {
     setText(t, ip);
     if (t.getAttribute("aria-label") !== "Copy backup address " + ip) t.setAttribute("aria-label", "Copy backup address " + ip);
     if (t.tabIndex !== (ip ? 0 : -1)) t.tabIndex = ip ? 0 : -1;   // no DOM change on an unchanged poll
-    setDis(p.querySelector(".minibtn"), !ip);
     setDis(p.querySelector(".infobtn"), !ip);
     if (!ip) closeIpTip(p);
   });
@@ -454,16 +476,19 @@ function copyButton(btn, label, what) {
     setTimeout(() => { btn.textContent = label; btn.classList.remove("done"); }, 1600);
   };
 }
-copyButton($("loadCopy"), "COPY");
-document.querySelectorAll(".ipfb .minibtn").forEach((b) => copyButton(b, "COPY", () => ipFallback(st)));
 
-// Address text that copies when clicked, tapped, or activated with Enter/Space. It runs its
-// copy button, so the feedback is the same. A drag to select text inside it doesn't copy.
-function copyFromText(el) {
+// Address text that copies when clicked, tapped, or activated with Enter/Space (there are no
+// copy buttons). A drag to select text inside it doesn't copy.
+async function copyFromText(el) {
   const sel = window.getSelection && window.getSelection();
   if (sel && !sel.isCollapsed && el.contains(sel.anchorNode)) return;   // they are selecting, not copying
-  const btn = el.dataset.copyBtn ? $(el.dataset.copyBtn) : el.closest(".ipfb") && el.closest(".ipfb").querySelector(".minibtn");
-  if (btn && !btn.disabled) btn.click();
+  const text = el.textContent.trim(); if (!text) return;
+  const ok = await copyText(text);
+  // "COPIED!" flashes on the text itself (CSS ::after); screen readers hear it from #copyNote.
+  el.dataset.flash = ok ? "COPIED!" : "COPY FAILED"; setCls(el, "copy-failed", !ok);
+  setText($("copyNote"), ok ? "Copied " + text : "Couldn't copy. Select the address and copy it.");
+  clearTimeout(el.flashTimer);
+  el.flashTimer = setTimeout(() => { delete el.dataset.flash; el.classList.remove("copy-failed"); setText($("copyNote"), ""); }, 1600);
 }
 document.addEventListener("click", (e) => { const el = e.target.closest && e.target.closest(".copyable"); if (el) copyFromText(el); });
 document.addEventListener("keydown", (e) => {
@@ -1128,9 +1153,9 @@ setInterval(loadLogs, LOG_REFRESH);
 // ---------------------------------------------------------------- help
 const CMDS = [
   ["/gamemode <survival|creative|adventure|spectator> [player]", "Change how you (or someone else) plays: survive, build freely, adventure-map rules, or fly around as a ghost.", "/gamemode creative <player>"],
-  ["/whitelist add|remove <player>", "Let someone join, or take them off the list, until the server next starts or switches worlds. To make it last, the owner or a moderator changes the list in Owner tools > Players.", "/whitelist add <player>"],
+  ["/whitelist add|remove <player>", "Let someone join, or take them off the list, until the server next starts or switches worlds. To make it last, the owner or a moderator changes the list in Server settings > Players.", "/whitelist add <player>"],
   ["/whitelist list", "Show everyone who is allowed to join.", "/whitelist list"],
-  ["/op <player>  \u00b7  /deop <player>", "Give or take away operator rights (these commands) until the server next starts or switches worlds. Only the owner can make it last, in Owner tools > Players. An operator can do anything in the game.", "/op <player>"],
+  ["/op <player>  \u00b7  /deop <player>", "Give or take away operator rights (these commands) until the server next starts or switches worlds. Only the owner can make it last, in Server settings > Players. An operator can do anything in the game.", "/op <player>"],
   ["/tp <player> <other player | x y z>", "Teleport a player to someone else or to exact coordinates.", "/tp <player> 0 80 0"],
   ["/time set day", "Skip straight to morning.", "/time set day"],
   ["/weather clear", "Stop the rain or thunderstorm.", "/weather clear"],

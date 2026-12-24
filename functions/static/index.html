@@ -40,7 +40,7 @@
     <!-- With a fixed name: "or" and the raw IP as a fallback (space kept all session, so nothing jumps). -->
     <div class="ipfb" hidden>
       <p class="ipfb-or">or</p>
-      <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip1"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip1" aria-expanded="false">i</button><button class="minibtn" type="button">COPY</button></p>
+      <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip1"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip1" aria-expanded="false">i</button></p>
       <span class="ipfb-tip" role="tooltip" id="ipTip1">Backup address: changes every time the server starts</span>
     </div>
     <ul class="heads hide" id="onlineHeads" aria-label="Players online"></ul>
@@ -60,7 +60,7 @@
     <!-- Google sign-in, for the owner and moderators (everyone uses the same link): see app.js "sign-in".
          Signed in as one of them, the same spot opens their tools. -->
     <button class="btn iconbtn gsign hide" id="gSignBtn" type="button" aria-label="Sign in with Google" title="Owner or moderator? Sign in with Google"><span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span><span class="ilabel">Sign in</span></button>
-    <button class="btn iconbtn hide" id="ownerBtn" type="button" aria-label="Owner tools"><span class="ilabel long" id="ownerBtnText">OWNER TOOLS</span><span class="ilabel short">TOOLS</span></button>
+    <button class="btn iconbtn hide" id="ownerBtn" type="button" aria-label="Server settings"><span class="ilabel long" id="ownerBtnText">SERVER SETTINGS</span><span class="ilabel short">SETTINGS</span></button>
     <button class="btn iconbtn" id="sceneBtn" type="button" aria-label="Scene settings" title="Scene settings"><svg class="sun" viewBox="0 0 10 10" width="22" height="22" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ffd84a" d="M3 0h1v1H3zM6 0h1v1H6zM1 1h1v1H1zM8 1h1v1H8zM0 3h1v1H0zM9 3h1v1H9zM0 6h1v1H0zM9 6h1v1H9zM1 8h1v1H1zM8 8h1v1H8zM3 9h1v1H3zM6 9h1v1H6z"/><path fill="#e8a317" d="M3 2h4v1H3zM2 3h1v4H2zM7 3h1v4H7zM3 7h4v1H3z"/><path fill="#fff27a" d="M3 3h4v4H3z"/></svg></button>
   </div>
   <section class="signin hide" id="signinBox" aria-label="Sign in">
@@ -86,10 +86,10 @@
     </div>
     <p class="load-err hide" id="loadErr" role="alert"></p>
     <div class="load-addr ghost" id="loadAddr">
-      <p>Address is ready: <code id="loadAddrText" class="copyable" role="button" tabindex="0" data-copy-btn="loadCopy"></code><button class="minibtn" id="loadCopy" type="button">COPY</button></p>
+      <p>Address is ready: <code id="loadAddrText" class="copyable" role="button" tabindex="0" title="Click to copy"></code></p>
       <div class="ipfb" hidden>
         <p class="ipfb-or">or</p>
-        <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip2"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip2" aria-expanded="false">i</button><button class="minibtn" type="button">COPY</button></p>
+        <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip2"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip2" aria-expanded="false">i</button></p>
         <span class="ipfb-tip" role="tooltip" id="ipTip2">Backup address: changes every time the server starts</span>
       </div>
     </div>
@@ -104,7 +104,7 @@
     <h3>JOINING</h3>
     <ol class="ip-only">
       <li>If the title screen says ASLEEP, press <b>Start server</b> on the sign and wait for <b>READY</b>. It usually takes 3 to 5 minutes; the loading screen shows how far along it is.</li>
-      <li>Tap the address on the sign (or its <b>Copy</b> button) to copy it.</li>
+      <li>Tap the address on the sign to copy it.</li>
       <li>Open Minecraft <b>Java Edition</b>, on the version shown at the bottom left of this page. Go to <b>Multiplayer</b>.</li>
       <li><b>Direct Connection</b>: paste the address and press <b>Join Server</b>.</li>
     </ol>
@@ -126,7 +126,7 @@
     </ul>
     <details class="ops" id="opsBox">
       <summary>OPERATOR COMMANDS</summary>
-      <p>These need operator rights in the game. Only the owner can make someone an operator, in Owner tools &gt; Players. Fill in the &lt;angle brackets&gt;; [square brackets] are optional.</p>
+      <p>These need operator rights in the game. Only the owner can make someone an operator, in Server settings &gt; Players. Fill in the &lt;angle brackets&gt;; [square brackets] are optional.</p>
       <p>The players, operators and difficulty set on this page are put back every time the server starts or switches worlds, so a change made with <code>/whitelist</code>, <code>/op</code> or <code>/difficulty</code> in the game lasts only until then.</p>
       <ul class="cmds" id="cmdList"></ul>
     </details>
@@ -164,7 +164,7 @@
 </section>
 
 <section class="screen menu-screen" id="ownerScreen" role="dialog" aria-modal="true" aria-labelledby="ownerTitle">
-  <h2 class="screen-title" id="ownerTitle">OWNER TOOLS</h2>
+  <h2 class="screen-title" id="ownerTitle">SERVER SETTINGS</h2>
   <div class="menu-panel tools">
     <div class="tabs" role="tablist">
       <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
@@ -330,5 +330,6 @@
 </section>
 
 <div class="egg" id="egg" hidden></div>
+<p class="offscreen" id="copyNote" role="status"></p>
 </body>
 </html>
