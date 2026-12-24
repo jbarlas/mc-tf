@@ -408,6 +408,52 @@ class Dog(unittest.TestCase):
         self.assertNotIn("eggUntil", js)
 
 
+class DogLooks(unittest.TestCase):
+    """The sitting dog looks at the pointer, in both scenes: canvas only, mouse only, never with reduced motion."""
+
+    def section(self, name):
+        js = read(name).decode()
+        part = js[js.index("the dog looks at the pointer\n"):]
+        return js, part[:part.index("\nfunction ", part.index("lookAway"))]
+
+    def test_tracking_only_draws_on_the_canvas(self):
+        for name in ("scene.js", "character.js"):
+            js, part = self.section(name)
+            code = "\n".join(line for line in part.splitlines() if not line.startswith("//"))
+            for dom in (".style", "classList.add", "classList.toggle", "classList.remove", "textContent", "setAttribute", "innerHTML", "createElement", "appendChild", ".hidden", "document.getElementById", "$("):
+                self.assertNotIn(dom, code, (name, dom))
+
+    def test_mouse_follows_touch_glances_and_both_let_go(self):
+        for name in ("scene.js", "character.js"):
+            js, part = self.section(name)
+            self.assertRegex(part, r'addEventListener\("pointermove", \(ev\) => \{ if \(ev\.pointerType === "mouse"\) lookAt\(ev')
+            self.assertRegex(part, r'addEventListener\("pointerdown", \(ev\) => \{ if \(ev\.pointerType !== "mouse"\) lookAt\(ev')
+            # leaving the page, or the window losing focus, ends it at once (a lifted finger is not "leaving")
+            self.assertIn('document.documentElement.addEventListener("pointerleave", (ev) => { if (ev.pointerType === "mouse") lookAway(); });', part)
+            self.assertIn('addEventListener("blur", lookAway);', part)
+            self.assertIn("function lookAway() { look.until = -1; }", part)
+        self.assertIn("look.until = clock + 3;", self.section("scene.js")[1])
+        self.assertIn("const LOOK = { hold: 3, tap: 3,", self.section("character.js")[1])
+
+    def test_reduced_motion_tracks_nothing(self):
+        for name in ("scene.js", "character.js"):
+            js, part = self.section(name)
+            self.assertIn("function lookingNow() { return clock < look.until && S.motion && !reduceMQ.matches; }", part)
+            guard = part[part.index("function lookAt("):].split("\n")[1]
+            self.assertIn("!S.motion || reduceMQ.matches", guard)
+            self.assertIn("{ look.until = -1; return; }", guard)
+
+    def test_only_a_sitting_dog_looks(self):
+        char = read("character.js").decode()
+        self.assertIn('seeing = d.mode === "sit" && !d.turning && lookingNow()', char)
+        self.assertIn("clamp(aim, want - LOOK.neck, want + LOOK.neck)", char)   # the head never turns further than a neck can
+        scene = read("scene.js").decode()
+        # the still scene's dog only ever sits or sleeps, and the tilt is drawn for the sitting pose alone
+        sit = scene[scene.index('if (mode === "sit") {'):scene.index("const lift = frame")]
+        self.assertIn("tilt", sit)
+        self.assertEqual(scene.count("+ h"), sit.count("+ h"))
+
+
 class ThemedControls(unittest.TestCase):
     """controls.js: the themed select (the browser's own menu can't be styled), plus CSS-only checkbox and scrollbars."""
 

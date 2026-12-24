@@ -247,6 +247,8 @@ function drawDog(g, x, y, dog, t) {
   const bob = -Math.abs(Math.sin(ph)) * 0.6 * wa, hb = bob * 0.6 + Math.sin(ph * 2) * 0.3 * wa;
   const wag = Math.sin(t * dog.wagHz * 6.283) * (0.3 + 0.25 * dog.happy);
   const neck = { yaw: hy, yawB: yaw, ax: P.kx + 1 }, B = DOGB;
+  // the head tips up or down about the neck (the bottom back edge of the head box); the ears ride along
+  const pt = dog.headPitch || 0, cp = Math.cos(pt), sp = Math.sin(pt), tip = { th: pt, oy: 6, pf: P.kx, py: P.ky + hb + 6 };
   drawBoxes(g, art.tex, art.dark, [
     { b: B.tail, yaw, th: -(P.tr + wag), pf: P.tx, py: P.ty + bob },
     { b: B.body, yaw, th: -P.br, pf: P.bx, py: P.by + bob },
@@ -255,9 +257,9 @@ function drawDog(g, x, y, dog, t) {
     { b: B.legR, yaw, th: -(P.fr + sw(Math.PI) - air * 0.5), pf: P.fx, py: P.fy + bob, sy: P.fl / 4.5, bias: 1.5 },
     { b: B.legL, yaw, th: -(P.fr + sw(0) - air * 0.5), pf: P.fx, py: P.fy + bob, sy: P.fl / 4.5, bias: 1.5 },
     { b: B.collar, ...neck, pf: P.kx, py: P.ky + hb },
-    { b: B.head, ...neck, pf: P.kx, py: P.ky + hb },
-    { b: B.snout, ...neck, pf: P.kx, py: P.ky + hb },
-    ...[B.earR, B.earL].map((b) => ({ b, ...neck, th: air * 0.9 - Math.sin(ph * 2) * 0.12 * wa, pf: P.kx + 1, py: P.ky + hb + 1 })),
+    { b: B.head, ...neck, ...tip },
+    { b: B.snout, ...neck, ...tip },
+    ...[B.earR, B.earL].map((b) => ({ b, ...neck, th: pt + air * 0.9 - Math.sin(ph * 2) * 0.12 * wa, pf: P.kx + cp - 5 * sp, py: P.ky + hb + 6 - sp - 5 * cp })),
   ], x, y);
 }
 function drawShadow(g, x, groundY, w, height) {
