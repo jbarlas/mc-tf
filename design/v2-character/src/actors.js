@@ -41,9 +41,12 @@ function normalizeSkin(src) {
   const copyFlip = (sx, sy, dx, dy, w, h) => { for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const s = ((sy + y) * 64 + sx + w - 1 - x) * 4, t = ((dy + y) * 64 + dx + x) * 4; d[t] = d[s]; d[t + 1] = d[s + 1]; d[t + 2] = d[s + 2]; d[t + 3] = d[s + 3]; } };
   const opaque = (x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) d[(y * 64 + x) * 4 + 3] = 255; };
   if (legacy) {
-    // left leg from the right leg, left arm from the right arm: outer, inner and front faces
-    copyFlip(0, 20, 24, 52, 4, 12); copyFlip(8, 20, 16, 52, 4, 12); copyFlip(4, 20, 20, 52, 4, 12);
-    copyFlip(40, 20, 40, 52, 4, 12); copyFlip(48, 20, 32, 52, 4, 12); copyFlip(44, 20, 36, 52, 4, 12);
+    // left leg from the right leg, left arm from the right arm: every face, mirrored
+    for (const [sx, dx] of [[0, 16], [40, 32]]) {
+      copyFlip(sx, 20, dx + 8, 52, 4, 12); copyFlip(sx + 8, 20, dx, 52, 4, 12);        // outer <-> inner sides
+      copyFlip(sx + 4, 20, dx + 4, 52, 4, 12); copyFlip(sx + 12, 20, dx + 12, 52, 4, 12);   // front, back
+      copyFlip(sx + 4, 16, dx + 4, 48, 4, 4); copyFlip(sx + 8, 16, dx + 8, 48, 4, 4);       // top, bottom
+    }
     let clear = false; for (let y = 0; y < 16 && !clear; y++) for (let x = 32; x < 64; x++) if (d[(y * 64 + x) * 4 + 3] < 128) { clear = true; break; }
     if (!clear) for (let y = 0; y < 16; y++) for (let x = 32; x < 64; x++) d[(y * 64 + x) * 4 + 3] = 0;
   }
@@ -53,26 +56,11 @@ function normalizeSkin(src) {
 }
 function skinParts(src) {
   const skin = normalizeSkin(src);
-  // crop a face plus its overlay; flip = mirror it (parts for the left-facing set are stored mirrored,
-  // because the rig is drawn with scale(-1, 1) when facing left)
-  const crop = (x, y, w, h, ox, oy, flip) => {
-    const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d");
-    if (flip) { g.translate(w, 0); g.scale(-1, 1); }
-    g.drawImage(skin, x, y, w, h, 0, 0, w, h); g.drawImage(skin, ox, oy, w, h, 0, 0, w, h);
-    return c;
-  };
-  const dark = (src2) => { const c = document.createElement("canvas"); c.width = src2.width; c.height = src2.height; const g = c.getContext("2d"); g.drawImage(src2, 0, 0); g.globalCompositeOperation = "source-atop"; g.fillStyle = "rgba(0,0,0,.32)"; g.fillRect(0, 0, c.width, c.height); return c; };
-  const R = {   // facing right: we see the character's right side
-    head: crop(0, 8, 8, 8, 32, 8), face: crop(8, 8, 2, 8, 40, 8), body: crop(16, 20, 4, 12, 16, 36),
-    arm: crop(40, 20, 4, 12, 40, 36), leg: crop(0, 20, 4, 12, 0, 36),
-    farArm: dark(crop(32, 52, 4, 12, 48, 52)), farLeg: dark(crop(16, 52, 4, 12, 0, 52)),
-  };
-  const L = {   // facing left: the left side, stored mirrored
-    head: crop(16, 8, 8, 8, 48, 8, true), face: crop(14, 8, 2, 8, 46, 8, true), body: crop(28, 20, 4, 12, 28, 36, true),
-    arm: crop(40, 52, 4, 12, 56, 52, true), leg: crop(24, 52, 4, 12, 8, 52, true),
-    farArm: dark(crop(48, 20, 4, 12, 48, 36, true)), farLeg: dark(crop(8, 20, 4, 12, 8, 36, true)),
-  };
-  return { R, L, front: crop(8, 8, 8, 8, 40, 8) };
+  const dark = document.createElement("canvas"); dark.width = dark.height = 64;
+  const dg = dark.getContext("2d"); dg.drawImage(skin, 0, 0); dg.globalCompositeOperation = "source-atop"; dg.fillStyle = "rgba(0,0,0,.34)"; dg.fillRect(0, 0, 64, 64);
+  const front = document.createElement("canvas"); front.width = front.height = 8;   // the face, for player lists
+  const fg = front.getContext("2d"); fg.drawImage(skin, 8, 8, 8, 8, 0, 0, 8, 8); fg.drawImage(skin, 40, 8, 8, 8, 0, 0, 8, 8);
+  return { skin, dark, front };
 }
 
 // name (lower case) -> { parts } once the server has answered; everything else is the explorer.
@@ -108,25 +96,62 @@ function headCanvas(name) {
 }
 
 // ---------------------------------------------------------------- player rig
-// Proportions, pivots and swing follow the game's humanoid model: head 8, body 12, limbs 12;
-// arms pivot 2 below the shoulder top, legs at the hip; legs swing cos(p * 0.6662) * 1.4 * amount
-// and arms the opposite way at 1.0 * amount, where amount follows the distance walked per tick.
+// A real box model, like the game's: head 8x8x8, body 8x12x4, arms and legs 4x12x4, each face textured
+// from its own part of the skin (both layers). Arms pivot 2 below the shoulder top, legs at the hip; legs
+// swing cos(p * 0.6662) * 1.4 * amount and arms the other way at 1.0 * amount. It is drawn flat-on (no
+// perspective) and turned about its upright axis, so walking is a clean side view and a turn sweeps the
+// front of the character past the camera. Texels are never blurred: every face is an exact affine map.
 const RIG = { hip: -12, shoulder: -22, legSwing: 1.4, armSwing: 1.0, freq: 0.6662 };
+// r = towards the character's right, y = down (feet at 0), f = forwards; uv/ov = base and overlay nets
+const BOXES = [
+  { k: "head", r: [-4, 4], y: [-32, -24], f: [-4, 4], uv: [0, 0], ov: [32, 0] },
+  { k: "body", r: [-4, 4], y: [-24, -12], f: [-2, 2], uv: [16, 16], ov: [16, 32] },
+  { k: "armR", r: [4, 8], y: [-24, -12], f: [-2, 2], uv: [40, 16], ov: [40, 32], py: RIG.shoulder },
+  { k: "armL", r: [-8, -4], y: [-24, -12], f: [-2, 2], uv: [32, 48], ov: [48, 48], py: RIG.shoulder },
+  { k: "legR", r: [0, 4], y: [-12, 0], f: [-2, 2], uv: [0, 16], ov: [0, 32], py: RIG.hip },
+  { k: "legL", r: [-4, 0], y: [-12, 0], f: [-2, 2], uv: [16, 48], ov: [0, 48], py: RIG.hip },
+];
+for (const b of BOXES) {   // the six faces: texture offset and size, origin corner, texture x and y directions, normal
+  const [r0, r1] = b.r, [y0, y1] = b.y, [f0, f1] = b.f, w = r1 - r0, h = y1 - y0, d = f1 - f0;
+  b.faces = [
+    { t: [d, d, w, h], o: [f1, r1, y0], u: [0, -1, 0], v: [0, 0, 1], n: [1, 0, 0] },            // front
+    { t: [2 * d + w, d, w, h], o: [f0, r0, y0], u: [0, 1, 0], v: [0, 0, 1], n: [-1, 0, 0] },    // back
+    { t: [0, d, d, h], o: [f0, r1, y0], u: [1, 0, 0], v: [0, 0, 1], n: [0, 1, 0] },             // the character's right side
+    { t: [d + w, d, d, h], o: [f1, r0, y0], u: [-1, 0, 0], v: [0, 0, 1], n: [0, -1, 0] },       // left side
+    { t: [d, 0, w, d], o: [f0, r1, y0], u: [0, -1, 0], v: [1, 0, 0], n: [0, 0, -1] },           // top
+    { t: [d + w, 0, w, d], o: [f1, r1, y1], u: [0, -1, 0], v: [-1, 0, 0], n: [0, 0, 1] },       // bottom
+  ];
+  b.c = [(f0 + f1) / 2, (r0 + r1) / 2, (y0 + y1) / 2];
+}
 function figurePose(p, t) {
   const s = Math.cos(p.swing * RIG.freq) * p.amount, idle = Math.sin(t * 20 * 0.067) * 0.05;
-  return { leg: s * RIG.legSwing, arm: -s * RIG.armSwing + idle, farArm: s * RIG.armSwing - idle };
+  return { legR: s * RIG.legSwing, legL: -s * RIG.legSwing, armR: -s * RIG.armSwing + idle, armL: s * RIG.armSwing - idle };
 }
+// yaw: +90 degrees faces screen-right, 0 faces the camera, -90 faces left.
 function drawFigure(g, parts, x, y, p, t) {
-  const pose = figurePose(p, t), set = p.turn >= 0 ? parts.R : parts.L;
-  const sx = (p.turn >= 0 ? 1 : -1) * Math.max(0.18, Math.abs(p.turn));
-  g.save(); g.translate(x, y); g.scale(sx, 1);
-  const limb = (img, py, fwd, top) => { g.save(); g.translate(0, py); g.rotate(-fwd); g.drawImage(img, -2, top); g.restore(); };
-  limb(set.farArm, RIG.shoulder, pose.farArm, -2);
-  limb(set.farLeg, RIG.hip, -pose.leg, 0);
-  limb(set.leg, RIG.hip, pose.leg, 0);
-  g.drawImage(set.body, -2, -24);
-  g.drawImage(set.head, -4, -32); g.drawImage(set.face, 4, -32);
-  limb(set.arm, RIG.shoulder, pose.arm, -2);
+  const pose = figurePose(p, t), list = [];
+  for (const b of BOXES) {
+    const yaw = b.k === "head" ? p.headYaw : p.yaw, sy = Math.sin(yaw), cy = Math.cos(yaw), th = pose[b.k] || 0, st = Math.sin(th), ct = Math.cos(th), py = b.py || 0;
+    // model vector (f, r, y) -> [screen x, screen y, depth towards the camera]; limbs swing about their pivot first
+    const dir = (v) => { const f = v[0] * ct + v[2] * st, yy = -v[0] * st + v[2] * ct; return [f * sy - v[1] * cy, yy, f * cy + v[1] * sy]; };
+    const pos = (v) => { const q = dir([v[0], v[1], v[2] - py]); q[1] += py; return q; };
+    list.push({ b, dir, pos, z: pos(b.c)[2] });
+  }
+  list.sort((a, c) => a.z - c.z);   // far parts first
+  g.save(); g.translate(x, y);
+  for (const { b, dir, pos, z } of list) {
+    const shade = clamp(-z / 6, 0, 1);   // parts on the far side are drawn darker, smoothly
+    for (const fc of b.faces) {
+      if (dir(fc.n)[2] <= 0.002) continue;   // facing away
+      const o = pos(fc.o), u = dir(fc.u), v = dir(fc.v), [tx, ty, tw, tht] = fc.t;
+      g.save(); g.transform(u[0], u[1], v[0], v[1], o[0], o[1]);
+      for (const [ox, oy] of [b.uv, b.ov]) {
+        g.drawImage(parts.skin, ox + tx, oy + ty, tw, tht, 0, 0, tw, tht);
+        if (shade > 0.01) { g.globalAlpha = shade; g.drawImage(parts.dark, ox + tx, oy + ty, tw, tht, 0, 0, tw, tht); g.globalAlpha = 1; }
+      }
+      g.restore();
+    }
+  }
   g.restore();
 }
 
@@ -149,7 +174,7 @@ function drawDog(g, x, y, dog, t) {
   const rect = (px, py, rot, rx, ry, w, h, col) => { g.save(); g.translate(px, py); if (rot) g.rotate(rot); g.fillStyle = DOGC[col]; g.fillRect(rx, ry, w, h); g.restore(); };
   const sw = (o) => Math.sin(ph + o) * 0.6 * wa;
   const bob = -Math.abs(Math.sin(ph)) * 0.6 * wa;
-  g.save(); g.translate(x, y); g.scale(dog.flip < 0 ? -1 : 1, 1);
+  g.save(); g.translate(x, y); g.scale(Math.sign(dog.flip || 1) * Math.max(0.15, Math.abs(dog.flip)), 1);   // a quick turn, not a snap
   // tail (behind the body), wagging
   const wag = Math.sin(t * dog.wagHz * 6.283) * (0.3 + 0.25 * dog.happy);
   g.save(); g.translate(P.tx, P.ty + bob); g.rotate(P.tr + wag); g.fillStyle = DOGC.t; g.fillRect(-0.75, -5, 1.5, 5); g.fillStyle = DOGC.w; g.fillRect(-0.75, -5, 1.5, 1.6); g.restore();

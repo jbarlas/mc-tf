@@ -71,6 +71,13 @@ await p.eval("document.getElementById('packReset').click(); 0"); await p.waitFor
 ok("reset returns to the built-in textures", (await px("TEX.dirt[0]")) === before.dirt && /Loads textures from your own copy/.test(await note()));
 await p.goto("http://127.0.0.1:8765/?closed=1&loc=meadow"); await sleep(800);
 ok("reset also clears what was stored", (await p.eval("userPackInfo")) === null && (await px("TEX.dirt[0]")) === before.dirt);
+// where-is-the-file hint: exact paths per system, the viewer's own first, and a working copy button
+const hint = await p.eval(`(async () => { const box = document.getElementById("packWhere"), os = [...box.querySelectorAll(".os")], paths = os.map((o) => o.querySelector(".path").value);
+  let got = null; Object.defineProperty(navigator, "clipboard", { value: { writeText: async (v) => { got = v; } }, configurable: true });
+  const b = os[0].querySelector(".copy"); b.click(); await new Promise((r) => setTimeout(r, 50));
+  return { first: os[0].dataset.os, paths, got, label: b.textContent, text: box.textContent }; })()`);
+ok("path hints for Mac, Windows and Linux, own system first", hint.first === "mac" && hint.paths.includes("~/Library/Application Support/minecraft/versions") && hint.paths.includes("%APPDATA%\\.minecraft\\versions") && hint.paths.includes("~/.minecraft/versions") && /\u2318\u21e7G/.test(hint.text) && hint.text.includes("<version>.jar"), JSON.stringify(hint.paths));
+ok("copy button copies the path", hint.got === hint.paths[0] && hint.label === "COPIED", hint.got);
 const errs = p.errors.filter((e) => !/api\/skin|404 \(Not Found\)/.test(e));
 ok("no console errors", !errs.length, errs.join(" | "));
 await p.close(); rmSync(dir, { recursive: true });

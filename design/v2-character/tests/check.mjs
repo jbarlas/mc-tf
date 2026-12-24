@@ -1,5 +1,5 @@
 // Functional checks in headless Chrome: every location and weather, motion off, skins, focus rules,
-// game-like numbers (jump height, walking speed), water, falling, the dog's easter egg, touch, resize.
+// game-like numbers (jump height, walking speed), water, falling, the dog's reaction to a tap, the 3D turn, touch, resize.
 //   node tests/check.mjs <screenshot-dir>      (needs dev_server.py running)   exit code 1 on failure
 import { launch, sleep } from "./cdp.mjs";
 import { mkdirSync } from "node:fs";
@@ -32,7 +32,7 @@ for (const loc of ["meadow", "island", "camp", "field"]) for (const weather of [
   const c = await p.eval("({toast: !document.getElementById('egg').hidden, kind: WORLD.kind})");
   await p.shot(join(out, "motion-off.png"));
   ok("motion off: no loop, no movement", a.motion === false && a.raf === 0 && b.clock === a.clock && b.x === a.x, JSON.stringify([a, b]));
-  ok("motion off: dog easter egg still works", c.toast && c.kind === "field" && !realErrors(p).length, JSON.stringify(c));
+  ok("motion off: the dog still answers a tap, scene unchanged", c.toast && c.kind === "meadow" && !realErrors(p).length, JSON.stringify(c));
   await p.close(); }
 
 // 3. skins: own skin when the server can show it, the explorer otherwise, and misses all look alike
@@ -45,7 +45,8 @@ for (const loc of ["meadow", "island", "camp", "field"]) for (const weather of [
   await sleep(1500);
   ok("skin: no custom skin -> explorer", (await p.eval("skinCache.get('mossyminer').parts === null && skinCache.get('stranger_99').parts === null")));
   ok("skin: old 64x32 format loads", await p.eval("!!skinCache.get('retrorita').parts"));
-  const side = (set) => p.eval(`(() => { const d = partsFor('lefty_lou').${set}.arm.getContext('2d').getImageData(1, 5, 1, 1).data; return d[0] > d[2] ? 'red' : 'blue'; })()`);
+  const side = (set) => p.eval(`(() => { const d = partsFor('lefty_lou').skin.getContext('2d').getImageData(41, '${set}' === 'R' ? 25 : 57, 1, 1).data;   // outer face of the right / left arm
+    return d[0] > d[2] ? 'red' : 'blue'; })()`);
   ok("skin: right and left sides come from their own parts of the skin", (await side("R")) === "red" && (await side("L")) === "blue", (await side("R")) + "/" + (await side("L")));
   const miss = await p.eval(`Promise.all(['MossyMiner', 'Stranger_99', 'NotARealAccount_1', 'x', 'bad name!'].map(async (n) => { const r = await fetch('/api/skin?name=' + encodeURIComponent(n)); return [r.status, r.headers.get('content-type'), r.headers.get('cache-control'), await r.text()].join('~'); }))`);
   ok("skin: every kind of miss is the same response", new Set(miss).size === 1 && miss[0].startsWith("404~"), miss[0]);
@@ -101,14 +102,19 @@ for (const loc of ["meadow", "island", "camp", "field"]) for (const weather of [
   ok("falling: never fully out of view", gone === 0, gone + " frames");
   await p.close(); }
 
-// 8. the dog: sits when you stop, easter egg gives hearts and 8 s of golden field, then the scene comes back
+// 8. the dog: sits when you stop; a tap gives hearts, a hop and a wag, and leaves scene, time and light alone
 { const p = await open("clock=manual&loc=meadow"); await put(p, 12); await p.keyDown("d"); await step(p, 60); await p.keyUp("d"); await step(p, 120);
   ok("dog sits after you stop", (await p.eval("dog.mode")) === "sit");
+  const sky = "JSON.stringify([WORLD.kind, S.loc, S.tod, S.weather, skyState(sceneKind(), 6000)])";
+  const before = await p.eval(sky), t0 = await p.eval("ticks() - clock * (DAY_TICKS / DAY_SECONDS)");
   const d = await p.eval("({x: (dog.x - cam.x) / W * innerWidth, y: (dog.y - 6 - VT) / (H - VT) * innerHeight})");
   await p.click(d.x, d.y); await step(p, 20); await p.shot(join(out, "egg.png"));
-  const a = await p.eval("({kind: WORLD.kind, hearts: particles.filter((q) => q.heart).length, toast: document.getElementById('egg').textContent})");
-  await step(p, 60 * 8 + 10); const b = await p.eval("WORLD.kind");
-  ok("easter egg: hearts and golden hour, then back", a.kind === "field" && a.hearts === 5 && b === "meadow", JSON.stringify(a) + " -> " + b);
+  const a = await p.eval("({hearts: particles.filter((q) => q.heart).length, toast: document.getElementById('egg').textContent, happy: dog.happy > 0.5, wag: dog.wagHz > 4, hopped: !dog.onGround || dog.vy !== 0})");
+  let same = (await p.eval(sky)) === before;
+  for (let i = 0; i < 10; i++) { await step(p, 60); same = same && (await p.eval(sky)) === before; }
+  const t1 = await p.eval("ticks() - clock * (DAY_TICKS / DAY_SECONDS)");
+  ok("dog tap: hearts, hop and wag", a.hearts === 5 && a.toast === "Good dog!" && a.happy && a.wag && a.hopped, JSON.stringify(a));
+  ok("dog tap: scene, time and light unchanged", same && Math.abs(t1 - t0) < 1e-6, before);
   ok("no console errors (dog)", !realErrors(p).length, realErrors(p).join("|"));
   await p.close(); }
 
@@ -140,6 +146,41 @@ for (const loc of ["meadow", "island", "camp", "field"]) for (const weather of [
   ok("resize: player still in view", s.sx > 0.2 * s.W && s.sx < 0.8 * s.W && !realErrors(p).length, (s.sx / s.W).toFixed(2));
   await p.eval("input.last = clock - 400; 0"); await step(p, 120);
   ok("rest: after 5 idle minutes the stroll stops", (await p.eval("player.want")) === 0 && Math.abs(await p.eval("player.vx")) < 1);
+  await p.close(); }
+
+// 12. the turn is a real turn of a box model: about 0.2 s, head first, the front face sweeps past, nothing comes apart
+{ const p = await open("clock=manual&loc=field&me=pixel_pal"); await put(p, 30); await p.keyDown("d"); await step(p, 60);
+  const side = await p.eval("[player.yaw, player.headYaw]");
+  await p.keyUp("d"); await p.keyDown("a"); const seq = [];
+  for (let i = 0; i < 30; i++) { await step(p, 1); seq.push(await p.eval("[player.yaw, player.headYaw, player.x - cam.x]")); if (i === 6) await p.shot(join(out, "turn-mid.png")); }
+  await p.keyUp("a");
+  const frames = seq.findIndex(([y]) => y <= -Math.PI / 2 + 1e-3) + 1, mono = seq.every(([y], i) => !i || y <= seq[i - 1][0] + 1e-9);
+  const lead = seq.slice(0, frames - 1).every(([y, h]) => h <= y + 1e-9) && seq.slice(1, 5).every(([y, h]) => h < y - 0.05);
+  ok("turn: side-on while walking", Math.abs(side[0] - Math.PI / 2) < 1e-6 && Math.abs(side[1] - Math.PI / 2) < 1e-6, side.join());
+  ok("turn: takes 150-250 ms, smoothly, through facing the camera", frames >= 9 && frames <= 15 && mono && seq.some(([y]) => Math.abs(y) < 0.3), frames + " frames");
+  ok("turn: the head leads the body", lead);
+  ok("turn: stays on screen", seq.every(([, , x]) => x > 8 && x < 1e4));
+  await step(p, 120); const rest = await p.eval("[player.yaw, player.headYaw, player.facing]");
+  ok("standing: eases to a three-quarter view", Math.abs(rest[0] + 0.87) < 0.01 && rest[2] === -1, rest.join());
+  // a made-up skin with one flat colour per face direction (front green, back red, sides blue, top and bottom grey), drawn alone
+  const r = await p.eval(`(() => {
+    const sk = document.createElement("canvas"); sk.width = sk.height = 64; const g = sk.getContext("2d");
+    const net = (x, y, w, h, d) => { g.fillStyle = "#808080"; g.fillRect(x + d, y, 2 * w, d); g.fillStyle = "#0000ff"; g.fillRect(x, y + d, d, h); g.fillRect(x + d + w, y + d, d, h); g.fillStyle = "#00ff00"; g.fillRect(x + d, y + d, w, h); g.fillStyle = "#ff0000"; g.fillRect(x + 2 * d + w, y + d, w, h); };
+    net(0, 0, 8, 8, 8); net(16, 16, 8, 12, 4); net(40, 16, 4, 12, 4); net(0, 16, 4, 12, 4); net(32, 48, 4, 12, 4); net(16, 48, 4, 12, 4);
+    const parts = skinParts(sk), Z = 6, c = document.createElement("canvas"); c.width = 64 * Z; c.height = 56 * Z; const x = c.getContext("2d", { willReadFrequently: true }); x.imageSmoothingEnabled = false;
+    const draw = (yaw, headYaw, swing, amount) => { x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); x.setTransform(Z, 0, 0, Z, 32 * Z, 48 * Z); drawFigure(x, parts, 0, 0, { yaw, headYaw, swing, amount }, 0); return x.getImageData(0, 0, c.width, c.height).data; };
+    const count = (d) => { let gr = 0, re = 0, bl = 0, soft = 0, n = 0; for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 8) continue; n++; if (d[i + 3] < 250) soft++; if (d[i + 1] > 150 && d[i] < 90) gr++; else if (d[i] > 150 && d[i + 1] < 90) re++; else if (d[i + 2] > 80 && d[i] < 90 && d[i + 1] < 90) bl++; } return { gr, re, bl, soft, n }; };
+    const shapes = (d) => { const w = c.width, h = c.height, seen = new Uint8Array(w * h); let k = 0; for (let s = 0; s < w * h; s++) { if (seen[s] || d[s * 4 + 3] < 128) continue; k++; const st = [s]; seen[s] = 1; while (st.length) { const q = st.pop(), qx = q % w; for (const o of [q - w, q + w, qx ? q - 1 : -1, qx < w - 1 ? q + 1 : -1, q - w - 1, q - w + 1, q + w - 1, q + w + 1]) if (o >= 0 && o < w * h && !seen[o] && d[o * 4 + 3] >= 128) { seen[o] = 1; st.push(o); } } } return k; };
+    const out = { front: count(draw(0, 0, 0, 0)), back: count(draw(Math.PI, Math.PI, 0, 0)), right: count(draw(Math.PI / 2, Math.PI / 2, 0, 0)), left: count(draw(-Math.PI / 2, -Math.PI / 2, 0, 0)), mid: count(draw(0.5, 0.1, 2, 0.8)), loose: 0, poses: 0, softMax: 0 };
+    for (let yi = -16; yi <= 16; yi++) for (const sw of [0, 1.2, 2.4, 3.6, 4.7]) for (const am of [0, 0.86]) { const yaw = yi * Math.PI / 32, d = draw(yaw, clamp(yaw * 1.4, -Math.PI / 2, Math.PI / 2), sw, am); out.poses++; if (shapes(d) !== 1) out.loose++; const q = count(d); out.softMax = Math.max(out.softMax, q.soft / q.n); }
+    return out; })()`);
+  ok("box model: facing the camera shows the front faces only", r.front.gr > 1000 && !r.front.re && !r.front.bl, JSON.stringify(r.front));
+  ok("box model: from behind shows the back faces only", r.back.re > 1000 && !r.back.gr && !r.back.bl, JSON.stringify(r.back));
+  ok("box model: walking view shows the side faces only", r.right.bl > 1000 && !r.right.gr && !r.right.re && r.left.bl > 1000 && !r.left.gr && !r.left.re, JSON.stringify([r.right, r.left]));
+  ok("turn: mid-turn the front face is in view next to the side", r.mid.gr > 1000 && r.mid.bl > 200 && !r.mid.re, JSON.stringify(r.mid));
+  ok("turn: no limb comes loose at any angle or stride", r.loose === 0, r.loose + " of " + r.poses + " poses");
+  ok("turn: texels stay crisp (no smoothing; only outline pixels of slanted limbs are blended)", r.softMax < 0.12 && (await p.eval("sc.imageSmoothingEnabled")) === false, (r.softMax * 100).toFixed(1) + "% soft");
+  ok("no console errors (turn)", !realErrors(p).length, realErrors(p).join("|"));
   await p.close(); }
 
 console.log(`\n${results.length - failed}/${results.length} passed`);

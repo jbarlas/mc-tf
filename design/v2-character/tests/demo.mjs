@@ -24,7 +24,7 @@ const desk = { width: 1280, height: 800 }, phone = { width: 390, height: 844, dp
 for (const job of [
   () => record("1-walk-jump-trees-water", "loc=meadow&me=pixel_pal", desk, async (p) => { await put(p, 14); await sleep(600); await hold(p, "d", 4200, [900, 2000]); await sleep(500); await hold(p, "d", 6500); await sleep(800); await hold(p, "a", 2500, [800]); await sleep(1500); }),
   () => record("2-island-gaps-and-fall", "loc=island&me=BlockFan_42", desk, async (p) => { await put(p, 3); await sleep(500); await hold(p, "d", 9000, [1500, 3100, 4700, 6200, 7800]); await sleep(600); await hold(p, "a", 2500); await sleep(600); await hold(p, "d", 5000); await sleep(1200); }),
-  () => record("3-dog-sit-and-easter-egg", "loc=meadow", desk, async (p) => { await put(p, 40); await sleep(400); await hold(p, "d", 2200); await sleep(2200); const d = await dogPoint(p); await p.click(d.x, d.y); await sleep(4000); await hold(p, "d", 2000, [700]); await sleep(3500); }),
+  () => record("3-dog-sit-and-tap", "loc=meadow", desk, async (p) => { await put(p, 40); await sleep(400); await hold(p, "d", 2200); await sleep(2200); const d = await dogPoint(p); await p.click(d.x, d.y); await sleep(4000); await hold(p, "d", 2000, [700]); await sleep(3500); }),
   () => record("4-night-camp-rain-left-side-skin", "loc=camp&weather=rain&me=Lefty_Lou", desk, async (p) => { await put(p, 16); await sleep(500); await hold(p, "d", 3500, [1200]); await sleep(500); await hold(p, "a", 3500, [1500]); await sleep(9500); }),
   () => record("5-phone-touch-island", "loc=island", phone, async (p) => { await put(p, 3); await sleep(500); const Y = 720;
     await p.touch("touchStart", [[360, Y]]); await sleep(4500); await p.touch("touchEnd", []); await sleep(700);
@@ -34,4 +34,5 @@ for (const job of [
     const d = await dogPoint(p); await p.touch("touchStart", [[d.x, d.y]]); await sleep(50); await p.touch("touchEnd", []); await sleep(3500); }),
   () => record("6-phone-field-snow", "loc=field&weather=snow&me=RetroRita", phone, async (p) => { await put(p, 10); await sleep(500); await p.touch("touchStart", [[360, 720]]); await sleep(6000); await p.touch("touchEnd", []); await sleep(1500); }),
   () => record("7-hands-off-stroll-sunset", "loc=meadow&tod=sunset", desk, async (p) => { await sleep(16000); }),
+  () => record("8-turning", "loc=field&me=Lefty_Lou", desk, async (p) => { await put(p, 30); await sleep(1800); for (let i = 0; i < 3; i++) { await hold(p, "d", 1100); await hold(p, "a", 1100); } await sleep(1500); await p.tapKey("d", 80); await sleep(1200); await p.tapKey("a", 80); await sleep(1800); }),
 ]) await job();   // one at a time: parallel recorders drop frames

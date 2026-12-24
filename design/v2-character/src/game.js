@@ -7,7 +7,7 @@
 // with 0.98 drag, a jump that tops out at 1.25 blocks and lasts 0.6 s (the game's 0.42 blocks/tick, converted
 // for smooth sub-tick stepping), walking 4.317 blocks/s.
 const PHYS = { g: 512, drag: 0.98, jump: 150.6, walk: 69, stroll: 44, kGround: 12, kAir: 3, coyote: 0.09, buffer: 0.13 };
-const player = { x: 8 * TS, y: 0, vx: 0, vy: 0, w: 8, h: 29, onGround: false, facing: 1, turn: 1, swing: 0, amount: 0, wet: false, blocked: 0, coyote: 0, jumpBuf: 0, safeX: 8 * TS, safeY: 0, air: 0, movedAt: 0 };
+const player = { x: 8 * TS, y: 0, vx: 0, vy: 0, w: 8, h: 29, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, swing: 0, amount: 0, wet: false, blocked: 0, coyote: 0, jumpBuf: 0, safeX: 8 * TS, safeY: 0, air: 0, movedAt: 0 };
 const dog = { x: 6 * TS, y: 0, vx: 0, vy: 0, w: 12, h: 10, onGround: false, facing: 1, flip: 1, phase: 0, walkAmp: 0, air: 0, happy: 0, wagHz: 2.2, follow: false, pose: { ...DOG_POSE.stand }, mode: "stand", blocked: 0, wet: false };
 
 function hits(e, x, y) {
@@ -83,7 +83,7 @@ function placeDog(quiet) {
 // ---------------------------------------------------------------- controls
 const input = { keys: new Set(), jumpHeld: false, jumpTap: false, goal: null, hold: false, goalT: 0, last: -12 };   // starts in ambient mode
 const auto = { dir: 1, t: 0, pause: 0, nextPause: 9, stuckT: 0, stuckX: 0, tries: 0 };
-let clock = 0, eggUntil = 0, flash = 0, restFrames = 0;
+let clock = 0, flash = 0, restFrames = 0;
 const AMBIENT_AFTER = 12, REST_AFTER = 300;   // seconds without input: stroll on its own; later, stand still and redraw slowly
 function titleShown() { return document.getElementById("titleScreen").classList.contains("on"); }
 function typingTarget(a) { return a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable); }
@@ -164,7 +164,13 @@ function updatePlayer(dt) {
   const perTick = Math.abs(p.x - x0) / Math.max(dt, 1e-6) / TS / 20;
   p.amount += (Math.min(perTick * 4, 1) - p.amount) * (1 - Math.exp(-10.2 * dt));
   p.swing += p.amount * 20 * dt;
-  p.turn = clamp(p.turn + p.facing * dt * 14, -1, 1);
+  // Turning is a real turn about the upright axis, about 0.2 s, the head leading the body. Walking is
+  // side-on; after standing a moment the character eases round to a three-quarter view.
+  const resting = p.onGround && !it.dir && Math.abs(p.vx) < 2 && clock - p.movedAt > 0.8;
+  const want = p.facing * (resting ? 0.87 : Math.PI / 2), big = Math.abs(want - p.yaw) > 1 || p.turning;
+  p.turning = big && Math.abs(want - p.yaw) > 0.001;
+  const toward = (a, sp) => a + clamp(want - a, -sp * dt, sp * dt);
+  p.headYaw = toward(p.headYaw, big ? 24 : 5); p.yaw = toward(p.yaw, big ? 15.7 : 3.2);
   p.air += ((p.onGround ? 0 : 1) - p.air) * Math.min(1, dt * 12);
 }
 function updateDog(dt) {
@@ -192,7 +198,7 @@ function updateDog(dt) {
   if (d.walkAmp < 0.02) d.phase = 0;
   d.air += ((d.onGround || d.wet ? 0 : 1) - d.air) * Math.min(1, dt * 14);
   if (Math.abs(d.vx) > 4) d.facing = Math.sign(d.vx); else if (adx > 6) d.facing = Math.sign(dx);
-  d.flip = d.facing;
+  d.flip = clamp(d.flip + d.facing * dt * 13, -1, 1);
   d.happy = Math.max(0, d.happy - dt / 3); d.wagHz = 2.2 + 3.2 * Math.min(1, d.happy);
   const still = d.onGround && !d.wet && Math.abs(d.vx) < 1, idle = clock - player.movedAt;
   d.mode = !still || idle < 0.5 ? "stand" : WORLD.kind === "camp" && idle > 8 ? "sleep" : "sit";
@@ -220,11 +226,10 @@ const MANUAL_CLOCK = /[?&]clock=manual\b/.test(location.search);   // tests step
 const stats = { frames: 0, slow: 0, worst: 0, sum: 0, hist: [] };
 let raf = 0, lastNow = 0;
 function ticks() { return S.tod === "cycle" ? 2000 + clock * (DAY_TICKS / DAY_SECONDS) : { day: 6000, sunset: 12600, night: 18000 }[S.tod]; }
-function sceneKind() { return eggUntil ? "field" : S.loc; }
+function sceneKind() { return S.loc; }
 
 function update(dt) {
   clock += dt;
-  if (eggUntil && clock >= eggUntil) { eggUntil = 0; applyScene(true); }
   const x0 = player.x;
   updatePlayer(dt);
   if (Math.abs(player.x - x0) > 0.001 || !player.onGround) player.movedAt = clock;
@@ -249,7 +254,7 @@ function paint(dt) {
   const gd = groundBelow(dog), gp = groundBelow(player);
   drawShadow(sc, dxs, gd, 12, gd === null ? 0 : gd - dog.y); drawShadow(sc, pxs, gp, 8, gp === null ? 0 : gp - player.y);
   drawDog(sc, dxs, dys, dog, clock);
-  if (dog.mode === "sleep" && dog.pose.eye < 0.5) { const zt = (clock % 3) / 3; sc.globalAlpha = 1 - zt; sc.fillStyle = "#e6ecff"; const zx = dxs + 8 * dog.flip + zt * 4, zy = dys - 10 - zt * 10; sc.fillRect(zx, zy, 3, 1); sc.fillRect(zx + 1, zy + 1, 1, 1); sc.fillRect(zx, zy + 2, 3, 1); sc.globalAlpha = 1; }
+  if (dog.mode === "sleep" && dog.pose.eye < 0.5) { const zt = (clock % 3) / 3; sc.globalAlpha = 1 - zt; sc.fillStyle = "#e6ecff"; const zx = dxs + 8 * dog.facing + zt * 4, zy = dys - 10 - zt * 10; sc.fillRect(zx, zy, 3, 1); sc.fillRect(zx + 1, zy + 1, 1, 1); sc.fillRect(zx, zy + 2, 3, 1); sc.globalAlpha = 1; }
   drawFigure(sc, partsFor(meName()), pxs, pys, player, clock);
   // water over the actors, so wading legs sit under the surface
   const wf = TEX.water[Math.floor(clock * 4) % TEX.water.length];
@@ -295,7 +300,7 @@ function advance(dt) {
 }
 function frame(now) {
   raf = requestAnimationFrame(frame);
-  const resting = clock - input.last > REST_AFTER && !eggUntil;
+  const resting = clock - input.last > REST_AFTER;
   if (resting && ++restFrames % 6) return;                      // nothing scrolls while resting: about 10 redraws a second
   const raw = lastNow ? (now - lastNow) / 1000 : 1 / 60; lastNow = now;
   if (!resting && raw < 0.25) { stats.frames++; stats.sum += raw; if (raw > 0.034) stats.slow++; if (raw > stats.worst) stats.worst = raw; }
@@ -364,20 +369,19 @@ function release(ev) {
   if (!tap) input.goal = null;   // a hold or drag stops when you let go; a tap keeps walking to the spot
 }
 addEventListener("pointerup", release); addEventListener("pointercancel", release);
-function egg() {
+function egg() {   // a tap on the dog: hearts, a hop and a wag. The scene, time and light stay as they are.
   dog.hop = true; dog.happy = 1; wake();
   for (let i = 0; i < 5; i++) particles.push({ x: dog.x - 7 + i * 3, y: dog.y - 16, vx: 0, vy: -26, g: 0, t: -i * 0.12, life: 1.6, col: "#ff6b8a", heart: i + 1 });
-  const toast = document.getElementById("egg"), already = S.loc === "field" || eggUntil;
-  toast.textContent = already ? "Good dog!" : "Good dog! Golden hour!";
+  const toast = document.getElementById("egg");
+  toast.textContent = "Good dog!";
   toast.hidden = false; clearTimeout(egg.timer); egg.timer = setTimeout(() => (toast.hidden = true), 2200);
-  if (!already) { eggUntil = clock + 8; applyScene(true); dog.hop = true; dog.happy = 1; if (!animating()) setTimeout(() => { if (eggUntil) { eggUntil = 0; applyScene(true); } }, 8000); }
   if (!animating()) paint(0);
 }
 
 // ---------------------------------------------------------------- test probe (read-only snapshot)
 function probe() {
   return { clock, W, VT, K, kind: WORLD.kind,
-    px: player.x, py: player.y, pvx: player.vx, pvy: player.vy, ground: player.onGround, wet: player.wet, facing: player.facing, sx: player.x - cam.x,
+    px: player.x, py: player.y, pvx: player.vx, pvy: player.vy, ground: player.onGround, wet: player.wet, facing: player.facing, yaw: player.yaw, headYaw: player.headYaw, sx: player.x - cam.x,
     dx: dog.x, dy: dog.y, dsx: dog.x - cam.x, dmode: dog.mode, ddist: Math.hypot(player.x - dog.x, player.y - dog.y),
     lead: cam.lead, goal: input.goal, auto: clock - input.last > AMBIENT_AFTER, stats: { ...stats }, particles: particles.length };
 }

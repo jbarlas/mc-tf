@@ -39,7 +39,7 @@ await p.eval(`(() => {
     T.minX = Math.min(T.minX, player.x); T.maxX = Math.max(T.maxX, player.x); T.modes[dog.mode] = (T.modes[dog.mode] || 0) + 1;
     if (now - lastCheck > 400) { lastCheck = now; T.checks++;
       const a = parts((g) => drawFigure(g, partsFor(meName()), 0, 0, player, clock)), b = parts((g) => drawDog(g, 0, 0, dog, clock));
-      if (a !== 1) { T.loose++; T.worstLoose = { a, swing: player.swing, amount: player.amount, turn: player.turn }; } if (b !== 1) T.looseDog++; }
+      if (a !== 1) { T.loose++; T.worstLoose = { a, swing: player.swing, amount: player.amount, yaw: player.yaw, headYaw: player.headYaw }; } if (b !== 1) T.looseDog++; }
   }
   requestAnimationFrame(tick);
 })()`);

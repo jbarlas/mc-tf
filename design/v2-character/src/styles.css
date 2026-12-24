@@ -278,3 +278,10 @@ body.owner .owner-only { display: grid; }
 .menu-panel { box-shadow: none; background: rgba(0,0,0,.55);
   border-top: 2px solid rgba(255,255,255,.22); border-bottom: 2px solid rgba(255,255,255,.22); outline: 2px solid rgba(0,0,0,.55); outline-offset: 0; }
 .screen-title { font-size: 14px; letter-spacing: 1px; text-shadow: 2px 2px 0 #3f3f3f; }
+
+/* ---------- where the game file is (Scene settings > Textures) ---------- */
+.where { margin: 6px 0 0; }
+.where summary { font: 11px/1.4 var(--body); color: var(--light-soft); cursor: pointer; }
+.where .os { margin: 8px 0 0; }
+.where .note { overflow-wrap: anywhere; }
+.where .path { font: 11px/1.2 ui-monospace, Menlo, Consolas, monospace; min-width: 0; }

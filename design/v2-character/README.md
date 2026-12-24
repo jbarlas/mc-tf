@@ -30,8 +30,14 @@ Scene settings > Your character: type `BlockFan_42`, `pixel_pal`, `RetroRita` or
 - **Never stuck, never lost.** The player keeps a fixed place on screen, so the camera cannot
   lose them; turning moves that place to the other side smoothly. Falling off a sky island puts
   you back on the last safe block. Water is waded and climbed out of.
+- **A real box model that turns.** Head, body, arms and legs are cuboids textured face by face
+  from the skin (both layers; old 64x32 skins too), with the game's proportions and pivots.
+  Walking is side-on. Turning round is a turn about the upright axis in about 0.2 s, the head
+  leading the body, so the front of the character sweeps past; after standing a moment the
+  character eases to a three-quarter view. Drawn flat-on with exact affine maps, never smoothed.
 - **The dog** is one rig with stand, sit and sleep poses that blend; it follows, jumps gaps,
-  paddles through water, sits when you stop, and reappears beside you (with a puff) if it would
+  paddles through water, sits when you stop, answers a tap with hearts, a hop and a wag (the scene, time and light
+  stay as they are), and reappears beside you (with a puff) if it would
   fall more than 3 blocks behind.
 - **Skins.** Both sides of the skin are used (facing left shows the left side), the second layer
   is drawn, and old 64x32 skins work. Friends type their username once (kept in this browser);
@@ -48,7 +54,8 @@ sent anywhere, nothing of the game's is stored in this repo or served by us, and
 page shows Pixel Perfection. The file is treated as untrusted: size and entry-count limits, exact
 paths only, output capped while inflating (no zip bombs), 16 px wide PNGs only, decoded as images
 and nothing else. Grey textures (leaves, grass, water) are coloured when drawn. `tests/pack.mjs`
-checks all of this with a synthetic pack of flat colours built by the test itself.
+checks all of this with a synthetic pack of flat colours built by the test itself. The settings
+also say where the game file is on Mac, Windows and Linux, with a button that copies the folder path.
 
 ## /api/skin (functions/skin.py)
 
@@ -66,7 +73,7 @@ checks all of this with a synthetic pack of flat colours built by the test itsel
 - built-in default skins are recognised by pixel hash (`functions/default_skins.sha256`, hashes
   only, generated from a locally installed game) and by "no skin entry"; both give the explorer.
 
-Tests: `python3 -m unittest functions/test_skin.py` (offline). The dev server here runs the real
+Tests: `python3 -m unittest discover -s tests` (offline). The dev server here runs the real
 handler against a fake upstream, so the prototype exercises the same code.
 
 Still to do when wiring it into the page: pass the real allowlist and the caller's address
@@ -92,7 +99,7 @@ WebSocket. Start `MOCK_FAST=1 python3 dev_server.py` first.
 
 ## Art and licences
 
-- Block textures: Pixel Perfection by XSSheep, CC BY-SA 4.0 (`textures/`, credited on the page).
-- Font: Press Start 2P, SIL OFL 1.1 (`fonts/`).
+- Block textures: Pixel Perfection by XSSheep, CC BY-SA 4.0 (`functions/static/textures/`, credited on the page).
+- Font: Press Start 2P, SIL OFL 1.1 (`functions/static/`).
 - Explorer, dog, title lettering, buttons, demo skins: our own, painted in code.
 - Nothing from the game's art, logo, font or characters is used or stored here.

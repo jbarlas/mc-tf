@@ -94,7 +94,15 @@
     <div class="grp" id="packGrp"><span>TEXTURES</span>
       <div class="addrow"><button class="btn" id="packBtn" type="button">USE MY MINECRAFT TEXTURES...</button><button class="btn warn hide" id="packReset" type="button">RESET</button></div>
       <input type="file" id="packFile" accept=".jar,.zip,application/zip,application/java-archive" hidden>
-      <p class="note" id="packNote">Loads textures from your own copy of Minecraft. Stays on this device.</p></div>
+      <p class="note" id="packNote">Loads textures from your own copy of Minecraft. Stays on this device.</p>
+      <details class="where" id="packWhere"><summary>Where is the game file?</summary>
+        <div class="os" data-os="mac"><p class="note"><b>Mac</b> &middot; ~/Library/Application Support/minecraft/versions/&lt;version&gt;/&lt;version&gt;.jar<br>The Library folder is hidden. In the file window press &#8984;&#8679;G, paste this folder, then open your version's folder and pick the .jar inside:</p>
+          <div class="addrow"><input class="inp path" readonly value="~/Library/Application Support/minecraft/versions" aria-label="Mac folder with the game files"><button class="btn copy" type="button">COPY</button></div></div>
+        <div class="os" data-os="win"><p class="note"><b>Windows</b> &middot; %APPDATA%\.minecraft\versions\&lt;version&gt;\&lt;version&gt;.jar<br>Paste this folder into the address bar of the file window:</p>
+          <div class="addrow"><input class="inp path" readonly value="%APPDATA%\.minecraft\versions" aria-label="Windows folder with the game files"><button class="btn copy" type="button">COPY</button></div></div>
+        <div class="os" data-os="linux"><p class="note"><b>Linux</b> &middot; ~/.minecraft/versions/&lt;version&gt;/&lt;version&gt;.jar<br>The folder is hidden. In the file window press Ctrl+L and paste this folder:</p>
+          <div class="addrow"><input class="inp path" readonly value="~/.minecraft/versions" aria-label="Linux folder with the game files"><button class="btn copy" type="button">COPY</button></div></div>
+      </details></div>
     <div class="grp" id="meGrp"><span>YOUR CHARACTER</span>
       <form class="addrow" id="meForm" novalidate>
         <input class="inp" id="meName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your Minecraft username" aria-label="Your Minecraft username">

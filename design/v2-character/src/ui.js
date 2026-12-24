@@ -226,6 +226,14 @@ $("packFile").onchange = async () => {
   syncPack("Reading " + String(f.name).slice(0, 60) + "...");
   try { await useOwnTextures(f); syncPack(); } catch (e) { syncPack((e && e.message ? e.message : "Could not read that file.") + " " + PACK_HINT); }
 };
+// Where the game keeps its files, per system: the viewer's own system is listed first. COPY puts the folder on the clipboard.
+{ const ua = navigator.userAgent, mine = /Windows/.test(ua) ? "win" : /Mac/.test(ua) ? "mac" : /Linux|X11/.test(ua) ? "linux" : "", box = $("packWhere");
+  const own = mine && box.querySelector('[data-os="' + mine + '"]'); if (own) box.insertBefore(own, box.querySelector(".os"));
+  box.querySelectorAll(".copy").forEach((b) => (b.onclick = async () => {
+    const inp = b.parentNode.querySelector(".path"); let done = false;
+    try { await navigator.clipboard.writeText(inp.value); done = true; } catch (e) { inp.focus(); inp.select(); try { done = document.execCommand("copy"); } catch (e2) {} }
+    b.textContent = done ? "COPIED" : "SELECTED"; setTimeout(() => (b.textContent = "COPY"), 1600);   // if the browser refuses, the text is selected, ready for a manual copy
+  })); }
 $("packReset").onclick = async () => { await resetOwnTextures(); syncPack(); };
 
 // ---------------------------------------------------------------- tabs
