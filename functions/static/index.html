@@ -34,8 +34,12 @@
   <section class="plaque st-off" id="plaque" aria-live="polite">
     <p class="status"><span class="dot"></span><span id="statusText">LOADING...</span></p>
     <p class="addrline" id="addrLine">Checking the server...</p>
-    <!-- With a fixed name: the raw IP as a fallback (space kept all session, so nothing jumps). -->
-    <p class="ipfb" hidden><span>If that doesn't connect:</span> <code class="ipfbText"></code> <button class="minibtn" type="button">COPY</button></p>
+    <!-- With a fixed name: "or" and the raw IP as a fallback (space kept all session, so nothing jumps). -->
+    <div class="ipfb" hidden>
+      <p class="ipfb-or">or</p>
+      <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip1"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip1" aria-expanded="false">i</button><button class="minibtn" type="button">COPY</button></p>
+      <span class="ipfb-tip" role="tooltip" id="ipTip1">Backup address: changes every time the server starts</span>
+    </div>
     <ul class="heads hide" id="onlineHeads" aria-label="Players online"></ul>
     <p class="msg" id="msgLine" role="status"></p>
   </section>
@@ -75,8 +79,12 @@
     <p class="load-step" id="loadStep">Step 1 of 3</p>
     <p class="load-err hide" id="loadErr" role="alert"></p>
     <div class="load-addr hide" id="loadAddr">
-      <p>Address is ready: <code id="loadAddrText"></code></p>
-      <p class="ipfb" hidden><span>If that doesn't connect:</span> <code class="ipfbText"></code> <button class="minibtn" type="button">COPY</button></p>
+      <p>Address is ready: <code id="loadAddrText" class="copyable" role="button" tabindex="0" data-copy-btn="loadCopy"></code></p>
+      <div class="ipfb" hidden>
+        <p class="ipfb-or">or</p>
+        <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip2"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip2" aria-expanded="false">i</button><button class="minibtn" type="button">COPY</button></p>
+        <span class="ipfb-tip" role="tooltip" id="ipTip2">Backup address: changes every time the server starts</span>
+      </div>
       <button class="btn" id="loadCopy" type="button">COPY ADDRESS</button>
     </div>
     <button class="linkbtn" id="loadBack" type="button">BACK TO TITLE</button>

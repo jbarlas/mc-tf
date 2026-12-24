@@ -102,8 +102,24 @@ console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)]))
 
     def test_layout_does_not_jump(self):
         css = read("app.css").decode()
-        self.assertIn(".ipfb.empty { visibility: hidden; }", css)   # keeps its height when empty
+        self.assertIn(".ipfb.empty { visibility: hidden; }", css)   # starting screen: keeps its height when empty
         self.assertRegex(css, r"\.ipfb \{[^}]*min-height:")
+        # The sign: content centred, as tall as its tallest state, and the empty IP row takes no space.
+        sign = re.search(r"\.plaque \{ box-sizing: border-box; display: flex;[^}]*\}", css).group(0)
+        for rule in ("flex-direction: column", "justify-content: center", "min-height: 114px"):
+            self.assertIn(rule, sign)
+        self.assertIn("body.has-name .plaque { min-height: 158px; }", css)
+        self.assertIn(".plaque .ipfb.empty { display: none; }", css)
+
+    def test_copyable_text_and_tooltip_behaviour(self):
+        js, css = read("app.js").decode(), read("app.css").decode()
+        self.assertIn('if (sel && !sel.isCollapsed && el.contains(sel.anchorNode)) return;', js)   # drag-select doesn't copy
+        self.assertIn('e.key === "Enter" || e.key === " "', js)
+        self.assertIn('code.setAttribute("role", "button"); code.dataset.copyBtn = "copyBtn";', js)
+        self.assertRegex(css, r"\.copyable \{ cursor: pointer;")
+        self.assertIn(".copyable:hover { text-decoration-line: underline; }", css)
+        for show in (".ipfb-ip:hover ~ .ipfb-tip", ".ipfb-ip:focus-within ~ .ipfb-tip", ".ipfb.tip-open:not(.empty) .ipfb-tip"):
+            self.assertIn(show, css)
 
 
 def palette(name):
@@ -156,10 +172,24 @@ class IpFallbackContrast(unittest.TestCase):
                     for c in palette("dirt") + [(0x1a, 0x12, 0x0c)])
         self.assertGreaterEqual(worst, 4.5)
 
+    def test_tooltip_text(self):
+        css = read("app.css").decode()
+        ink, _ = css_color(css, ".ipfb-tip", "color")
+        bg, _ = css_color(css, ".ipfb-tip", "background")
+        self.assertGreaterEqual(contrast(ink, bg), 4.5)
+
     def test_label_size_close_to_join_at(self):
         css = read("app.css").decode()
         self.assertRegex(re.search(r"\.plaque \.ipfb \{([^}]*)\}", css).group(1), r"font: 12px")
         self.assertRegex(re.search(r"\.load-addr \.ipfb \{([^}]*)\}", css).group(1), r"font: 13px")
+
+
+class Footer(unittest.TestCase):
+    def test_footer_only_while_running(self):
+        js = read("app.js").decode()
+        self.assertNotIn("Turns itself off when nobody is playing", js)        # nothing while asleep
+        self.assertIn('" min after the last player leaves"', js)                # live info while it runs
+        self.assertIn('setText($("versionText")', js)                          # bottom-left version stays
 
 
 class Serving(unittest.TestCase):

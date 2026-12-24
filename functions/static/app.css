@@ -160,6 +160,12 @@ canvas#fg:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
   background: #c0905a var(--tex-planks) 0 0 / 48px 48px repeat; image-rendering: pixelated;
   box-shadow: inset 0 0 0 3px #6b4320, inset 0 0 0 6px #43280f, 0 6px 0 rgba(0,0,0,.3); }
 .plaque .status { font-size: 15px; margin: 0 0 6px; }
+/* Content centred vertically in every state. The sign is as tall as its tallest state (READY with
+   the address; with a fixed name, the name plus "or" and the IP), so switching states never makes
+   it jump (tests/test_static.py; heights measured in headless Chrome at 320-1280 px). */
+.plaque { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 114px; }
+body.has-name .plaque { min-height: 158px; }
+.plaque > * { max-width: 100%; }
 .addrline { font: 12px/1.5 var(--body); margin: 0; color: var(--ink-soft); }
 .addrline code { font: 15px/1.4 var(--pix); color: var(--ink); background: rgba(255,255,255,.25); padding: 2px 6px; }
 .menu-stack { width: min(92vw, 400px); display: grid; gap: 8px; }
@@ -359,19 +365,36 @@ select.tsel-native { display: none; }
 .name-only { display: none; } body.has-name .name-only { display: block; } body.has-name li.name-only { display: list-item; }
 body.has-name .ip-only { display: none; }
 /* Raw-IP fallback under the fixed name. Same height whether filled or not (no jump). */
-.ipfb { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 6px; min-height: 44px; margin: 4px 0 0; font: 11px/1.4 var(--body); }
+.ipfb { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 44px; margin: 4px 0 0; font: 11px/1.4 var(--body); }
 .ipfb[hidden] { display: none; }
 .ipfb.empty { visibility: hidden; }
-.ipfb > span { flex: 0 0 100%; }   /* always two lines: the label, then IP + COPY, at every width */
+.plaque .ipfb.empty { display: none; }   /* on the sign, the sign's own min-height keeps the space instead */
 body.has-name .plaque .addrline code { display: block; }   /* name or IP: same two lines either way */
+/* A small centred "or" with a short rule on each side. */
+.ipfb-or { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; font: 12px/1.3 var(--body); }
+.ipfb-or::before, .ipfb-or::after { content: ""; width: 24px; height: 2px; background: currentColor; opacity: .5; }
+.ipfb-ip { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; white-space: nowrap; }
 .ipfb code { font: 11px/1.4 var(--pix); padding: 1px 4px; }
-/* On the sign: the same parchment panel as "Join at", so the label reads on the wood (AA contrast:
-   tests/test_static.py checks it). Fixed height, so it doesn't jump when the IP fills in. */
-.plaque .ipfb { box-sizing: border-box; width: fit-content; max-width: 100%; min-height: 52px; margin: 6px auto 0; padding: 4px 10px;
+/* Address text that copies on click: pointer, a subtle underline on hover, a visible focus ring. */
+.copyable { cursor: pointer; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.copyable:hover { text-decoration-line: underline; }
+.copyable:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+/* (i): opens the tooltip on touch screens; hover and focus open it too. */
+.infobtn { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; font: bold 11px/18px Georgia, serif; font-style: italic;
+  color: #fff4dc; background: #5a3d22; box-shadow: inset 0 0 0 1px rgba(0,0,0,.35); }
+.infobtn:focus-visible { outline: 2px solid #fff3b0; outline-offset: 2px; }
+.ipfb-tip { position: absolute; left: 50%; top: calc(100% + 6px); z-index: 30; transform: translateX(-50%); width: max-content; max-width: min(260px, 80vw);
+  padding: 6px 9px; font: 12px/1.4 var(--body); color: #fff4dc; background: #1b120a; box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);
+  white-space: normal; text-align: center; visibility: hidden; pointer-events: none; }
+.ipfb:not(.empty) .ipfb-ip:hover ~ .ipfb-tip, .ipfb:not(.empty) .ipfb-ip:focus-within ~ .ipfb-tip, .ipfb.tip-open:not(.empty) .ipfb-tip { visibility: visible; }
+/* On the sign: the same parchment panel as "Join at" (AA contrast: tests/test_static.py checks it).
+   Fixed height, so it doesn't jump when the IP fills in. */
+.plaque .ipfb { box-sizing: border-box; width: fit-content; min-width: 180px; max-width: 100%; min-height: 52px; margin: 6px auto 0; padding: 4px 10px;
   font: 12px/1.5 var(--body); color: #2b1a0c; background: rgba(255, 238, 205, .82); box-shadow: inset 0 0 0 2px rgba(43,26,12,.45); }
 .plaque .ipfb code { font-size: 12px; color: #2b1a0c; background: none; padding: 1px 2px; }
 /* Starting screen: same size and near-white like "Address is ready". */
 .load-addr .ipfb { font: 13px/1.5 var(--body); color: #e6e0d4; margin: 0 0 8px; } .load-addr .ipfb code { font-size: 12px; color: #ffef3a; background: none; }
+.load-addr .infobtn { color: #1b120a; background: #e6d3b0; }
 @media (max-width: 400px) { .plaque .addrline code { font-size: 12px; } }   /* the name fits inside the sign on phones */
 @media (max-width: 400px) { .ipfb code, .plaque .ipfb code, .load-addr .ipfb code { font-size: 9px; } }   /* IP + port + COPY on one line (after the rules above) */
 @media (max-width: 340px) { .plaque .ipfb { padding: 4px 5px; gap: 4px 4px; } .plaque .ipfb code { padding: 1px 0; } }
