@@ -286,6 +286,10 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .logbox .lv-warn { color: #ffd36b; border-left-color: #e3b23c; }
 .logbox .lv-error { color: #ffb4a8; border-left-color: #d9453b; }
 .logbox .none { color: var(--light-soft); }
+.logbox .loading::after { content: "..."; display: inline-block; vertical-align: bottom; overflow: hidden; width: 0; animation: logdots 1.2s steps(4, end) infinite; }
+@keyframes logdots { to { width: 1.6em; } }
+@media (prefers-reduced-motion: reduce) { .logbox .loading::after { animation: none; width: auto; } }
+#logNote { min-height: 1.5em; }
 
 /* ---------- backups (owner) ---------- */
 .backups { max-height: 38vh; overflow: auto; }

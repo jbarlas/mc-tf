@@ -166,6 +166,7 @@ resource "google_cloudfunctions2_function" "backup" {
       BACKUP_KEEP_HOURS       = tostring(var.backup_keep_hours)
       BACKUP_KEEP_DAYS        = tostring(var.backup_keep_days)
       BACKUP_KEEP_WEEKS       = tostring(var.backup_keep_weeks)
+      LOGS_BUCKET             = google_storage_bucket.world_exports.name
     }
   }
 
@@ -233,6 +234,61 @@ resource "google_cloud_scheduler_job" "backup" {
   depends_on = [google_project_service.apis, google_cloud_run_v2_service_iam_member.backup_scheduler]
 }
 
+// ---- The last sessions' logs ---------------------------------------------------
+// Guest attributes (where the log viewer reads from) are gone once the VM stops.
+// Every minute the backup function copies the running VM's log tail, cleaned,
+// to logs/ in the private bucket below; when the VM is off the call does one
+// instances.get and nothing else. The VM itself gets no credentials.
+
+resource "google_cloud_scheduler_job" "save_logs" {
+  name             = "mc-save-logs"
+  region           = var.gcp_region
+  schedule         = "* * * * *"
+  time_zone        = "Etc/UTC"
+  attempt_deadline = "30s"
+
+  retry_config {
+    retry_count = 0 // the next run is a minute away
+  }
+
+  http_target {
+    http_method = "POST"
+    uri         = google_cloudfunctions2_function.backup.service_config[0].uri
+    body        = base64encode(jsonencode({ action = "savelogs" }))
+    headers     = { "Content-Type" = "application/json" }
+
+    oidc_token {
+      service_account_email = google_service_account.backup_scheduler.email
+      audience              = google_cloudfunctions2_function.backup.service_config[0].uri
+    }
+  }
+
+  depends_on = [google_project_service.apis, google_cloud_run_v2_service_iam_member.backup_scheduler]
+}
+
+resource "google_project_iam_custom_role" "log_objects" {
+  role_id     = "minecraftSessionLogs"
+  title       = "Minecraft saved session logs"
+  description = "Write, read and replace the saved log objects (granted on the logs/ prefix of the exports bucket only)."
+  permissions = [
+    "storage.objects.create",
+    "storage.objects.get",
+    "storage.objects.delete", // replacing an object needs delete
+  ]
+}
+
+resource "google_storage_bucket_iam_member" "backup_logs" {
+  bucket = google_storage_bucket.world_exports.name
+  role   = google_project_iam_custom_role.log_objects.id
+  member = "serviceAccount:${google_service_account.backup.email}"
+
+  condition {
+    title       = "logs-prefix-only"
+    description = "Only objects under logs/."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.world_exports.name}/objects/logs/\")"
+  }
+}
+
 // ---- World downloads (.zip) --------------------------------------------------
 
 resource "random_id" "world_exports" {
@@ -253,6 +309,16 @@ resource "google_storage_bucket" "world_exports" {
     condition {
       age = 1 // days. Cloud Storage acts on it within about a day more, so a .zip lives 24-48 h;
       // the page stops giving links for it after 24 h.
+      matches_prefix = ["exports/"]
+    }
+    action {
+      type = "Delete"
+    }
+  }
+  lifecycle_rule {
+    condition {
+      age            = 14 // days: saved session logs (the function keeps only the last 3 anyway)
+      matches_prefix = ["logs/"]
     }
     action {
       type = "Delete"

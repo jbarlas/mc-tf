@@ -849,49 +849,83 @@ function renderActivity() {
 // ---------------------------------------------------------------- logs (owner, read only)
 // Lines arrive already cleaned by the server (no control characters, IPs
 // redacted, capped) and are only ever put on the page with textContent.
-const LOG_REFRESH = 10000, LOG_MAX_ROWS = 800;
-const LG = { data: null, src: "mc", levels: { info: true, warn: true, error: true }, busy: false, err: "" };
+const LOG_REFRESH = 10000, LOG_MAX_ROWS = 800, LOG_FIRST_REPORT = 120;
+// wait: a fetch the viewer asked for (tab opened, log or session switched) hasn't answered yet.
+// prev: while the server runs, look at the session before this one instead of the live log.
+const LG = { data: null, src: "mc", levels: { info: true, warn: true, error: true }, busy: false, err: "", wait: false, prev: false };
 const logsOpen = () => !!(can("logs") && $("ownerScreen").classList.contains("on") && $("pane-logs").classList.contains("on") && !document.hidden);
+const logTime = (t) => new Date(t * 1000).toLocaleString();
 function renderLogs(toEnd) {
   const box = $("logBox"), atEnd = toEnd || box.scrollHeight - box.scrollTop - box.clientHeight < 24;
   const q = $("logSearch").value.trim().toLowerCase();
-  const all = ((LG.data && LG.data.lines) || []).filter((r) => Array.isArray(r) && r[0] === LG.src).slice(-LOG_MAX_ROWS);
+  const d = LG.data, page = LG.src === "page";
+  // A saved session: the last one while the server is off, or the previous one on request.
+  const saved = !!d && !page && (LG.prev || !d.running), last = saved && d.last ? d.last : null;
+  const from = !d ? [] : last ? last.lines : saved && LG.prev ? [] : d.lines;
+  const all = (Array.isArray(from) ? from : []).filter((r) => Array.isArray(r) && r[0] === LG.src).slice(-LOG_MAX_ROWS);
   const rows = all.filter((r) => LG.levels[r[1]] && (!q || String(r[2]).toLowerCase().includes(q)));
-  const d = LG.data;
-  setText($("logNote"), LG.err ? LG.err : !d ? "" : rows.length + " of " + all.length + " lines \u00b7 " +
-    (LG.src === "page" ? "kept in memory by the page" : d.live ? "live, updates about every 20 seconds" :
-      d.at ? "last received " + new Date(d.at * 1000).toLocaleString() + (d.running ? "" : " (the server is off)") : "no report from the server yet"));
-  if (!changed("logs", [rows, LG.src, !LG.data, all.length, d && d.running])) { if (toEnd) box.scrollTop = box.scrollHeight; return; }
+  // Loading: nothing fetched yet, a fetch the viewer asked for is on its way, or the server
+  // has just started and hasn't sent its first report. Never instead of lines we already have.
+  const booting = !!d && !saved && !page && d.running && !d.at && d.started > 0 && Date.now() / 1000 - d.started < LOG_FIRST_REPORT;
+  const loading = !all.length && !LG.err && (!d || LG.wait || booting);
+  const count = rows.length + " of " + all.length + " lines";
+  setText($("logNote"), LG.err ? LG.err : loading ? "Loading\u2026" :
+    page ? count + " \u00b7 kept in memory by the page" :
+    last ? (LG.prev && d.running ? "Previous session" : "Last session") + " (ended " + logTime(last.at) + ") \u00b7 " + count :
+    saved ? (LG.prev && d.running ? "No earlier session is saved" : d.at && all.length ? "Last received " + logTime(d.at) + " (the server is off) \u00b7 " + count : "The server is off") :
+    count + " \u00b7 " + (d.live ? "live, updates about every 20 seconds" : d.at ? "last received " + logTime(d.at) : "no report from the server yet"));
+  const prev = $("logPrev");
+  prev.disabled = !(d && d.running); prev.setAttribute("aria-pressed", LG.prev && d && d.running ? "true" : "false");
+  if (!changed("logs", [rows, LG.src, loading, saved, !!last, all.length, d && d.running])) { if (toEnd) box.scrollTop = box.scrollHeight; return; }
   const frag = document.createDocumentFragment();
   rows.forEach((r) => { const d = document.createElement("div"); d.className = "lv-" + (r[1] === "warn" || r[1] === "error" ? r[1] : "info"); d.textContent = String(r[2]); frag.appendChild(d); });
   if (!rows.length) {
-    const d = document.createElement("div"); d.className = "none";
-    d.textContent = !LG.data ? "Loading..." : all.length ? "No lines match the filters." :
-      LG.src === "page" ? "The page has had no problems since it last woke up." :
-      LG.data.running ? "Nothing from the server yet. Lines appear within about 30 seconds." : "Nothing to show. Logs arrive while the server is running.";
-    frag.appendChild(d);
+    const e = document.createElement("div"); e.className = loading ? "none loading" : "none";
+    e.textContent = loading ? (booting && !LG.wait ? "Loading logs: waiting for the server's first report" : "Loading logs") :
+      all.length ? "No lines match the filters." :
+      page ? "The page has had no problems since it last woke up." :
+      !saved ? "Nothing from the server yet. Lines appear within about 30 seconds." :
+      last ? "Nothing in this log for that session." :
+      LG.prev && d.running ? "No earlier session is saved. Logs are saved while the server runs and kept for 14 days." :
+      "No saved session yet. Logs are saved while the server runs.";
+    frag.appendChild(e);
   }
   box.textContent = ""; box.appendChild(frag);
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
 async function loadLogs(toEnd) {
-  if (LG.busy || !logsOpen()) return;
+  if (!logsOpen()) return;
+  if (LG.busy) { LG.again = true; return; }   // asked while one is in flight: fetch once more after it
   LG.busy = true;
-  try { LG.data = await call("GET", "/api/logs"); LG.err = ""; } catch (e) { LG.err = e.message; }
-  LG.busy = false; renderLogs(toEnd);
+  const prev = LG.prev;
+  try {
+    const d = await call("GET", "/api/logs" + (prev ? "?prev=1" : ""));
+    if (prev === LG.prev) { LG.data = d; LG.err = ""; if (!d.running) LG.prev = false; }
+  } catch (e) { LG.err = e.message; }
+  LG.busy = false;
+  if (LG.again) { LG.again = false; loadLogs(toEnd); return; }
+  LG.wait = false; renderLogs(toEnd);
+}
+// The viewer asked for something: show what we have (or "Loading") and fetch now.
+function askLogs(retry) {
+  LG.wait = true; renderLogs(true);
+  if (logsOpen()) loadLogs(true);
+  else if (retry !== false) setTimeout(() => askLogs(false), 400);   // the screen is still opening
+  else { LG.wait = false; renderLogs(true); }
 }
 document.querySelectorAll("#pane-logs [data-src]").forEach((b) => (b.onclick = () => {
   LG.src = b.dataset.src;
   document.querySelectorAll("#pane-logs [data-src]").forEach((x) => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
-  renderLogs(true);
+  askLogs();
 }));
 document.querySelectorAll("#pane-logs [data-level]").forEach((b) => (b.onclick = () => {
   LG.levels[b.dataset.level] = !LG.levels[b.dataset.level];
   b.setAttribute("aria-pressed", LG.levels[b.dataset.level] ? "true" : "false"); renderLogs(true);
 }));
+$("logPrev").onclick = () => { LG.prev = !LG.prev; if (LG.data) LG.data = Object.assign({}, LG.data, { last: null }); askLogs(); };
 $("logSearch").oninput = () => renderLogs(true);
 $("logLatest").onclick = () => { const box = $("logBox"); box.scrollTop = box.scrollHeight; loadLogs(true); };
-document.querySelector('.tabs .btn[data-tab="logs"]').addEventListener("click", () => { renderLogs(true); loadLogs(true); });
+document.querySelector('.tabs .btn[data-tab="logs"]').addEventListener("click", () => setTimeout(() => askLogs(), 0));
 setInterval(loadLogs, LOG_REFRESH);
 
 // ---------------------------------------------------------------- help
