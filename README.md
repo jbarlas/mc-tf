@@ -34,7 +34,8 @@ Only usernames on the whitelist can join (online mode, so real Mojang/Microsoft 
 | `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP, no service account |
 | | `google_compute_disk.world` | **The world.** 20 GB pd-balanced, `prevent_destroy` |
 | | `google_compute_resource_policy.world_snapshots` | Daily snapshots, kept 3 days |
-| | `google_compute_firewall.*` | Game port open; SSH only via IAP. RCON is never opened |
+| | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
+| | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
 | `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
 | `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
 | `main.tf` | providers, GCS backend, API enablement | |
@@ -103,7 +104,8 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable compute.googleapis.com run.googleapis.com secretmanager.googleapis.com \
   cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   eventarc.googleapis.com pubsub.googleapis.com billingbudgets.googleapis.com iap.googleapis.com \
-  monitoring.googleapis.com cloudresourcemanager.googleapis.com storage.googleapis.com
+  monitoring.googleapis.com cloudresourcemanager.googleapis.com storage.googleapis.com \
+  iam.googleapis.com
 
 # Private, versioned bucket for Terraform state (state contains the generated tokens!)
 gcloud storage buckets create gs://YOUR_STATE_BUCKET --location=us-west1 \
@@ -155,8 +157,9 @@ live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and Secr
 
 **Budget lock:** when spend reaches `budget_amount`, the VM is stopped and labelled
 `mc-budget-lock=true`. The start link refuses to start it, but the owner link still can (and clears
-the label). Budget notifications arrive several times a day, so if spend is still over, the lock
-comes back. Raise `budget_amount` if you mean to keep playing that month.
+the label). Budget notifications arrive several times a day. While spend is still over, the lock
+comes back; once spend is under the budget again (a new month, or a raised `budget_amount`),
+the budget function lifts the lock by itself.
 
 ## Cost
 
@@ -165,7 +168,7 @@ Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](htt
 | | ~40 h of play / month | Stopped all month |
 |---|---|---|
 | e2-standard-2 **Spot** (~$0.02–0.03/h) | ~$1.00 | $0 |
-| Ephemeral IP while running ($0.005/h) | ~$0.20 | $0 |
+| Ephemeral IP while running (Spot: $0.0025/h) | ~$0.10 | $0 |
 | 10 GB pd-standard boot disk | ~$0.40 | ~$0.40 |
 | 20 GB pd-balanced world disk | ~$2.00 | ~$2.00 |
 | Snapshots (3 days, incremental) | ~$0.10–0.30 | ~$0.10 |
@@ -175,7 +178,8 @@ Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](htt
 
 A session that falls back to a standard VM costs about $0.07/h instead of ~$0.025/h. Forgetting
 the server is impossible: it powers off by itself, and the budget kill switch backs that up.
-The function images in Artifact Registry are small and normally fit in its free 0.5 GB.
+The function images go to the stack's own Artifact Registry repository. A cleanup policy keeps
+the 2 newest builds, so storage stays within or near its free 0.5 GB.
 
 ## Security model
 
@@ -189,8 +193,9 @@ The function images in Artifact Registry are small and normally fit in its free 
   - A missing or wrong token gets the same 404 as an unknown path. The page sets `no-referrer`,
     `no-store` and a strict CSP.
 - **Rate limiting.** The start link allows one start per 5 minutes, based on the VM's own
-  `lastStartTimestamp`, so the limit holds across cold starts. It also allows at most 4 starts an hour
-  (the function runs at most one instance). Starting a running server is a no-op. Worst case, someone
+  `lastStartTimestamp`, so that limit holds even across cold starts. There's also a cap of 4 starts an
+  hour, but it lives in memory (one function instance), so it resets whenever the function scales
+  to zero. Treat it as a soft limit. Starting a running server is a no-op. Worst case, someone
   with the link keeps the server running until the budget stops it.
 - **Least privilege.**
   - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
@@ -207,7 +212,11 @@ The function images in Artifact Registry are small and normally fit in its free 
   - The status ping itself stays on, because autostop counts players through it. With
     `enable-status=false` the server would never auto-stop.
   - RCON runs only inside the container. Its port is never published by Docker or opened in the firewall.
-  - SSH works only through IAP, with OS Login.
+  - The VM sits in a dedicated VPC. Its only ingress rules are the game port and SSH from IAP's
+    range (`35.235.240.0/20`), so SSH works only through IAP (with OS Login), and the VM doesn't
+    answer ping.
+  - The start page runs at most one instance but serves 8 requests at a time, so a flood of bad
+    requests or a slow start can't block status checks for everyone.
 - **State contains the generated tokens** (and all resource details). It lives in a private,
   versioned GCS bucket in your project and is never committed. Anyone who can read the bucket can
   read the links.

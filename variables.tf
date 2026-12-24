@@ -119,6 +119,12 @@ variable "whitelist" {
   }
 }
 
+variable "subnet_cidr" {
+  description = "IP range of the dedicated minecraft-subnet."
+  type        = string
+  default     = "10.10.0.0/24"
+}
+
 variable "mc_port" {
   description = "Public game port. 25565 is the default; a random high port dodges most internet-wide scanners."
   type        = number
@@ -159,6 +165,11 @@ variable "start_token" {
   type        = string
   default     = ""
   sensitive   = true
+
+  validation {
+    condition     = length(var.start_token) == 0 || length(var.start_token) >= 24
+    error_message = "Use at least 24 random characters (or leave empty to generate one)."
+  }
 }
 
 variable "owner_token" {
@@ -166,6 +177,11 @@ variable "owner_token" {
   type        = string
   default     = ""
   sensitive   = true
+
+  validation {
+    condition     = length(var.owner_token) == 0 || length(var.owner_token) >= 24
+    error_message = "Use at least 24 random characters (or leave empty to generate one)."
+  }
 }
 
 variable "budget_amount" {

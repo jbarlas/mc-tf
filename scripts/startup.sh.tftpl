@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs as root on EVERY boot (GCE startup-script). Safe to re-run.
 # Rendered by terraform's templatefile(): only $${...} is terraform syntax here,
-# so shell variables are written as $NAME (no braces).
+# so shell variables are written as $NAME (no braces). Compose env values are
+# JSON-quoted (valid YAML) with "$" doubled so compose doesn't interpolate them.
 set -euo pipefail
 exec > >(tee -a /var/log/mc-startup.log) 2>&1
 echo "=== mc startup $(date -Is) ==="
@@ -80,7 +81,7 @@ services:
     stdin_open: true
     environment:
 %{ for k, v in mc_env ~}
-      ${k}: "${v}"
+      ${k}: ${jsonencode(replace(v, "$", "$$"))}
 %{ endfor ~}
     volumes:
       - /mnt/world/data:/data

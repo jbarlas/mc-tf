@@ -92,8 +92,9 @@ resource "google_cloudfunctions2_function" "budget_stop" {
   location = var.gcp_region
 
   build_config {
-    runtime     = "python312"
-    entry_point = "budget_stop"
+    runtime           = "python312"
+    entry_point       = "budget_stop"
+    docker_repository = google_artifact_registry_repository.functions.id
     source {
       storage_source {
         bucket = google_storage_bucket.functions_src.name

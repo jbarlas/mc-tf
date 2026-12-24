@@ -43,10 +43,26 @@ locals {
   )
 }
 
+// Dedicated VPC: unlike the project's `default` network it has no pre-made
+// default-allow-ssh/rdp/icmp rules, so the two rules below are the ONLY ingress.
+// Everything else (including ping) is dropped by the implied deny-all ingress.
+resource "google_compute_network" "minecraft" {
+  name                    = "minecraft-vpc"
+  auto_create_subnetworks = false
+  depends_on              = [google_project_service.apis]
+}
+
+resource "google_compute_subnetwork" "minecraft" {
+  name          = "minecraft-subnet"
+  region        = var.gcp_region
+  network       = google_compute_network.minecraft.id
+  ip_cidr_range = var.subnet_cidr
+}
+
 // Minecraft traffic on var.mc_port only. No RCON, no query port.
 resource "google_compute_firewall" "minecraft_firewall" {
   name    = "minecraft-firewall"
-  network = "default"
+  network = google_compute_network.minecraft.id
 
   allow {
     protocol = "tcp"
@@ -62,7 +78,7 @@ resource "google_compute_firewall" "minecraft_firewall" {
 // SSH only through Identity-Aware Proxy (`gcloud compute ssh --tunnel-through-iap`).
 resource "google_compute_firewall" "minecraft_ssh_iap" {
   name    = "minecraft-ssh-iap"
-  network = "default"
+  network = google_compute_network.minecraft.id
 
   allow {
     protocol = "tcp"
@@ -143,7 +159,7 @@ resource "google_compute_instance" "minecraft_server_instance" {
   }
 
   network_interface {
-    network = "default"
+    subnetwork = google_compute_subnetwork.minecraft.id
     // Ephemeral external IP: it changes on every start; the start page shows
     // the current one. (No reserved address, so nothing bills while stopped.)
     access_config {}

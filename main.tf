@@ -50,6 +50,7 @@ locals {
     "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
     "eventarc.googleapis.com",
+    "iam.googleapis.com",
     "iap.googleapis.com",
     "monitoring.googleapis.com",
     "pubsub.googleapis.com",

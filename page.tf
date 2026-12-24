@@ -140,6 +140,34 @@ resource "google_storage_bucket_object" "functions" {
   source = data.archive_file.functions.output_path
 }
 
+// Our own image repository for the two functions, with a cleanup policy, so
+// old builds don't pile up past the 0.5 GB free tier (the auto-created
+// gcf-artifacts repository has none).
+resource "google_artifact_registry_repository" "functions" {
+  repository_id = "mc-functions"
+  location      = var.gcp_region
+  format        = "DOCKER"
+  description   = "Images built for the Minecraft start page and budget functions"
+
+  cleanup_policy_dry_run = false
+  cleanup_policies {
+    id     = "keep-latest"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 2
+    }
+  }
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+    condition {
+      older_than = "604800s" // 7 days; the KEEP rule always protects the newest 2
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
 // ---- The page itself -------------------------------------------------------
 
 resource "google_cloudfunctions2_function" "page" {
@@ -147,8 +175,9 @@ resource "google_cloudfunctions2_function" "page" {
   location = var.gcp_region
 
   build_config {
-    runtime     = "python312"
-    entry_point = "page"
+    runtime           = "python312"
+    entry_point       = "page"
+    docker_repository = google_artifact_registry_repository.functions.id
     source {
       storage_source {
         bucket = google_storage_bucket.functions_src.name
@@ -160,10 +189,15 @@ resource "google_cloudfunctions2_function" "page" {
   service_config {
     // One instance keeps the in-memory start limiter global; the VM's own
     // lastStartTimestamp provides the cooldown across cold starts.
-    min_instance_count             = 0
-    max_instance_count             = 1
-    available_memory               = "256M"
-    timeout_seconds                = 300
+    min_instance_count = 0
+    max_instance_count = 1
+    // Concurrency > 1 (needs a full vCPU) so status polls and a flood of 404s
+    // can't block each other or a running start. Still $0 idle at 0 instances.
+    max_instance_request_concurrency = 8
+    available_cpu                    = "1"
+    available_memory                 = "512M"
+    // Worst-case start chain in main.py is ~6 min of operation polling.
+    timeout_seconds                = 540
     ingress_settings               = "ALLOW_ALL"
     all_traffic_on_latest_revision = true
     service_account_email          = google_service_account.page.email

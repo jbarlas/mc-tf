@@ -86,7 +86,14 @@ def _op_errors(op):
     return (op.get("error") or {}).get("errors") or []
 
 
-def wait_op(op, timeout=100):
+# Per-operation wait budgets (seconds). The worst start chain is setLabels +
+# setScheduling + start + setScheduling + start = 60+60+90+60+90 = 360 s,
+# inside the function's 540 s request timeout (page.tf).
+QUICK_OP = 60
+START_OP = 90
+
+
+def wait_op(op, timeout=QUICK_OP):
     """Poll a zonal operation until DONE (or timeout). Returns the final op."""
     deadline = time.time() + timeout
     while op.get("status") != "DONE" and time.time() < deadline:
@@ -95,7 +102,7 @@ def wait_op(op, timeout=100):
     return op
 
 
-def run_op(method, suffix, body=None, timeout=100):
+def run_op(method, suffix, body=None, timeout=QUICK_OP):
     op = _api(method, f"{INSTANCE_URL}/{suffix}", json=body)
     return wait_op(op, timeout)
 
@@ -135,9 +142,9 @@ MC_PORT = int(os.environ.get("MC_PORT", "25565"))
 START_COOLDOWN = int(os.environ.get("START_COOLDOWN_SECONDS", "300"))
 MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
 
-# In-memory start log. max_instance_count = 1, so this is effectively global
-# while the instance is warm; the cooldown below uses the VM's own
-# lastStartTimestamp, which survives cold starts.
+# In-memory start log. max_instance_count = 1, so this is global while the
+# instance is warm, but it resets when the function scales to zero. The
+# cooldown below uses the VM's own lastStartTimestamp, which survives that.
 _starts = []
 _starts_lock = threading.Lock()
 # Serialises start/stop so two clicks cannot race each other.
@@ -225,12 +232,12 @@ def start_vm(role):
                 run_op("POST", "setScheduling", SPOT_SCHEDULING if WANT_SPOT else STANDARD_SCHEDULING),
                 "setScheduling")
 
-        op = run_op("POST", "start")
+        op = run_op("POST", "start", timeout=START_OP)
         if WANT_SPOT and is_capacity_error(op):
             # No Spot capacity right now: run this session as a standard VM.
             # The next start switches back to Spot.
             raise_on_error(run_op("POST", "setScheduling", STANDARD_SCHEDULING), "setScheduling")
-            op = run_op("POST", "start")
+            op = run_op("POST", "start", timeout=START_OP)
             note = " Spot capacity was unavailable, so this session runs as a standard VM (costs more per hour)."
         raise_on_error(op, "start")
         return 200, {"message": "Starting. Minecraft is usually ready 2-5 minutes after the VM is up." + note,
@@ -359,11 +366,20 @@ def budget_stop(cloud_event):
     cost = float(note.get("costAmount", 0))
     budget = float(note.get("budgetAmount", 0))
     print(f"budget notification: cost {cost} of {budget} {note.get('currencyCode', '')}")
-    if budget <= 0 or cost < budget:
+    if budget <= 0:
         return
 
     inst = get_instance()
     labels = dict(inst.get("labels") or {})
+    if cost < budget:
+        # Under budget again: a new month started, or the owner raised the
+        # budget. Lift a lock left over from earlier.
+        if labels.get(LOCK_LABEL) == "true":
+            labels.pop(LOCK_LABEL)
+            set_labels(inst, labels)
+            print("under budget: VM lock cleared")
+        return
+
     if labels.get(LOCK_LABEL) != "true":
         labels[LOCK_LABEL] = "true"
         set_labels(inst, labels)
