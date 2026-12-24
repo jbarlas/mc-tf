@@ -115,11 +115,23 @@ def _stub_modules(real_jwt=None):
     sys.modules["requests"] = req
 
 
+PAGE_KEY = "friend-token"   # the one key, in the one link everybody uses
+
+
+class Caller(str):
+    """The page key as one kind of caller sends it. Everybody has the same key: FRIEND and OWNER
+    are equal as strings. They differ only in identity, which the test files' request helpers use
+    (`key is OWNER`) to also sign that caller in with the owner's Google account."""
+
+
+FRIEND, OWNER = Caller(PAGE_KEY), Caller(PAGE_KEY)
+
+
 def load_main(real_jwt=None, **env):
     """main.py with every Google module stubbed. `real_jwt`: use this (real) google.auth.jwt instead."""
     _stub_modules(real_jwt)
     os.environ.update({"PROJECT": "test-project", "ZONE": "test-zone", "INSTANCE": "mc",
-                       "START_TOKEN": "friend-token", "OWNER_TOKEN": "owner-token",
+                       "START_TOKEN": PAGE_KEY,
                        "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1",
                        "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL,
                        "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": ""})  # tests that want moderators pass MODERATOR_EMAILS

@@ -12,7 +12,7 @@ import unittest
 from helpers import MOD_EMAIL, ROOT, FakeCompute, FakeRequest, id_token, load_main
 
 TOKEN = "0a1b2c3d-1111-2222-3333-444455556666"
-OWNER, FRIEND = "owner-token", "friend-token"
+from helpers import FRIEND, OWNER  # the same key; OWNER is also signed in as the owner (helpers.Caller)
 
 
 class Resp:
@@ -59,7 +59,7 @@ class DuckBase(unittest.TestCase):
         self.now += seconds
 
     def status(self, key=OWNER):
-        gtoken = id_token() if key == OWNER else None  # the owner also signs in with Google
+        gtoken = id_token() if key is OWNER else None  # the owner also signs in with Google
         out, code, _ = self.main.page(FakeRequest("GET", "/api/status", key, gtoken=gtoken))
         self.assertEqual(code, 200)
         return json.loads(out)

@@ -1,5 +1,5 @@
 "use strict";
-// Browser tab: "<World> · <status>" (plus "· Owner" on the owner link) and an
+// Browser tab: "<World> · <status>" (plus "· Owner" for the signed-in owner) and an
 // icon with a green dot while the server is ready. Built only from the world
 // name, the server state and player counts: never the key or player names.
 

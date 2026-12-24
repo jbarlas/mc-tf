@@ -8,7 +8,7 @@ import unittest
 
 from helpers import FakeCompute, FakeRequest, id_token, load_agent, load_main
 
-OWNER, FRIEND = "owner-token", "friend-token"
+from helpers import FRIEND, OWNER  # the same key; OWNER is also signed in as the owner (helpers.Caller)
 V = "[12:00:00] [Server thread/INFO]: "
 
 DIRTY = [
@@ -209,8 +209,8 @@ class Endpoint(unittest.TestCase):
         self.main._api = self.api
 
     def get(self, path, key, signed_in=True):
-        """The owner key comes with a valid Google sign-in unless `signed_in` is False."""
-        gtoken = id_token() if key == OWNER and signed_in else None
+        """OWNER comes with a valid owner Google sign-in unless `signed_in` is False."""
+        gtoken = id_token() if key is OWNER and signed_in else None
         out, code, _ = self.main.page(FakeRequest("GET", path, key, gtoken=gtoken))
         return code, json.loads(out)
 
@@ -221,14 +221,13 @@ class Endpoint(unittest.TestCase):
         code, body = self.get("/api/logs", FRIEND)
         self.assertEqual(code, 403)
         self.assertNotIn("lines", body)
-        # The owner key alone is not the owner: without the Google sign-in it is treated as a friend.
-        code, body = self.get("/api/logs", OWNER, signed_in=False)
-        self.assertEqual(code, 403)
-        self.assertNotIn("lines", body)
+        # (the key alone is a friend whoever holds it: that is the FRIEND case above)
         out, code, _ = self.main.page(FakeRequest("GET", "/api/logs", OWNER, gtoken=id_token(sig="bad")))
         self.assertEqual((code, "lines" in json.loads(out)), (403, False))
-        out, code, _ = self.main.page(FakeRequest("GET", "/api/logs", FRIEND, gtoken=id_token()))
-        self.assertEqual(code, 403)  # a sign-in without the owner key is nothing
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/logs", FRIEND, gtoken=id_token(email="someone@example.com")))
+        self.assertEqual(code, 403)  # a real Google account that is nobody here
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/logs", "owner-token", gtoken=id_token()))
+        self.assertEqual(code, 404)  # the retired owner key opens nothing, signed in or not
         self.assertEqual(self.get("/api/logs", None)[0], 404)
         self.assertEqual(self.get("/api/logs", "wrong")[0], 404)
         self.assertEqual(self.reads(), [])

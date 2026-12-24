@@ -6,18 +6,20 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
   API. API callers prove who they are with the ``X-Key`` header, which the page
   reads from the URL *fragment* (``#k=...``). Fragments are never sent to the
   server, so the token does not appear in request logs.
-  - START_TOKEN ("friend") may view status and start the current world, and
-    switch worlds only if FRIENDS_CAN_SWITCH is on.
-  - Either key *plus* a Google ID token for an account in MODERATOR_EMAILS is a
-    moderator: the allowlist (not operators, not the owner's own entry),
+  - START_TOKEN is the page key: without it nothing answers. It says nothing
+    about rank. With it and nothing else the caller is a friend, who may view
+    status and start the current world, and switch worlds only if
+    FRIENDS_CAN_SWITCH is on.
+  - The role comes from the Google account the caller is signed in with (an ID
+    token in the sign-in cookie, see signin_start), checked on every request:
+    an account in OWNER_EMAILS is the owner, one in MODERATOR_EMAILS is a
+    moderator, any other account (or none) is a friend. There is one link for
+    everybody and no owner key.
+  - A moderator: the allowlist (not operators, not the owner's own entry),
     switching worlds, start and stop, logs and activity; never deleting or
-    creating worlds, the budget, or roles.
-  - OWNER_TOKEN *plus* a Google ID token for an account in OWNER_EMAILS (in the
-    sign-in cookie, see signin_start) is the owner, who may also stop, start despite
-    the budget lock, create, switch and delete worlds, and edit the allowlist
-    and operators. Owner-only data (worlds, seeds, disk, players, budget,
-    activity) is only ever returned to the owner. OWNER_TOKEN without a valid sign-in is
-    treated exactly like START_TOKEN. caller_role() is the one place that
+    creating worlds, the budget, or roles. The owner: everything. Owner-only
+    data (worlds, seeds, disk, players, budget, activity) is only ever returned
+    to the owner. caller_role() is the one place that
     decides the role; PERMS says what each role may do, and every action and
     owner/moderator field asks may()/denied() with the role it was given.
 * ``budget_stop``: Pub/Sub (billing budget notifications). Records the latest
@@ -698,7 +700,6 @@ def ping_cached(host, port):
 # --------------------------------------------------------------------------
 
 START_TOKEN = os.environ.get("START_TOKEN", "")
-OWNER_TOKEN = os.environ.get("OWNER_TOKEN", "")
 WANT_SPOT = os.environ.get("SPOT", "true").lower() == "true"
 MC_PORT = int(os.environ.get("MC_PORT", "25565"))
 START_COOLDOWN = int(os.environ.get("START_COOLDOWN_SECONDS", "300"))
@@ -722,22 +723,17 @@ RUNNING_STATES = {"PROVISIONING", "STAGING", "RUNNING", "REPAIRING"}
 BUSY_STATES = {"STOPPING", "SUSPENDING", "SUSPENDED"}
 
 
-def _key_role(key):
-    """Which link's key this is. NOT the caller's role: see caller_role()."""
+def key_ok(key):
+    """Is this the page key? NOT the caller's role: see caller_role()."""
     if not isinstance(key, str) or not key or len(key) > 256:  # cheap reject before any comparison
-        return None
-    key = key.encode()
-    if OWNER_TOKEN and hmac.compare_digest(key, OWNER_TOKEN.encode()):
-        return "owner"
-    if START_TOKEN and hmac.compare_digest(key, START_TOKEN.encode()):
-        return "friend"
-    return None
+        return False
+    return bool(START_TOKEN) and hmac.compare_digest(key.encode(), START_TOKEN.encode())
 
 
 # ---- Google sign-in for the owner and moderators --------------------------------
-# A key alone is a friend. The owner is the owner key plus a Google ID token
-# (from Google Identity Services on the page) for an account in OWNER_EMAILS.
-# A moderator is either key plus a token for an account in MODERATOR_EMAILS.
+# The page key alone is a friend. Who is more than that is decided by the Google
+# account they are signed in with: an ID token for an account in OWNER_EMAILS is
+# the owner, one in MODERATOR_EMAILS a moderator. There is no owner key.
 # If sign-in isn't configured, nobody is the owner or a moderator.
 
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
@@ -911,10 +907,10 @@ def same_origin(request):
 
 
 def signin_start(request, signin):
-    """POST /api/signin/start (any valid key that is offered sign-in): where to send the browser."""
+    """POST /api/signin/start (the page key; sign-in must be configured): where to send the browser."""
     redirect_uri = signin_redirect_uri(request)
     if signin is None or not SIGNIN_READY or redirect_uri is None:
-        return _json(409, {"error": "Google sign-in isn't set up for this link."})
+        return _json(409, {"error": "Google sign-in isn't set up."})
     flow = secrets.token_urlsafe(32)
     query = urlencode({
         "client_id": GOOGLE_CLIENT_ID, "response_type": "id_token", "response_mode": "form_post",
@@ -992,38 +988,35 @@ def signout():
 def caller_role(request):
     """THE authorisation check: (role, sign-in) for a request.
 
-    role is one of None (no valid key), "friend", "moderator", "owner":
+    role is one of None (no valid page key), "friend", "moderator", "owner".
+    The key only opens the page; the role is the Google account's:
 
-    owner      the owner key AND a valid Google sign-in by an account in OWNER_EMAILS
-    moderator  either key AND a valid Google sign-in by an account in MODERATOR_EMAILS
-               (an owner account with only the friend key is a moderator too:
-               the owner key is still what makes an owner)
-    friend     a valid key and nothing more; that includes the owner key alone
+    owner      signed in with an account in OWNER_EMAILS
+    moderator  signed in with an account in MODERATOR_EMAILS
+    friend     the key and nothing more: not signed in, signed in as anyone
+               else, or the sign-in ran out
 
     What a role may do is PERMS, below; nothing else decides it.
 
-    sign-in is what the page is told about signing in: {"state", "prompt"}.
-    state is google_account()'s, plus "denied" for an account that is nobody
-    here. prompt says whether the page should ask straight away (owner link)
-    or only when the visitor asks to sign in (friend link). It is None when
-    this link is not offered sign-in at all: the friend key while there are no
-    moderators. Then a token is never even looked at.
+    sign-in is what the page is told about signing in: {"state"}, where state
+    is google_account()'s, plus "denied" for an account that is nobody here.
+    It is None when sign-in isn't configured: then nobody is offered it, and a
+    token is never even looked at.
     """
-    key = _key_role(request.headers.get("X-Key"))
-    if key is None:
+    if not key_ok(request.headers.get("X-Key")):
         return None, None
-    if key == "friend" and not MODERATOR_EMAILS:
+    if not SIGNIN_READY:
         return "friend", None
     state, email = google_account(request_cookie(request, SESSION_COOKIE))
     role = "friend"
     if state == "ok":
-        if key == "owner" and email in OWNER_EMAILS:
+        if email in OWNER_EMAILS:
             role = "owner"
-        elif email in MODERATOR_EMAILS or email in OWNER_EMAILS:
+        elif email in MODERATOR_EMAILS:
             role = "moderator"
         else:
             state = "denied"
-    return role, {"state": state, "prompt": key == "owner"}
+    return role, {"state": state}
 
 
 # ---- What each role may do -------------------------------------------------------
@@ -2156,13 +2149,12 @@ def page(request):
         return signin_start(request, signin)
     if path == "/api/signout":
         return signout()
-    if path == "/api/skin":  # any valid key (friend or owner); answers with an image, not JSON
+    if path == "/api/skin":  # anyone with the key; answers with an image, not JSON
         return skin_response(request)
 
     code, out = _dispatch(request, path, role)
     if signin is not None:
-        # Lets the page offer (or re-offer) Google sign-in: always on the owner
-        # link, and on the friend link only while there are moderators.
+        # Lets the page offer (or re-offer) Google sign-in, whenever it is set up.
         out["signin"] = signin
     return _json(code, out)
 

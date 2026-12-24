@@ -17,7 +17,7 @@ import unittest
 from helpers import CLIENT_ID, OWNER_EMAIL, FakeCompute, FakeRequest, load_main, real_google_jwt
 
 JWT, CRYPT = real_google_jwt()
-OWNER = "owner-token"
+KEY = "friend-token"   # the one page key
 
 
 def make_key(name):
@@ -57,7 +57,7 @@ class RealSignatures(unittest.TestCase):
         self.main._api = FakeCompute(self.main)
 
     def signin(self, token):
-        out, _, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, gtoken=token))
+        out, _, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, gtoken=token))
         return json.loads(out)["signin"]["state"]
 
     def claims(self, **over):
@@ -71,7 +71,7 @@ class RealSignatures(unittest.TestCase):
         return JWT.encode(CRYPT.RSASigner.from_string(key or self.google_key, kid), self.claims(**over)).decode()
 
     def test_a_properly_signed_owner_token_is_the_owner_end_to_end(self):
-        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, gtoken=self.token()))
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, gtoken=self.token()))
         st = json.loads(out)
         self.assertEqual((code, st["role"], st["signin"]["state"]), (200, "owner", "ok"))
         self.assertIn("players", st)
@@ -98,7 +98,7 @@ class RealSignatures(unittest.TestCase):
         for name, token in cases.items():
             with self.subTest(name):
                 self.assertEqual(self.signin(token), "invalid")
-                out, _, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, gtoken=token))
+                out, _, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, gtoken=token))
                 self.assertEqual(json.loads(out)["role"], "friend")
 
     def test_real_signature_but_not_an_owner(self):
@@ -120,11 +120,11 @@ class RealSignatures(unittest.TestCase):
         def role(key, token):
             out, _, _ = self.main.page(FakeRequest("GET", "/api/status", key, gtoken=token))
             return json.loads(out)["role"]
-        self.assertEqual(role("friend-token", self.token(email="mod@example.com")), "moderator")
-        self.assertEqual(role(OWNER, self.token(email="mod@example.com")), "moderator")
-        self.assertEqual(role(OWNER, self.token()), "owner")
-        self.assertEqual(role("friend-token", self.token(email="mod@example.com", key=self.other_key)), "friend")
-        self.assertEqual(role("friend-token", self.token(email="someone@example.com")), "friend")
+        self.assertEqual(role(KEY, self.token(email="mod@example.com")), "moderator")
+        self.assertEqual(role(KEY, self.token()), "owner")
+        self.assertEqual(role(KEY, self.token(key=self.other_key)), "friend")   # an owner address, not Google's signature
+        self.assertEqual(role(KEY, self.token(email="mod@example.com", key=self.other_key)), "friend")
+        self.assertEqual(role(KEY, self.token(email="someone@example.com")), "friend")
 
     def test_key_rotation_with_real_certificates(self):
         self.main._fetch_google_certs = lambda: {"old": self.other_cert}

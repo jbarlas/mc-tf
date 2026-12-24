@@ -263,11 +263,15 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 /* Our own stone button for Google sign-in (the page only sends the browser to Google). The mark is
    Google's "G" logo, unaltered, on its white tile; "Google" and the G logo are trademarks of Google LLC. */
 .btn.gsign { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; padding-top: 9px; padding-bottom: 9px; }
-.title-screen > .btn.gsign { width: min(92vw, 400px); }
+/* It is a side door (most visitors are friends and never need it): a compact button, not a menu entry. */
+.btn.gsign.small { width: auto; align-self: center; gap: 8px; padding: 6px 10px; font-size: 9px; text-shadow: 1px 1px 0 #333; }
+.btn.gsign.small .gmark { width: 20px; height: 20px; box-shadow: 0 0 0 1px #111; }
+.btn.gsign.small .gmark img { width: 14px; height: 14px; }
 .gmark { flex: none; display: grid; place-items: center; width: 26px; height: 26px; background: #fff; box-shadow: 0 0 0 2px #111; }
 .gmark img { display: block; width: 18px; height: 18px; image-rendering: auto; }
 .btn.gsign:disabled .gmark { opacity: .6; }
-.signin-note { font: 12px/1.5 var(--body); margin: 0 0 8px; color: #ffe9c0; }
+.signin-note { font: 12px/1.5 var(--body); margin: 0; color: #ffe9c0; }
+.signin .linkbtn { margin-top: 8px; }
 .owner-signout { display: block; margin: 10px auto 0; color: #ddd; }
 
 /* ---------- Owner tools > Logs (read only) ---------- */

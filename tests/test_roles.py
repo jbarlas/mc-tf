@@ -1,4 +1,4 @@
-"""Roles: friend, moderator, owner. Who is who (key x Google account), and the
+"""Roles: friend, moderator, owner. Who is who (the Google account alone; one key for everybody), and the
 role x action matrix: every route and every owner/moderator field, checked on the server."""
 
 import json
@@ -10,7 +10,8 @@ import unittest
 
 from helpers import CLIENT_ID, MOD_EMAIL, OWNER_EMAIL, FakeCompute, FakeRequest, ROOT, id_token, load_main
 
-OWNER_KEY, FRIEND_KEY = "owner-token", "friend-token"
+KEY = "friend-token"          # the one page key
+OLD_OWNER_KEY = "owner-token"  # what the retired owner link carried: now it opens nothing
 STRANGER = "stranger@example.com"
 WORLD = {"mode": "survival", "difficulty": "normal", "level_type": "normal"}
 
@@ -34,8 +35,8 @@ class Base(unittest.TestCase):
     def status(self, key, email=None):
         return self.call("GET", "/api/status", key, email)[1]
 
-    # The three roles, as (key, Google account).
-    WHO = {"friend": (FRIEND_KEY, None), "moderator": (FRIEND_KEY, MOD_EMAIL), "owner": (OWNER_KEY, OWNER_EMAIL)}
+    # The three roles, as (key, Google account): the key is the same, only the account differs.
+    WHO = {"friend": (KEY, None), "moderator": (KEY, MOD_EMAIL), "owner": (KEY, OWNER_EMAIL)}
 
     def as_role(self, role, method, path, body=None):
         key, email = self.WHO[role]
@@ -43,33 +44,67 @@ class Base(unittest.TestCase):
 
 
 class WhoIsWho(Base):
-    """caller_role: every combination of key and Google account."""
+    """caller_role: the key opens the page, the Google account alone decides the role."""
 
     CASES = [
-        # key, account, role, sign-in state the page is told
-        (FRIEND_KEY, None, "friend", "needed"),
-        (FRIEND_KEY, STRANGER, "friend", "denied"),
-        (FRIEND_KEY, MOD_EMAIL, "moderator", "ok"),
-        (FRIEND_KEY, OWNER_EMAIL, "moderator", "ok"),   # the owner key is what makes an owner
-        (OWNER_KEY, None, "friend", "needed"),
-        (OWNER_KEY, STRANGER, "friend", "denied"),
-        (OWNER_KEY, MOD_EMAIL, "moderator", "ok"),      # the owner key never lifts a moderator
-        (OWNER_KEY, OWNER_EMAIL, "owner", "ok"),
+        # account, role, sign-in state the page is told
+        (None, "friend", "needed"),
+        (STRANGER, "friend", "denied"),
+        (MOD_EMAIL, "moderator", "ok"),
+        (OWNER_EMAIL, "owner", "ok"),
     ]
 
-    def test_key_and_account(self):
-        for key, email, role, state in self.CASES:
-            with self.subTest(key=key, email=email):
-                st = self.status(key, email)
-                self.assertEqual((st["role"], st["signin"]["state"]), (role, state))
-                self.assertEqual(st["signin"]["prompt"], key == OWNER_KEY)
+    def test_the_account_decides(self):
+        for email, role, state in self.CASES:
+            with self.subTest(email=email):
+                st = self.status(KEY, email)
+                self.assertEqual((st["role"], st["signin"]), (role, {"state": state}))
+
+    def test_the_old_owner_link_opens_nothing(self):
+        self.assertFalse(hasattr(self.main, "OWNER_TOKEN"))
+        os.environ["OWNER_TOKEN"] = OLD_OWNER_KEY   # even if an old deployment still passed it in
+        self.addCleanup(os.environ.pop, "OWNER_TOKEN", None)
+        self.main = load_main(**self.env)
+        self.main._api, self.main.ping_cached = FakeCompute(self.main), lambda host, port: None
+        for email in (None, MOD_EMAIL, OWNER_EMAIL):
+            for method, path in (("GET", "/api/status"), ("POST", "/api/stop"), ("POST", "/api/signin/start")):
+                code, out = self.call(method, path, OLD_OWNER_KEY, email)
+                self.assertEqual((code, out), (404, {"error": "Not found."}))
+        self.assertEqual(sys.modules["google.auth.jwt"].calls, [])
+
+    def test_nothing_about_an_owner_key_is_left(self):
+        for path in ("functions/main.py", "page.tf", "outputs.tf", "variables.tf", "terraform.tfvars.example"):
+            with open(os.path.join(ROOT, path)) as f:
+                src = f.read()
+            for gone in ("OWNER_TOKEN", "owner_token", "owner_link", "mc-owner-token"):
+                self.assertNotIn(gone, src, path)
 
     def test_no_key_is_nobody_whatever_the_account(self):
-        for key in (None, "wrong"):
+        for key in (None, "wrong", "", KEY + "x", KEY[:-1], "x" * 300):
             for email in (None, MOD_EMAIL, OWNER_EMAIL):
                 code, out = self.call("GET", "/api/status", key, email)
                 self.assertEqual((code, out), (404, {"error": "Not found."}))
         self.assertEqual(self.jwt.calls, [])
+
+    def test_bad_tokens_make_nobody_an_owner(self):
+        now = int(time.time())
+        for name, token in {
+            "forged": id_token(sig="forged"),
+            "unsigned": id_token(alg="none"),
+            "expired": id_token(exp=now - 60),
+            "another app": id_token(aud="x"),
+            "wrong issuer": id_token(iss="https://evil.example"),
+            "unverified e-mail": id_token(email_verified=False),
+            "lookalike": id_token(email=OWNER_EMAIL + ".evil.example"),
+            "list": id_token(email=[OWNER_EMAIL]),
+        }.items():
+            with self.subTest(name):
+                code, st = self.call("GET", "/api/status", KEY, token=token)
+                self.assertEqual((st["role"], st["can"]), ("friend", ["start"]))
+                for gone in ("players", "worlds", "budget", "activity", "moderators"):
+                    self.assertNotIn(gone, st)
+                self.assertEqual(self.call("POST", "/api/stop", KEY, token=token)[0], 403)
+                self.assertEqual(self.call("GET", "/api/logs", KEY, token=token)[0], 403)
 
     def test_bad_tokens_make_nobody_a_moderator(self):
         now = int(time.time())
@@ -83,15 +118,14 @@ class WhoIsWho(Base):
             "list": id_token(email=[MOD_EMAIL]),
             "junk": "junk",
         }.items():
-            for key in (FRIEND_KEY, OWNER_KEY):
-                with self.subTest(name, key=key):
-                    code, st = self.call("GET", "/api/status", key, token=token)
-                    self.assertEqual(st["role"], "friend")
-                    self.assertNotIn("players", st)
-                    self.assertEqual(self.call("POST", "/api/stop", key, token=token)[0], 403)
+            with self.subTest(name):
+                code, st = self.call("GET", "/api/status", KEY, token=token)
+                self.assertEqual(st["role"], "friend")
+                self.assertNotIn("players", st)
+                self.assertEqual(self.call("POST", "/api/stop", KEY, token=token)[0], 403)
 
     def test_email_case_does_not_matter(self):
-        self.assertEqual(self.status(FRIEND_KEY, "MOD@Example.com")["role"], "moderator")
+        self.assertEqual(self.status(KEY, "MOD@Example.com")["role"], "moderator")
 
     def test_an_address_in_both_lists_is_an_owner_not_a_moderator(self):
         main = load_main(MODERATOR_EMAILS=f"{OWNER_EMAIL},{MOD_EMAIL}")
@@ -100,7 +134,12 @@ class WhoIsWho(Base):
     def test_one_place_decides(self):
         with open(os.path.join(ROOT, "functions", "main.py")) as f:
             src = f.read()
-        self.assertEqual(src.count("_key_role("), 2)                # its definition, and caller_role()
+        self.assertEqual(src.count("key_ok("), 2)                   # its definition, and caller_role()
+        # The key decides nothing but "may this request be answered at all".
+        fn = src.split("def caller_role(request):")[1].split("\n\n\n")[0]
+        self.assertIn('if not key_ok(request.headers.get("X-Key")):\n        return None, None', fn)
+        self.assertEqual(fn.count("X-Key"), 1)
+        self.assertNotIn("START_TOKEN", fn)
         self.assertEqual(src.count("caller_role(request)\n"), 1)    # page(): once per request
         # No action or field compares roles itself: everything asks may()/denied().
         body = src.split("def permissions(role):")[1]
@@ -111,18 +150,32 @@ class WhoIsWho(Base):
 class NoModerators(Base):
     env = {}
 
-    def test_friend_link_is_as_before(self):
-        st = self.status(FRIEND_KEY, MOD_EMAIL)
-        self.assertEqual(st["role"], "friend")
-        self.assertNotIn("signin", st)
-        self.assertEqual(self.jwt.calls, [])  # the token wasn't even looked at
-        self.assertEqual(self.status(OWNER_KEY, OWNER_EMAIL)["moderators"], [])
+    def test_without_moderators_the_owner_still_signs_in_on_the_one_link(self):
+        self.assertEqual(self.status(KEY, MOD_EMAIL)["role"], "friend")
+        self.assertEqual(self.status(KEY, MOD_EMAIL)["signin"], {"state": "denied"})
+        st = self.status(KEY, OWNER_EMAIL)
+        self.assertEqual((st["role"], st["moderators"]), ("owner", []))
+
+    def test_without_sign_in_set_up_everybody_is_a_friend(self):
+        for env in ({"OWNER_EMAILS": ""}, {"GOOGLE_CLIENT_ID": ""}, {"GOOGLE_CLIENT_ID": "not-a-client-id"}):
+            main = load_main(**env)
+            main._api, main.ping_cached = FakeCompute(main), lambda host, port: None
+            jwt = sys.modules["google.auth.jwt"]
+            out, _, _ = main.page(FakeRequest("GET", "/api/status", KEY, gtoken=id_token()))
+            st = json.loads(out)
+            self.assertEqual((st["role"], st["can"]), ("friend", ["start"]), env)
+            self.assertNotIn("signin", st)       # nobody is offered sign-in
+            self.assertEqual(jwt.calls, [], env)  # and the token wasn't even looked at
+            out, code, _ = main.page(FakeRequest("POST", "/api/signin/start", KEY, body={}))
+            self.assertEqual(code, 409)
+            for k in env:
+                os.environ.pop(k, None)
 
     def test_moderators_need_owner_sign_in_to_be_configured(self):
         for env in ({"OWNER_EMAILS": ""}, {"GOOGLE_CLIENT_ID": ""}):
             main = load_main(MODERATOR_EMAILS=MOD_EMAIL, **env)
             main._api, main.ping_cached = FakeCompute(main), lambda host, port: None
-            out, _, _ = main.page(FakeRequest("GET", "/api/status", FRIEND_KEY, gtoken=id_token(email=MOD_EMAIL)))
+            out, _, _ = main.page(FakeRequest("GET", "/api/status", KEY, gtoken=id_token(email=MOD_EMAIL)))
             st = json.loads(out)
             self.assertEqual((st["role"], main.MODERATOR_EMAILS), ("friend", frozenset()), env)
             self.assertNotIn("signin", st)
@@ -404,14 +457,25 @@ class PageSource(unittest.TestCase):
             tag = re.search(r"<[^>]*" + re.escape(element) + r"[^>]*>", self.html).group(0)
             self.assertIn(f'data-can="{perm}"', tag, element)
 
-    def test_friend_link_offers_google_only_after_asking(self):
+    def test_a_refused_key_is_said_plainly_and_the_tab_forgets_it(self):
+        fn = re.search(r"function badLink\(\) \{(.*?)\n\}", self.js, re.S).group(1)
+        for needed in ('sessionStorage.removeItem("mc-st")', 'sessionStorage.removeItem("mc-k")', '"LINK NOT VALID"',
+                       'setDis($("startBtn"), true)', "st = null"):
+            self.assertIn(needed, fn)
+        # only the status poll decides it (that route always exists), and polling stops there
+        self.assertEqual(self.js.count("badLink()"), 2)
+        self.assertIn("if (e.status === 404) { badLink(); return; }", self.js)
+
+    def test_one_sign_in_button_and_google_only_on_a_press(self):
         fn = re.search(r"function renderSignin\(\) \{(.*?)\n\}", self.js, re.S).group(1)
-        self.assertIn("si.prompt === true || wantSignin", fn)
-        self.assertLess(fn.index("if (!show) return;"), fn.index('$("gSignBtn")'))
-        # Going to Google happens only on a press: the definition, and the two buttons' handlers.
-        self.assertEqual(self.js.count("goSignin"), 3)
+        self.assertIn('setCls($("gSignBtn"), "hide", !open);', fn)
+        # Going to Google happens only on a press: the definition, and the one button's handler.
+        self.assertEqual(self.js.count("goSignin"), 2)
         self.assertIn('$("gSignBtn").onclick = goSignin;', self.js)
-        self.assertIn('$("modSignBtn").onclick = () => { setWant(true); renderSignin(); goSignin(); };', self.js)
+        # Nothing on the page knows of two links, or asks which one it was opened with.
+        for gone in ("modSignBtn", "wantSignin", "mc-mod", ".prompt", "Owner link", "owner link", "MODERATOR SIGN-IN"):
+            self.assertNotIn(gone, self.js + self.html, gone)
+        self.assertEqual(self.html.count("SIGN IN WITH GOOGLE"), 1)
 
 
 if __name__ == "__main__":

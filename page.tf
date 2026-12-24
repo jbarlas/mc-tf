@@ -1,23 +1,19 @@
 // Start page: a tiny 2nd-gen Cloud Function (a Cloud Run service underneath)
 // that shows the VM's status and address and can start it. See functions/main.py.
 
-// ---- Tokens (Secret Manager) -----------------------------------------------
-// Generated here unless you supply your own. They end up in Terraform state,
-// which is why state lives in a private bucket (README "Security model").
+// ---- The page key (Secret Manager) ------------------------------------------
+// One key, in the one link everybody uses. Generated here unless you supply your
+// own. It ends up in Terraform state, which is why state lives in a private
+// bucket (README "Security model"). There is no owner key: who is the owner or a
+// moderator is decided by Google sign-in (owner_emails, moderator_emails).
 
 resource "random_password" "start_token" {
   length  = 32
   special = false
 }
 
-resource "random_password" "owner_token" {
-  length  = 32
-  special = false
-}
-
 locals {
   start_token = var.start_token != "" ? var.start_token : random_password.start_token.result
-  owner_token = var.owner_token != "" ? var.owner_token : random_password.owner_token.result
 }
 
 resource "google_secret_manager_secret" "start_token" {
@@ -31,26 +27,6 @@ resource "google_secret_manager_secret" "start_token" {
 resource "google_secret_manager_secret_version" "start_token" {
   secret      = google_secret_manager_secret.start_token.id
   secret_data = local.start_token
-
-  lifecycle {
-    precondition {
-      condition     = local.start_token != local.owner_token
-      error_message = "start_token and owner_token must differ, or every friend would be the owner."
-    }
-  }
-}
-
-resource "google_secret_manager_secret" "owner_token" {
-  secret_id = "mc-owner-token"
-  replication {
-    auto {}
-  }
-  depends_on = [google_project_service.apis]
-}
-
-resource "google_secret_manager_secret_version" "owner_token" {
-  secret      = google_secret_manager_secret.owner_token.id
-  secret_data = local.owner_token
 }
 
 // Optional DuckDNS token for the fixed server name. Terraform creates the secret
@@ -130,12 +106,6 @@ resource "google_secret_manager_secret_iam_member" "page_start_token" {
 resource "google_secret_manager_secret_iam_member" "page_duckdns_token" {
   count     = length(var.duckdns_domains) > 0 ? 1 : 0
   secret_id = google_secret_manager_secret.duckdns_token[0].id
-  role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:${google_service_account.page.email}"
-}
-
-resource "google_secret_manager_secret_iam_member" "page_owner_token" {
-  secret_id = google_secret_manager_secret.owner_token.id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.page.email}"
 }
@@ -319,12 +289,6 @@ resource "google_cloudfunctions2_function" "page" {
       secret     = google_secret_manager_secret.start_token.secret_id
       version    = google_secret_manager_secret_version.start_token.version // new token => new revision
     }
-    secret_environment_variables {
-      key        = "OWNER_TOKEN"
-      project_id = var.gcp_project
-      secret     = google_secret_manager_secret.owner_token.secret_id
-      version    = google_secret_manager_secret_version.owner_token.version
-    }
   }
 
   lifecycle {
@@ -343,9 +307,7 @@ resource "google_cloudfunctions2_function" "page" {
     google_artifact_registry_repository_iam_member.build_push,
     google_project_iam_member.build_source,
     google_secret_manager_secret_version.start_token,
-    google_secret_manager_secret_version.owner_token,
     google_secret_manager_secret_iam_member.page_start_token,
-    google_secret_manager_secret_iam_member.page_owner_token,
   ]
 }
 

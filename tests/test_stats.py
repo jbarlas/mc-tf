@@ -9,7 +9,7 @@ import unittest
 
 from helpers import FakeCompute, FakeRequest, id_token, load_agent, load_main
 
-OWNER, FRIEND = "owner-token", "friend-token"
+from helpers import FRIEND, OWNER  # the same key; OWNER is also signed in as the owner (helpers.Caller)
 T0 = 1798070400  # 2026-12-24 00:00:00 UTC
 V = "[12:00:00] [Server thread/INFO]: "
 
@@ -313,8 +313,8 @@ class WhoSeesWhat(unittest.TestCase):
         self.main._api = self.api
 
     def status(self, key, signed_in=True):
-        """The owner key comes with a valid Google sign-in unless `signed_in` is False."""
-        gtoken = id_token() if key == OWNER and signed_in else None
+        """OWNER comes with a valid owner Google sign-in unless `signed_in` is False."""
+        gtoken = id_token() if key is OWNER and signed_in else None
         out, code, _ = self.main.page(FakeRequest("GET", "/api/status", key, gtoken=gtoken))
         self.assertEqual(code, 200)
         return json.loads(out)
@@ -385,17 +385,16 @@ class WhoSeesWhat(unittest.TestCase):
         self.assertEqual((st["online_players"], st["online"]), ([], 1))
         self.assertNotIn("Friend_1", json.dumps(st))
         self.assertEqual(self.status(OWNER)["online_players"], ["Friend_1"])
-        # The owner key without a Google sign-in is a friend here too.
+        # The owner, not signed in, is a friend here too.
         st = self.status(OWNER, signed_in=False)
         self.assertEqual((st["role"], st["online_players"]), ("friend", []))
         self.assertNotIn("activity", st)
 
-    def test_owner_key_without_sign_in_gets_no_activity(self):
+    def test_owner_without_sign_in_gets_no_activity(self):
         st = self.status(OWNER, signed_in=False)
         self.assertEqual(st["role"], "friend")
         self.assertNotIn("activity", st)
-        st.pop("signin")
-        self.assertEqual(st, self.status(FRIEND))
+        self.assertEqual(st, self.status(FRIEND))   # the very same answer: there is nothing to tell them apart
 
     def test_hostile_report_reaches_nobody(self):
         self.api.stats = "{\"v\":1,\"at\":" + str(int(time.time())) + ",\"online\":[\"<img onerror=x>\",\"Friend_1\"]," \

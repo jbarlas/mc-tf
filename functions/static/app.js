@@ -2,7 +2,7 @@
 // Start page client. Talks only to this origin's /api/* with the token from the
 // URL fragment (#k=...), which never reaches the server's logs. All text is set
 // with textContent; nothing from the server is parsed as HTML.
-// The owner (owner link) and moderators (any link) also sign in with Google
+// Everyone uses the same link. The owner and moderators also sign in with Google
 // ("sign-in" below): the browser goes to Google and comes back, and the server
 // keeps the sign-in in a cookie this script can't read. Nothing of Google's
 // ever runs on this page. What the page shows follows `st.can`,
@@ -10,7 +10,7 @@
 // action itself, so hiding is only for tidiness.
 
 const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
-// The key: from the link, or (owner link, after hideKey() below) from this tab's storage.
+// The key: from the link, or (after hideKey() below, on the way to Google) from this tab's storage.
 let KEY = new URLSearchParams(location.hash.slice(1)).get("k") || "";
 if (!KEY) { try { const k = sessionStorage.getItem("mc-k") || ""; if (k.length <= 256) KEY = k; } catch (e) { /* private mode */ } }
 const $ = (id) => document.getElementById(id);
@@ -19,8 +19,6 @@ const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
 const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
 const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
-let wantSignin = false; // friend link: the visitor pressed Moderator sign-in (kept for this tab)
-try { wantSignin = sessionStorage.getItem("mc-mod") === "1"; } catch (e) { /* private mode */ }
 let st = null;          // last /api/status
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
@@ -32,7 +30,10 @@ async function call(method, path, body) {
   if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
-  if (!r.ok) throw new Error(j.error || (r.status === 404 ? "This link is not valid." : "Something went wrong (HTTP " + r.status + ")."));
+  if (!r.ok) {
+    const err = new Error(j.error || (r.status === 404 ? "This link is not valid." : "Something went wrong (HTTP " + r.status + ")."));
+    err.status = r.status; throw err;
+  }
   return j;
 }
 function say(text, isErr) { const m = $("msgLine"); setText(m, text || ""); setCls(m, "err", isErr); }
@@ -66,7 +67,7 @@ function saveSnap() {
   try {
     const snap = { at: Date.now() };
     SNAP_KEYS.forEach((k) => { if (st[k] !== undefined) snap[k] = st[k]; });
-    if (st.signin) snap.signin = { state: st.signin.state, prompt: st.signin.prompt };
+    if (st.signin) snap.signin = { state: st.signin.state };
     sessionStorage.setItem("mc-st", JSON.stringify(snap));
   } catch (e) { /* private mode */ }
 }
@@ -81,8 +82,21 @@ function loadSnap() {
 async function refresh() {
   clearTimeout(pollTimer);
   try { st = await call("GET", "/api/status"); saveSnap(); render(); if (seq) followSeq(); }
-  catch (e) { say(e.message, true); }
+  catch (e) {
+    if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
+    say(e.message, true);
+  }
   pollTimer = setTimeout(refresh, seq || zipId || (st && transitional()) ? 3000 : 10000);
+}
+// The server doesn't know this link's key (a mistyped, renewed or retired link).
+// Say so plainly, forget what this tab kept, and stop asking.
+function badLink() {
+  const drawn = !!st; st = null;
+  try { sessionStorage.removeItem("mc-st"); sessionStorage.removeItem("mc-k"); } catch (e) { /* private mode */ }
+  if (drawn) { location.reload(); return; }   // an earlier answer is on screen: start clean (st is empty after it, so this happens once)
+  setText($("statusText"), "LINK NOT VALID");
+  setText($("addrLine"), "This link doesn't work (any more). Ask the server's owner for the current one.");
+  setDis($("startBtn"), true); say("");
 }
 function transitional() {
   return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
@@ -173,26 +187,15 @@ function renderRoles() {
 }
 
 // ---------------------------------------------------------------- sign-in
-// The server adds `signin` to its answers when this link can sign in: always
-// on the owner link (signin.prompt: ask straight away), and on the friend
-// link while the server has moderators (ask only after Moderator sign-in is
-// pressed). Until its state is "ok" the visitor is a friend. The account is
-// checked on the server, on every request; it decides owner or moderator.
+// The server adds `signin` to its answers when Google sign-in is set up. There
+// is one small button for it under the menu; until its state is "ok" the
+// visitor is a friend. The account is checked on the server, on every request,
+// and it alone decides the role: owner, moderator, or (anyone else) friend.
 const SIGNIN_TEXT = {
-  needed: "Owner link: sign in with your Google account (owner or moderator) to use the tools.",
   invalid: "Your Google sign-in ran out (it lasts about an hour). Sign in again.",
-  denied: "That Google account isn't an owner or moderator of this server. Try another account.",
+  denied: "That Google account isn't an owner or moderator of this server. You can keep using the page as a friend, or sign in with another account.",
   error: "Couldn't check the sign-in with Google just now. Try again in a minute.",
-  off: "Owner tools are off: Google sign-in isn't set up yet (see the README, \"Owner sign-in\").",
 };
-const MOD_SIGNIN_TEXT = {
-  needed: "Moderators: sign in with your Google account.",
-  denied: "That Google account isn't a moderator of this server. Try another account.",
-};
-function setWant(on) {
-  wantSignin = !!on;
-  try { if (wantSignin) sessionStorage.setItem("mc-mod", "1"); else sessionStorage.removeItem("mc-mod"); } catch (e) { /* private mode */ }
-}
 // Before the browser leaves for Google: take the key out of the address bar,
 // so it can't travel anywhere as part of this page's URL, and keep it for this
 // tab (sessionStorage), because the way back from Google lands on the bare
@@ -218,16 +221,14 @@ async function goSignin() {
   btn.disabled = false; renderSignin();
 }
 function renderSignin() {
-  const si = st && st.signin, box = $("signinBox");
+  const si = st && st.signin;
   const open = !!si && si.state !== "ok";
-  // Friend link: nothing from Google, and no box, until the visitor asks to sign in.
-  const show = open && (si.prompt === true || wantSignin);
-  setCls(box, "hide", !show);
-  setCls($("modSignBtn"), "hide", !(open && !show && si.state !== "off"));
+  setCls($("gSignBtn"), "hide", !open);
   setCls($("signOutBtn"), "hide", !(si && si.state === "ok"));
-  if (!show) return;
-  const text = signinErr || (si.prompt !== true && MOD_SIGNIN_TEXT[si.state]) || SIGNIN_TEXT[si.state] || SIGNIN_TEXT.needed;
-  setCls($("gSignBtn"), "hide", si.state === "off");
+  // The box only appears when there is something to say; a visitor who never signed in sees just the button.
+  const text = open ? signinErr || SIGNIN_TEXT[si.state] || "" : "";
+  setCls($("signinBox"), "hide", !text);
+  if (!text) return;
   // Signed in at Google, but as nobody here (or the hour is up): let them drop that sign-in from this browser.
   setCls($("forgetBtn"), "hide", si.state !== "denied" && si.state !== "invalid");
   setText($("signinNote"), text);
@@ -237,10 +238,7 @@ $("forgetBtn").onclick = async () => {
   try { await call("POST", "/api/signout", {}); } catch (e) { signinErr = e.message; }
   refresh();
 };
-// One press on the friend link: straight to Google. The box (shown from now on) is where any problem is explained.
-$("modSignBtn").onclick = () => { setWant(true); renderSignin(); goSignin(); };
 $("signOutBtn").onclick = async () => {
-  setWant(false);
   try { await call("POST", "/api/signout", {}); } catch (e) { say(e.message, true); }
   closeScreen(); refresh();
 };
