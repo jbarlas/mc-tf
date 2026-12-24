@@ -106,6 +106,62 @@ console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)]))
         self.assertRegex(css, r"\.ipfb \{[^}]*min-height:")
 
 
+def palette(name):
+    """The colours of a palette PNG in static/textures (every colour the texture can use)."""
+    data, pos = read("textures/" + name + ".png"), 8
+    while pos < len(data):
+        (n,) = struct.unpack(">I", data[pos:pos + 4])
+        if data[pos + 4:pos + 8] == b"PLTE":
+            body = data[pos + 8:pos + 8 + n]
+            return [tuple(body[i:i + 3]) for i in range(0, n, 3)]
+        pos += 12 + n
+    raise AssertionError("no palette in " + name)
+
+
+def contrast(a, b):
+    def lum(c):
+        ch = [(v / 255) / 12.92 if v / 255 <= 0.04045 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in c]
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def css_color(css, selector, prop):
+    m = re.search(re.escape(selector) + r" \{([^}]*)\}", css)
+    v = re.search(r"(?:^|[;{\s])" + prop + r":\s*([^;]+);", m.group(1)).group(1).strip()
+    if v.startswith("#"):
+        h = v[1:]
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)), 1.0
+    r, g, b, a = re.match(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", v).groups()
+    return (int(r), int(g), int(b)), float(a)
+
+
+class IpFallbackContrast(unittest.TestCase):
+    """The "If that doesn't connect:" label meets WCAG AA (4.5:1) over the worst pixel behind it."""
+
+    def test_sign_label_on_parchment_over_planks(self):
+        css = read("app.css").decode()
+        ink, _ = css_color(css, ".plaque .ipfb", "color")
+        paper, alpha = css_color(css, ".plaque .ipfb", "background")
+        worst = min(contrast(ink, tuple(round(alpha * p + (1 - alpha) * w) for p, w in zip(paper, wood)))
+                    for wood in palette("oak_planks") + [(0xc0, 0x90, 0x5a)])   # + the colour under the texture
+        self.assertGreaterEqual(worst, 4.5)
+
+    def test_starting_screen_label_on_dirt(self):
+        css = read("app.css").decode()
+        ink, _ = css_color(css, ".load-addr .ipfb", "color")
+        # The screen darkens the dirt with a black overlay; the last rule for it wins.
+        shade = float(re.findall(r"\.loading-screen::before \{[^}]*background: rgba\(0,\s*0,\s*0,\s*([\d.]+)\)", css)[-1])
+        worst = min(contrast(ink, tuple(round((1 - shade) * v) for v in c))
+                    for c in palette("dirt") + [(0x1a, 0x12, 0x0c)])
+        self.assertGreaterEqual(worst, 4.5)
+
+    def test_label_size_close_to_join_at(self):
+        css = read("app.css").decode()
+        self.assertRegex(re.search(r"\.plaque \.ipfb \{([^}]*)\}", css).group(1), r"font: 12px")
+        self.assertRegex(re.search(r"\.load-addr \.ipfb \{([^}]*)\}", css).group(1), r"font: 13px")
+
+
 class Serving(unittest.TestCase):
     def setUp(self):
         self.main = load_main()
