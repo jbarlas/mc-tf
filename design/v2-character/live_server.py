@@ -26,12 +26,15 @@ main.skin.IP_RATE_PER_MIN = main.skin.IP_LOOKUPS_PER_MIN = 100000   # test runs 
 class Handler(BaseHTTPRequestHandler):
     def answer(self, method):
         n = int(self.headers.get("Content-Length") or 0)
+        from http.cookies import SimpleCookie
+        fwd = {"X-Forwarded-For": self.client_address[0], **({"Origin": self.headers["Origin"]} if self.headers.get("Origin") else {})}
         req = FakeRequest(method, urlparse(self.path).path, self.headers.get("X-Key"), raw=self.rfile.read(n) if n else b"",
-                          headers={"X-Forwarded-For": self.client_address[0]})
+                          headers=fwd, host=self.headers.get("Host") or "",   # sign-in needs these three
+                          cookies={k: v.value for k, v in SimpleCookie(self.headers.get("Cookie", "")).items()})
         body, status, headers = main.page(req)
         body = body.encode() if isinstance(body, str) else body
         self.send_response(status)
-        for k, v in headers.items():
+        for k, v in (headers.items() if isinstance(headers, dict) else headers):   # /signin answers with a list (two cookies)
             if k.lower() != "content-length":
                 self.send_header(k, str(v))
         self.send_header("Content-Length", str(len(body)))

@@ -3,8 +3,9 @@
 // URL fragment (#k=...), which never reaches the server's logs. All text is set
 // with textContent; nothing from the server is parsed as HTML.
 // The owner (owner link) and moderators (any link) also sign in with Google
-// ("sign-in" below). Google's script is loaded only on the owner link, or when
-// a visitor presses Moderator sign-in. What the page shows follows `st.can`,
+// ("sign-in" below): the browser goes to Google and comes back, and the server
+// keeps the sign-in in a cookie this script can't read. Nothing of Google's
+// ever runs on this page. What the page shows follows `st.can`,
 // the server's list of what this visitor may do; the server checks every
 // action itself, so hiding is only for tidiness.
 
@@ -18,14 +19,8 @@ const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
 const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
 const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
-const ID_TOKEN_RE = /^[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{1,3072}\.[A-Za-z0-9_-]{1,512}$/;
-const CLIENT_ID_RE = /^[0-9]{6,30}-[a-z0-9]{16,64}\.apps\.googleusercontent\.com$/;
-const GSI_SRC = "https://accounts.google.com/gsi/client";
-let gToken = "";        // Google ID token (owner or moderator); kept for this tab
 let wantSignin = false; // friend link: the visitor pressed Moderator sign-in (kept for this tab)
 try { wantSignin = sessionStorage.getItem("mc-mod") === "1"; } catch (e) { /* private mode */ }
-try { const t = sessionStorage.getItem("mc-gid") || ""; if (ID_TOKEN_RE.test(t)) gToken = t; } catch (e) { /* private mode */ }
-let gsi = "";           // "", "loading", "ready", "nobutton" or "failed"
 let st = null;          // last /api/status
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
@@ -34,7 +29,6 @@ let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
 // ---------------------------------------------------------------- API
 async function call(method, path, body) {
   const opts = { method, headers: { "X-Key": KEY }, cache: "no-store" };
-  if (gToken) opts.headers["X-Google-Token"] = gToken;
   if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
@@ -72,7 +66,7 @@ function saveSnap() {
   try {
     const snap = { at: Date.now() };
     SNAP_KEYS.forEach((k) => { if (st[k] !== undefined) snap[k] = st[k]; });
-    if (st.signin) snap.signin = { state: st.signin.state, prompt: st.signin.prompt, client_id: st.signin.client_id };
+    if (st.signin) snap.signin = { state: st.signin.state, prompt: st.signin.prompt };
     sessionStorage.setItem("mc-st", JSON.stringify(snap));
   } catch (e) { /* private mode */ }
 }
@@ -199,38 +193,29 @@ function setWant(on) {
   wantSignin = !!on;
   try { if (wantSignin) sessionStorage.setItem("mc-mod", "1"); else sessionStorage.removeItem("mc-mod"); } catch (e) { /* private mode */ }
 }
-function setToken(t) {
-  gToken = ID_TOKEN_RE.test(t || "") ? t : "";
-  try { if (gToken) sessionStorage.setItem("mc-gid", gToken); else sessionStorage.removeItem("mc-gid"); } catch (e) { /* private mode */ }
-}
-// Take the key out of the address bar before any third-party script is on the
-// page, so it can't travel anywhere as part of this page's URL. The tab keeps
-// it (sessionStorage) so a reload still works. Returns false if the URL still
-// shows it; then Google's script is not loaded at all.
+// Before the browser leaves for Google: take the key out of the address bar,
+// so it can't travel anywhere as part of this page's URL, and keep it for this
+// tab (sessionStorage), because the way back from Google lands on the bare
+// page address. Returns false if the URL still shows it or it couldn't be
+// kept; then the browser is not sent anywhere.
 function hideKey() {
-  try { sessionStorage.setItem("mc-k", KEY); } catch (e) { /* private mode: a reload will need the link again */ }
+  try { sessionStorage.setItem("mc-k", KEY); if (sessionStorage.getItem("mc-k") !== KEY) return false; } catch (e) { return false; }
   try { history.replaceState(null, "", location.pathname); } catch (e) { /* checked below */ }
   return location.hash === "" && location.search === "" && !location.href.includes(KEY);
 }
-function loadGsi(clientId) {
-  if (gsi || !CLIENT_ID_RE.test(clientId || "")) return;
-  if (!hideKey()) { gsi = "failed"; return; }
-  gsi = "loading";
-  const s = document.createElement("script");
-  s.src = GSI_SRC; s.async = true;
-  s.onerror = () => { gsi = "failed"; renderSignin(); };
-  s.onload = () => {
-    try {
-      google.accounts.id.initialize({ client_id: clientId, auto_select: false, ux_mode: "popup",
-        callback: (resp) => { setToken(resp && resp.credential); refresh(); } });
-      google.accounts.id.renderButton($("gbtn"), { type: "standard", theme: "filled_black", size: "large", text: "signin_with", shape: "rectangular" });
-      gsi = "ready";
-      // Google shows nothing if the client ID or this site's address isn't registered with it.
-      setTimeout(() => { const f = $("gbtn").querySelector("iframe"); if (!f || f.offsetHeight < 10) { gsi = "nobutton"; renderSignin(); } }, 6000);
-    } catch (e) { gsi = "failed"; }
-    renderSignin();
-  };
-  document.head.appendChild(s);
+const GOOGLE_SIGNIN = "https://accounts.google.com/o/oauth2/v2/auth?";
+let signinErr = "";
+async function goSignin() {
+  const btn = $("gSignBtn"); btn.disabled = true; signinErr = "";
+  try {
+    const r = await call("POST", "/api/signin/start", {});
+    // Only ever Google's own sign-in address, and never with the key in it.
+    if (typeof r.url !== "string" || !r.url.startsWith(GOOGLE_SIGNIN) || r.url.includes(KEY)) throw new Error("Bad sign-in address.");
+    if (!hideKey()) throw new Error("This browser won't keep the link while you sign in (private mode?). Open the link in a normal window.");
+    location.assign(r.url);
+    return;   // leaving the page
+  } catch (e) { signinErr = e.message; }
+  btn.disabled = false; renderSignin();
 }
 function renderSignin() {
   const si = st && st.signin, box = $("signinBox");
@@ -240,23 +225,22 @@ function renderSignin() {
   setCls(box, "hide", !show);
   setCls($("modSignBtn"), "hide", !(open && !show && si.state !== "off"));
   setCls($("signOutBtn"), "hide", !(si && si.state === "ok"));
-  // A token the server turned down is no use any more.
-  if (open && gToken && (si.state === "invalid" || si.state === "denied")) setToken("");
   if (!show) return;
-  let text = (si.prompt !== true && MOD_SIGNIN_TEXT[si.state]) || SIGNIN_TEXT[si.state] || SIGNIN_TEXT.needed;
-  if (si.state !== "off") {
-    loadGsi(si.client_id);
-    if (gsi === "failed") text = "Couldn't load Google sign-in. Check your connection or content blocker, then reload.";
-    if (gsi === "nobutton") text = "Google didn't show its sign-in button. Check that this page's address is an authorised JavaScript origin of the client ID (README, \"Owner sign-in\").";
-  }
-  // Google's button is made once (loadGsi) and then left alone: only shown or hidden here.
-  setCls($("gbtn"), "hide", si.state === "off" || (gsi !== "ready" && gsi !== "nobutton"));
+  const text = signinErr || (si.prompt !== true && MOD_SIGNIN_TEXT[si.state]) || SIGNIN_TEXT[si.state] || SIGNIN_TEXT.needed;
+  setCls($("gSignBtn"), "hide", si.state === "off");
+  // Signed in at Google, but as nobody here (or the hour is up): let them drop that sign-in from this browser.
+  setCls($("forgetBtn"), "hide", si.state !== "denied" && si.state !== "invalid");
   setText($("signinNote"), text);
 }
+$("gSignBtn").onclick = goSignin;
+$("forgetBtn").onclick = async () => {
+  try { await call("POST", "/api/signout", {}); } catch (e) { signinErr = e.message; }
+  refresh();
+};
 $("modSignBtn").onclick = () => { setWant(true); renderSignin(); };
-$("signOutBtn").onclick = () => {
-  setToken(""); setWant(false);
-  try { google.accounts.id.disableAutoSelect(); } catch (e) { /* script not loaded */ }
+$("signOutBtn").onclick = async () => {
+  setWant(false);
+  try { await call("POST", "/api/signout", {}); } catch (e) { say(e.message, true); }
   closeScreen(); refresh();
 };
 

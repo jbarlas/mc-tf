@@ -63,7 +63,6 @@ class WhoIsWho(Base):
                 st = self.status(key, email)
                 self.assertEqual((st["role"], st["signin"]["state"]), (role, state))
                 self.assertEqual(st["signin"]["prompt"], key == OWNER_KEY)
-                self.assertEqual(st["signin"]["client_id"], CLIENT_ID)
 
     def test_no_key_is_nobody_whatever_the_account(self):
         for key in (None, "wrong"):
@@ -266,7 +265,8 @@ class Matrix(Base):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
                    "/api/world/delete", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download",
-                   "/api/skin"}  # any valid key; see test_signin.SkinRoute
+                   "/api/skin",  # any valid key; see test_signin.SkinRoute
+                   "/api/signin/start", "/api/signout"}  # any valid key; see test_signin.Redirect
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
                          "a route was added: give it a row in MATRIX (and a permission in PERMS)")
 
@@ -404,11 +404,11 @@ class PageSource(unittest.TestCase):
             tag = re.search(r"<[^>]*" + re.escape(element) + r"[^>]*>", self.html).group(0)
             self.assertIn(f'data-can="{perm}"', tag, element)
 
-    def test_friend_link_loads_google_only_after_asking(self):
+    def test_friend_link_offers_google_only_after_asking(self):
         fn = re.search(r"function renderSignin\(\) \{(.*?)\n\}", self.js, re.S).group(1)
         self.assertIn("si.prompt === true || wantSignin", fn)
-        self.assertLess(fn.index("if (!show) return;"), fn.index("loadGsi("))
-        self.assertEqual(self.js.count("loadGsi("), 2)  # the definition and that one call
+        self.assertLess(fn.index("if (!show) return;"), fn.index('$("gSignBtn")'))
+        self.assertEqual(self.js.count("goSignin"), 2)  # the definition and the button
 
 
 if __name__ == "__main__":
