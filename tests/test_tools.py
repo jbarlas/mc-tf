@@ -529,5 +529,39 @@ class TouchTargets(unittest.TestCase):
         self.assertIn('placeholder="Search" aria-label="Search these log lines"', read("index.html"))
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Keyboard(unittest.TestCase):
+    """#25: the scene is not the first Tab stop, the tools tabs are real tabs, Tab stays in an open menu."""
+
+    def test_scene_comes_after_the_menu_and_shows_its_focus(self):
+        html, css = read("index.html"), read("app.css")
+        self.assertLess(html.index('id="titleScreen"'), html.index('<canvas id="scene" tabindex="0"'))
+        self.assertLess(html.index('id="confirmScreen"'), html.index('<canvas id="scene" tabindex="0"'))   # after every screen
+        self.assertIn("canvas#scene:focus-visible { outline: 3px solid #fff3b0;", css)
+        # it still paints behind the screens: they have a z-index, the canvas has none
+        self.assertRegex(css, r"\.screen \{ position: fixed; inset: 0; display: none; z-index: 5; \}")
+        self.assertNotRegex(re.search(r"canvas#scene \{[^}]*\}", css).group(0), r"z-index")
+
+    def test_tools_tabs_are_tabs(self):
+        html, app, css = read("index.html"), read("app.js"), read("app.css")
+        bar = section(html, '<div class="tabs" role="tablist" aria-label="Tools">', "</div>")
+        self.assertEqual((bar.count('role="tab"'), bar.count('aria-selected="true"'), bar.count('aria-selected="false" tabindex="-1"')), (8, 1, 7))
+        self.assertNotIn("aria-pressed", bar)
+        self.assertIn('x.setAttribute("aria-selected", x === t ? "true" : "false"); x.tabIndex = x === t ? 0 : -1;', app)
+        self.assertIn('pane.setAttribute("role", "tabpanel"); pane.setAttribute("aria-labelledby", t.id);', app)
+        self.assertIn('.btn[aria-pressed="true"], .btn[aria-selected="true"] {', css)   # the chosen tab looks as before
+        got = js('[nextTab("ArrowRight", 0, 8), nextTab("ArrowRight", 7, 8), nextTab("ArrowLeft", 0, 8), nextTab("Home", 5, 8), '
+                 'nextTab("End", 2, 8), nextTab("a", 2, 8), nextTab("ArrowRight", -1, 8), nextTab("ArrowRight", 0, 1)]')
+        self.assertEqual(got, [1, 0, 7, 0, 7, -1, -1, 0])
+
+    def test_tab_stays_inside_an_open_menu(self):
+        app = read("app.js")
+        trap = section(app, "// Tab stays inside an open menu screen", "\n});")
+        self.assertIn('document.querySelector(".menu-screen.on")', trap)
+        self.assertIn("if (!scr.contains(at) || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }", trap)
+        self.assertIn("else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }", trap)
+        self.assertIn("el.tabIndex >= 0 && el.getClientRects().length", trap)   # only what can take focus and is shown
+
+
 if __name__ == "__main__":
     unittest.main()

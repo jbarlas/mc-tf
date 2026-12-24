@@ -141,3 +141,13 @@ function signinWatch(was, st) {
   if (was && was.staff && si && si.state === "invalid") return { staff: true, expired: true };
   return { staff: false, expired: false };
 }
+
+// ---- Keyboard: which tab an arrow key goes to (-1: not a key the tab bar handles). Wraps round.
+function nextTab(key, at, count) {
+  if (count < 1 || at < 0) return -1;
+  if (key === "ArrowRight") return (at + 1) % count;
+  if (key === "ArrowLeft") return (at - 1 + count) % count;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  return -1;
+}

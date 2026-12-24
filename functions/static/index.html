@@ -25,7 +25,6 @@
 <body class="boot">
 <canvas id="bg" aria-hidden="true"></canvas>
 <canvas id="fg" aria-label="A little dog sits in the scene. Tap it for a surprise."></canvas>
-<canvas id="scene" tabindex="0" role="img" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>
 
 <!-- ================= TITLE SCREEN ================= -->
 <main class="screen title-screen on" id="titleScreen">
@@ -168,15 +167,15 @@
       <button class="btn go" id="expiredSignin" type="button">SIGN IN AGAIN</button>
       <p class="err" id="expiredErr" role="status"></p>
     </div>
-    <div class="tabs" role="tablist">
-      <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="create" data-can="world.create">NEW WORLD</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="players" data-can="players">PLAYERS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="backups" id="backupsTab" data-can="backup.list">BACKUPS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="budget" data-can="budget.view">BUDGET</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="activity" data-can="activity">ACTIVITY</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="logs" data-can="logs">LOGS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="roles" data-can="roles.view">ROLES</button>
+    <div class="tabs" role="tablist" aria-label="Tools">
+      <button class="btn" role="tab" aria-selected="true" data-tab="worlds">WORLDS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="create" data-can="world.create">NEW WORLD</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="players" data-can="players">PLAYERS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="backups" id="backupsTab" data-can="backup.list">BACKUPS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="budget" data-can="budget.view">BUDGET</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="activity" data-can="activity">ACTIVITY</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="logs" data-can="logs">LOGS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="roles" data-can="roles.view">ROLES</button>
     </div>
 
     <div class="pane on" id="pane-worlds">
@@ -368,6 +367,10 @@
     <div class="row-actions"><button class="btn stop" id="confirmYes" type="button">STOP ANYWAY</button><button class="btn" id="confirmNo" type="button">CANCEL</button></div>
   </div>
 </section>
+
+<!-- The walkable scene. It is drawn behind every screen (they have a z-index; this has none), and it
+     comes last in the document so that Tab reaches the menu first and the scene after it. -->
+<canvas id="scene" tabindex="0" role="img" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>
 
 <div class="egg" id="egg" hidden></div>
 <p class="offscreen" id="copyNote" role="status"></p>

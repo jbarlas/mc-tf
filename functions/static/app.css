@@ -80,7 +80,7 @@ canvas#bg { position: fixed; inset: 0; width: 100%; height: 100%; image-renderin
 .btn:disabled { color: #a0a0a0; filter: brightness(.7); cursor: default; }
 .btn.go { color: #b6ff8f; } .btn.stop { color: #ff9c8f; } .btn.warn { color: #ffd36b; }
 .btn.copy { min-width: 96px; } .btn.copy.done { color: #b6ff8f; }
-.btn[aria-pressed="true"] { color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
+.btn[aria-pressed="true"], .btn[aria-selected="true"] { color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
 
 /* ---------- dark dirt menu panels (server settings, scene menu, help) ---------- */
 .dirt {
@@ -461,7 +461,7 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
 
 /* ---------- the walkable character (character.js) ---------- */
 canvas#scene { display: none; position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-canvas#scene:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
+canvas#scene:focus-visible { outline: 3px solid #fff3b0; outline-offset: -5px; }   /* a ring you can see (an inset shadow doesn't paint over a canvas) */
 body.character canvas#scene { display: block; }
 body.character canvas#bg, body.character canvas#fg { display: none; }
 body.loading canvas#scene { visibility: hidden; }

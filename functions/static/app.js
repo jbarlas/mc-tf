@@ -191,7 +191,7 @@ function render() {
   // A tab this visitor can no longer use (signed out, or a moderator): back to Worlds.
   // (Not when the sign-in has just run out: then the tools screen stays as it is, behind a "sign in again" box.)
   setCls(document.body, "expired", signedOut.expired);
-  const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
+  const tab = document.querySelector('.tabs .btn[aria-selected="true"]');
   if (tab && tab.dataset.can && !can(tab.dataset.can) && !signedOut.expired) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
   const shown = shownTitle(st);
   if (st && shown && titleFor !== shown) {
@@ -307,7 +307,7 @@ function watchSignin() {
 }
 function keepPlace() {   // on the way to Google: which tools tab was open (nothing else, and only for this tab)
   try {
-    const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
+    const tab = document.querySelector('.tabs .btn[aria-selected="true"]');
     if ($("ownerScreen").classList.contains("on") && tab) sessionStorage.setItem("mc-back", tab.dataset.tab); else sessionStorage.removeItem("mc-back");
   } catch (e) { /* private mode */ }
 }
@@ -628,7 +628,9 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") dismissIpT
 let returnFocus = null;
 function openScreen(id) {
   returnFocus = document.activeElement; showScreen(id);
-  const first = $(id).querySelector(".btn[aria-pressed='true'], input, .btn, summary"); if (first) first.focus({ preventScroll: true });
+  // Focus goes to the chosen tab if the screen has tabs, else to its first control that is actually shown.
+  const all = Array.from($(id).querySelectorAll(".btn, input, summary")).filter((el) => !el.disabled && el.getClientRects().length);
+  const first = all.find((el) => el.getAttribute("aria-selected") === "true") || all[0]; if (first) first.focus({ preventScroll: true });
 }
 function closeScreen() { showScreen("titleScreen"); if (returnFocus && returnFocus.focus) returnFocus.focus({ preventScroll: true }); }
 document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = closeScreen));
@@ -671,10 +673,35 @@ document.querySelectorAll("#sceneScreen .opts .btn").forEach((b) => b.addEventLi
 }));
 
 // ---------------------------------------------------------------- tabs
-document.querySelectorAll(".tabs .btn").forEach((t) => t.addEventListener("click", () => {
-  document.querySelectorAll(".tabs .btn").forEach((x) => x.setAttribute("aria-pressed", x === t ? "true" : "false"));
-  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + t.dataset.tab));
-}));
+// Real tabs: aria-selected, one Tab stop for the whole bar (the chosen tab), and Left/Right/Home/End
+// move along it, choosing as they go. Each pane is a tabpanel named by its tab.
+const TABS = Array.from(document.querySelectorAll(".tabs .btn"));
+TABS.forEach((t) => {
+  const pane = $("pane-" + t.dataset.tab);
+  if (!t.id) t.id = "tab-" + t.dataset.tab;   // (Backups already has one)
+  t.setAttribute("aria-controls", pane.id);
+  pane.setAttribute("role", "tabpanel"); pane.setAttribute("aria-labelledby", t.id);
+  t.addEventListener("click", () => {
+    TABS.forEach((x) => { x.setAttribute("aria-selected", x === t ? "true" : "false"); x.tabIndex = x === t ? 0 : -1; });
+    document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p === pane));
+  });
+});
+document.querySelector(".tabs").addEventListener("keydown", (e) => {
+  const shown = TABS.filter((t) => t.getClientRects().length), at = shown.indexOf(document.activeElement);
+  const to = nextTab(e.key, at, shown.length);
+  if (to < 0) return;
+  e.preventDefault(); shown[to].click(); shown[to].focus();
+});
+// Tab stays inside an open menu screen: it used to walk on into the page behind it.
+document.addEventListener("keydown", (e) => {
+  const scr = e.key === "Tab" && document.querySelector(".menu-screen.on"); if (!scr) return;
+  const items = Array.from(scr.querySelectorAll("button, input, select, summary, a[href], [tabindex]"))
+    .filter((el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1], at = document.activeElement;
+  if (!scr.contains(at) || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
+});
 
 // ---------------------------------------------------------------- worlds
 // The Worlds pane's own status line, right under its buttons: what a rename or delete did.
