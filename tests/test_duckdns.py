@@ -201,6 +201,7 @@ class WhatPeopleSee(DuckBase):
         self.secret = None                              # update can't work
         st = self.status(FRIEND)
         self.assertIsNone(st["fixed_name"])             # help keeps saying "copy the address"
+        self.assertTrue(st["fixed_name_set"])           # but the sign already reserves its height
         self.api.inst["status"] = "TERMINATED"
         self.assertIsNone(self.status(FRIEND)["fixed_name"])
 
@@ -265,6 +266,7 @@ class Disabled(unittest.TestCase):
         m.requests.get = lambda *a, **k: self.fail("no DuckDNS call when the feature is off")
         st = json.loads(m.page(FakeRequest("GET", "/api/status", OWNER, gtoken=id_token()))[0])
         self.assertEqual((st["fixed_name"], st["address"]), (None, "203.0.113.7"))
+        self.assertFalse(st["fixed_name_set"])
 
 
 class Terraform(unittest.TestCase):
@@ -316,8 +318,15 @@ class Page(unittest.TestCase):
         plaque = html[html.index('id="plaque"'):html.index("</section>", html.index('id="plaque"'))]
         for part in (plaque, loading):
             self.assertIn('class="ipfb" hidden', part)
-            self.assertIn("If that doesn't connect:", part)
+            self.assertNotIn("If that doesn't connect", part)        # replaced by a small "or" divider
+            self.assertIn('<p class="ipfb-or">or</p>', part)
             self.assertIn('<button class="minibtn" type="button">COPY</button>', part)
+            # The IP is a copy button itself, described by its tooltip; (i) opens the tooltip on touch.
+            tip = re.search(r'<span class="ipfb-tip" role="tooltip" id="(ipTip\d)">([^<]+)</span>', part)
+            self.assertEqual(tip.group(2), "Backup address: changes every time the server starts")
+            self.assertRegex(part, r'<code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="%s">' % tip.group(1))
+            self.assertRegex(part, r'<button class="infobtn" type="button" aria-label="[^"]+" aria-describedby="%s" aria-expanded="false">' % tip.group(1))
+        self.assertIn('id="loadAddrText" class="copyable" role="button" tabindex="0" data-copy-btn="loadCopy"', loading)
 
 
 if __name__ == "__main__":

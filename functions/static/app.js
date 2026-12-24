@@ -150,10 +150,15 @@ function render() {
     if (withAddr) {
       al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
       const code = document.createElement("code"); code.textContent = st.address; al.append(code);
+      // Click or tap the address itself to copy it (same feedback as COPY ADDRESS).
+      Object.assign(code, { className: "copyable", tabIndex: 0 });
+      code.setAttribute("role", "button"); code.dataset.copyBtn = "copyBtn";
+      code.setAttribute("aria-label", "Copy address " + st.address);
     } else al.textContent = line || "";
   }
   // Fixed name (DuckDNS): How to join says "save the name once" instead of "copy every time".
   setCls(document.body, "has-name", st && st.fixed_name);
+  setCls(document.body, "dns-on", st && st.fixed_name_set);   // a fixed name is configured: the sign reserves its taller height from the start
   paintIpFallback();
   document.querySelectorAll(".fixedName").forEach((e) => setText(e, (st && st.fixed_name) || ""));
   const off = st && st.status === "TERMINATED";
@@ -167,7 +172,7 @@ function render() {
   setText($("versionText"), st ? (st.version || st.profile || "") : "");
   setText($("cornerStatus"), !st ? "" : cls === "ready"
     ? (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves"
-    : off ? "Turns itself off when nobody is playing" : "");
+    : "");   // only while it runs: live info (nothing while asleep)
   setText($("friendsNote"), st && st.friends_can_switch
     ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
     : "Friends can start the current world only (friends_can_switch_worlds = false).");
@@ -318,7 +323,7 @@ function paintSeq() {
   $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
   const showAddr = (k === "load" || k === "gen") && st && st.address;
   $("loadAddr").classList.toggle("hide", !showAddr);
-  if (showAddr) $("loadAddrText").textContent = st.address;
+  if (showAddr) { $("loadAddrText").textContent = st.address; $("loadAddrText").setAttribute("aria-label", "Copy address " + st.address); }
   paintIpFallback();
   const warn = k === "warn" && st && st.phase && st.phase.name === "warn";
   $("chatLine").classList.toggle("hide", !warn);
@@ -361,8 +366,13 @@ function paintIpFallback() {
   document.querySelectorAll(".ipfb").forEach((p) => {
     if (p.hidden !== !row) p.hidden = !row;
     setCls(p, "empty", !ip);   // keeps its height, shows nothing
-    setText(p.querySelector(".ipfbText"), ip);
-    setDis(p.querySelector("button"), !ip);
+    const t = p.querySelector(".ipfbText");
+    setText(t, ip);
+    if (t.getAttribute("aria-label") !== "Copy backup address " + ip) t.setAttribute("aria-label", "Copy backup address " + ip);
+    if (t.tabIndex !== (ip ? 0 : -1)) t.tabIndex = ip ? 0 : -1;   // no DOM change on an unchanged poll
+    setDis(p.querySelector(".minibtn"), !ip);
+    setDis(p.querySelector(".infobtn"), !ip);
+    if (!ip) closeIpTip(p);
   });
 }
 function copyButton(btn, label, what) {
@@ -376,7 +386,51 @@ function copyButton(btn, label, what) {
   };
 }
 copyButton($("copyBtn"), "COPY ADDRESS"); copyButton($("loadCopy"), "COPY ADDRESS");
-document.querySelectorAll(".ipfb button").forEach((b) => copyButton(b, "COPY", () => ipFallback(st)));
+document.querySelectorAll(".ipfb .minibtn").forEach((b) => copyButton(b, "COPY", () => ipFallback(st)));
+
+// Address text that copies when clicked, tapped, or activated with Enter/Space. It runs its
+// copy button, so the feedback is the same. A drag to select text inside it doesn't copy.
+function copyFromText(el) {
+  const sel = window.getSelection && window.getSelection();
+  if (sel && !sel.isCollapsed && el.contains(sel.anchorNode)) return;   // they are selecting, not copying
+  const btn = el.dataset.copyBtn ? $(el.dataset.copyBtn) : el.closest(".ipfb") && el.closest(".ipfb").querySelector(".minibtn");
+  if (btn && !btn.disabled) btn.click();
+}
+document.addEventListener("click", (e) => { const el = e.target.closest && e.target.closest(".copyable"); if (el) copyFromText(el); });
+document.addEventListener("keydown", (e) => {
+  const el = e.target.closest && e.target.closest(".copyable");
+  if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); copyFromText(el); }
+});
+
+// The backup-address tooltip: shown on hover and keyboard focus (CSS), and toggled by
+// the (i) button for touch screens. Escape or a tap elsewhere closes it.
+function closeIpTip(row) {   // closes a tooltip opened with (i); doesn't suppress hover or focus
+  setCls(row, "tip-open", false);
+  const b = row.querySelector(".infobtn"); if (b.getAttribute("aria-expanded") !== "false") b.setAttribute("aria-expanded", "false");
+}
+document.querySelectorAll(".ipfb .infobtn").forEach((b) => {
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const row = b.closest(".ipfb"), open = !row.classList.contains("tip-open");
+    setCls(row, "tip-open", open); setCls(row, "tip-off", !open); b.setAttribute("aria-expanded", String(open));
+  };
+});
+document.querySelectorAll(".ipfb-ip").forEach((ipl) => {
+  // Hover or focus show it again once the pointer or focus has left and come back.
+  const reset = () => setCls(ipl.closest(".ipfb"), "tip-off", false);
+  ipl.addEventListener("mouseleave", reset);
+  ipl.addEventListener("focusout", (e) => { if (!ipl.contains(e.relatedTarget)) reset(); });
+});
+document.addEventListener("click", () => document.querySelectorAll(".ipfb.tip-open").forEach(closeIpTip));
+// Escape hides a tooltip that is showing (opened by (i), hover or focus) and keeps it hidden
+// until the pointer or focus leave. An Escape with no tooltip showing changes nothing.
+function dismissIpTips() {
+  document.querySelectorAll(".ipfb").forEach((row) => {
+    if (getComputedStyle(row.querySelector(".ipfb-tip")).visibility !== "visible") return;
+    closeIpTip(row); setCls(row, "tip-off", true);
+  });
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") dismissIpTips(); });
 
 // ---------------------------------------------------------------- menu screens
 let returnFocus = null;

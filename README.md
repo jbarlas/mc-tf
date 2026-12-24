@@ -358,8 +358,9 @@ save `myserver.duckdns.org` in Minecraft once instead of copying a new address e
   timeouts and at most one try per check. If it fails, the page retries after 2, 4, 8, 16 and 32 s,
   then every 5 minutes. Starting the server never waits for it.
 - **What friends see:** once DuckDNS has the new IP, the page shows the name as the address to copy,
-  with "If that doesn't connect:" and the raw IP (with its own copy button) underneath, on the title
-  screen and while starting. Until then it shows the IP. DNS caches can keep the old address for
+  then a small "or" and the raw IP (with its own copy button, and a tooltip saying it changes every
+  start) underneath, on the title screen and while starting. Clicking or tapping either address also
+  copies it. Until then it shows the IP. DNS caches can keep the old address for
   about a minute, and the IP line covers that. *How to join* tells friends to save the name only
   once an update has worked.
 - **When the server stops,** the page clears the names, so they never point at an IP Google may give
@@ -823,7 +824,7 @@ is no gap.
 - **Can't connect:**
   - Check the page says *on* and that a few minutes have passed since it started.
   - Use the address the page shows **now**, because the IP changes every start. With a fixed name,
-    try the IP shown under it ("If that doesn't connect"): a DNS cache may still hold the old address.
+    try the IP shown under it (after "or"): a DNS cache may still hold the old address.
   - Make sure your username is on the whitelist.
 - **It shut down while we were playing:**
   - It may have been Spot preemption. The world is saved; press Start again.

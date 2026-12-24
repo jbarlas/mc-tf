@@ -6,6 +6,9 @@ It runs the real page handler with the cloud stubbed out the same way the unit t
 made-up upstream in dev_server.py. Nothing leaves this machine.
 
     python3 live_server.py [port]     then open http://127.0.0.1:8813/#k=friend-token
+
+LIVE_FIXED_NAME=1: the server is running and has a fixed name (DuckDNS, with the update stubbed
+to succeed), for tests/tooltip.mjs.
 """
 import os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,8 +19,11 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "tests"))
 from helpers import FakeCompute, FakeRequest, load_main  # noqa: E402
 import dev_server  # noqa: E402  (its made-up skins and fake Mojang)
 
-main = load_main()
-main._api = FakeCompute(main)
+FIXED = os.environ.get("LIVE_FIXED_NAME") == "1"
+main = load_main(**({"DUCKDNS_DOMAINS": "myserver", "DUCKDNS_SECRET": "mc-duckdns-token"} if FIXED else {}))
+main._api = FakeCompute(main, status="RUNNING") if FIXED else FakeCompute(main)
+if FIXED:
+    main.duckdns_update = lambda ip: None   # "DuckDNS said OK"; nothing leaves this machine
 main.ping_cached = lambda host, port: None
 main.skin._default_fetch = dev_server.fake_fetch
 main.skin.IP_RATE_PER_MIN = main.skin.IP_LOOKUPS_PER_MIN = 100000   # test runs come from one address
