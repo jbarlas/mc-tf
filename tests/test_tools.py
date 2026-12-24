@@ -312,7 +312,7 @@ class RolesPane(unittest.TestCase):
             self.assertFalse(main.may("moderator", perm), perm)
             self.assertIn(words, cant)
         # every permission a moderator lacks is in the second list (a new owner-only one must be added here)
-        self.assertEqual({p for p in main.PERMS if not main.may("moderator", p)} - {"world.adopt", "worlds.detail", "dns.error"},
+        self.assertEqual({p for p in main.PERMS if not main.may("moderator", p)} - {"world.adopt", "worlds.detail", "dns.error", "errors.detail"},
                          set(self.CANT))
         for li in re.findall(r"<li>(.*?)</li>", can + cant):
             self.assertLess(len(li.split()), 14, li)                        # short lines, not one 60-word sentence
@@ -320,7 +320,7 @@ class RolesPane(unittest.TestCase):
     def test_setup_line_names_the_real_steps(self):
         pane = section(read("index.html"), 'id="pane-roles"', "</section>")
         for text in ("<code>moderator_emails</code>", "<code>terraform.tfvars</code>", "Test users", "<code>./scripts/tf.sh apply</code>",
-                     "press <b>Sign in with Google</b>"):
+                     "press <b>Sign in</b> (the G in the top-right corner)"):
             self.assertIn(text, pane)
         self.assertNotIn("Moderator sign-in", pane)                         # that button is gone (one link, Google decides the role)
         self.assertNotIn("test user of the Google sign-in app", pane)
@@ -373,6 +373,46 @@ class PlainWords(unittest.TestCase):
         self.assertEqual(main._backup_fail(main.BackupError("x", "too_soon"), "moderator")[1]["error"], main.BACKUP_ERRORS["too_soon"])
         for text in list(main.AGENT_ERRORS.values()) + list(main.BACKUP_ERRORS.values()):
             self.assertNotRegex(text, r"journalctl|function's logs")           # never in what everyone gets
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class WhichMinecraft(unittest.TestCase):
+    """#7: the version and the mod loader come from the configuration and are named in How to join."""
+
+    def test_label_and_step(self):
+        forge = {"mc": {"type": "FORGE", "version": "1.20.1"}}
+        cases = [forge, dict(forge, version="Minecraft 1.20.1", status="RUNNING"), {"mc": {"type": "VANILLA", "version": "1.21.4"}},
+                 {"mc": {"type": "PAPER", "version": "1.21.4"}}, {"mc": {"type": "FABRIC", "version": ""}, "version": "Minecraft 1.21"},
+                 {"mc": {"type": "VANILLA", "version": ""}}, {"mc": {"type": "<b>", "version": "1.20.1<img>"}}, {}]
+        got = js("JSON.parse(%s).map((s) => [mcLabel(s), mcStepNote(s)])" % json.dumps(json.dumps(cases)))
+        forge_step = " 1.20.1 (this server uses Forge: install Forge 1.20.1, and ask the owner which mods you need)"
+        self.assertEqual(got, [
+            ["Minecraft 1.20.1 \u00b7 Forge", forge_step],
+            ["Minecraft 1.20.1 \u00b7 Forge", forge_step],                       # the same once it runs: Forge doesn't vanish
+            ["Minecraft 1.21.4", ", version 1.21.4"],
+            ["Minecraft 1.21.4", ", version 1.21.4"],                          # Paper takes a plain game
+            ["Minecraft 1.21 \u00b7 Fabric", " 1.21 (this server uses Fabric: install Fabric 1.21, and ask the owner which mods you need)"],
+            ["Minecraft", ""], ["Minecraft", ""], ["Minecraft", ""]])
+        self.assertEqual(js("mcLabel(null)"), "")
+
+    def test_server_sends_it_to_everyone_from_the_configuration(self):
+        from helpers import FRIEND, FakeCompute
+        main = load_main()
+        main.ping_cached = lambda host, port: None
+        main._api = FakeCompute(main)
+        out, code, _ = main.page(FakeRequest("GET", "/api/status", FRIEND))
+        self.assertEqual((code, json.loads(out)["mc"]), (200, {"type": "FORGE", "version": "1.20.1"}))
+        odd = load_main(MC_TYPE="forge; rm", MC_VERSION="LATEST")
+        self.assertEqual(odd.MC_NEEDS, {"type": "", "version": ""})
+
+    def test_page_uses_it(self):
+        app, html = read("app.js"), read("index.html")
+        self.assertIn('setText($("versionText"), mcLabel(st));', app)
+        self.assertNotIn("st.version || st.profile", app)
+        help_ = section(html, 'id="helpScreen"', "</section>")
+        self.assertEqual(help_.count('Open Minecraft <b>Java Edition</b><span class="mcNeed"></span>. Go to <b>Multiplayer</b>.'), 2)
+        self.assertNotIn("bottom left", help_)
+        self.assertIn('"mc"', re.search(r"const SNAP_KEYS = \[(.*?)\];", app, re.S).group(1))   # drawn at once on a reload too
 
 
 if __name__ == "__main__":

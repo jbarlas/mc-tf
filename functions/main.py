@@ -875,6 +875,12 @@ MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
 FRIENDS_CAN_SWITCH = os.environ.get("FRIENDS_CAN_SWITCH", "false").lower() == "true"
 SHOW_ONLINE_NAMES = os.environ.get("SHOW_ONLINE_NAMES_TO_FRIENDS", "true").lower() == "true"
 PROFILE = " ".join(x for x in (os.environ.get("MC_TYPE", "").title(), os.environ.get("MC_VERSION", "")) if x)
+# What a friend has to install, from the configuration (so it reads the same asleep or running):
+# the server type (FORGE, VANILLA, ...) and the pinned version. Anything unexpected is sent as "".
+MC_TYPE = os.environ.get("MC_TYPE", "").strip().upper()
+MC_VERSION = os.environ.get("MC_VERSION", "").strip()
+MC_NEEDS = {"type": MC_TYPE if re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}", MC_TYPE) else "",
+            "version": MC_VERSION if re.fullmatch(r"[0-9]{1,2}(\.[0-9]{1,3}){1,2}", MC_VERSION) else ""}
 AUTOSTOP_MINUTES = int(os.environ.get("AUTOSTOP_MINUTES", "15"))
 BUDGET_AMOUNT = float(os.environ.get("BUDGET_AMOUNT", "0") or 0)
 BUDGET_CURRENCY = os.environ.get("BUDGET_CURRENCY", "USD")
@@ -1573,6 +1579,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "max": ping["max"] if ping else None,
         "version": f"Minecraft {ping['version']}" if ping and ping.get("version") else None,
         "profile": PROFILE,
+        "mc": dict(MC_NEEDS),
         "autostop_minutes": AUTOSTOP_MINUTES,
         "phase": phase,
         # How far this start has got (fixed codes and seconds; the same for every role).

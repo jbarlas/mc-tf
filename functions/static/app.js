@@ -73,7 +73,7 @@ const hourNow = () => Math.floor(Date.now() / 3600000);   // for "played today",
 // reload can draw it at once instead of "LOADING...". No player names, no
 // budget, no roles, nothing of the key: only what a friend sees too, plus
 // which tools to show. Used only when this very page is reloaded.
-const SNAP_KEYS = ["status", "ready", "world", "world_title", "running_world", "running_world_title", "budget_locked", "address", "version", "profile",
+const SNAP_KEYS = ["status", "ready", "world", "world_title", "running_world", "running_world_title", "budget_locked", "address", "version", "profile", "mc",
   "autostop_minutes", "online", "role", "can", "friends_can_switch", "phase", "pending", "backups", "fixed_name", "ip_address"];
 function reloaded() { try { return performance.getEntriesByType("navigation")[0].type === "reload"; } catch (e) { return false; } }
 function saveSnap() {
@@ -246,7 +246,8 @@ function render() {
   setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);
   setCls($("worldsBtn").parentNode, "slot-only", slot);
   setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");
-  setText($("versionText"), st ? (st.version || st.profile || "") : "");
+  setText($("versionText"), mcLabel(st));   // from the configuration: the same asleep and running, mod loader included
+  document.querySelectorAll(".mcNeed").forEach((e) => setText(e, mcStepNote(st)));
   setText($("cornerStatus"), !st ? "" : cls === "ready"
     ? (st.online === 0 ? "Nobody online · turns off after " + st.autostop_minutes + " min with nobody playing"
       : (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves")

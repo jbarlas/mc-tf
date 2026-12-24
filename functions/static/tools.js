@@ -106,3 +106,26 @@ function friendsNote(canSwitch) {
   return canSwitch ? "Friends can also switch worlds (friends_can_switch_worlds = true in terraform.tfvars)."
     : "Friends can start the current world only. To let them switch worlds: set friends_can_switch_worlds = true in terraform.tfvars and run ./scripts/tf.sh apply.";
 }
+
+// ---- Which Minecraft a friend needs (title-screen corner, How to join)
+// From the server's configuration (st.mc), so it doesn't change between asleep and running.
+// Only these types need something installed on the player's side; Paper and the like take a plain game.
+const MOD_LOADERS = { FORGE: "Forge", NEOFORGE: "NeoForge", FABRIC: "Fabric", QUILT: "Quilt" };
+function mcNeeds(st) {
+  const mc = (st && st.mc) || {}, ok = /^[0-9]{1,2}(\.[0-9]{1,3}){1,2}$/;
+  let version = ok.test(mc.version || "") ? mc.version : "";
+  if (!version && st && typeof st.version === "string") { const m = st.version.match(/[0-9]{1,2}(\.[0-9]{1,3}){1,2}/); if (m) version = m[0]; }   // not pinned: what the running server says
+  return { version, loader: MOD_LOADERS[String(mc.type || "").toUpperCase()] || "" };
+}
+// Corner of the title screen: "Minecraft 1.20.1 \u00b7 Forge", or plain "Minecraft 1.20.1".
+function mcLabel(st) {
+  if (!st) return "";
+  const n = mcNeeds(st);
+  return "Minecraft" + (n.version ? " " + n.version : "") + (n.loader ? " \u00b7 " + n.loader : "");
+}
+// How to join, after "Open Minecraft Java Edition": the version, and the mod loader if there is one.
+function mcStepNote(st) {
+  const n = mcNeeds(st), v = n.version ? " " + n.version : "";
+  if (n.loader) return v + " (this server uses " + n.loader + ": install " + n.loader + v + ", and ask the owner which mods you need)";
+  return n.version ? ", version " + n.version : "";
+}
