@@ -135,13 +135,76 @@ console.log(JSON.stringify(cases.map((c) => [vm.runInContext("tabTitle", ctx)(c)
             self.assertNotIn("SecretPlayer", got)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Hearts(unittest.TestCase):
+    """The dog-tap hearts (hearts.js): crisp 7x6 sprite, a short burst, rise and fade in ~1 s."""
+
+    def run_js(self, body):
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = { Math }; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const R = (src) => vm.runInContext(src, ctx);
+let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+const calls = []; const g = { globalAlpha: 1, fillStyle: "", fillRect(x, y, w, h) { calls.push([x, y, w, h, this.fillStyle, this.globalAlpha]); } };
+""" + body
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "hearts.js")],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        return json.loads(out)
+
+    def test_sprite_is_7x6_and_symmetric_outline(self):
+        sprite, colors = self.run_js('console.log(JSON.stringify([R("HEART_SPRITE"), R("HEART_COLORS")]))')
+        self.assertEqual((len(sprite), {len(r) for r in sprite}), (6, {7}))
+        shape = ["".join("x" if c != "." else "." for c in r) for r in sprite]
+        self.assertEqual(shape, [r[::-1] for r in shape])  # heart silhouette is mirror-symmetric
+        self.assertTrue(set("".join(sprite)) - {"."} <= set(colors))
+
+    def test_burst_spawns_around_anchor_and_staggers(self):
+        hearts = self.run_js('console.log(JSON.stringify(R("heartBurst")(100, 50, rnd)))')
+        self.assertEqual(len(hearts), 5)
+        for h in hearts:
+            self.assertTrue(85 <= h["x"] <= 115 and 40 <= h["y"] <= 50 and -0.24 <= h["t"] <= 0, h)
+            self.assertEqual(h["x"], int(h["x"]))
+        xs = sorted(h["x"] for h in hearts)
+        self.assertTrue(all(b - a >= 5 for a, b in zip(xs, xs[1:])), xs)  # spread out, not stacked
+        ys = [h["y"] for h in hearts]
+        self.assertLess(max(ys[1::2]), max(ys[0::2]) + 1)  # alternate slots sit higher
+
+    def test_rise_fade_and_lifetime(self):
+        res = self.run_js("""
+const draw = R("drawHearts"), step = R("stepHearts");
+const at = (t) => { calls.length = 0; draw(g, [{ x: 50, y: 40, t }], 10); return [Math.min(...calls.map((c) => c[1])), calls[0] ? calls[0][5] : null, calls.length,
+  calls.every((c) => Number.isInteger(c[0]) && Number.isInteger(c[1]) && c[2] === 1 && c[3] === 1)]; };
+let list = [{ x: 0, y: 0, t: 0 }]; let n = 0; while (list.length && n < 100) { list = step(list, 0.05); n++; }
+console.log(JSON.stringify({ t0: at(0), t5: at(0.5), t8: at(0.8), t99: at(0.99), unborn: at(-0.1), steps: n }));
+""")
+        top0, a0, n0, crisp0 = res["t0"]
+        self.assertEqual((a0, n0, crisp0), (1, 27, True))             # full sprite, opaque, whole pixels
+        self.assertLess(res["t5"][0], top0)                           # risen
+        self.assertGreaterEqual(top0 - res["t99"][0], 6)              # ~7 px by the end
+        self.assertLess(res["t8"][1], 1)                              # fading
+        self.assertLess(res["t99"][1], 0.05)
+        self.assertEqual(res["unborn"][2], 0)                         # not drawn before its spawn time
+        self.assertEqual(res["steps"], 20)                            # gone after 1.0 s
+        self.assertEqual(res["t0"][0], 40 - 6)
+
+    def test_scene_uses_the_shared_hearts(self):
+        js = read("scene.js").decode()
+        self.assertIn("heartBurst(dog.x, dog.y - 15, Math.random)", js)
+        self.assertIn("stepHearts(hearts, dt)", js)
+        self.assertIn("drawHearts(fx, hearts, camX)", js)
+        self.assertNotIn("drawHeart(", js)
+        html = read("index.html").decode()
+        self.assertLess(html.index("/static/hearts.js"), html.index("/static/scene.js"))
+
+
 class Dog(unittest.TestCase):
     def test_tapping_the_dog_leaves_the_scene_alone(self):
         js = read("scene.js").decode()
         body = re.search(r"function egg\(\) \{(.*?)\n\}", js, re.S).group(1)
         for forbidden in ("applyScene", "buildWorld", "S.loc", "S.tod", "eggUntil", "Golden"):
             self.assertNotIn(forbidden, body)
-        self.assertIn("hearts.push", body)
+        self.assertIn("heartBurst(", body)
         self.assertIn("function sceneKind() { return S.loc; }", js)
         self.assertNotIn("eggUntil", js)
 
