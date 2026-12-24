@@ -236,9 +236,15 @@ function render() {
   setCls($("ownerBtn"), "hide", !staff());
   // Under HOW TO JOIN: WORLDS (a friend who may switch) and STOP SERVER (only while it runs, for who may stop).
   const worlds = !staff() && can("world.switch"), stop = can("stop") && running();
+  // Phone: the scene starts under these buttons, so for who may stop, STOP SERVER's row keeps its
+  // space while the server is off (an invisible, disabled slot; app.css drops it on desktop).
+  // Otherwise the row would appear when the server wakes and push the scene down.
+  const slot = can("stop") && !stop && !worlds;
   setCls($("worldsBtn"), "hide", !worlds);
-  setCls($("stopBtn"), "hide", !stop);
-  setCls($("worldsBtn").parentNode, "hide", !worlds && !stop);
+  setCls($("stopBtn"), "hide", !stop && !slot);
+  setCls($("stopBtn"), "slot", slot);
+  setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);
+  setCls($("worldsBtn").parentNode, "slot-only", slot);
   setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");
   setText($("versionText"), st ? (st.version || st.profile || "") : "");
   setText($("cornerStatus"), !st ? "" : cls === "ready"

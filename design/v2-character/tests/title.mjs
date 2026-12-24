@@ -61,6 +61,16 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
 
     // Signed in as the owner: the same spot opens the owner's tools.
     await set({ ...READY, ...OWNER });
+    // Owner, server off then waking: on a phone the scene stays where it is (STOP SERVER's row is kept).
+    const sceneTop = () => p.eval("getComputedStyle(document.documentElement).getPropertyValue('--scene-top') || '0px'");
+    await set({ ...OWNER, status: "TERMINATED", ready: false, address: null, ip_address: null }); await sleep(150);
+    const offTop = await sceneTop(), stopSlot = await p.eval("getComputedStyle(stopBtn).visibility");
+    await set({ ...OWNER, status: "RUNNING", ready: false, address: null }); await sleep(150);
+    const wakeTop = await sceneTop();
+    if (phone) ok(w + "phone: the scene doesn't move when the server wakes (owner)", offTop === wakeTop && stopSlot === "hidden", offTop + " -> " + wakeTop);
+    else { await set({ ...OWNER, status: "TERMINATED", ready: false, address: null, ip_address: null }); await sleep(100);
+      ok(w + "desktop: the hidden STOP slot takes no room", (await p.eval("document.querySelector('.half.owner-only').offsetHeight")) === 0); }
+    await set({ ...READY, ...OWNER });
     ok(w + "owner: sign-in gives way to the tools button", !(await shown("#gSignBtn")) && await shown("#ownerBtn"));
     await p.click(...(await centre("#ownerBtn"))); await sleep(150);
     ok(w + "owner: the corner button opens the server settings", (await p.eval("document.querySelector('.screen.on').id")) === "ownerScreen");
