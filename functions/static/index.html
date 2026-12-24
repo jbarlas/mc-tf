@@ -69,7 +69,8 @@
       <p>Address is ready: <code id="loadAddrText"></code></p>
       <button class="btn" id="loadCopy" type="button">COPY ADDRESS</button>
     </div>
-    <p class="load-tip" id="loadTip">Tip: the address changes every session.</p>
+    <p class="load-tip ip-only" id="loadTip">Tip: the address changes every session.</p>
+    <p class="load-tip name-only">Tip: save <code class="fixedName"></code> in Minecraft once; it always finds the server.</p>
     <button class="linkbtn" id="loadBack" type="button">BACK TO TITLE</button>
   </div>
 </section>
@@ -84,9 +85,11 @@
       <li>Press <b>Copy address</b>.</li>
       <li>Open Minecraft: <b>Java Edition</b>, the version shown at the bottom left. Go to <b>Multiplayer</b>.</li>
       <li><b>Direct Connection</b>: paste the address and press Join. Quickest, nothing saved.</li>
-      <li>Or <b>Add Server</b>: saves it in your list. Handy, but edit the address each time (see below).</li>
+      <li class="ip-only">Or <b>Add Server</b>: saves it in your list. Handy, but edit the address each time (see below).</li>
+      <li class="name-only">Or, better, <b>Add Server</b> once with <code class="fixedName"></code>: it stays in your list and always finds the server.</li>
     </ol>
-    <p class="tipbox"><b>The address changes every session.</b> The server gets a new address each time it wakes up, so copy it from this page every time, even if you saved it before.</p>
+    <p class="tipbox ip-only"><b>The address changes every session.</b> The server gets a new address each time it wakes up, so copy it from this page every time, even if you saved it before.</p>
+    <p class="tipbox name-only"><b>Save the name once.</b> <code class="fixedName"></code> always points at the server, even though its numeric address changes every time it wakes up. You still need to press Start here when it's asleep.</p>
     <p>Console and phone editions (Bedrock) can't join this server. If you see "not whitelisted", ask the owner to add your username.</p>
     <h3>IN-GAME BASICS</h3>
     <ul>

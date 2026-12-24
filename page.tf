@@ -53,6 +53,18 @@ resource "google_secret_manager_secret_version" "owner_token" {
   secret_data = local.owner_token
 }
 
+// Optional DuckDNS token for the fixed server name. Terraform creates the secret
+// EMPTY: the owner adds its value by hand (README, Fixed server name), so the
+// token is never in tfvars or state. The page reads it at runtime.
+resource "google_secret_manager_secret" "duckdns_token" {
+  count     = length(var.duckdns_domains) > 0 ? 1 : 0
+  secret_id = "mc-duckdns-token"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
 // ---- Least-privilege identity ----------------------------------------------
 
 resource "google_service_account" "page" {
@@ -111,6 +123,13 @@ resource "google_project_iam_member" "page_operations" {
 
 resource "google_secret_manager_secret_iam_member" "page_start_token" {
   secret_id = google_secret_manager_secret.start_token.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.page.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "page_duckdns_token" {
+  count     = length(var.duckdns_domains) > 0 ? 1 : 0
+  secret_id = google_secret_manager_secret.duckdns_token[0].id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.page.email}"
 }
@@ -286,6 +305,10 @@ resource "google_cloudfunctions2_function" "page" {
       MODERATOR_EMAILS = join(",", [for e in var.moderator_emails : lower(e)])
       // The owner's own allowlist entry, which moderators can't remove.
       OWNER_MINECRAFT_NAME = var.owner_minecraft_name
+      // Fixed name: read at runtime (not secret_environment_variables), so the
+      // page deploys and works before the owner has added the token.
+      DUCKDNS_DOMAINS = join(",", var.duckdns_domains)
+      DUCKDNS_SECRET  = length(var.duckdns_domains) > 0 ? google_secret_manager_secret.duckdns_token[0].secret_id : ""
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.

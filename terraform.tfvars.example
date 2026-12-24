@@ -6,6 +6,7 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # ops                     = ["YourMinecraftName"]
 # friends_can_switch_worlds = false
 # show_online_names_to_friends = true   # false: friends see only how many are online, not who
+# duckdns_domains         = ["myserver", "my-server"]  # first is shown: myserver.duckdns.org (README, Fixed server name)
 
 # Owner sign-in (README "Owner sign-in"). Until both are set, Owner tools are off.
 # owner_emails           = ["you@gmail.com"]                                  # your Google account

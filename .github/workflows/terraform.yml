@@ -17,6 +17,11 @@ jobs:
       - run: terraform fmt -check -recursive
       - run: terraform init -backend=false -input=false
       - run: terraform validate
+      - name: No leftover merge-conflict markers
+        run: |
+          if git grep -nE '^(<{7}( |$)|={7}[[:space:]]*$|>{7}( |$)|[|]{7}( |$))' -- . ; then
+            echo "::error::merge-conflict markers found (above)"; exit 1
+          fi
       - name: Check scripts and function source
         run: |
           bash -n scripts/autooff.sh scripts/shutdown.sh scripts/tf.sh

@@ -95,7 +95,15 @@ function render() {
   if (line === null && st.address) {
     al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
     const code = document.createElement("code"); code.textContent = st.address; al.append(code);
+    if (st.ip_address && st.ip_address !== st.address) {
+      // The fixed name is the address; the raw IP is a fallback (e.g. if a router's DNS is slow).
+      const ipl = document.createElement("small"); ipl.className = "ipfallback";
+      ipl.textContent = "or IP " + st.ip_address; al.append(document.createElement("br"), ipl);
+    }
   } else al.textContent = line || "";
+  // Fixed name (DuckDNS): help and loading tips say "save the name once" instead of "copy every time".
+  document.body.classList.toggle("has-name", !!(st && st.fixed_name));
+  document.querySelectorAll(".fixedName").forEach((e) => (e.textContent = (st && st.fixed_name) || ""));
   const off = st && st.status === "TERMINATED";
   $("startBtn").classList.toggle("hide", !off);
   $("startBtn").textContent = override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER";
@@ -113,6 +121,7 @@ function render() {
     : "Friends can start the current world only (friends_can_switch_worlds = false).";
   $("agentErr").textContent = st && st.agent_error ? st.agent_error : "";
   if (st && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
+  if (st && st.dns_error && !st.agent_error && !seq && !$("msgLine").textContent) say(st.dns_error, true);
   if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
   $("backupsTab").classList.toggle("hide", !(can("backup.list") && st.backups));
   renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
