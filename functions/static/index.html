@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="data:,">
+<title>Minecraft server</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/scene.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas>
+<canvas id="fg" aria-label="A little dog sits in the scene. Tap it for a surprise."></canvas>
+
+<!-- ================= TITLE SCREEN ================= -->
+<main class="screen title-screen on" id="titleScreen">
+  <div class="title-wrap">
+    <canvas id="titleArt" role="img" aria-label=""></canvas>
+  </div>
+
+  <section class="plaque st-off" id="plaque" aria-live="polite">
+    <p class="status"><span class="dot"></span><span id="statusText">LOADING...</span></p>
+    <p class="addrline" id="addrLine">Checking the server...</p>
+    <p class="msg" id="msgLine" role="status"></p>
+  </section>
+
+  <nav class="menu-stack" aria-label="Main menu">
+    <button class="btn wide go" id="startBtn" type="button">START SERVER</button>
+    <button class="btn wide" id="copyBtn" type="button" disabled>COPY ADDRESS</button>
+    <div class="half">
+      <button class="btn" id="helpBtn" type="button">HOW TO JOIN</button>
+      <button class="btn" id="sceneBtn" type="button">SCENE...</button>
+    </div>
+    <div class="half owner-only">
+      <button class="btn" id="ownerBtn" type="button">OWNER TOOLS</button>
+      <button class="btn stop" id="stopBtn" type="button">STOP SERVER</button>
+    </div>
+  </nav>
+
+  <p class="corner left" id="versionText"></p>
+  <p class="corner right" id="cornerStatus"></p>
+</main>
+
+<!-- ================= LOADING SCREEN ================= -->
+<section class="screen loading-screen" id="loadingScreen" aria-live="polite">
+  <div class="load-inner">
+    <p class="load-title" id="loadTitle">Waking up...</p>
+    <p class="load-sub" id="loadSub">Starting the machine</p>
+    <p class="chatline hide" id="chatLine"></p>
+    <div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="pbar"><i id="pfill"></i></div>
+    <p class="load-step" id="loadStep">Step 1 of 3</p>
+    <p class="load-err hide" id="loadErr" role="alert"></p>
+    <div class="load-addr hide" id="loadAddr">
+      <p>Address is ready: <code id="loadAddrText"></code></p>
+      <button class="btn" id="loadCopy" type="button">COPY ADDRESS</button>
+    </div>
+    <p class="load-tip" id="loadTip">Tip: the address changes every session.</p>
+    <button class="linkbtn" id="loadBack" type="button">BACK TO TITLE</button>
+  </div>
+</section>
+
+<!-- ================= MENU SCREENS ================= -->
+<section class="screen menu-screen" id="helpScreen" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+  <h2 class="screen-title" id="helpTitle">HOW TO JOIN</h2>
+  <div class="menu-panel">
+    <h3>JOINING</h3>
+    <ol>
+      <li>If the title screen says ASLEEP, press <b>Start server</b> and wait for <b>READY</b> (about 3 minutes).</li>
+      <li>Press <b>Copy address</b>.</li>
+      <li>Open Minecraft: <b>Java Edition</b>, the version shown at the bottom left. Go to <b>Multiplayer</b>.</li>
+      <li><b>Direct Connection</b>: paste the address and press Join. Quickest, nothing saved.</li>
+      <li>Or <b>Add Server</b>: saves it in your list. Handy, but edit the address each time (see below).</li>
+    </ol>
+    <p class="tipbox"><b>The address changes every session.</b> The server gets a new address each time it wakes up, so copy it from this page every time, even if you saved it before.</p>
+    <p>Console and phone editions (Bedrock) can't join this server. If you see "not whitelisted", ask the owner to add your username.</p>
+    <h3>IN-GAME BASICS</h3>
+    <ul>
+      <li>Press <kbd>T</kbd> to chat, or <kbd>/</kbd> to start a command.</li>
+      <li>Type <kbd>/</kbd> and press <kbd>Tab</kbd>: the game suggests and completes commands and names.</li>
+      <li><code>/help</code> lists every command you're allowed to use.</li>
+    </ul>
+    <details class="ops" id="opsBox">
+      <summary>OPERATOR COMMANDS</summary>
+      <p>These need operator rights (the owner gives them in Owner tools &gt; Players). Fill in the &lt;angle brackets&gt;; [square brackets] are optional.</p>
+      <ul class="cmds" id="cmdList"></ul>
+    </details>
+  </div>
+  <button class="btn wide done" type="button" data-done>DONE</button>
+  <p class="credit">Textures: Pixel Perfection by XSSheep, CC BY-SA 4.0 (<a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noreferrer noopener" target="_blank">license</a>). Dog, lettering and buttons: our own (<a href="/static/textures/CREDITS.md" target="_blank" rel="noreferrer noopener">credits</a>).</p>
+</section>
+
+<section class="screen menu-screen" id="sceneScreen" role="dialog" aria-modal="true" aria-labelledby="sceneTitle">
+  <h2 class="screen-title" id="sceneTitle">SCENE SETTINGS</h2>
+  <div class="menu-panel narrow">
+    <div class="grp"><span>LOCATION</span><div class="opts" data-key="loc">
+      <button class="btn" data-v="meadow">MEADOW</button><button class="btn" data-v="island">SKY ISLAND</button>
+      <button class="btn" data-v="camp">NIGHT CAMP</button><button class="btn" data-v="field">GOLDEN FIELD</button></div></div>
+    <div class="grp"><span>TIME OF DAY</span><div class="opts" data-key="tod">
+      <button class="btn" data-v="cycle">CYCLE</button><button class="btn" data-v="day">DAY</button>
+      <button class="btn" data-v="sunset">SUNSET</button><button class="btn" data-v="night">NIGHT</button></div>
+      <p class="note" id="todNote"></p></div>
+    <div class="grp"><span>WEATHER</span><div class="opts three" data-key="weather">
+      <button class="btn" data-v="clear">CLEAR</button><button class="btn" data-v="rain">RAIN</button><button class="btn" data-v="snow">SNOW</button></div></div>
+    <div class="grp"><span>MOTION</span><div class="opts" data-key="motion">
+      <button class="btn" data-v="animate">ANIMATE</button><button class="btn" data-v="reduced">REDUCED</button></div>
+      <p class="note" id="motionNote"></p></div>
+    <p class="small">Saved in this browser only.</p>
+  </div>
+  <button class="btn wide done" type="button" data-done>DONE</button>
+</section>
+
+<section class="screen menu-screen" id="ownerScreen" role="dialog" aria-modal="true" aria-labelledby="ownerTitle">
+  <h2 class="screen-title" id="ownerTitle">OWNER TOOLS</h2>
+  <div class="menu-panel tools">
+    <div class="tabs" role="tablist">
+      <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="create">NEW WORLD</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="players">PLAYERS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="budget">BUDGET</button>
+    </div>
+
+    <div class="pane on" id="pane-worlds">
+      <ul class="worlds" id="worldList"></ul>
+      <div class="warnbox" id="switchWarn">
+        <p id="switchWarnText"></p>
+        <div class="row-actions"><button class="btn warn" id="switchConfirm" type="button">SWITCH ANYWAY</button><button class="btn" id="switchCancel" type="button">CANCEL</button></div>
+      </div>
+      <div class="row-actions gap-below">
+        <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
+        <button class="btn stop" id="delBtn" type="button">DELETE...</button>
+      </div>
+      <div class="warnbox" id="delBox">
+        <p>Delete <b id="delName"></b> for good? Type its name to confirm. (Daily snapshots, kept 3 days, can still bring it back.)</p>
+        <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world name to confirm">
+        <div class="row-actions gap-above"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
+      </div>
+      <div class="disk">
+        <div class="brow brow-small"><span>WORLD DISK</span><span id="diskText"></span></div>
+        <div class="bar"><i id="diskFill"></i></div>
+        <p class="small">Grow it with <code>world_disk_gb</code> and an apply when it passes about 80%.</p>
+      </div>
+      <p class="small" id="friendsNote"></p>
+    </div>
+
+    <div class="pane" id="pane-create">
+      <form id="createForm" novalidate>
+        <label class="field"><span>NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. spring-2027"></label>
+        <p class="err" id="wNameErr"></p>
+        <label class="field"><span>SEED (OPTIONAL)</span><input class="inp" id="wSeed" maxlength="32" autocomplete="off" spellcheck="false" placeholder="random"></label>
+        <p class="err" id="wSeedErr"></p>
+        <div class="grid2">
+          <label class="field"><span>GAME MODE</span><select class="inp" id="wMode"><option>survival</option><option>creative</option><option>adventure</option></select></label>
+          <label class="field"><span>DIFFICULTY</span><select class="inp" id="wDiff"><option>peaceful</option><option>easy</option><option selected>normal</option><option>hard</option></select></label>
+        </div>
+        <label class="field"><span>WORLD TYPE</span><select class="inp" id="wType"><option value="normal">normal</option><option value="flat">flat</option><option value="amplified">amplified</option><option value="large_biomes">large biomes</option></select></label>
+        <label class="check"><input type="checkbox" id="wHard"> Hardcore (one life; difficulty locked to hard)</label>
+        <fieldset class="soon" disabled>
+          <legend>PROFILE &amp; MODS (COMING SOON)</legend>
+          <div class="grid2">
+            <label class="field"><span>SERVER TYPE</span><select class="inp"><option>VANILLA</option><option>FABRIC</option><option>FORGE</option><option>NEOFORGE</option></select></label>
+            <label class="field"><span>VERSION</span><select class="inp"><option>(server version)</option></select></label>
+          </div>
+          <label class="field"><span>MODS (MODRINTH / CURSEFORGE IDS)</span><input class="inp" placeholder="e.g. fabric-api, lithium"></label>
+          <p class="small" id="profileNote">New worlds use the server's configured type and version.</p>
+        </fieldset>
+        <button class="btn wide go" id="createBtn" type="submit">CREATE &amp; START</button>
+        <p class="small">One tap: saves the settings, starts the server (or restarts it), generates the world, then lands on READY with the address.</p>
+      </form>
+    </div>
+
+    <div class="pane" id="pane-players">
+      <p class="muted lead">Who may join (allowlist). OP = operator commands.</p>
+      <ul class="players" id="playerList"></ul>
+      <form class="addrow" id="addForm" novalidate>
+        <input class="inp" id="pName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Minecraft username" aria-label="Minecraft username">
+        <button class="btn go" type="submit">ADD</button>
+      </form>
+      <label class="check gap-above"><input type="checkbox" id="pVerify" checked> Check the account exists (Mojang)</label>
+      <p class="err" id="pErr"></p>
+      <p class="toast" id="pToast"></p>
+      <p class="small">Changes apply right away while the server is running, and at every start.</p>
+    </div>
+
+    <div class="pane" id="pane-budget">
+      <div class="brow"><span>THIS MONTH</span><span class="chip" id="lockChip">UNLOCKED</span></div>
+      <div class="brow"><span id="bSpent"></span><span id="bPct"></span></div>
+      <div class="bar" id="bar"><i id="barFill"></i>
+        <span class="tick t50"><span>50%</span></span>
+        <span class="tick t90"><span>90%</span></span>
+      </div>
+      <p class="bnote" id="bNote"></p>
+    </div>
+  </div>
+  <button class="btn wide done" type="button" data-done>DONE</button>
+</section>
+
+<div class="egg" id="egg" hidden></div>
+</body>
+</html>

@@ -2,31 +2,47 @@
 
 Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
 
-* ``page``: HTTP. Serves a tiny page plus a JSON API. Callers prove who they are
-  with the ``X-Key`` header, which the page reads from the URL *fragment*
-  (``#k=...``). Fragments are never sent to the server, so the token does not
-  appear in request logs. START_TOKEN may view and start; OWNER_TOKEN may also
-  stop, and start despite the budget-lock label (once the page is reachable
-  again after an apply).
-* ``budget_stop``: Pub/Sub (billing budget notifications). Once actual spend
-  reaches the budget it stops the VM, closes the page to everyone (owner
-  included) and labels the VM budget-locked; under budget it undoes both.
-  Each step is attempted even if an earlier one fails.
+* ``page``: HTTP. Serves the start page (static files in ./static) plus a JSON
+  API. API callers prove who they are with the ``X-Key`` header, which the page
+  reads from the URL *fragment* (``#k=...``). Fragments are never sent to the
+  server, so the token does not appear in request logs.
+  - START_TOKEN ("friend") may view status and start the current world, and
+    switch worlds only if FRIENDS_CAN_SWITCH is on.
+  - OWNER_TOKEN may also stop, start despite the budget lock, create, switch
+    and delete worlds, and edit the allowlist and operators. Owner-only data
+    (worlds, seeds, disk, players, budget) is only ever returned to the owner.
+* ``budget_stop``: Pub/Sub (billing budget notifications). Records the latest
+  spend as VM labels. Once actual spend reaches the budget it stops the VM,
+  closes the page to everyone (owner included) and labels the VM budget-locked;
+  under budget it undoes both. Each step is attempted even if an earlier one
+  fails.
 
-Both talk to the Compute Engine REST API with their own service accounts, which
-hold only instance-level permissions on this one VM (see page.tf / budget.tf).
+World and player settings live in the VM's ``mc-config`` metadata key (JSON).
+This function validates every change before writing it. The VM agent
+(scripts/mc-agent.py) validates it again, then applies it: it switches worlds
+(with an in-game chat countdown when players are online), updates the
+allowlist and ops live through a fixed set of rcon-cli commands, and deletes
+worlds. It reports progress back through guest attributes (``mc/state``).
+
+Both functions talk to the Compute Engine REST API with their own service
+accounts, which hold only instance-level permissions on this one VM (see
+page.tf / budget.tf).
 """
 
 import base64
 import hmac
 import json
 import os
+import re
+import socket
+import struct
 import threading
 import time
 from datetime import datetime
 
 import functions_framework
 import google.auth
+import requests
 from google.auth.transport.requests import AuthorizedSession
 
 PROJECT = os.environ["PROJECT"]
@@ -36,6 +52,8 @@ ZONE_URL = f"https://compute.googleapis.com/compute/v1/projects/{PROJECT}/zones/
 INSTANCE_URL = f"{ZONE_URL}/instances/{INSTANCE}"
 
 LOCK_LABEL = "mc-budget-lock"
+SPEND_LABEL = "mc-spend-cents"
+SPEND_AT_LABEL = "mc-spend-at"
 
 SPOT_SCHEDULING = {
     "provisioningModel": "SPOT",
@@ -71,6 +89,10 @@ class OpTimeout(ComputeError):
     """An operation was still running when its wait budget ran out."""
 
 
+class NotFound(ComputeError):
+    """HTTP 404 from the API (e.g. no guest attribute written yet)."""
+
+
 def _api(method, url, timeout=15, **kwargs):
     global _session
     with _session_lock:
@@ -80,6 +102,8 @@ def _api(method, url, timeout=15, **kwargs):
             )
             _session = AuthorizedSession(creds)
     resp = _session.request(method, url, timeout=timeout, **kwargs)
+    if resp.status_code == 404:
+        raise NotFound(f"{method} {url.rsplit('/', 1)[-1]}: HTTP 404")
     if resp.status_code >= 400:
         raise ComputeError(f"{method} {url.rsplit('/', 1)[-1]}: HTTP {resp.status_code}: {resp.text[:500]}")
     return resp.json()
@@ -93,12 +117,13 @@ def _op_errors(op):
     return (op.get("error") or {}).get("errors") or []
 
 
-# Per-operation wait budgets (seconds). The longest start chain is setLabels +
-# setScheduling + start + setScheduling + start: 45+45+75+45+75 = 285 s of
-# waiting, plus at most 10 s of HTTP overshoot per wait and 15 s per request
-# (3 gets + 5 posts) = 285 + 50 + 120 = 455 s, inside the 540 s request
-# timeout in page.tf. A wait that runs out raises OpTimeout; nothing carries
-# on with a step still pending.
+# Per-operation wait budgets (seconds). The longest chain is a world switch or
+# create on a stopped VM: setMetadata + setLabels + setScheduling + start +
+# setScheduling + start = 45+45+45+75+45+75 = 330 s of waiting, plus at most
+# 10 s of HTTP overshoot per wait and 15 s per request (4 gets + 6 posts)
+# = 330 + 60 + 150 = 540 s worst case, page.tf's request timeout. In practice
+# each step takes a few seconds. A wait that runs out raises OpTimeout; nothing
+# carries on with a step still pending.
 QUICK_OP = 45
 START_OP = 75
 
@@ -144,6 +169,292 @@ def set_labels(inst, labels):
 
 
 # --------------------------------------------------------------------------
+# World / player settings (instance metadata "mc-config")
+# --------------------------------------------------------------------------
+# The same rules are enforced again on the VM by scripts/mc-agent.py; the
+# tests in tests/ check that both agree.
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
+SEED_RE = re.compile(r"^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$")
+USER_RE = re.compile(r"^[A-Za-z0-9_]{3,16}$")
+MODES = ("survival", "creative", "adventure")
+DIFFICULTIES = ("peaceful", "easy", "normal", "hard")
+LEVEL_TYPES = ("normal", "flat", "amplified", "large_biomes")
+# Top-level names under /data that belong to the server or mod loaders, never
+# to a world. A world can't be created, switched to or deleted under them.
+RESERVED = frozenset((
+    "backups", "cache", "config", "crash-reports", "debug", "defaultconfigs", "kubejs",
+    "libraries", "local", "logs", "mods", "plugins", "resourcepacks", "saves", "scripts",
+    "shaderpacks", "versions",
+))
+MAX_WORLDS = 20
+MAX_PLAYERS = 100
+MAX_DELETE = 20
+CONFIG_KEY = "mc-config"
+DEFAULTS_KEY = "mc-defaults"
+
+
+def valid_world_name(name):
+    return isinstance(name, str) and bool(NAME_RE.match(name)) and name not in RESERVED
+
+
+def clean_world(w):
+    """Normalise one world's settings; None if anything is invalid."""
+    if not isinstance(w, dict):
+        return None
+    seed = w.get("seed", "")
+    mode = w.get("mode", "survival")
+    diff = w.get("difficulty", "normal")
+    ltype = w.get("level_type", "normal")
+    hard = w.get("hardcore", False)
+    created = w.get("created", 0)
+    if not isinstance(seed, str) or (seed and not SEED_RE.match(seed)):
+        return None
+    if mode not in MODES or diff not in DIFFICULTIES or ltype not in LEVEL_TYPES:
+        return None
+    if not isinstance(hard, bool) or not isinstance(created, int) or isinstance(created, bool):
+        return None
+    return {"seed": seed, "mode": mode, "difficulty": "hard" if hard else diff,
+            "level_type": ltype, "hardcore": hard, "created": created}
+
+
+def clean_players(players):
+    out, seen = [], set()
+    if not isinstance(players, list):
+        return out
+    for p in players[:MAX_PLAYERS]:
+        if not isinstance(p, dict):
+            continue
+        name, op = p.get("name"), p.get("op", False)
+        if isinstance(name, str) and USER_RE.match(name) and isinstance(op, bool) and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append({"name": name, "op": op})
+    return out
+
+
+def parse_defaults(raw):
+    """Terraform-written defaults (mc-defaults): the first world and the seed allowlist."""
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    world = d.get("world") if valid_world_name(d.get("world")) else "world"
+    diff = d.get("difficulty") if d.get("difficulty") in DIFFICULTIES else "normal"
+    return {"world": world, "difficulty": diff, "players": clean_players(d.get("players"))}
+
+
+def effective_config(raw, defaults):
+    """The validated config: mc-config if present and valid, else built from defaults."""
+    base_world = {"seed": "", "mode": "survival", "difficulty": defaults["difficulty"],
+                  "level_type": "normal", "hardcore": False, "created": 0}
+    cfg = {"v": 1, "rev": 0, "world": defaults["world"],
+           "worlds": {defaults["world"]: dict(base_world)},
+           "players": list(defaults["players"]), "delete": []}
+    try:
+        c = json.loads(raw) if raw else None
+    except ValueError:
+        c = None
+    if not isinstance(c, dict) or c.get("v") != 1:
+        return cfg
+    rev = c.get("rev")
+    if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0:
+        cfg["rev"] = rev
+    worlds = {}
+    if isinstance(c.get("worlds"), dict):
+        for name, w in list(c["worlds"].items())[:MAX_WORLDS]:
+            cw = clean_world(w)
+            if valid_world_name(name) and cw:
+                worlds[name] = cw
+    if worlds:
+        cfg["worlds"] = worlds
+    world = c.get("world")
+    if valid_world_name(world) and world in cfg["worlds"]:
+        cfg["world"] = world
+    elif cfg["world"] not in cfg["worlds"]:
+        cfg["world"] = sorted(cfg["worlds"])[0]
+    if "players" in c:
+        cfg["players"] = clean_players(c.get("players"))
+    if isinstance(c.get("delete"), list):
+        cfg["delete"] = [n for n in c["delete"][:MAX_DELETE]
+                         if valid_world_name(n) and n != cfg["world"] and n not in cfg["worlds"]]
+    return cfg
+
+
+def metadata_items(inst):
+    return {i.get("key"): i.get("value") for i in (inst.get("metadata") or {}).get("items") or []}
+
+
+def load_config(inst):
+    items = metadata_items(inst)
+    defaults = parse_defaults(items.get(DEFAULTS_KEY))
+    return effective_config(items.get(CONFIG_KEY), defaults), defaults
+
+
+def save_config(inst, cfg):
+    """Write mc-config (rev+1). Keeps every other metadata item as it is.
+
+    The metadata fingerprint makes this fail (rather than overwrite) if
+    anything else changed the metadata since `inst` was read.
+    """
+    cfg = dict(cfg, rev=cfg["rev"] + 1)
+    value = json.dumps(cfg, separators=(",", ":"), sort_keys=True)
+    meta = inst.get("metadata") or {}
+    items = [i for i in meta.get("items") or [] if i.get("key") != CONFIG_KEY]
+    items.append({"key": CONFIG_KEY, "value": value})
+    raise_on_error(run_op("POST", "setMetadata", {"fingerprint": meta.get("fingerprint"), "items": items}),
+                   "setMetadata")
+    return cfg
+
+
+# --------------------------------------------------------------------------
+# What the VM reports (guest attribute mc/state, written by mc-agent)
+# --------------------------------------------------------------------------
+
+PHASES = ("idle", "warn", "stopping", "starting", "error")
+STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
+
+
+def _int(v, lo=0, hi=2**53):
+    return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else None
+
+
+def clean_state(v):
+    if not isinstance(v, dict):
+        return None
+    worlds = []
+    for w in (v.get("worlds") if isinstance(v.get("worlds"), list) else [])[:50]:
+        if isinstance(w, dict) and isinstance(w.get("name"), str) and NAME_RE.match(w["name"]):
+            worlds.append({"name": w["name"], "mb": _int(w.get("mb")), "played": _int(w.get("played"))})
+    disk = v.get("disk") if isinstance(v.get("disk"), dict) else {}
+    world = v.get("world")
+    return {
+        "at": _int(v.get("at")) or 0,
+        "rev": _int(v.get("rev")),
+        "world": world if isinstance(world, str) and NAME_RE.match(world) else None,
+        "phase": v.get("phase") if v.get("phase") in PHASES else "idle",
+        "seconds": _int(v.get("seconds"), 0, 60) or 0,
+        "worlds": worlds,
+        "disk": {"used_mb": _int(disk.get("used_mb")) or 0, "total_mb": _int(disk.get("total_mb"))}
+        if _int(disk.get("total_mb")) else None,
+    }
+
+
+# Compute Engine allows only ~10 guest-attribute reads per minute per VM, and
+# every open page polls status. One cached read serves all viewers (the
+# function runs as a single instance), so reads stay at <= 6 a minute.
+GUEST_CACHE_SECONDS = 10
+_guest_cache = [0.0, None]
+_guest_lock = threading.Lock()
+
+
+def _read_guest_state():
+    try:
+        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?variableKey=mc%2Fstate", timeout=8)
+        return clean_state(json.loads(r.get("variableValue") or "null"))
+    except (NotFound, ValueError):
+        return None
+    except ComputeError as exc:
+        print(f"guest attributes: {exc}")
+        return None
+
+
+def guest_state():
+    with _guest_lock:
+        if time.time() - _guest_cache[0] < GUEST_CACHE_SECONDS:
+            return _guest_cache[1]
+        _guest_cache[:] = [time.time(), _read_guest_state()]
+        return _guest_cache[1]
+
+
+# --------------------------------------------------------------------------
+# Minecraft status ping ("Server List Ping"): READY means the server answers
+# --------------------------------------------------------------------------
+
+_ping_cache = {}
+_ping_lock = threading.Lock()
+
+
+def _varint(n):
+    n &= 0xFFFFFFFF
+    out = b""
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out += struct.pack("B", b | (0x80 if n else 0))
+        if not n:
+            return out
+
+
+def _read_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("closed")
+        buf += chunk
+    return buf
+
+
+def _read_varint(read):
+    val = 0
+    for i in range(5):
+        b = read(1)[0]
+        val |= (b & 0x7F) << (7 * i)
+        if not b & 0x80:
+            return val
+    raise ValueError("varint too long")
+
+
+def mc_ping(host, port, timeout=2.0):
+    """Return {"online", "max", "version"} or None if the server doesn't answer."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            s.settimeout(timeout)
+            h = host.encode()
+            hs = b"\x00" + _varint(767) + _varint(len(h)) + h + struct.pack(">H", port) + _varint(1)
+            s.sendall(_varint(len(hs)) + hs + _varint(1) + b"\x00")
+            length = _read_varint(lambda n: _read_exact(s, n))
+            if not 0 < length <= 65536:
+                return None
+            payload = _read_exact(s, length)
+        pos = [0]
+
+        def take(n):
+            b = payload[pos[0]:pos[0] + n]
+            pos[0] += n
+            if len(b) < n:
+                raise ValueError("short packet")
+            return b
+        if _read_varint(take) != 0:
+            return None
+        data = json.loads(take(_read_varint(take)).decode("utf-8", "replace"))
+        players = data.get("players") or {}
+        version = (data.get("version") or {}).get("name")
+        return {
+            "online": _int(players.get("online"), 0, 100000),
+            "max": _int(players.get("max"), 0, 100000),
+            "version": version[:40] if isinstance(version, str) else None,
+        }
+    except (OSError, ValueError, AttributeError, IndexError, TypeError):
+        return None
+
+
+def ping_cached(host, port):
+    key = (host, port)
+    with _ping_lock:
+        hit = _ping_cache.get(key)
+        if hit and time.time() - hit[0] < 4:
+            return hit[1]
+    result = mc_ping(host, port)
+    with _ping_lock:
+        _ping_cache.clear()
+        _ping_cache[key] = (time.time(), result)
+    return result
+
+
+# --------------------------------------------------------------------------
 # Start page
 # --------------------------------------------------------------------------
 
@@ -153,13 +464,18 @@ WANT_SPOT = os.environ.get("SPOT", "true").lower() == "true"
 MC_PORT = int(os.environ.get("MC_PORT", "25565"))
 START_COOLDOWN = int(os.environ.get("START_COOLDOWN_SECONDS", "300"))
 MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
+FRIENDS_CAN_SWITCH = os.environ.get("FRIENDS_CAN_SWITCH", "false").lower() == "true"
+PROFILE = " ".join(x for x in (os.environ.get("MC_TYPE", "").title(), os.environ.get("MC_VERSION", "")) if x)
+AUTOSTOP_MINUTES = int(os.environ.get("AUTOSTOP_MINUTES", "15"))
+BUDGET_AMOUNT = float(os.environ.get("BUDGET_AMOUNT", "0") or 0)
+BUDGET_CURRENCY = os.environ.get("BUDGET_CURRENCY", "USD")
 
 # In-memory start log. max_instance_count = 1, so this is global while the
 # instance is warm, but it resets when the function scales to zero. The
 # cooldown below uses the VM's own lastStartTimestamp, which survives that.
 _starts = []
 _starts_lock = threading.Lock()
-# Serialises start/stop so two clicks cannot race each other.
+# Serialises every action (start/stop/settings writes) so two clicks cannot race.
 _action_lock = threading.Lock()
 
 RUNNING_STATES = {"PROVISIONING", "STAGING", "RUNNING", "REPAIRING"}
@@ -184,24 +500,81 @@ def _parse_ts(ts):
         return 0.0
 
 
-def describe(inst, role):
-    status = inst.get("status", "UNKNOWN")
-    nat_ip = None
+def nat_ip(inst):
     for nic in inst.get("networkInterfaces", []):
         for ac in nic.get("accessConfigs", []):
-            nat_ip = nat_ip or ac.get("natIP")
+            if ac.get("natIP"):
+                return ac["natIP"]
+    return None
+
+
+def _label_int(labels, key):
+    v = labels.get(key, "")
+    return int(v) if v.isdigit() and len(v) <= 15 else None
+
+
+def describe(inst, role, gs=None, cfg=None):
+    """Status for the page. Owner-only fields are added for the owner only."""
+    status = inst.get("status", "UNKNOWN")
+    ip = nat_ip(inst)
+    running = status == "RUNNING"
     address = None
-    if status == "RUNNING" and nat_ip:
-        address = nat_ip if MC_PORT == 25565 else f"{nat_ip}:{MC_PORT}"
-    sched = inst.get("scheduling", {})
-    return {
+    if running and ip:
+        address = ip if MC_PORT == 25565 else f"{ip}:{MC_PORT}"
+    labels = inst.get("labels") or {}
+    if cfg is None:
+        cfg, _ = load_config(inst)
+    if gs is None and running:
+        gs = guest_state()
+    fresh = bool(gs and running and time.time() - gs["at"] < STATE_FRESH
+                 and gs["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
+    ping = ping_cached(ip, MC_PORT) if running and ip else None
+    phase = None
+    if fresh and gs["phase"] != "idle":
+        phase = {"name": gs["phase"], "seconds": gs["seconds"] if gs["phase"] == "warn" else None}
+    out = {
         "status": status,
         "address": address,
-        "spot": sched.get("provisioningModel") == "SPOT",
-        "budget_locked": (inst.get("labels") or {}).get(LOCK_LABEL) == "true",
+        "spot": (inst.get("scheduling") or {}).get("provisioningModel") == "SPOT",
+        "budget_locked": labels.get(LOCK_LABEL) == "true",
         "started": inst.get("lastStartTimestamp") if status in RUNNING_STATES else None,
         "role": role,
+        "world": cfg["world"],
+        "ready": bool(ping) and not (phase and phase["name"] in ("warn", "stopping")),
+        "online": ping["online"] if ping else None,
+        "max": ping["max"] if ping else None,
+        "version": f"Minecraft {ping['version']}" if ping and ping.get("version") else None,
+        "profile": PROFILE,
+        "autostop_minutes": AUTOSTOP_MINUTES,
+        "phase": phase,
+        # True while the VM agent hasn't picked up the latest settings yet.
+        "pending": bool(running and (not fresh or (gs["rev"] or 0) < cfg["rev"])),
+        "friends_can_switch": FRIENDS_CAN_SWITCH,
     }
+    on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
+    if role == "owner":
+        worlds = []
+        for name, w in cfg["worlds"].items():
+            d = on_disk.get(name, {})
+            worlds.append({"name": name, **{k: w[k] for k in ("seed", "mode", "difficulty", "level_type", "hardcore")},
+                           "mb": d.get("mb"), "played": d.get("played")})
+        for name, d in on_disk.items():
+            if name not in cfg["worlds"] and name not in cfg["delete"]:
+                worlds.append({"name": name, "seed": "", "mode": "survival", "difficulty": "normal",
+                               "level_type": "normal", "hardcore": False, "mb": d["mb"], "played": d["played"],
+                               "found_on_disk": True})
+        spent, spent_at = _label_int(labels, SPEND_LABEL), _label_int(labels, SPEND_AT_LABEL)
+        out.update({
+            "worlds": worlds,
+            "disk": gs["disk"] if gs else None,
+            "players": cfg["players"],
+            "budget": {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
+                       "spent_cents": spent if spent_at else None, "at": spent_at,
+                       "locked": out["budget_locked"]},
+        })
+    elif FRIENDS_CAN_SWITCH:
+        out["worlds"] = [{"name": n, "played": on_disk.get(n, {}).get("played")} for n in cfg["worlds"]]
+    return out
 
 
 def check_rate_limit(inst):
@@ -218,6 +591,43 @@ def check_rate_limit(inst):
     return None
 
 
+def start_checks(inst, role):
+    """May `role` start the stopped VM now? Returns an error (code, body) or None."""
+    locked = (inst.get("labels") or {}).get(LOCK_LABEL) == "true"
+    if locked and role != "owner":
+        return 403, {"error": "Monthly budget reached; the owner has to start it."}
+    if role != "owner":
+        limited = check_rate_limit(inst)
+        if limited:
+            return 429, {"error": limited}
+    return None
+
+
+def do_start(inst, role):
+    """Start the stopped VM (checks already passed). Caller holds _action_lock."""
+    if (inst.get("labels") or {}).get(LOCK_LABEL) == "true":  # owner override
+        labels = dict(inst.get("labels") or {})
+        labels.pop(LOCK_LABEL, None)
+        set_labels(inst, labels)
+
+    note = ""
+    current_spot = (inst.get("scheduling") or {}).get("provisioningModel") == "SPOT"
+    if current_spot != WANT_SPOT:
+        raise_on_error(
+            run_op("POST", "setScheduling", SPOT_SCHEDULING if WANT_SPOT else STANDARD_SCHEDULING),
+            "setScheduling")
+
+    op = run_op("POST", "start", timeout=START_OP)
+    if WANT_SPOT and is_capacity_error(op):
+        # No Spot capacity right now: run this session as a standard VM.
+        # The next start switches back to Spot.
+        raise_on_error(run_op("POST", "setScheduling", STANDARD_SCHEDULING), "setScheduling")
+        op = run_op("POST", "start", timeout=START_OP)
+        note = " Spot capacity was unavailable, so this session runs as a standard VM (costs more per hour)."
+    raise_on_error(op, "start")
+    return note
+
+
 def start_vm(role):
     with _action_lock:
         inst = get_instance()
@@ -226,34 +636,10 @@ def start_vm(role):
             return 200, {"message": "Already running.", **describe(inst, role)}
         if status in BUSY_STATES:
             return 409, {"error": f"Server is {status.lower()}; try again in a minute."}
-
-        locked = (inst.get("labels") or {}).get(LOCK_LABEL) == "true"
-        if locked and role != "owner":
-            return 403, {"error": "Monthly budget reached; the owner has to start it."}
-        if role != "owner":
-            limited = check_rate_limit(inst)
-            if limited:
-                return 429, {"error": limited}
-        if locked:
-            labels = dict(inst.get("labels") or {})
-            labels.pop(LOCK_LABEL, None)
-            set_labels(inst, labels)
-
-        note = ""
-        current_spot = inst.get("scheduling", {}).get("provisioningModel") == "SPOT"
-        if current_spot != WANT_SPOT:
-            raise_on_error(
-                run_op("POST", "setScheduling", SPOT_SCHEDULING if WANT_SPOT else STANDARD_SCHEDULING),
-                "setScheduling")
-
-        op = run_op("POST", "start", timeout=START_OP)
-        if WANT_SPOT and is_capacity_error(op):
-            # No Spot capacity right now: run this session as a standard VM.
-            # The next start switches back to Spot.
-            raise_on_error(run_op("POST", "setScheduling", STANDARD_SCHEDULING), "setScheduling")
-            op = run_op("POST", "start", timeout=START_OP)
-            note = " Spot capacity was unavailable, so this session runs as a standard VM (costs more per hour)."
-        raise_on_error(op, "start")
+        err = start_checks(inst, role)
+        if err:
+            return err
+        note = do_start(inst, role)
         return 200, {"message": "Starting. Minecraft is usually ready 2-5 minutes after the VM is up." + note,
                      **describe(get_instance(), role)}
 
@@ -268,91 +654,263 @@ def stop_vm(role):
         return 200, {"message": "Stopping (the world is saved first).", **describe(get_instance(), role)}
 
 
-PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow">
-<title>Minecraft</title>
-<style>
-body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#222;background:#fafafa}
-h1{font-size:1.4rem}#addr{font:1.3rem ui-monospace,monospace;user-select:all}
-button{font:inherit;padding:.5rem 1.2rem;margin-right:.5rem;border-radius:6px;border:1px solid #888;background:#fff;cursor:pointer}
-button:disabled{opacity:.5;cursor:default}#msg{color:#555}.err{color:#b00020!important}
-</style></head><body><main>
-<h1>Minecraft server</h1>
-<p>Status: <strong id="status">loading...</strong></p>
-<p id="addrline" hidden>Address: <span id="addr"></span></p>
-<p><button id="start" hidden>Start server</button><button id="stop" hidden>Stop server</button></p>
-<p id="msg"></p>
-<p><small>It turns itself off after a while with nobody online.</small></p>
-</main><script>
-const key = new URLSearchParams(location.hash.slice(1)).get("k") || "";
-const $ = (id) => document.getElementById(id);
-const LABELS = {TERMINATED: "off", STOPPING: "stopping", PROVISIONING: "starting",
-  STAGING: "starting", RUNNING: "on", REPAIRING: "repairing", SUSPENDED: "suspended"};
-function say(text, isErr) { $("msg").textContent = text || ""; $("msg").className = isErr ? "err" : ""; }
-async function call(method, path) {
-  const r = await fetch(path, {method, headers: {"X-Key": key}, cache: "no-store"});
-  let j = {}; try { j = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error(j.error || (r.status === 404 ? "This link is not valid." : "HTTP " + r.status));
-  return j;
-}
-function render(s) {
-  let label = LABELS[s.status] || s.status.toLowerCase();
-  if (s.status === "RUNNING" && s.started) {
-    const mins = Math.floor((Date.now() - Date.parse(s.started)) / 60000);
-    label += mins < 5 ? " (booting, give it a few minutes)" : " (up " + mins + " min)";
-  }
-  if (s.status === "RUNNING" && !s.spot) label += ", standard VM";
-  if (s.budget_locked) label += ", budget reached";
-  $("status").textContent = label;
-  $("addrline").hidden = !s.address;
-  $("addr").textContent = s.address || "";
-  $("start").hidden = s.status !== "TERMINATED";
-  $("stop").hidden = !(s.role === "owner" && ["RUNNING", "STAGING", "PROVISIONING"].includes(s.status));
-}
-async function refresh() {
-  try { render(await call("GET", "/api/status")); } catch (e) { $("status").textContent = "unknown"; say(e.message, true); }
-}
-async function act(path, btn) {
-  btn.disabled = true; say("Working on it...");
-  try { const s = await call("POST", path); render(s); say(s.message); }
-  catch (e) { say(e.message, true); }
-  finally { btn.disabled = false; }
-}
-$("start").onclick = () => act("/api/start", $("start"));
-$("stop").onclick = () => act("/api/stop", $("stop"));
-if (!key) { $("status").textContent = "unknown"; say("Open this page with the full link you were given.", true); }
-else { refresh(); setInterval(refresh, 10000); }
-</script></body></html>
-"""
+def _prune_deletes(cfg, gs):
+    """Drop finished deletions: once the VM reports its worlds, a name it no longer has is done."""
+    if not gs:
+        return cfg
+    on_disk = {w["name"] for w in gs["worlds"]}
+    return dict(cfg, delete=[n for n in cfg["delete"] if n in on_disk])
 
+
+def _known_worlds(cfg, gs):
+    disk = {w["name"] for w in (gs["worlds"] if gs else [])}
+    return (set(cfg["worlds"]) | disk) - set(cfg["delete"])
+
+
+def _bad(msg, code=400):
+    return code, {"error": msg}
+
+
+def apply_world_change(inst, role, cfg, message):
+    """Save cfg (with the new current world) and start the VM if it's off. Caller holds the lock."""
+    status = inst.get("status")
+    if status in BUSY_STATES:
+        return _bad(f"Server is {status.lower()}; try again in a minute.", 409)
+    stopped = status not in RUNNING_STATES
+    if stopped:
+        err = start_checks(inst, role)
+        if err:
+            return err
+    elif role != "owner":
+        # A switch restarts the server for everyone: friends share the start limit.
+        limited = check_rate_limit(inst)
+        if limited:
+            return _bad(limited, 429)
+    cfg = save_config(inst, cfg)
+    if stopped:
+        message += " Starting the server." + do_start(get_instance(), role)
+    return 200, {"message": message, **describe(get_instance(), role, cfg=cfg)}
+
+
+def world_switch(role, body):
+    name = body.get("name")
+    if role != "owner" and not FRIENDS_CAN_SWITCH:
+        return _bad("Only the owner can switch worlds.", 403)
+    if not valid_world_name(name):
+        return _bad("That's not a valid world name.")
+    with _action_lock:
+        inst = get_instance()
+        cfg, defaults = load_config(inst)
+        gs = guest_state() if inst.get("status") == "RUNNING" else None
+        if name not in _known_worlds(cfg, gs):
+            return _bad("There's no world with that name.", 404)
+        if name == cfg["world"]:
+            if inst.get("status") in RUNNING_STATES:
+                return 200, {"message": f"Already playing {name}.", **describe(inst, role, gs=gs, cfg=cfg)}
+            if inst.get("status") in BUSY_STATES:
+                return _bad(f"Server is {inst.get('status').lower()}; try again in a minute.", 409)
+            err = start_checks(inst, role)
+            if err:
+                return err
+            note = do_start(inst, role)
+            return 200, {"message": "Starting." + note, **describe(get_instance(), role)}
+        worlds = dict(cfg["worlds"])
+        if name not in worlds:  # found on disk (e.g. copied in by hand): adopt with defaults
+            worlds[name] = {"seed": "", "mode": "survival", "difficulty": defaults["difficulty"],
+                            "level_type": "normal", "hardcore": False, "created": 0}
+        return apply_world_change(inst, role, _prune_deletes(dict(cfg, world=name, worlds=worlds), gs),
+                                  f"Switching to {name}.")
+
+
+def world_create(role, body):
+    if role != "owner":
+        return _bad("Only the owner can create worlds.", 403)
+    name = body.get("name")
+    if not valid_world_name(name):
+        return _bad("World names are 2-32 lowercase letters, digits and dashes, and can't be a reserved folder name.")
+    w = clean_world({"seed": body.get("seed", ""), "mode": body.get("mode"), "difficulty": body.get("difficulty"),
+                     "level_type": body.get("level_type"), "hardcore": body.get("hardcore", False),
+                     "created": int(time.time())})
+    if not w:
+        return _bad("Check the seed (a number, or up to 32 letters, digits, - and _), mode, difficulty and type.")
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        gs = guest_state() if inst.get("status") == "RUNNING" else None
+        cfg = _prune_deletes(cfg, gs)
+        if name in _known_worlds(cfg, gs) or name in cfg["delete"]:
+            return _bad("A world with that name already exists (or is still being deleted).", 409)
+        if len(cfg["worlds"]) >= MAX_WORLDS:
+            return _bad(f"That's the maximum of {MAX_WORLDS} worlds. Delete one first.", 409)
+        worlds = dict(cfg["worlds"], **{name: w})
+        return apply_world_change(inst, role, _prune_deletes(dict(cfg, world=name, worlds=worlds), gs),
+                                  f"Creating {name}.")
+
+
+def world_delete(role, body):
+    if role != "owner":
+        return _bad("Only the owner can delete worlds.", 403)
+    name = body.get("name")
+    if not valid_world_name(name) or body.get("confirm") != name:
+        return _bad("Type the world's name exactly to confirm.")
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        gs = guest_state() if inst.get("status") == "RUNNING" else None
+        if name == cfg["world"]:
+            return _bad("That's the current world. Switch to another one first.", 409)
+        if name not in _known_worlds(cfg, gs):
+            return _bad("There's no world with that name.", 404)
+        cfg = _prune_deletes(cfg, gs)
+        if len(cfg["delete"]) >= MAX_DELETE:
+            return _bad("Too many deletions are still pending. Start the server so they finish, then try again.", 409)
+        worlds = {k: v for k, v in cfg["worlds"].items() if k != name}
+        cfg = save_config(inst, dict(cfg, worlds=worlds, delete=cfg["delete"] + [name]))
+        when = "now" if inst.get("status") == "RUNNING" else "the next time the server starts"
+        return 200, {"message": f"Deleted {name}. Its files are removed {when}.",
+                     **describe(get_instance(), role, gs=gs, cfg=cfg)}
+
+
+def mojang_lookup(name):
+    """Canonical name if the Minecraft account exists, None if it doesn't. Raises if unreachable."""
+    r = requests.get(f"https://api.mojang.com/users/profiles/minecraft/{name}", timeout=4,
+                     headers={"User-Agent": "mc-start-page"}, allow_redirects=False)
+    if r.status_code in (204, 404):
+        return None
+    r.raise_for_status()
+    found = r.json().get("name")
+    return found if isinstance(found, str) and USER_RE.match(found) else name
+
+
+def players_change(role, body):
+    if role != "owner":
+        return _bad("Only the owner can change the player list.", 403)
+    action, name = body.get("action"), body.get("name")
+    if action not in ("add", "remove", "op", "deop"):
+        return _bad("Unknown action.")
+    if not isinstance(name, str) or not USER_RE.match(name):
+        return _bad("Usernames are 3-16 letters, digits or _.")
+    note = ""
+    if action == "add" and body.get("verify") is True:
+        try:
+            canonical = mojang_lookup(name)
+        except (requests.RequestException, ValueError) as exc:
+            print(f"mojang lookup: {exc}")
+            canonical, note = name, " (Couldn't reach Mojang to check the name.)"
+        if canonical is None:
+            return _bad("Mojang has no account with that name.", 404)
+        name = canonical
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        players = [dict(p) for p in cfg["players"]]
+        match = next((p for p in players if p["name"].lower() == name.lower()), None)
+        if action == "add":
+            if match:
+                return _bad("Already on the list.", 409)
+            if len(players) >= MAX_PLAYERS:
+                return _bad(f"The list is full ({MAX_PLAYERS} players).", 409)
+            players.append({"name": name, "op": False})
+            msg = f"Added {name}."
+        elif not match:
+            return _bad("That player isn't on the list.", 404)
+        elif action == "remove":
+            players.remove(match)
+            msg = f"Removed {match['name']}."
+        else:
+            match["op"] = action == "op"
+            msg = f"Made {match['name']} an operator." if match["op"] else f"Removed operator from {match['name']}."
+        cfg = save_config(inst, dict(cfg, players=players))
+        live = " Applied live." if inst.get("status") == "RUNNING" else " Applies at the next start."
+        return 200, {"message": msg + live + note, **describe(get_instance(), role, cfg=cfg)}
+
+
+# ---- HTTP plumbing -----------------------------------------------------------
+
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+STATIC_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".png": "image/png",
+    ".ttf": "font/ttf",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+}
+
+
+def _load_static():
+    """Every servable file, read once at import: exact-path lookups, no filesystem access per request."""
+    files = {}
+    for root, _, names in os.walk(STATIC_DIR):
+        for n in names:
+            ext = os.path.splitext(n)[1].lower()
+            if ext not in STATIC_TYPES:
+                continue
+            full = os.path.join(root, n)
+            rel = os.path.relpath(full, STATIC_DIR).replace(os.sep, "/")
+            with open(full, "rb") as f:
+                files["/static/" + rel] = (f.read(), STATIC_TYPES[ext])
+    return files
+
+
+STATIC = _load_static()
+with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
+    INDEX_HTML = _f.read()
+
+# Same-origin only. 'data:' images: the page draws its fallback textures on a
+# canvas and uses them as CSS backgrounds.
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": (
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    ),
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": CSP,
 }
+MAX_BODY = 4096
 
 
 def _json(code, body):
     return json.dumps(body), code, {**SECURITY_HEADERS, "Content-Type": "application/json"}
 
 
+def _body(request):
+    if (request.content_length or 0) > MAX_BODY:
+        return None
+    raw = request.get_data(cache=False)[:MAX_BODY + 1]
+    if len(raw) > MAX_BODY:
+        return None
+    try:
+        data = json.loads(raw or b"{}")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+ACTIONS = {
+    "/api/world/switch": world_switch,
+    "/api/world/create": world_create,
+    "/api/world/delete": world_delete,
+    "/api/players": players_change,
+}
+ROUTES = {("GET", "/api/status"), ("POST", "/api/start"), ("POST", "/api/stop")} | {("POST", p) for p in ACTIONS}
+
+
 @functions_framework.http
 def page(request):
     path = request.path.rstrip("/") or "/"
     if request.method == "GET" and path == "/":
-        return PAGE, 200, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+        return INDEX_HTML, 200, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+    if request.method == "GET" and path in STATIC:
+        body, ctype = STATIC[path]
+        # Public, token-free assets; short cache so a deploy shows up quickly.
+        return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": "public, max-age=3600"}
 
-    routes = {("GET", "/api/status"), ("POST", "/api/start"), ("POST", "/api/stop")}
     role = role_for(request.headers.get("X-Key"))
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.
-    if (request.method, path) not in routes or role is None:
+    if (request.method, path) not in ROUTES or role is None:
         return _json(404, {"error": "Not found."})
 
     try:
@@ -360,9 +918,14 @@ def page(request):
             return _json(200, describe(get_instance(), role))
         if path == "/api/start":
             return _json(*start_vm(role))
-        if role != "owner":
-            return _json(403, {"error": "Only the owner can stop the server."})
-        return _json(*stop_vm(role))
+        if path == "/api/stop":
+            if role != "owner":
+                return _json(403, {"error": "Only the owner can stop the server."})
+            return _json(*stop_vm(role))
+        body = _body(request)
+        if body is None:
+            return _json(400, {"error": "Bad request."})
+        return _json(*ACTIONS[path](role, body))
     except OpTimeout as exc:
         print(f"operation timeout: {exc}")
         return _json(504, {"error": "Google Cloud is still working on it. Refresh in a minute."})
@@ -409,6 +972,16 @@ def set_page_public(public):
     return True
 
 
+def budget_labels(labels, cost, over, now):
+    """Labels after a notification: the latest spend (for the owner's budget panel) and the lock."""
+    out = {k: v for k, v in labels.items() if k != LOCK_LABEL}
+    out[SPEND_LABEL] = str(max(0, int(round(cost * 100))))
+    out[SPEND_AT_LABEL] = str(int(now))
+    if over:
+        out[LOCK_LABEL] = "true"
+    return out
+
+
 @functions_framework.cloud_event
 def budget_stop(cloud_event):
     """Handle a billing budget notification (sent several times a day)."""
@@ -426,8 +999,9 @@ def budget_stop(cloud_event):
     except Exception as exc:  # noqa: BLE001 - still try the other steps
         failures.append("read VM")
         print(f"budget step 'read VM' failed: {exc}")
-        inst = {}  # stop() then requests a stop anyway; label steps will fail and be logged
+        inst = {}  # stop() then requests a stop anyway; the label step will fail and be logged
     labels = dict(inst.get("labels") or {})
+    over = cost >= budget
 
     def step(name, fn):
         # One failing step must not skip the rest (there are no retries).
@@ -437,10 +1011,11 @@ def budget_stop(cloud_event):
             failures.append(name)
             print(f"budget step '{name}' failed: {exc}")
 
-    def unlock():
-        if labels.get(LOCK_LABEL) == "true":
-            set_labels(inst, {k: v for k, v in labels.items() if k != LOCK_LABEL})
-            print("under budget: VM lock cleared")
+    def relabel():
+        new = budget_labels(labels, cost, over, time.time())
+        set_labels(inst, new)
+        if (labels.get(LOCK_LABEL) == "true") != over:
+            print("budget reached: VM locked" if over else "under budget: VM lock cleared")
 
     def reopen():
         if set_page_public(True):
@@ -455,21 +1030,16 @@ def budget_stop(cloud_event):
         if set_page_public(False):
             print("budget reached: start page closed to everyone")
 
-    def lock():
-        if labels.get(LOCK_LABEL) != "true":
-            set_labels(inst, {**labels, LOCK_LABEL: "true"})
-            print("budget reached: VM locked")
-
-    if cost < budget:
+    if not over:
         # Under budget again: a new month started, or the budget was raised.
-        step("unlock", unlock)
+        step("labels", relabel)
         step("reopen page", reopen)
     else:
         # Most important first: stop the VM, then close the page (caps what
-        # anonymous traffic can cost), then label the lock.
+        # anonymous traffic can cost), then label the lock and spend.
         step("stop VM", stop)
         step("close page", close)
-        step("lock VM", lock)
+        step("labels", relabel)
 
     if failures:
         # Surface it as an error in the logs; the next notification retries.

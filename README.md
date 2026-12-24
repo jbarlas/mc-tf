@@ -25,7 +25,37 @@ billing budget ─100%─▶ Pub/Sub ─▶ budget-stop function ─▶ force-st
 4. If the page says *standard VM*, Spot capacity was unavailable that time. The server works the same, it
    just costs a bit more per hour for that session.
 
-Only usernames on the whitelist can join (online mode, so real Mojang/Microsoft accounts only).
+Only usernames on the allowlist can join (online mode, so real Mojang/Microsoft accounts only).
+
+### The start page
+
+The page looks like a game title screen: the current world's name in stone letters over a small
+animated scene (clouds, day/night, water, rain or snow, fireflies, a campfire), with a dog that sits
+near the bottom. Tap the dog. **Scene…** picks the location, time, weather and motion; that choice is
+saved in your browser only. Motion follows the device's reduce-motion setting until you choose.
+
+- **Title screen:** status plaque (ASLEEP, WAKING UP, LOADING WORLD, READY!, SAVING, RESTING),
+  the address, **Copy address**, **How to join** and **Scene…**. READY! means the Minecraft server
+  itself answered a status ping, not just that the VM is up.
+- **Loading screen:** after Start (or a world switch) the page follows the real steps: settings
+  saved and picked up by the VM, players warned in chat, world saved and stopped, VM waking, world
+  generating or loading, then ready.
+- **Owner tools** (owner link only):
+  - **Worlds:** switch, create (name, seed, mode, difficulty, type, hardcore) and delete worlds,
+    plus disk use. New worlds use the server's configured type and version (`mc_type`/`mc_version`).
+    Switching while people are playing sends a **30-second countdown in chat**, then saves.
+  - **Players:** the allowlist and operators, applied live while the server runs (and at every
+    start). Adding a name can check with Mojang that the account exists. Heads are generated
+    patterns, not skins.
+  - **Budget:** this month's spend against `budget_amount`, from the budget notifications, and
+    whether the budget lock is on.
+- Friends see only the current world and the status. With `friends_can_switch_worlds = true` they can
+  also switch between existing worlds (never create or delete, never see the allowlist).
+
+The block textures are Pixel Perfection by XSSheep (CC BY-SA 4.0), served from
+`functions/static/textures/` with their licence and credits
+([CREDITS.md](functions/static/textures/CREDITS.md)). Everything else on the page (lettering,
+buttons, dog, scene) is our own; the font is Press Start 2P (SIL OFL, licence beside it).
 
 ## What it creates
 
@@ -166,10 +196,13 @@ live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and Secr
 | **Start** | the start link (or owner link) |
 | **Stop now** | owner link › Stop. Otherwise just leave it: it powers off by itself |
 | Current address | the start page, or `$(./scripts/tf.sh output -raw address_cmd)` |
-| **Add a friend** | add their username to `whitelist` in `terraform.tfvars`, run `./scripts/tf.sh apply`, then send them the start link. Takes effect on the next start (the list is synced at boot). For a running server right now, also run `/whitelist add NAME` in the console |
+| **Add a friend** | owner link › Owner tools › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
+| **Make someone an operator** | owner link › Owner tools › Players › **OP** |
+| **New world / switch / delete** | owner link › Owner tools › Worlds or New world. Deleting needs the name typed again; daily snapshots can still bring a world back |
 | **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
 | Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
-| Server console (`/op`, `/say`, `/whitelist`) | on the VM: `sudo docker exec -it mc rcon-cli` |
+| Server console (`/say`, `/time`, …) | on the VM: `sudo docker exec -it mc rcon-cli`. Use the start page for the allowlist and ops: it is what the server reloads at each start |
+| Settings agent log | on the VM: `journalctl -u mc-agent` (world switches, player changes, deletions) |
 | Change version, memory or settings | edit `terraform.tfvars`, run `./scripts/tf.sh apply`, then start the VM again (the startup script reruns on boot) |
 | Upgrade the server image | pick a newer dated tag (e.g. `2027.1.0-java17`) and its digest from Docker Hub, set `mc_image = "itzg/minecraft-server:TAG@sha256:DIGEST"`, then apply and start. Snapshot first |
 | Snapshot now | `gcloud compute disks snapshot minecraft-world --zone us-west1-a --configuration personal` |
@@ -233,8 +266,11 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
 
 ## Security model
 
-- **Two secret links.** The start link can view status and start the server. The owner link can
-  also stop it, and start it despite the budget-lock label. That only applies while the page is
+- **Two secret links.** The start link can view status and start the server (and switch worlds only
+  if `friends_can_switch_worlds = true`). The owner link can also stop it, start it despite the
+  budget-lock label, and manage worlds and players. Every owner-only action and every owner-only
+  field (worlds, seeds, disk, players, budget) is checked against the owner token **on the server**;
+  the start link's status response never contains them. That only applies while the page is
   reachable: over budget, the page is closed to both links (see Budget lock).
   - Both tokens are 32 random characters, generated by Terraform (or supplied by you in tfvars), stored in
     **Secret Manager**, and read by the function at runtime.
@@ -242,7 +278,12 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - The token sits in the URL **fragment** (`#k=…`), which browsers never send to the server, so it
     doesn't end up in request logs. The page passes it in a header instead.
   - A missing or wrong token gets the same 404 as an unknown path. The page sets `no-referrer`,
-    `no-store` and a strict CSP.
+    `no-store` and a strict, same-origin CSP: scripts, styles, fonts, images and requests only from
+    the page itself (plus `data:` images drawn on its own canvas), no inline script or style, no
+    framing. All text from the server is set with `textContent`. Static files (page, scripts,
+    textures, font) come from a fixed list read at deploy time; nothing else is served.
+  - Request bodies are capped at 4 KB, and every field is checked against a strict pattern (world
+    names `a-z0-9-`, usernames `A-Za-z0-9_` 3–16, seeds digits or `A-Za-z0-9_-`).
 - **Rate limiting.** The start link allows one start per 5 minutes, based on the VM's own
   `lastStartTimestamp`, so that limit holds even across cold starts. There's also a cap of 4 starts an
   hour, but it lives in memory (one function instance), so it resets whenever the function scales
@@ -250,7 +291,13 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   with the link keeps the server running until the budget stops it.
 - **Least privilege.**
   - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
-    setScheduling (Spot fallback) and setLabels (budget lock).
+    setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (world and player
+    settings) and getGuestAttributes (the VM's progress report).
+  - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
+    whoever controls the start page's service account can effectively run code as root on the VM.
+    The page only ever rewrites its own `mc-config` key (with the metadata fingerprint, so it never
+    overwrites a concurrent change), the VM has no service account to escalate further, and the
+    budget is the backstop. Treat the page's identity, its source and Terraform state as VM-admin.
   - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
     succeeded. Operations can't have their own IAM policy.
   - The budget function's account gets get, stop and setLabels on the instance, plus read/change of
@@ -264,6 +311,15 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - The status ping itself stays on, because autostop counts players through it. With
     `enable-status=false` the server would never auto-stop.
   - RCON runs only inside the container. Its port is never published by Docker or opened in the firewall.
+  - **World and player settings** go from the page to the VM as JSON in the `mc-config` metadata
+    key. On the VM, `mc-agent` (scripts/mc-agent.py) validates everything again with the same rules
+    (a test checks they match) and only ever runs fixed commands without a shell: `docker compose
+    stop/up` and `rcon-cli` with `say`, `whitelist add/remove`, `op` or `deop`. It deletes only a
+    real world folder (with `level.dat`, not a symlink, not a server folder like `config` or `mods`)
+    that isn't the current world. It reports progress through the guest attribute `mc/state`; the
+    page reads it at most every 10 s (Compute allows about 10 reads a minute).
+  - While it switches worlds, the agent holds off the auto-off watcher with `/run/mc-agent.busy`,
+    honoured for at most 15 minutes.
   - The VM sits in a dedicated VPC. Its only ingress rules are the game port and SSH from IAP's
     range (`35.235.240.0/20`), so SSH works only through IAP (with OS Login), and the VM doesn't
     answer ping.
@@ -283,7 +339,8 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   versioned GCS bucket in your project and is never committed. Anyone who can read the bucket can
   read the links.
 - **CI** (`.github/workflows/terraform.yml`) has no cloud credentials. It runs `fmt`, `validate`,
-  syntax checks and a **gitleaks** scan of the full history.
+  syntax checks, the unit tests (`python3 -m unittest discover -s tests`, with every Google API
+  stubbed) and a **gitleaks** scan of the full history.
 
 ### Applying from CI (optional, not set up)
 
@@ -296,6 +353,16 @@ If you ever want GitHub Actions to apply, use **Workload Identity Federation**, 
    `service_account`, and `permissions: id-token: write`.
 
 Keep tfvars values in GitHub environment secrets, and protect the environment with required reviewers.
+
+## Upgrading to the title-screen start page
+
+- The first apply adds the `mc-defaults` metadata (your `whitelist`, plus `ops`, become the first
+  allowlist) and the two new permissions. The world in `/mnt/world/data/world` stays the current world.
+- **From then on the start page owns the allowlist and ops.** Editing `whitelist` in tfvars no longer
+  changes a server whose owner has already saved settings on the page (Terraform ignores `mc-config`).
+- `extra_env` can no longer set `LEVEL`, `MODE`, `DIFFICULTY`, `HARDCORE`, `LEVEL_TYPE`, `SEED`,
+  `WHITELIST` or `OPS`; set them per world on the page instead.
+- The VM picks up the new startup script (and `mc-agent`) at its next start.
 
 ## Troubleshooting
 
