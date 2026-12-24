@@ -502,6 +502,41 @@ _guest_lock = threading.Lock()
 _stats_cache = [None]
 
 
+# Start-up progress (guest attribute mc/boot, written by mc-agent): fixed
+# milestone codes, a percentage and seconds. Everything else is dropped.
+BOOT_STAGES = ("script", "disk", "install", "docker", "settings", "pull", "pulled", "up",
+               "java", "mods", "server", "level", "spawn", "done")
+MAX_BOOT_SECONDS = 86400
+
+
+def clean_boot(v):
+    if not isinstance(v, dict) or v.get("stage") not in BOOT_STAGES:
+        return None
+    at, start = _int(v.get("at")), _int(v.get("start"))
+    if at is None or start is None or start > at:
+        return None
+
+    def seconds(d):
+        return {k: n for k, n in (d.items() if isinstance(d, dict) else ())
+                if k in BOOT_STAGES and _int(n, 0, MAX_BOOT_SECONDS) is not None}
+    return {"at": at, "start": start, "stage": v["stage"], "pct": _int(v.get("pct"), 0, 100),
+            "t": seconds(v.get("t")), "typ": seconds(v.get("typ")),
+            "kind": "gen" if v.get("kind") == "gen" else "load", "n": _int(v.get("n"), 0, 100) or 0}
+
+
+_boot_cache = [None]   # the last valid mc/boot seen (read along with mc/state)
+
+
+def boot_view(inst, now=None):
+    """Progress of the current start for the page, or None. Numbers and fixed codes only."""
+    b, now = _boot_cache[0], now or time.time()
+    # Only a report from this boot counts (guest attributes are emptied when the VM stops).
+    if not b or b["start"] < _parse_ts(inst.get("lastStartTimestamp")) - 5 or now - b["at"] > 3600:
+        return None
+    return {"stage": b["stage"], "pct": b["pct"], "t": b["t"], "typ": b["typ"], "kind": b["kind"], "n": b["n"],
+            "elapsed": max(0, int(now - b["start"]))}
+
+
 def _guest_json(items, key, clean, limit=MAX_GUEST_VALUE):
     raw = items.get(key)
     if not isinstance(raw, str) or len(raw) > limit:
@@ -530,6 +565,7 @@ def _read_guest(with_logs=False):
     found = (r.get("queryValue") or {}).get("items") if isinstance(r, dict) else None
     items = {(i.get("namespace"), i.get("key")): i.get("value") for i in (found if isinstance(found, list) else [])
              if isinstance(i, dict)}
+    _boot_cache[0] = _guest_json(items, ("mc", "boot"), clean_boot)
     return (_guest_json(items, ("mc", "state"), clean_state), _guest_json(items, ("mc", "stats"), clean_stats),
             _guest_json(items, ("mclog", "tail"), clean_logs, MAX_GUEST_LOG) if with_logs else None)
 
@@ -1433,6 +1469,8 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "profile": PROFILE,
         "autostop_minutes": AUTOSTOP_MINUTES,
         "phase": phase,
+        # How far this start has got (fixed codes and seconds; the same for every role).
+        "boot": boot_view(inst) if running else None,
         # The agent's report: has it picked up the latest settings, and which
         # world is actually running? (None until it reports after a boot.)
         "agent": fresh,

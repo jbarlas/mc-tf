@@ -58,6 +58,10 @@ systemctl daemon-reload
 # Started at the end of this script, once the server is up (it waits for the
 # "armed" marker anyway). Not enabled at boot: it needs this boot's world.env.
 systemctl stop mc-agent 2>/dev/null || true
+# Progress for the start page: each `mark` reports one fixed milestone (see
+# "start-up progress" in mc-agent.py). It can't fail the boot.
+mark() { /usr/bin/python3 -I /usr/local/sbin/mc-agent mark "$1" || true; }
+mark script
 
 # --- 1. Mount the persistent world disk -----------------------------------
 DEV=/dev/disk/by-id/google-world
@@ -80,10 +84,12 @@ mountpoint -q "$MNT" || mount "$MNT"
 # Grow the filesystem if the disk was resized in terraform.
 resize2fs "$DEV" || true
 mkdir -p "$MNT/data" "$MNT/mods"
+mark disk
 
 # --- 2. Install Docker (first boot only) -----------------------------------
 if ! command -v docker >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
+  mark install
   apt-get update
   apt-get install -y ca-certificates curl gnupg
   install -m 0755 -d /etc/apt/keyrings
@@ -95,6 +101,7 @@ if ! command -v docker >/dev/null 2>&1; then
   apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 fi
 systemctl enable --now docker
+mark docker
 
 # --- 3. Write the compose file (regenerated each boot from terraform vars) --
 cat > "$MNT/compose.yml" <<'EOF'
@@ -125,8 +132,12 @@ EOF
 # --- 4. Start the server ---------------------------------------------------
 # Pending world deletions, then world.env for the chosen world.
 /usr/bin/python3 -I /usr/local/sbin/mc-agent render
+mark settings
+mark pull
 docker compose -f "$MNT/compose.yml" pull
+mark pulled
 docker compose -f "$MNT/compose.yml" up -d
+mark up
 # Arm the fast auto-off path now that this boot's container is running.
 touch /run/mc-autooff.armed
 systemctl start mc-agent

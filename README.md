@@ -23,6 +23,10 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
    Connection** (or Add Server) and paste it. **The IP changes every start**, so check the page each time.
    With a [fixed server name](#fixed-server-name-optional-duckdns), the page shows that name instead:
    save it once with Add Server, and it keeps working.
+   While it starts, the page shows the usual steps and bar, and under them one small line with the
+   exact sub-step, the time so far and an estimate of the time left, e.g. "Preparing spawn area 43%
+   · 1:05 so far · about 20 s left". See
+   [Start-up progress](#start-up-progress).
 3. **Auto-off:** the server stops after 15 minutes with nobody online, or 30 minutes after a start if nobody
    joins. The VM then powers itself off, so leaving it alone is all you need to do.
 4. If the page says *standard VM*, Spot capacity was unavailable that time. The server works the same, it
@@ -449,6 +453,31 @@ arrive several times a day, so a failed step is retried by the next one.
 - An apply **without** raising the budget also reopens the page, but the next notification (within
   hours) closes it again.
 - From the CLI, `$(./scripts/tf.sh output -raw start_cmd)` always works for you.
+
+## Start-up progress
+
+The starting screen's small status line comes from two places on the VM, and reaches the page as one
+guest attribute (`mc/boot`) holding **only fixed milestone codes, a percentage and seconds**:
+
+- The startup script calls `mc-agent mark <code>` as it goes (`script`, `disk`, `install` on a first
+  boot, `docker`, `settings`, `pull`, `pulled`, `up`). The code must be one of that fixed list, and a
+  failed mark can't fail the boot.
+- Once the container is up, the agent looks at the server log every 5 seconds until the server is
+  ready (`java`, `mods`, `server`, `level`, `spawn` with Minecraft's own "Preparing spawn area: N%",
+  `done`). Lines are matched whole from the start, so chat can't fake one, and nothing from the log
+  but the code and the number leaves the VM.
+
+**The estimate.** When a start finishes, the agent notes how long each milestone took in
+`/mnt/world/mc-boots.json` (the last 5 starts per world; a world's first, generating start is kept
+apart from normal loads). The medians ride along in `mc/boot`, and the page shows "about 1 min 20 s
+left" from them. Until a server has finished one start it uses built-in guesses and says "(rough
+guess)"; when a start runs past the usual time it says "taking a little longer than usual". The
+browser also remembers the last medians (numbers only), so the estimate is sensible from the first
+second of the next start. No new service, bucket or IAM.
+
+**Who sees it:** everyone with the start link sees the same thing. The bar looks as it always did;
+its fill now follows the real milestones and never moves backwards. With an older agent on the VM
+(before an apply), the page falls back to the plain steps.
 
 ## Backups
 

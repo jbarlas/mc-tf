@@ -20,6 +20,7 @@ const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
 const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
 let st = null;          // last /api/status
+let stAt = 0;           // when it arrived (ms)
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
 let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
@@ -81,7 +82,7 @@ function loadSnap() {
 
 async function refresh() {
   clearTimeout(pollTimer);
-  try { st = await call("GET", "/api/status"); saveSnap(); render(); if (seq) followSeq(); }
+  try { st = await call("GET", "/api/status"); stAt = Date.now(); saveSnap(); render(); if (seq) followSeq(); }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
     say(e.message, true);
@@ -321,16 +322,56 @@ function followSeq() {
   }
   paintSeq();
 }
+// ---- the one small line under the bar: which sub-step, how long so far, how long left
+// (progress.js works it out from st.boot: fixed milestone codes and seconds from the VM).
+const STARTUP_STEPS = ["wake", "load", "gen"];
+function usualRemembered() { try { return JSON.parse(localStorage.getItem("mc-boot-usual") || "null"); } catch (e) { return null; } }
+function seqFine() {
+  if (!seq || seq.error || !st || !STARTUP_STEPS.includes(seq.steps[seq.at])) return null;
+  const now = Date.now(), sinceClick = (now - seq.began) / 1000;
+  // Only a report about THIS start. The server already drops reports from before the machine's
+  // last boot; after a world switch the report must also have begun after the button was pressed
+  // (until the VM sends the new one, st.boot still describes the start before it).
+  const boot = st.boot && (seq.kind === "start" || st.boot.elapsed <= sinceClick + 5) ? st.boot : null;
+  if (boot) {
+    seq.sawBoot = true;
+    const usual = Object.keys(boot.typ || {}).length ? JSON.stringify(boot.typ) : "";
+    if (usual && usual !== seq.usualSaved) {   // once per start, not on every repaint
+      seq.usualSaved = usual;
+      try { localStorage.setItem("mc-boot-usual", usual); } catch (e) { /* private mode */ }
+    }
+  }
+  // A VM that reports no progress (an older agent): keep the plain steps.
+  if (!boot && !seq.sawBoot && st.status === "RUNNING" && sinceClick > 150) return null;
+  if (!seq.fineSince) seq.fineSince = now;
+  return bootView({ boot, typ: usualRemembered(), running: st.status === "RUNNING", ready: !!st.ready,
+    sinceClick: (now - seq.fineSince) / 1000, sincePoll: (now - stAt) / 1000,
+    from: seq.steps.includes("wake") ? "wake" : "files", gen: seq.steps.includes("gen") });
+}
+function paintDetail(fine) {
+  // One line, updated in place; app.css keeps its height so the bar above never moves.
+  setCls($("loadDetail"), "hide", !fine);
+  if (fine) setText($("loadNow"), bootLine(fine, (Date.now() - seq.began) / 1000));
+}
+setInterval(() => { if (seq && !seq.error && $("loadingScreen").classList.contains("on")) paintSeq(); }, 1000);
 function paintSeq() {
   if (!seq) return;
-  const k = seq.steps[seq.at], [t, sub] = STEP_TEXT[k], pct = Math.round((seq.at + 0.5) / seq.steps.length * 100);
+  const k = seq.steps[seq.at], [t, sub] = STEP_TEXT[k], n = seq.steps.length, fine = seqFine();
+  let pct = (seq.at + 0.5) / n * 100;
+  if (fine) {   // the start-up steps share the rest of the bar, filled by real milestones
+    const base = seq.steps.findIndex((x) => STARTUP_STEPS.includes(x)) / n;
+    pct = Math.min(99, (base + fine.frac * (1 - base)) * 100);
+  }
+  pct = seq.pct = Math.round(Math.max(seq.pct || 0, pct));   // never backwards
+  paintDetail(fine);
   $("loadTitle").textContent = t;
   $("loadSub").textContent = (k === "gen" || k === "load") ? sub + " (" + seq.title + ")" : sub;
   $("pfill").style.width = pct + "%";
   $("pbar").setAttribute("aria-valuenow", String(pct));
   $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
   const showAddr = (k === "load" || k === "gen") && st && st.address;
-  $("loadAddr").classList.toggle("hide", !showAddr);
+  setCls($("loadAddr"), "named", !!(st && (st.fixed_name_set || st.fixed_name)));   // layout with a fixed name: see app.css
+  setCls($("loadAddr"), "ghost", !showAddr);   // keeps its space, so the bar above never moves
   if (showAddr) { $("loadAddrText").textContent = st.address; $("loadAddrText").setAttribute("aria-label", "Copy address " + st.address); }
   paintIpFallback();
   const warn = k === "warn" && st && st.phase && st.phase.name === "warn";
@@ -345,7 +386,7 @@ $("loadBack").onclick = () => { seq = null; showScreen("titleScreen"); refresh()
 
 async function act(kind, world, generate, path, body, title) {
   beginSeq(kind, world, generate, title);
-  try { st = await call("POST", path, body); render(); followSeq(); }
+  try { st = await call("POST", path, body); stAt = Date.now(); render(); followSeq(); }
   catch (e) { failSeq(e.message); }
   refresh();
 }
@@ -371,8 +412,12 @@ async function copyText(text) {
 // The raw-IP fallback rows (title plaque and loading screen): see ipFallback() in title.js.
 function paintIpFallback() {
   const ip = ipFallback(st), row = ipFallbackRow(st);
+  // On the loading screen the row's space is kept from the first frame whenever a fixed name is
+  // configured (it fills in once the name works), so nothing above it moves mid-start.
+  const rowLoading = row || !!(st && st.fixed_name_set);
   document.querySelectorAll(".ipfb").forEach((p) => {
-    if (p.hidden !== !row) p.hidden = !row;
+    const want = p.closest("#loadAddr") ? rowLoading : row;
+    if (p.hidden !== !want) p.hidden = !want;
     setCls(p, "empty", !ip);   // keeps its height, shows nothing
     const t = p.querySelector(".ipfbText");
     setText(t, ip);
@@ -1066,19 +1111,19 @@ setInterval(loadLogs, LOG_REFRESH);
 // ---------------------------------------------------------------- help
 const CMDS = [
   ["/gamemode <survival|creative|adventure|spectator> [player]", "Change how you (or someone else) plays: survive, build freely, adventure-map rules, or fly around as a ghost.", "/gamemode creative <player>"],
-  ["/whitelist add|remove <player>", "Let someone join, or take them off the list, until the server next starts. To make it last, the owner or a moderator changes the list in Owner tools > Players.", "/whitelist add <player>"],
+  ["/whitelist add|remove <player>", "Let someone join, or take them off the list, until the server next starts or switches worlds. To make it last, the owner or a moderator changes the list in Owner tools > Players.", "/whitelist add <player>"],
   ["/whitelist list", "Show everyone who is allowed to join.", "/whitelist list"],
-  ["/op <player>  \u00b7  /deop <player>", "Give or take away operator rights (these commands) until the server next starts. Only the owner can make it last, in Owner tools > Players. An operator can do anything in the game.", "/op <player>"],
+  ["/op <player>  \u00b7  /deop <player>", "Give or take away operator rights (these commands) until the server next starts or switches worlds. Only the owner can make it last, in Owner tools > Players. An operator can do anything in the game.", "/op <player>"],
   ["/tp <player> <other player | x y z>", "Teleport a player to someone else or to exact coordinates.", "/tp <player> 0 80 0"],
   ["/time set day", "Skip straight to morning.", "/time set day"],
   ["/weather clear", "Stop the rain or thunderstorm.", "/weather clear"],
-  ["/difficulty <peaceful|easy|normal|hard>", "Make mobs friendlier or tougher until the server next starts; then the world's own setting comes back. Hardcore worlds stay on hard.", "/difficulty normal"],
+  ["/difficulty <peaceful|easy|normal|hard>", "Make mobs friendlier or tougher until the server next starts or switches worlds; then the world's own setting comes back. Hardcore worlds stay on hard.", "/difficulty normal"],
   ["/gamerule keepInventory true", "Keep your items and XP when you die (set false to turn it off again).", "/gamerule keepInventory true"],
   ["/give <player> <item> [amount]", "Hand items to a player. Item names autocomplete with Tab.", "/give <player> minecraft:torch 16"],
   ["/seed", "Show this world's seed, e.g. to make a copy of it elsewhere.", "/seed"],
   ["/kick <player> [reason]", "Send someone off the server for now; they can come back.", "/kick <player> taking a break"],
   ["/ban <player> [reason]", "Stop someone from joining until you undo it with /pardon <player>.", "/ban <player> broke the rules"],
-  ["!backup", "Typed in chat, without a slash: back up the world now. Works at most once every 10 minutes; the server answers in chat.", "!backup"],
+  ["!backup", "Typed in chat, without a slash: back up the world now, if the owner has backups turned on. Works at most once every 10 minutes; the server answers in chat.", "!backup"],
 ];
 // One card per command: the command and a small COPY button (copies the example), the
 // description under it, then the example on its own line.

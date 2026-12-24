@@ -160,12 +160,14 @@ def load_agent():
 class FakeCompute:
     """Just enough of the Compute API for main.py, keyed on the URL suffix."""
 
-    def __init__(self, main, status="TERMINATED", items=None, labels=None, guest=None, stats=None, logs=None):
+    def __init__(self, main, status="TERMINATED", items=None, labels=None, guest=None, stats=None, logs=None,
+                 boot=None):
         self.main = main
         self.calls = []
         self.guest = guest
         self.stats = stats
         self.logs = logs
+        self.boot = boot
         self.inst = {
             "status": status,
             "labels": labels or {},
@@ -191,7 +193,8 @@ class FakeCompute:
         if tail.startswith("/getGuestAttributes"):
             # Explicit queryPath always: the real API returns no items when the parameter is left out.
             assert tail in ("/getGuestAttributes?queryPath=mc%2F", "/getGuestAttributes?queryPath="), tail
-            vals = {("mc", "state"): self.guest, ("mc", "stats"): self.stats, ("other", "x"): "y"}
+            vals = {("mc", "state"): self.guest, ("mc", "stats"): self.stats, ("mc", "boot"): self.boot,
+                    ("other", "x"): "y"}
             if tail.endswith("queryPath="):
                 vals["mclog", "tail"] = self.logs
             if all(v is None for k, v in vals.items() if k[0] != "other"):
