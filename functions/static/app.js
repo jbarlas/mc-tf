@@ -899,8 +899,9 @@ function toast(msg, isErr) {
   setTimeout(() => { if (t.textContent === msg) t.textContent = ""; }, 4000);
 }
 async function playerAction(action, name, extra) {
-  try { st = await call("POST", "/api/players", { action, name, ...(extra || {}) }); render(); toast(st.message || "Saved."); return true; }
-  catch (e) { toast(e.message, true); $("pErr").textContent = e.message; return false; }
+  // What happened is said once: a success on the green line, a refusal on the error line.
+  try { st = await call("POST", "/api/players", { action, name, ...(extra || {}) }); $("pErr").textContent = ""; render(); toast(st.message || "Saved."); return true; }
+  catch (e) { $("pToast").textContent = ""; $("pErr").textContent = e.message; return false; }
 }
 // A question about one player, asked in a row right under that player: REMOVE and MAKE
 // OPERATOR don't happen on one press. One question at a time; CANCEL has the focus.
@@ -923,6 +924,7 @@ function renderPlayers() {
   const players = (st && st.players) || [];
   if (!changed("players", [players, can("players.ops")])) return;
   const ul = $("playerList"); ul.textContent = ""; askBox = null;
+  if (st && !players.length) { const li = document.createElement("li"); li.className = "small empty"; li.textContent = NO_PLAYERS; ul.appendChild(li); }
   players.forEach((p) => {
     const li = document.createElement("li"); li.className = "player";
     const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;

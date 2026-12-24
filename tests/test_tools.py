@@ -253,5 +253,23 @@ class NewWorld(unittest.TestCase):
                                "Type a folder name."])
 
 
+class PlayersPane(unittest.TestCase):
+    """#21: a refusal is said once, and an empty list says what that means."""
+
+    def test_an_error_is_shown_once(self):
+        app = read("app.js")
+        fn = section(app, "async function playerAction(", "\n}\n")
+        self.assertNotIn("toast(e.message", fn)                             # not on the green line as well
+        self.assertIn('catch (e) { $("pToast").textContent = ""; $("pErr").textContent = e.message; return false; }', fn)
+        self.assertIn('$("pErr").textContent = ""; render(); toast(st.message || "Saved.");', fn)
+
+    def test_empty_list_and_plain_checkbox_wording(self):
+        app, pane = read("app.js"), section(read("index.html"), 'id="pane-players"', 'id="pane-backups"')
+        self.assertIn('const NO_PLAYERS = "Nobody is on the list yet, so nobody can join. Add a Minecraft username below.";', read("tools.js"))
+        self.assertIn("if (st && !players.length) {", section(app, "function renderPlayers()", "\n}\n"))
+        self.assertIn("Check that this Minecraft account exists</label>", pane)
+        self.assertNotIn("Mojang", pane)
+
+
 if __name__ == "__main__":
     unittest.main()

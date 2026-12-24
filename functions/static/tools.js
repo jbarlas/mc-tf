@@ -74,3 +74,6 @@ function nameProblem(name) {
   if (name.length < 2) return "At least 2 characters.";
   return "Lowercase letters, digits and dashes only, starting with a letter or digit (2-32 characters).";
 }
+
+// ---- Players
+const NO_PLAYERS = "Nobody is on the list yet, so nobody can join. Add a Minecraft username below.";

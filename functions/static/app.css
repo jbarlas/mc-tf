@@ -137,6 +137,7 @@ select.inp { background-image: linear-gradient(45deg, transparent 50%, #f2ead8 5
 .warnbox { display: none; padding: 10px; margin: 0 0 10px; background: rgba(120,30,20,.55); box-shadow: inset 0 0 0 2px #d9453b; }
 .warnbox.on { display: block; } .warnbox p { margin: 0 0 8px; }
 .players .warnbox.ask { margin: 0; }
+.players .empty { margin: 0; padding: 8px 10px; background: rgba(0,0,0,.45); color: var(--light); }
 .confirm-screen { justify-content: center; }
 .confirm-screen .row-actions .btn, .warnbox.ask .row-actions .btn { flex: 1 1 120px; }
 /* Touch screens: nothing in a player row or a question is smaller than 40 px (X was 24 x 24, right beside OP). */
