@@ -234,6 +234,9 @@ def valid_world_name(name):
 # textContent.
 MAX_TITLE = 32
 _TITLE_OK = frozenset(("L", "M", "N", "P", "S"))
+# Letters and symbols that draw nothing (Hangul fillers, braille blank, Khmer inherent vowels):
+# refused, so a name can't look empty. (Zero-width spaces are format characters, refused above.)
+_TITLE_BLANK = frozenset("\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
 
 
 def clean_title(t):
@@ -246,10 +249,13 @@ def clean_title(t):
         cat = unicodedata.category(ch)
         if cat == "Zs":
             ch = " "
-        elif ch == "\u00a7" or (cat[0] not in _TITLE_OK and ch != "\u200d"):
+        elif ch == "\u00a7" or ch in _TITLE_BLANK or (cat[0] not in _TITLE_OK and ch != "\u200d"):
             return None
         out.append(ch)
     t = re.sub(" {2,}", " ", "".join(out)).strip(" ")
+    # At least one character that shows on its own (not only marks, joiners or variation selectors).
+    if not any(unicodedata.category(ch)[0] in "LNPS" for ch in t):
+        return None
     return t if 1 <= len(t) <= MAX_TITLE else None
 
 

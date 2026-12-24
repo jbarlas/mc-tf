@@ -136,6 +136,9 @@ def valid_world_name(name):
 
 MAX_TITLE = 32
 _TITLE_OK = frozenset(("L", "M", "N", "P", "S"))
+# Letters and symbols that draw nothing (Hangul fillers, braille blank, Khmer inherent vowels):
+# refused, so a name can't look empty. (Zero-width spaces are format characters, refused above.)
+_TITLE_BLANK = frozenset("\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
 
 
 def clean_title(t):
@@ -147,10 +150,13 @@ def clean_title(t):
         cat = unicodedata.category(ch)
         if cat == "Zs":
             ch = " "
-        elif ch == "\u00a7" or (cat[0] not in _TITLE_OK and ch != "\u200d"):
+        elif ch == "\u00a7" or ch in _TITLE_BLANK or (cat[0] not in _TITLE_OK and ch != "\u200d"):
             return None
         out.append(ch)
     t = re.sub(" {2,}", " ", "".join(out)).strip(" ")
+    # At least one character that shows on its own (not only marks, joiners or variation selectors).
+    if not any(unicodedata.category(ch)[0] in "LNPS" for ch in t):
+        return None
     return t if 1 <= len(t) <= MAX_TITLE else None
 
 
@@ -1326,9 +1332,10 @@ def apply_players(old, new):
 
 def chat_title(cfg, name):
     """The world's display name for a chat line: validated already (no control characters, no
-    section sign); this makes sure again, since `say` would turn a "\u00a7" into a colour code."""
+    section sign); this makes sure again, since `say` would turn a "\u00a7" into a colour code. "@" goes
+    too: `say` expands target selectors (@a, @p, @e...) into player names."""
     t = (cfg["worlds"].get(name) or {}).get("title") or default_title(name)
-    t = "".join("" if ch == "\u00a7" else " " if unicodedata.category(ch)[0] in "CZ" and ch != "\u200d" else ch
+    t = "".join("" if ch in "\u00a7@" else " " if unicodedata.category(ch)[0] in "CZ" and ch != "\u200d" else ch
                 for ch in t)
     return " ".join(t.split()) or name
 

@@ -593,7 +593,6 @@ const GLYPHS = {
 // (other scripts, an all-emoji name) is drawn from the browser's own font at 7 px and turned
 // into blocks, so every name gets some lettering. A character the browser can't draw at all
 // leaves no blocks and is skipped.
-const TITLE_MAX_LINE = 96;   // cells: about 16 letters, the widest line that stays readable on a phone
 const TITLE_ONE_LINE = 66;   // cells: longer than this and the name has a space -> two lines
 function graphemes(s) {
   try { return Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s), (x) => x.segment); }
@@ -635,8 +634,9 @@ function glyphFor(ch) {
   return glyphCache.get(ch);
 }
 const glyphsWidth = (gs) => gs.reduce((w, g) => w + g[0].length + 1, 0) - (gs.length ? 1 : 0);
-// One or two lines of glyphs. Two when the name is too wide for one: broken at the space that
-// balances the lines best, or, with no usable space, in the middle of the word.
+// One or two lines of glyphs. Two when the name is too wide for one and has a space: broken at
+// the space that balances the lines best. Words are never broken; a line that is still too
+// wide makes the whole title smaller (the canvas is scaled to the width).
 function titleLines(text) {
   const gs = [];
   // Emoji next to words would be lumps of stone: they are left to the tab title and the
@@ -646,13 +646,10 @@ function titleLines(text) {
   for (const ch of chars) { const g = glyphFor(ch); if (g && !(g === GLYPHS[" "] && (!gs.length || gs[gs.length - 1] === GLYPHS[" "]))) gs.push(g); }
   while (gs.length && gs[gs.length - 1] === GLYPHS[" "]) gs.pop();
   const total = glyphsWidth(gs);
-  if (total <= TITLE_ONE_LINE || gs.length < 2 || (total <= TITLE_MAX_LINE && !gs.includes(GLYPHS[" "]))) return gs.length ? [gs] : [];
+  if (total <= TITLE_ONE_LINE || !gs.includes(GLYPHS[" "])) return gs.length ? [gs] : [];
   let best = null;
   gs.forEach((g, i) => { if (g === GLYPHS[" "]) { const a = gs.slice(0, i), b = gs.slice(i + 1), m = Math.max(glyphsWidth(a), glyphsWidth(b)); if (!best || m < best.m) best = { m, lines: [a, b] }; } });
-  if (!best || best.m > TITLE_MAX_LINE) {
-    let i = 1; while (i < gs.length - 1 && glyphsWidth(gs.slice(0, i + 1)) <= total / 2) i++;
-    best = { lines: [gs.slice(0, i), gs.slice(i)] };
-  }
+  if (!best) return [gs];   // one word: never broken, the lettering shrinks to fit instead
   return best.lines.map((l) => { while (l.length && l[0] === GLYPHS[" "]) l.shift(); return l; });
 }
 function drawTitle(name) {

@@ -9,7 +9,7 @@ import unittest
 
 from helpers import FakeCompute, FakeRequest, MOD_EMAIL, OWNER_EMAIL, id_token, load_agent, load_main
 
-OWNER_KEY, FRIEND_KEY = "owner-token", "friend-token"
+KEY = "friend-token"  # the one page key; the role comes from the Google account
 BASE = {"seed": "", "mode": "survival", "difficulty": "normal", "level_type": "normal", "hardcore": False, "created": 0}
 WORLD = {"mode": "survival", "difficulty": "normal", "level_type": "normal"}
 
@@ -37,6 +37,9 @@ BAD = [
     "line\u2028sep", "para\u2029sep",
     "private\ue000use", "unassigned\U000e0080", "surrogate\ud800",
     "x" * 500,
+    "\u3164", "\u3164\u3164 \u3164", "a\u3164b", "\u115f", "\u1160x", "\uffa0", "\u2800", "\u17b4",   # blank-looking
+    "\u200d", "\ufe0f", "\u0301\u0301", "\u200d\ufe0f",                           # nothing that shows on its own
+    "\u2060", "\u180e",
 ]
 
 
@@ -96,8 +99,7 @@ class Server(unittest.TestCase):
         self.main._api = self.api
 
     def call(self, method, path, body=None, role="owner"):
-        key, email = {"owner": (OWNER_KEY, OWNER_EMAIL), "moderator": (FRIEND_KEY, MOD_EMAIL),
-                      "friend": (FRIEND_KEY, None)}[role]
+        key, email = KEY, {"owner": OWNER_EMAIL, "moderator": MOD_EMAIL, "friend": None}[role]
         out, code, _ = self.main.page(FakeRequest(method, path, key, body, gtoken=id_token(email=email) if email else None))
         return code, json.loads(out)
 
@@ -265,8 +267,10 @@ class Countdown(unittest.TestCase):
 
     def test_chat_title_sanitises_even_unvalidated_input(self):
         # The config is validated before it gets here; chat_title makes sure again.
-        cfg = {"worlds": {"two": {"title": "\u00a7cRed\nLine\x00 \u202e  x"}, "three": {"title": "\u00a7\n"}}}
+        cfg = {"worlds": {"two": {"title": "\u00a7cRed\nLine\x00 \u202e  x"}, "three": {"title": "\u00a7\n"},
+                          "four": {"title": "Hi @a and @p, @e[type=x]"}}}
         self.assertEqual(self.a.chat_title(cfg, "two"), "cRed Line x")
+        self.assertEqual(self.a.chat_title(cfg, "four"), "Hi a and p, e[type=x]")
         self.assertEqual(self.a.chat_title(cfg, "three"), "three")
         self.assertEqual(self.a.chat_title(cfg, "my-world"), "My World")
 
