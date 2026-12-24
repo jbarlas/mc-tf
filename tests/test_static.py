@@ -211,8 +211,8 @@ class TitleLayout(unittest.TestCase):
             self.assertNotIn(elsewhere, nav, elsewhere)
         # What's left in the menu: WORLDS (a friend who may switch) and STOP SERVER (who may stop).
         self.assertIn('const worlds = !staff() && can("world.switch"), stop = can("stop") && running();', self.js)
-        self.assertIn('setCls($("stopBtn"), "hide", !stop);', self.js)   # no dead STOP while asleep
-        self.assertIn('setCls($("worldsBtn").parentNode, "hide", !worlds && !stop);', self.js)
+        self.assertIn('setCls($("stopBtn"), "hide", !stop && !slot);', self.js)   # no dead STOP while asleep (at most an invisible slot)
+        self.assertIn('setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);', self.js)
         self.assertIn('data-can="stop">STOP SERVER</button>', nav)
 
     def test_corner_buttons(self):
@@ -246,6 +246,18 @@ class PhoneSceneAndNames(unittest.TestCase):
         self.assertIn("cssH = Math.max(1, innerHeight - top);", ch)
         for src in (scene, ch):
             self.assertIn('addEventListener("scenebox", resizeCanvas);', src)
+
+    def test_stop_row_keeps_its_space_on_phones(self):
+        # Who may stop: while the server is off, STOP SERVER is an invisible, disabled slot, so the
+        # row (and the scene under it) doesn't move when the server wakes. Desktop drops the slot.
+        js, css = read("app.js").decode(), read("app.css").decode()
+        self.assertIn('const slot = can("stop") && !stop && !worlds;', js)
+        self.assertIn('setCls($("stopBtn"), "hide", !stop && !slot);', js)
+        self.assertIn('setCls($("stopBtn"), "slot", slot);', js)
+        self.assertIn('setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);', js)
+        self.assertIn('setDis($("stopBtn"), !running());', js)   # never pressable while it's a slot
+        self.assertIn(".btn.slot { visibility: hidden; }", css)
+        self.assertIn("@media (min-width: 701px) { .half.owner-only.slot-only { display: none !important; } }", css)
 
     def test_server_settings_not_owner_tools(self):
         html, js = read("index.html").decode(), read("app.js").decode()
@@ -600,6 +612,9 @@ class DogLooks(unittest.TestCase):
         self.assertIn('seeing = d.mode === "sit" && !d.turning && lookingNow()', char)
         self.assertIn("clamp(aim, want - LOOK.neck, want + LOOK.neck)", char)   # the head never turns further than a neck can
         scene = read("scene.js").decode()
+        # asleep, the still scene's dog takes no notice of the pointer
+        self.assertIn("if (lookingNow() && !dog.asleep) {", scene)
+        self.assertIn('dog.asleep = mode === "sleep";', scene)
         # the still scene's dog only ever sits or sleeps, and the tilt is drawn for the sitting pose alone
         sit = scene[scene.index('if (mode === "sit") {'):scene.index("const lift = frame")]
         self.assertIn("tilt", sit)

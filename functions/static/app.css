@@ -465,6 +465,10 @@ body.loading canvas#scene { visibility: hidden; }
    spot (Google sign-in, then the owner's or a moderator's tools) are small stone buttons top right. */
 .btn.insign { width: min(100%, 300px); margin: 2px auto 0; padding: 12px 10px; }
 .half.owner-only { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }   /* one or two buttons, always the full width */
+/* STOP SERVER's space kept while the server is off (see render): invisible, so it can't be
+   tabbed to or read out. Only phones need it (the scene starts under the buttons there). */
+.btn.slot { visibility: hidden; }
+@media (min-width: 701px) { .half.owner-only.slot-only { display: none !important; } }
 .corner-btns { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; z-index: 1; }
 .btn.iconbtn { width: auto; min-width: 44px; height: 44px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 9px; text-shadow: 1px 1px 0 #333; }
 .btn.iconbtn .gmark { width: 22px; height: 22px; box-shadow: 0 0 0 1px #111; }
