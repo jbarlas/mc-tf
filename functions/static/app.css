@@ -391,3 +391,17 @@ body.loading canvas#scene { visibility: hidden; }
 .t-hint { display: none; }
 @media (hover: none) { .k-hint { display: none; } .t-hint { display: inline; } }
 #meGrp .addrow { margin-top: 2px; }
+
+/* ---------- How to join: steps, tips and the operator command cards ---------- */
+#helpScreen code { font: 12px/1.5 var(--body); color: #ffef3a; overflow-wrap: anywhere; }
+#helpScreen ol li, #helpScreen ul:not(.cmds) li { margin: 0 0 4px; }
+.tipbox { padding: 8px 10px 8px 12px; background: rgba(0,0,0,.4); box-shadow: inset 3px 0 0 #ffd36b; }
+.ops > p { color: var(--light-soft); }
+.cmds { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.cmd { padding: 8px 10px; background: rgba(0,0,0,.45); box-shadow: inset 0 0 0 1px #5a5a5a; }
+.cmd-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.cmd-top .cmd-syn { flex: 1; min-width: 0; font-size: 13px; }
+.cmd-top .minibtn { flex: none; min-width: 58px; min-height: 24px; padding: 8px; }
+.cmds .cmd-desc { font: 12px/1.5 var(--body); margin: 4px 0 0; color: var(--light); }
+.cmds .cmd-ex { font: 11px/1.5 var(--body); margin: 4px 0 0; color: var(--light-soft); }
+.cmds .cmd-ex code { font-size: 11px; color: #e6e0d4; }

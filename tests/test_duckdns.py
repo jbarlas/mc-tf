@@ -296,7 +296,14 @@ class Page(unittest.TestCase):
             html = f.read()
         self.assertIn('class="tipbox name-only"', html)
         self.assertIn('class="tipbox ip-only"', html)
-        self.assertEqual(html.count('class="fixedName"'), 2)
+        self.assertEqual(html.count('class="fixedName"'), 1)   # named once, in the Add Server step
+        # Each kind of address gets its own steps: Add Server with the name, Direct Connection with an IP.
+        named = html[html.index('<ol class="name-only">'):html.index('class="tipbox name-only"')]
+        by_ip = html[html.index('<ol class="ip-only">'):html.index('class="tipbox ip-only"')]
+        self.assertIn("Add Server", named)
+        self.assertNotIn("Direct Connection", named)
+        self.assertIn("Direct Connection", by_ip)
+        self.assertNotIn("fixedName", by_ip)
 
     def test_no_address_changes_tip_on_the_loading_screen(self):
         with open(os.path.join(ROOT, "functions", "static", "index.html")) as f:

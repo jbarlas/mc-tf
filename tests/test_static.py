@@ -605,5 +605,33 @@ class FirstPaint(unittest.TestCase):
         self.assertIn("if (gsi || !CLIENT_ID_RE.test(clientId", app)
 
 
+class HowToJoin(unittest.TestCase):
+    """The help screen: operator commands as styled cards, and text that matches what the server does."""
+
+    def test_command_cards_are_styled_and_built_without_html(self):
+        js, css = read("app.js").decode(), read("app.css").decode()
+        fn = js[js.index("function renderHelp()"):js.index("// ---------------------------------------------------------------- boot")]
+        for cls in ("cmd-top", "cmd-syn", "cmd-desc", "cmd-ex", "cmd-eg", "minibtn"):
+            self.assertIn('"' + cls + '"', fn)
+        self.assertNotIn("btn copy", fn)          # not the full-size menu button
+        self.assertNotIn("innerHTML", fn)
+        # Every class the cards use has a rule (the list had none, so it fell back to the browser's serif and bullets).
+        for rule in (".cmds { list-style: none;", ".cmd {", ".cmd-top {", ".cmd-top .cmd-syn", ".cmds .cmd-desc { font:", ".cmds .cmd-ex { font:"):
+            self.assertIn(rule, css)
+
+    def test_text_matches_current_behaviour(self):
+        html, js = read("index.html").decode(), read("app.js").decode()
+        help_ = html[html.index('id="helpScreen"'):html.index("</section>", html.index('id="helpScreen"'))]
+        self.assertNotIn("about 3 minutes", help_)
+        self.assertIn("owner or a moderator", help_)                 # either can add a player
+        self.assertIn("Only the owner can make someone an operator", help_)
+        cmds = js[js.index("const CMDS = ["):js.index("function renderHelp()")]
+        self.assertNotIn("Prefer Owner tools", cmds)
+        self.assertEqual(cmds.count("until the server next starts"), 3)   # /whitelist, /op, /difficulty
+        self.assertIn('"!backup"', cmds)
+        # Each entry is [syntax, description, example], all plain text.
+        self.assertEqual(len(re.findall(r'^  \["', cmds, re.M)), 14)
+
+
 if __name__ == "__main__":
     unittest.main()
