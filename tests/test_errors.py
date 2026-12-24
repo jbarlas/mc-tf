@@ -3,15 +3,14 @@
 import json
 import os
 import re
-import subprocess
-import sys
+import hashlib
+import struct
 import unittest
-import xml.etree.ElementTree as ET
 
 from helpers import FRIEND, FakeRequest, load_main
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT = os.path.join(ROOT, "scripts", "make-error-art.py")
+SCRIPT = os.path.join(ROOT, "scripts", "make-error-dog.mjs")
 HEADERS = {
     "Cache-Control": "private, no-store",
     "Referrer-Policy": "no-referrer",
@@ -137,7 +136,7 @@ class Pages(unittest.TestCase):
     def test_assets_are_versioned_and_served(self):
         for page in self.pages().values():
             refs = re.findall(r'(?:href|src)="(/static/[^"?]+)(?:\?v=([0-9a-f]{10}))?"', page.decode())
-            self.assertEqual({p for p, _ in refs}, {"/static/error.css", "/static/dog-puzzled.svg", "/static/favicon.svg", "/static/favicon-32.png"})
+            self.assertEqual({p for p, _ in refs}, {"/static/error.css", "/static/dog-sit.png", "/static/favicon.svg", "/static/favicon-32.png"})
             for path, version in refs:
                 self.assertEqual(version, self.main.STATIC_VERSIONS[path], path)
                 _, code, headers = self.main.page(FakeRequest("GET", path, args={"v": version}))
@@ -154,19 +153,49 @@ class Pages(unittest.TestCase):
 
 
 class Art(unittest.TestCase):
-    def test_committed_file_matches_the_generator(self):
-        r = subprocess.run([sys.executable, SCRIPT, "--check"], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+    """The dog on the error pages is the scene's own, drawn by character.js's code (scripts/make-error-dog.mjs)."""
 
-    def test_the_dog_is_inert_and_in_the_dogs_own_colours(self):
-        text = static("dog-puzzled.svg").decode()
-        root = ET.fromstring(text)
-        self.assertEqual({el.tag.split("}")[-1] for el in root.iter()}, {"svg", "rect"})
-        self.assertLessEqual({a for el in root.iter() for a in el.attrib}, {"viewBox", "shape-rendering", "x", "y", "width", "height", "fill"})
-        self.assertNotRegex(text.lower(), r"<script|javascript:|url\(|@import|<style|href")
-        with open(os.path.join(ROOT, "functions", "static", "character.js")) as f:
-            palette = set(re.findall(r"#[0-9a-f]{6}", re.search(r"const DOGC = \{([^}]*)\}", f.read()).group(1)))
-        self.assertLessEqual({el.attrib["fill"] for el in root.iter() if "fill" in el.attrib}, palette)
+    def test_the_picture_is_a_png_shown_at_twice_its_size(self):
+        png = static("dog-sit.png")
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        w, h, depth, ctype = struct.unpack(">IIBB", png[16:26])
+        self.assertEqual((depth, ctype), (8, 6))                      # RGBA: the sky shows through around it
+        main = load_main()
+        self.assertIn(f'width="{w * 2}" height="{h * 2}"'.encode(), main.NOT_FOUND_PAGE)
+        self.assertIn(f"width: {w * 2}px; height: {h * 2}px;", static("error.css").decode())
+        self.assertIn("image-rendering: pixelated", static("error.css").decode())   # enlarged with hard edges, as the scene looks
+        self.assertLess(len(png), 20000)
+
+    def test_it_was_drawn_from_the_scene_dogs_current_code(self):
+        # The same pieces of character.js the script cuts out, and the state it draws; the picture
+        # records their hash. A change to the scene dog fails here until the script is run again.
+        with open(os.path.join(ROOT, "functions", "static", "character.js"), encoding="utf-8") as f:
+            text = f.read()
+        with open(SCRIPT, encoding="utf-8") as f:
+            script = f.read()
+        cuts = [r"^const clamp = .*\n", r"^function boxFaces\([\s\S]*?^\}\n", r"^function darkCopy\([\s\S]*?^\}\n",
+                r"^function drawBoxes\([\s\S]*?^\}\n", r"^const DOGC = [\s\S]*?^function drawDog\([\s\S]*?^\}\n"]
+        for cut in cuts:
+            self.assertIn("/" + cut.replace("\\n", "\\n") + "/m", script, cut)   # the script cuts by the same patterns
+        source = "".join(re.search(cut, text, re.M).group(0) for cut in cuts)
+        state = re.search(r"const STATE = \{ pose: \"(\w+)\", yaw: ([\d.]+), headYaw: ([\d.]+), headPitch: ([\d.]+), scale: (\d+) \};", script)
+        self.assertEqual(state.group(1), "sit")
+        as_json = '{"pose":"%s","yaw":%s,"headYaw":%s,"headPitch":%s,"scale":%s}' % state.groups()
+        recorded = re.search(rb"tEXtSource\x00([0-9a-f]{64})", static("dog-sit.png"))
+        self.assertIsNotNone(recorded)
+        self.assertEqual(recorded.group(1).decode(), hashlib.sha256((source + as_json).encode()).hexdigest())
+
+    def test_the_pose_is_one_the_scene_uses(self):
+        with open(os.path.join(ROOT, "functions", "static", "character.js"), encoding="utf-8") as f:
+            text = f.read()
+        with open(SCRIPT, encoding="utf-8") as f:
+            script = f.read()
+        yaw, head, pitch = map(float, re.search(r"yaw: ([\d.]+), headYaw: ([\d.]+), headPitch: ([\d.]+)", script).groups())
+        self.assertIn("rest ? 0.87", text)                                    # the resting three-quarter view
+        self.assertEqual(yaw, 0.87)
+        self.assertIn("d.facing * 0.4 * Math.sin(clock * 0.8)", text)         # how far the sitting dog looks about
+        self.assertLessEqual(abs(head - yaw), 0.4)
+        self.assertLessEqual(pitch, float(re.search(r"tip: ([\d.]+)", text).group(1)))
 
 
 if __name__ == "__main__":

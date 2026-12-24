@@ -2640,7 +2640,7 @@ ERROR_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
 
 
 def error_page(code, title, say):
-    """One error page: the sign, the puzzled dog (our own art) and the way back. Fixed text only:
+    """One error page: the sign, the scene's own dog (a still of it, scripts/make-error-dog.mjs) and the way back. Fixed text only:
     nothing from the request (its address, its method, a header) and nothing about what went
     wrong is ever written into it. The button goes to the bare page address; the link's key is
     not in it (the page keeps a link that worked in the browser's own storage)."""
@@ -2653,7 +2653,8 @@ def error_page(code, title, say):
         '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">\n'
         '<link rel="stylesheet" href="/static/error.css"></head>\n'
         '<body><main class="oops">\n'
-        '<img class="dog" src="/static/dog-puzzled.svg" alt="" width="144" height="120">\n'
+        '<p class="pup"><img class="dog" src="/static/dog-sit.png" alt="" width="150" height="176">'
+        '<span class="mark" aria-hidden="true">?</span></p>\n'
         f'<div class="plaque"><p class="code">{code}</p><h1>{title}</h1><p class="say">{say}</p></div>\n'
         '<a class="btn" href="/">BACK TO THE PAGE</a>\n'
         '</main></body></html>\n').encode())
@@ -2727,6 +2728,38 @@ def skin_response(request):
         return _json(400, {"error": "Bad request."})
     status, headers, png = skin.handle_skin(body.get("name"), client_ip(request), None)
     return png, status, {**SECURITY_HEADERS, **headers}
+
+
+def own_every_address():
+    """Called once, while functions-framework is loading this file: make sure every address
+    reaches page(), so every answer is ours (our headers, our caching, our error pages).
+
+    The framework builds a Flask app, and Flask on its own serves the folder named "static"
+    beside this file at /static/: those files would go out with none of our headers, and a
+    missing one with the framework's bare 404. That route is the only one the app has while
+    this file loads (the framework adds its catch-all afterwards), so the app gets a fresh,
+    empty map here. The framework also answers /robots.txt and /favicon.ico itself, with a
+    bare 404; for the page, that becomes our 404 page too.
+
+    Returns whether anything was done (not under the unit tests: no Flask there)."""
+    try:
+        import flask
+    except ImportError:
+        return False
+    if not flask.has_app_context():
+        return False
+    app = flask.current_app
+    if [rule.endpoint for rule in app.url_map.iter_rules()] != ["static"]:
+        return False   # not the app we know: leave it alone (tests/test_framework_real.py would say so)
+    app.url_map = type(app.url_map)()
+    app.view_functions.pop("static", None)
+    app.static_folder = None
+    if os.environ.get("FUNCTION_TARGET") == "page":
+        app.register_error_handler(404, lambda exc: not_found())
+    return True
+
+
+own_every_address()
 
 
 @functions_framework.http

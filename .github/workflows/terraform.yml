@@ -39,11 +39,11 @@ jobs:
           node --check functions/static/scene.js
       - name: Unit tests (no cloud access; Google modules are stubbed)
         run: python3 -m unittest discover -s tests -v
-      - name: Sign-in test with the real, pinned google-auth (real RSA signatures; still no cloud access)
+      - name: Tests with the real, pinned packages (google-auth with real RSA signatures; the app as functions-framework builds it; still no cloud access)
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r functions/requirements.txt
-          REQUIRE_REAL_JWT=1 "$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p 'test_signin_real.py' -v
+          REQUIRE_REAL_JWT=1 REQUIRE_REAL_FRAMEWORK=1 "$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p 'test_*_real.py' -v
 
   secret-scan:
     runs-on: ubuntu-latest
