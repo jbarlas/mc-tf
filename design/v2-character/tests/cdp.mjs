@@ -1,9 +1,50 @@
 // A tiny headless-Chrome driver over the DevTools protocol. No dependencies: Node's built-in
-// WebSocket plus a Chromium headless shell that is already on the machine (never a visible window).
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
+// WebSocket plus a Chromium that is already on the machine.
+//
+// NEVER A VISIBLE WINDOW. Whatever binary is used (the cached headless shell, or CHROME_BIN, which
+// may be a full Chrome), it is always started with --headless=new, and launch() refuses to go on
+// unless the browser itself reports that it is headless. Each browser gets its own throwaway
+// profile folder, and is stopped by its own process id (never by name), so other sessions'
+// browsers are left alone. See tests/README.md.
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
+
+const PROFILE_PREFIX = "mcv2-";                 // <tmp>/mcv2-<our pid>-XXXXXX
+const live = new Map();                         // browser pid -> profile folder, for the ones this process started
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+const removeDir = (dir) => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch (e) { /* busy: the next run sweeps it */ } };
+function stop(pid, dir) { try { process.kill(pid, "SIGKILL"); } catch (e) { /* already gone */ } live.delete(pid); removeDir(dir); }
+
+// The flags every browser is started with. --headless=new must be there; see assertHeadless.
+export function browserArgs(dir) {
+  return ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + dir, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio",
+    "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "about:blank"];
+}
+export function assertHeadless(args) {
+  if (!args.includes("--headless=new")) throw new Error("Refusing to start a browser without --headless=new: tests must never open a visible window.");
+  if (args.some((a) => /^--(no-headless|headless=(false|0|off)|start-(maximized|fullscreen)|kiosk|app=)/.test(a))) throw new Error("Refusing to start a browser with a flag that shows a window.");
+  if (!args.some((a) => a.startsWith("--user-data-dir=") && a.includes(PROFILE_PREFIX))) throw new Error("Refusing to start a browser without its own throwaway profile.");
+}
+// Left-overs from a test run that died: profile folders whose owning process is gone. The browser
+// recorded in the folder is stopped by its pid, and only if that pid is still running on this folder.
+export function sweepStale() {
+  let names = []; try { names = readdirSync(tmpdir()); } catch (e) { return 0; }
+  let n = 0;
+  for (const name of names) {
+    const m = name.match(/^mcv2-(\d+)-/); if (!m || alive(+m[1])) continue;
+    const dir = join(tmpdir(), name);
+    try {
+      const pid = +readFileSync(join(dir, "browser.pid"), "utf8");
+      if (pid > 1 && alive(pid) && execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).includes(dir)) process.kill(pid, "SIGKILL");
+    } catch (e) { /* no pid file, or the browser is gone */ }
+    removeDir(dir); n++;
+  }
+  return n;
+}
+process.on("exit", () => { for (const [pid, dir] of live) stop(pid, dir); });
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(130));
 
 function findChrome() {
   if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
@@ -15,13 +56,16 @@ function findChrome() {
 }
 
 export async function launch({ width = 1280, height = 800, dpr = 1, mobile = false, touch = false, reducedMotion = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "mcv2-"));
-  const proc = spawn(findChrome(), ["--remote-debugging-port=0", "--user-data-dir=" + dir, "--no-first-run", "--hide-scrollbars", "--mute-audio",
-    "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  sweepStale();
+  const dir = mkdtempSync(join(tmpdir(), PROFILE_PREFIX + process.pid + "-")), args = browserArgs(dir);
+  assertHeadless(args);
+  const proc = spawn(findChrome(), args, { stdio: ["ignore", "ignore", "pipe"] });
+  live.set(proc.pid, dir); writeFileSync(join(dir, "browser.pid"), String(proc.pid));
   const wsUrl = await new Promise((ok, fail) => {
     let buf = ""; const t = setTimeout(() => fail(new Error("Chrome did not start: " + buf)), 15000);
     proc.stderr.on("data", (d) => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(t); ok(m[1]); } });
-  });
+    proc.on("exit", () => { clearTimeout(t); fail(new Error("Chrome exited at start: " + buf)); });
+  }).catch((e) => { stop(proc.pid, dir); throw e; });
   const ws = new WebSocket(wsUrl); await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
   let id = 0; const waiting = new Map(), handlers = [];
   ws.onmessage = (ev) => {
@@ -30,6 +74,8 @@ export async function launch({ width = 1280, height = 800, dpr = 1, mobile = fal
     else if (m.method) handlers.forEach((h) => h(m));
   };
   const raw = (method, params = {}, sessionId) => new Promise((ok, fail) => { waiting.set(++id, [ok, fail]); ws.send(JSON.stringify({ id, method, params, sessionId })); });
+  const version = await raw("Browser.getVersion");   // the browser's own word for it: a visible Chrome does not say "Headless"
+  if (!/headless/i.test(version.userAgent + " " + version.product)) { stop(proc.pid, dir); throw new Error("Refusing to drive a browser that is not headless (" + version.product + ")."); }
   const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
   const send = (method, params) => raw(method, params, sessionId);
@@ -60,7 +106,8 @@ export async function launch({ width = 1280, height = 800, dpr = 1, mobile = fal
     async shot(file, clip) { const { data } = await send("Page.captureScreenshot", { format: "png", ...(clip ? { clip: { ...clip, scale: clip.scale || 1 } } : {}) }); if (file) (await import("node:fs")).writeFileSync(file, Buffer.from(data, "base64")); return data; },
     async startCast(cb, opts = {}) { onFrame = cb; await send("Page.startScreencast", { format: "jpeg", quality: 85, everyNthFrame: 1, ...opts }); },
     async stopCast() { await send("Page.stopScreencast"); onFrame = null; },
-    async close() { try { ws.close(); } catch (e) { /* closed */ } proc.kill("SIGKILL"); await sleep(100); try { rmSync(dir, { recursive: true, force: true }); } catch (e) { /* busy */ } },
+    pid: proc.pid, profile: dir, product: version.product,
+    async close() { try { ws.close(); } catch (e) { /* closed */ } try { process.kill(proc.pid, "SIGKILL"); } catch (e) { /* gone */ } await sleep(100); stop(proc.pid, dir); },
   };
   return page;
 }

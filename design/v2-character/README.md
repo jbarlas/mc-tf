@@ -112,6 +112,8 @@ here with the cloud stubbed, and `node tests/live.mjs` checks it in a browser.
 
 ## Tests (headless Chrome, nothing on screen, no downloads)
 
+The browser helper always runs headless and refuses to do anything else; see [tests/README.md](tests/README.md).
+
 `tests/cdp.mjs` drives a Chromium headless shell over the DevTools protocol with Node's built-in
 WebSocket. Start `MOCK_FAST=1 python3 dev_server.py` first.
 
