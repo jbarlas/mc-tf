@@ -1,11 +1,16 @@
 output "start_page" {
   description = "Base URL of the start page (useless without a #k=... token)."
+  value       = local.page_url
+}
+
+output "start_page_run_app" {
+  description = "The page's own Cloud Run address. It keeps working when hosting_site_id is set (it is where the web.app address sends its requests) and is the one to use if Firebase Hosting is ever down."
   value       = google_cloudfunctions2_function.page.service_config[0].uri
 }
 
 output "start_link" {
   description = "The one link, for you and your friends: shows status/address and can start the server. Owners and moderators sign in with Google on it (README \"Owner sign-in\"). `terraform output -raw start_link`"
-  value       = "${google_cloudfunctions2_function.page.service_config[0].uri}/#k=${local.start_token}"
+  value       = "${local.page_url}/#k=${local.start_token}"
   sensitive   = true
 }
 

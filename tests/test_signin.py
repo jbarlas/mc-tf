@@ -21,8 +21,8 @@ OWNER_POSTS = (("/api/stop", {}), ("/api/world/create", {"name": "new-one", "mod
                ("/api/world/switch", {"name": "world"}))
 
 
-def call(main, method, path, key=None, body=None, gtoken=None):
-    out, code, headers = main.page(FakeRequest(method, path, key, body, gtoken=gtoken))
+def call(main, method, path, key=None, body=None, gtoken=None, **kw):
+    out, code, headers = main.page(FakeRequest(method, path, key, body, gtoken=gtoken, **kw))
     return code, json.loads(out), headers
 
 
@@ -327,9 +327,13 @@ def cookies_of(headers):
 
 
 class Redirect(Base):
-    """Signing in: to Google and back with a form POST; the token ends up in an HttpOnly cookie."""
+    """Signing in: to Google and back with a form POST; the token ends up in an HttpOnly cookie.
+
+    There is ONE cookie, "__session" (the only name Firebase Hosting lets through): "f." + a
+    random value while a sign-in is under way, then "s." + the ID token."""
     env = {"MODERATOR_EMAILS": "mod@example.com"}
-    FLOW, SESSION = "__Host-mc-signin", "__Host-mc-g"
+    COOKIE = "__session"
+    GONE = ("", {"Path=/", "Max-Age=0", "Secure", "HttpOnly", "SameSite=Lax"})
 
     def start(self, key=KEY, **kw):
         out, code, headers = self.main.page(FakeRequest("POST", "/api/signin/start", key, {}, **kw))
@@ -342,11 +346,12 @@ class Redirect(Base):
         from urllib.parse import parse_qsl, urlsplit
         url = urlsplit(out["url"])
         self.assertEqual((url.scheme, url.netloc, url.path, url.fragment), ("https", "accounts.google.com", "/o/oauth2/v2/auth", ""))
-        return cookies_of(headers)[self.FLOW][0], dict(parse_qsl(url.query))
+        self.assertEqual(set(cookies_of(headers)), {self.COOKIE})
+        return cookies_of(headers)[self.COOKIE][0], dict(parse_qsl(url.query))
 
     def finish(self, flow, form, **kw):
         from urllib.parse import urlencode
-        cookies = {self.FLOW: flow} if flow is not None else {}
+        cookies = {self.COOKIE: flow} if flow is not None else {}
         raw = form if isinstance(form, bytes) else urlencode(form).encode()
         body, code, headers = self.main.page(FakeRequest("POST", "/signin", raw=raw, cookies=cookies, **kw))
         return code, headers, cookies_of(headers)
@@ -358,13 +363,13 @@ class Redirect(Base):
                          {"client_id": CLIENT_ID, "response_type": "id_token", "response_mode": "form_post",
                           "scope": "openid email", "redirect_uri": "https://page.example/signin", "prompt": "select_account"})
         self.assertEqual(set(q), {"client_id", "response_type", "response_mode", "scope", "redirect_uri", "prompt", "state", "nonce"})
-        for secret in (KEY, KEY, flow, "owner@example.com"):
+        for secret in (KEY, KEY, flow[2:], "owner@example.com"):
             self.assertNotIn(secret, out["url"])
         self.assertRegex(q["state"], r"^[0-9a-f]{64}$")
         self.assertRegex(q["nonce"], r"^[0-9a-f]{64}$")
         self.assertNotEqual(q["state"], q["nonce"])
-        value, attrs = cookies_of(headers)[self.FLOW]
-        self.assertRegex(value, r"^[A-Za-z0-9_-]{43}$")
+        value, attrs = cookies_of(headers)[self.COOKIE]
+        self.assertRegex(value, r"^f\.[A-Za-z0-9_-]{43}$")
         # SameSite=None: Google's POST back is cross-site, and a Lax cookie would not come with it.
         self.assertEqual(attrs, {"Path=/", "Max-Age=600", "Secure", "HttpOnly", "SameSite=None"})
         self.assertNotEqual(self.begin()[0], self.begin()[0])   # fresh every time
@@ -391,14 +396,19 @@ class Redirect(Base):
         token = id_token(nonce=q["nonce"])
         code, headers, cookies = self.finish(flow, {"id_token": token, "state": q["state"]})
         self.assertEqual((code, dict(headers)["Location"]), (303, "/"))
-        self.assertEqual(dict(headers)["Cache-Control"], "no-store")
-        self.assertEqual(cookies[self.SESSION], (token, {"Path=/", "Max-Age=3600", "Secure", "HttpOnly", "SameSite=Lax"}))
-        self.assertEqual(cookies[self.FLOW], ("", {"Path=/", "Max-Age=0", "Secure", "HttpOnly", "SameSite=None"}))  # single use
+        self.assertEqual(dict(headers)["Cache-Control"], "private, no-store")
+        # the attempt is replaced by the session: one cookie, one Set-Cookie header
+        self.assertEqual([k for k, _ in headers].count("Set-Cookie"), 1)
+        self.assertEqual(cookies, {self.COOKIE: ("s." + token, {"Path=/", "Max-Age=3600", "Secure", "HttpOnly", "SameSite=Lax"})})
         for k, v in headers:
             if k != "Set-Cookie":
                 self.assertNotIn(token, v)                       # never in an address
-        code, st, _ = call(self.main, "GET", "/api/status", KEY, gtoken=cookies[self.SESSION][0])
+        code, st, _ = call(self.main, "GET", "/api/status", KEY, cookies={self.COOKIE: cookies[self.COOKIE][0]})
         self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok"}))
+        # an attempt cookie is not a session, and neither is a bare token
+        for value in (flow, token, "f." + token, "s." + flow[2:]):
+            st = call(self.main, "GET", "/api/status", KEY, cookies={self.COOKIE: value})[1]
+            self.assertEqual(st["role"], "friend", value[:12])
         # the cookie without the key is nothing
         out, code, _ = self.main.page(FakeRequest("GET", "/api/status", None, gtoken=token))
         self.assertEqual(code, 404)
@@ -408,22 +418,27 @@ class Redirect(Base):
         other_flow, other_q = self.begin()
         good = {"id_token": id_token(nonce=q["nonce"]), "state": q["state"]}
         refused = {
-            "no attempt cookie": (None, good),
             "another browser's attempt": (other_flow, good),
             "wrong state": (flow, dict(good, state="0" * 64)),
             "no state": (flow, {"id_token": good["id_token"]}),
-            "malformed cookie": ("x" * 43 + "!", good),
+            "malformed cookie": ("f." + "x" * 43 + "!", good),
             "not a form": (flow, b"\xff\xfe"),
             "too big": (flow, b"state=" + q["state"].encode() + b"&id_token=" + b"a" * 9000),
         }
         for why, (cookie, form) in refused.items():
             code, headers, cookies = self.finish(cookie, form)
             # on to the page, not signed in, and told nothing (a slow or doubled sign-in ends here too)
-            self.assertEqual((code, dict(headers)["Location"], set(cookies)), (303, "/", {self.FLOW}), why)
-            self.assertEqual(cookies[self.FLOW][0], "", why)
+            self.assertEqual((code, dict(headers)["Location"], cookies), (303, "/", {self.COOKIE: self.GONE}), why)
+        # No attempt came with it (none, a session, or anything else): nothing is set, so a form
+        # another site posts here can't sign anybody out.
+        for why, cookie in (("no cookie", None), ("a session", "s." + id_token()), ("junk", "x" * 43), ("old name", None)):
+            kw = {"cookies": {"__Host-mc-signin": flow[2:]}} if why == "old name" else {}
+            code, headers, cookies = self.finish(cookie, good, **kw) if not kw else (
+                lambda r: (r[1], r[2], cookies_of(r[2])))(self.main.page(FakeRequest("POST", "/signin", raw=b"state=" + q["state"].encode(), **kw)))
+            self.assertEqual((code, dict(headers)["Location"], cookies), (303, "/", {}), why)
         # a body of unknown or zero length is never read
         for length in (None, 0, 9000):
-            req = FakeRequest("POST", "/signin", raw=b"x" * 20000, cookies={self.FLOW: flow})
+            req = FakeRequest("POST", "/signin", raw=b"x" * 20000, cookies={self.COOKIE: flow})
             req.content_length = length
             req.get_data = lambda cache=True: self.fail("the body was read")
             self.assertEqual(self.main.page(req)[1], 303, length)
@@ -439,10 +454,9 @@ class Redirect(Base):
         }
         for why, token in not_signed_in.items():
             code, headers, cookies = self.finish(flow, {"id_token": token, "state": q["state"]})
-            self.assertEqual((code, set(cookies)), (303, {self.FLOW}), why)   # back to the page, no session
-            self.assertEqual(cookies[self.FLOW][0], "", why)
+            self.assertEqual((code, cookies), (303, {self.COOKIE: self.GONE}), why)   # back to the page, no session
         # and the real one still works: none of the above used anything up on the server
-        self.assertIn(self.SESSION, self.finish(flow, good)[2])
+        self.assertEqual(self.finish(flow, good)[2][self.COOKIE][0], "s." + good["id_token"])
 
     def test_unverified_or_unknown_accounts_are_signed_in_as_nobody(self):
         flow, q = self.begin()
@@ -450,20 +464,20 @@ class Redirect(Base):
                              (id_token(email_verified=False, nonce=q["nonce"]), "denied")):
             code, headers, cookies = self.finish(flow, {"id_token": token, "state": q["state"]})
             self.assertEqual(code, 303)
-            st = call(self.main, "GET", "/api/status", KEY, gtoken=cookies[self.SESSION][0])[1]
+            st = call(self.main, "GET", "/api/status", KEY, cookies={self.COOKIE: cookies[self.COOKIE][0]})[1]
             self.assertEqual((st["role"], st["signin"]["state"]), ("friend", state))
 
     def test_made_up_answers_never_reach_the_owners_log(self):
         # Anyone can POST /signin without a key, with a cookie and state of their own making.
-        flow = "A" * 43
-        state = self.main._flow_hash("state", flow)
+        flow = "f." + "A" * 43
+        state = self.main._flow_hash("state", flow[2:], "page.example")
         self.main.log_event("warn", "a real problem")
         before, printed = list(self.main._events), []
         self.main.print = lambda *a: printed.append(a)
         try:
             for i in range(self.main.PAGE_EVENTS * 3):
                 code, headers, cookies = self.finish(flow, {"id_token": "x.y.z", "state": state})
-                self.assertEqual((code, set(cookies)), (303, {self.FLOW}))
+                self.assertEqual((code, set(cookies)), (303, {self.COOKIE}))
         finally:
             del self.main.print
         self.assertEqual(list(self.main._events), before)   # nothing added, nothing pushed out
@@ -471,11 +485,11 @@ class Redirect(Base):
         self.assertEqual(call(self.main, "GET", "/api/logs", KEY, gtoken=id_token())[1]["lines"][-1][2][-14:], "a real problem")
 
     def test_unknown_addresses_get_one_plain_page(self):
-        pages = [self.main.page(FakeRequest(m, p, cookies={self.FLOW: "A" * 43}))
+        pages = [self.main.page(FakeRequest(m, p, cookies={self.COOKIE: "f." + "A" * 43}))
                  for m, p in (("GET", "/signin"), ("GET", "/nope"), ("POST", "/nope"), ("GET", "/static/nope.js"), ("PUT", "/signin"))]
         for body, code, headers in pages:
             self.assertEqual((code, body, headers["Content-Type"]), (404, self.main.NOT_FOUND_PAGE, "text/html; charset=utf-8"))
-            self.assertEqual((headers["Cache-Control"], headers["X-Content-Type-Options"]), ("no-store", "nosniff"))
+            self.assertEqual((headers["Cache-Control"], headers["X-Content-Type-Options"]), ("private, no-store", "nosniff"))
             self.assertNotIn("Set-Cookie", headers)
         for word in (b"signin", b"google", b"key", b"<script", b"style"):
             self.assertNotIn(word, self.main.NOT_FOUND_PAGE.lower())
@@ -485,11 +499,11 @@ class Redirect(Base):
     def test_callback_is_post_only_and_off_without_sign_in(self):
         flow, q = self.begin()
         form = {"id_token": id_token(nonce=q["nonce"]), "state": q["state"]}
-        out, code, headers = self.main.page(FakeRequest("GET", "/signin", cookies={self.FLOW: flow}))
+        out, code, headers = self.main.page(FakeRequest("GET", "/signin", cookies={self.COOKIE: flow}))
         self.assertEqual(code, 404)
         main = load_main(GOOGLE_CLIENT_ID="")
         from urllib.parse import urlencode
-        out, code, headers = main.page(FakeRequest("POST", "/signin", raw=urlencode(form).encode(), cookies={self.FLOW: flow}))
+        out, code, headers = main.page(FakeRequest("POST", "/signin", raw=urlencode(form).encode(), cookies={self.COOKIE: flow}))
         self.assertEqual((code, out), (404, main.NOT_FOUND_PAGE))
         self.assertNotIn("Set-Cookie", headers)
         self.assertEqual(main.page(FakeRequest("POST", "/api/signin/start", KEY, {}))[1], 409)
@@ -497,13 +511,14 @@ class Redirect(Base):
     def test_sign_out_removes_the_cookie(self):
         out, code, headers = self.main.page(FakeRequest("POST", "/api/signout", KEY, {}, gtoken=id_token()))
         self.assertEqual(code, 200)
-        self.assertEqual(cookies_of(headers)[self.SESSION], ("", {"Path=/", "Max-Age=0", "Secure", "HttpOnly", "SameSite=Lax"}))
+        self.assertEqual(cookies_of(headers), {self.COOKIE: self.GONE})
         self.assertEqual(self.main.page(FakeRequest("POST", "/api/signout", None, {}))[1], 404)
 
     def test_the_token_is_read_from_the_cookie_only(self):
         out, code, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, headers={"X-Google-Token": id_token()}))
         self.assertEqual(json.loads(out)["role"], "friend")
-        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, cookies={"mc-g": id_token(), "__Secure-mc-g": id_token()}))
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, cookies={"mc-g": id_token(), "__Secure-mc-g": id_token(),
+                                                                                 "__Host-mc-g": id_token(), "session": "s." + id_token()}))
         self.assertEqual(json.loads(out)["role"], "friend")
 
     def test_requests_from_another_site_are_refused_even_with_everything_else(self):

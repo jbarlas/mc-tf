@@ -134,8 +134,9 @@ def load_main(real_jwt=None, **env):
                        "START_TOKEN": PAGE_KEY,
                        "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1",
                        "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL,
-                       "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": ""})  # tests that want moderators pass MODERATOR_EMAILS
-    for k in ("BACKUP_URL", "LOGS_BUCKET", "EXPORT_BUCKET", "PAGE_SA", "DISK"):
+                       "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": "",   # tests that want moderators pass MODERATOR_EMAILS
+                       "PAGE_HOSTS": "page.example"})   # FakeRequest's default host; not on Cloud Run (no K_SERVICE)
+    for k in ("BACKUP_URL", "LOGS_BUCKET", "EXPORT_BUCKET", "PAGE_SA", "DISK", "K_SERVICE"):
         os.environ.pop(k, None)
     os.environ.update(env)
     if FUNCTIONS not in sys.path:
@@ -233,8 +234,8 @@ class FakeRequest:
         self.args = args or {}   # the query string
         self.host = host
         self.headers = {**({"X-Key": key} if key else {}), **(headers or {})}
-        # gtoken: the Google ID token, as the browser sends it once signed in (the session cookie)
-        self.cookies = {**({"__Host-mc-g": gtoken} if gtoken else {}), **(cookies or {})}
+        # gtoken: the Google ID token, as the browser sends it once signed in (the one cookie, "s." + token)
+        self.cookies = {**({"__session": "s." + gtoken} if gtoken else {}), **(cookies or {})}
         self._raw = raw if raw is not None else (json.dumps(body).encode() if body is not None else b"")
         self.content_length = len(self._raw)
 
