@@ -1240,14 +1240,19 @@ def signin_rejected(result):
 
 
 _signin_lock = threading.Lock()
-NOT_FOUND_PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">"
-                  b"<title>Not found</title></head><body><p>Not found.</p><p><a href=\"/\">Back to the page</a></p></body></html>")
 
 
 def not_found():
     """The 404 for an address a browser may be looking at (anything outside /api/): one fixed
-    page, the same whatever the reason. A sign-in that took too long ends here, hence the link."""
-    return NOT_FOUND_PAGE, 404, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+    page, the same whatever the reason. A sign-in that took too long ends here, hence the button."""
+    return NOT_FOUND_PAGE, 404, dict(ERROR_HEADERS)
+
+
+def wrong_method():
+    """The 405 for a public address (the page, the privacy note, a static file) asked for with
+    anything but GET or HEAD. Those addresses are no secret, so saying they exist tells nobody anything;
+    the API and the sign-in callback keep their plain 404 for a wrong method."""
+    return WRONG_METHOD_PAGE, 405, {**ERROR_HEADERS, "Allow": "GET, HEAD"}
 
 
 def signout():
@@ -2631,6 +2636,45 @@ SECURITY_HEADERS = {
 INDEX_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8",
                  "Cross-Origin-Opener-Policy": "same-origin"}
 PRIVACY_HEADERS = {**INDEX_HEADERS, "X-Robots-Tag": "noindex"}
+ERROR_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+
+
+# The pictures of the dog for the error pages, one for each breed in the Scene settings
+# (functions/static/dogs, made by scripts/make-error-dog.mjs): {address: breed}. All the same size.
+ERROR_DOGS = {p: m.group(1) for p in STATIC for m in [re.fullmatch(r"/static/dogs/([a-z]{1,24})\.png", p)] if m}
+DOG_SIZE = tuple(2 * n for n in struct.unpack(">II", STATIC["/static/dogs/beagle.png"][0][16:24]))   # shown at twice their size
+
+
+def error_page(code, title, say):
+    """One error page: the sign, the scene's own dog (a still of it, scripts/make-error-dog.mjs) and the way back. Fixed text only:
+    nothing from the request (its address, its method, a header) and nothing about what went
+    wrong is ever written into it. The button goes to the bare page address; the link's key is
+    not in it (the page keeps a link that worked in the browser's own storage).
+
+    The picture is the beagle. data-dogs lists every breed there is a picture of, with the
+    version of its file; static/error.js (the pages' only script, same-origin, no inline code)
+    swaps in the one this browser chose in the Scene settings, if it is on that list."""
+    dogs = " ".join(f"{name}={STATIC_VERSIONS[path]}" for path, name in sorted(ERROR_DOGS.items()))
+    return _versioned((
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
+        '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">\n'
+        f'<title>{title}</title>\n'
+        '<link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">'
+        '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">\n'
+        '<link rel="stylesheet" href="/static/error.css"><script src="/static/error.js" defer></script></head>\n'
+        '<body><main class="oops">\n'
+        f'<p class="pup"><img class="dog" src="/static/dogs/beagle.png" alt="" width="{DOG_SIZE[0]}" height="{DOG_SIZE[1]}" data-dogs="{dogs}">'
+        '<span class="mark" aria-hidden="true">?</span></p>\n'
+        f'<div class="plaque"><p class="code">{code}</p><h1>{title}</h1><p class="say">{say}</p></div>\n'
+        '<a class="btn" href="/">BACK TO THE PAGE</a>\n'
+        '</main></body></html>\n').encode())
+
+
+# Built once, at import: answering with one can't fail, whatever else has.
+NOT_FOUND_PAGE = error_page(404, "NOTHING HERE", "This address doesn't lead anywhere. The dog looked twice.")
+WRONG_METHOD_PAGE = error_page(405, "WRONG WAY IN", "That isn't how this address is used. Head back and try from the page.")
+SERVER_ERROR_PAGE = error_page(500, "SOMETHING BROKE", "It's not you, it's the server. Try again in a minute.")
 MAX_BODY = 4096
 
 
@@ -2697,6 +2741,38 @@ def skin_response(request):
     return png, status, {**SECURITY_HEADERS, **headers}
 
 
+def own_every_address():
+    """Called once, while functions-framework is loading this file: make sure every address
+    reaches page(), so every answer is ours (our headers, our caching, our error pages).
+
+    The framework builds a Flask app, and Flask on its own serves the folder named "static"
+    beside this file at /static/: those files would go out with none of our headers, and a
+    missing one with the framework's bare 404. That route is the only one the app has while
+    this file loads (the framework adds its catch-all afterwards), so the app gets a fresh,
+    empty map here. The framework also answers /robots.txt and /favicon.ico itself, with a
+    bare 404; for the page, that becomes our 404 page too.
+
+    Returns whether anything was done (not under the unit tests: no Flask there)."""
+    try:
+        import flask
+    except ImportError:
+        return False
+    if not flask.has_app_context():
+        return False
+    app = flask.current_app
+    if [rule.endpoint for rule in app.url_map.iter_rules()] != ["static"]:
+        return False   # not the app we know: leave it alone (tests/test_framework_real.py would say so)
+    app.url_map = type(app.url_map)()
+    app.view_functions.pop("static", None)
+    app.static_folder = None
+    if os.environ.get("FUNCTION_TARGET") == "page":
+        app.register_error_handler(404, lambda exc: not_found())
+    return True
+
+
+own_every_address()
+
+
 @functions_framework.http
 def page(request):
     """Every answer leaves with the security headers, a failure included: without this an
@@ -2707,22 +2783,20 @@ def page(request):
         traceback.print_exc()   # Cloud Logging
         if (getattr(request, "path", "") or "").startswith("/api/"):
             return _json(500, {"error": "Something went wrong on the server. Try again in a minute."})
-        return SERVER_ERROR_PAGE, 500, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
-
-
-SERVER_ERROR_PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">"
-                     b"<title>Error</title></head><body><p>Something went wrong. Try again in a minute.</p></body></html>")
+        return SERVER_ERROR_PAGE, 500, dict(ERROR_HEADERS)
 
 
 def _page(request):
     # Nothing here may live under /__/ : Firebase Hosting keeps that prefix for itself and never
     # passes it on (tests/test_hosting.py checks the routes and the static files).
     path = request.path.rstrip("/") or "/"
-    if request.method == "GET" and path == "/":
+    # HEAD is answered like GET (same status and headers; the web server leaves the body off).
+    get = request.method in ("GET", "HEAD")
+    if get and path == "/":
         return INDEX_HTML, 200, dict(INDEX_HEADERS)
-    if request.method == "GET" and path == "/privacy":   # public: the same for everyone, no key
+    if get and path == "/privacy":   # public: the same for everyone, no key
         return PRIVACY_HTML, 200, dict(PRIVACY_HEADERS)
-    if request.method == "GET" and path in STATIC:
+    if get and path in STATIC:
         body, ctype = STATIC[path]
         # Public, token-free assets. Asked for by its current content hash (which is how the page
         # asks): keep it for good, a change gives it a new address. With another version (a page
@@ -2731,6 +2805,9 @@ def _page(request):
         asked = request.args.get("v")
         cache = STATIC_CACHE_FOREVER if asked == STATIC_VERSIONS[path] else STATIC_CACHE_UNVERSIONED if asked is None else NO_STORE
         return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": cache}
+
+    if path in ("/", "/privacy") or path in STATIC:   # public addresses, but GET (or HEAD) only
+        return wrong_method()
 
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.
     # (The route is checked first: nothing but a real route reads any header.)

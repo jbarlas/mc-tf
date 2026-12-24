@@ -484,14 +484,14 @@ class Redirect(Base):
         self.assertLessEqual(len(printed), 1)                # and at most one line a minute in Cloud Logging
         self.assertEqual(call(self.main, "GET", "/api/logs", KEY, gtoken=id_token())[1]["lines"][-1][2][-14:], "a real problem")
 
-    def test_unknown_addresses_get_one_plain_page(self):
+    def test_unknown_addresses_get_one_fixed_page(self):
         pages = [self.main.page(FakeRequest(m, p, cookies={self.COOKIE: "f." + "A" * 43}))
                  for m, p in (("GET", "/signin"), ("GET", "/nope"), ("POST", "/nope"), ("GET", "/static/nope.js"), ("PUT", "/signin"))]
         for body, code, headers in pages:
             self.assertEqual((code, body, headers["Content-Type"]), (404, self.main.NOT_FOUND_PAGE, "text/html; charset=utf-8"))
             self.assertEqual((headers["Cache-Control"], headers["X-Content-Type-Options"]), ("private, no-store", "nosniff"))
             self.assertNotIn("Set-Cookie", headers)
-        for word in (b"signin", b"google", b"key", b"<script", b"style"):
+        for word in (b"signin", b"google", b"key", b"<script>", b"<style", b" style="):
             self.assertNotIn(word, self.main.NOT_FOUND_PAGE.lower())
         body, code, headers = self.main.page(FakeRequest("GET", "/api/nope"))   # the API keeps its JSON 404
         self.assertEqual((code, json.loads(body)), (404, {"error": "Not found."}))
