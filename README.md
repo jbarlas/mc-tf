@@ -284,6 +284,9 @@ the console with your personal account:
    you to get started: app name (anything, e.g. "Minecraft start page"), your e-mail as support and
    contact address, audience **External**. Leave the app in **Testing** and add your own Google
    account under **Audience › Test users**. No logo, no extra scopes, no verification needed.
+   If it asks for a privacy policy link (under **Branding**), use the page's address followed by
+   `/privacy`: the page serves [PRIVACY.md](PRIVACY.md) there, to anyone, no key needed. After
+   changing PRIVACY.md, run `python3 scripts/make-privacy.py` (a test fails until you do).
 3. **Clients › Create client**: application type **Web application**, any name. Under **Authorized
    redirect URIs** add the address from step 1 followed by `/signin`, exactly
    (for example `https://mc-start-page-xxxxxxxx-ue.a.run.app/signin`: no trailing slash, nothing

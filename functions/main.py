@@ -2393,6 +2393,10 @@ def _versioned(html):
 
 with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
     INDEX_HTML = _versioned(_f.read())
+# The privacy note (built from PRIVACY.md by scripts/make-privacy.py), public at /privacy so
+# Google's consent screen can link to it on the page's own address. No key, no script.
+with open(os.path.join(os.path.dirname(STATIC_DIR), "privacy.html"), "rb") as _f:
+    PRIVACY_HTML = _versioned(_f.read())
 # Caching. The page may sit behind Firebase Hosting's CDN (hosting.tf), which keeps a
 # response for everyone only if it says "public". So exactly one kind of answer says that:
 # a static file asked for by its current content hash, which is the same for every visitor
@@ -2421,6 +2425,7 @@ SECURITY_HEADERS = {
 # The page opens no window and is opened by none it needs to talk to (sign-in is a redirect).
 INDEX_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8",
                  "Cross-Origin-Opener-Policy": "same-origin"}
+PRIVACY_HEADERS = {**INDEX_HEADERS, "X-Robots-Tag": "noindex"}
 MAX_BODY = 4096
 
 
@@ -2509,6 +2514,8 @@ def _page(request):
     path = request.path.rstrip("/") or "/"
     if request.method == "GET" and path == "/":
         return INDEX_HTML, 200, dict(INDEX_HEADERS)
+    if request.method == "GET" and path == "/privacy":   # public: the same for everyone, no key
+        return PRIVACY_HTML, 200, dict(PRIVACY_HEADERS)
     if request.method == "GET" and path in STATIC:
         body, ctype = STATIC[path]
         # Public, token-free assets. Asked for by its current content hash (which is how the page
