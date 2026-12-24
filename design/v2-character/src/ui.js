@@ -27,7 +27,7 @@ const STATES = {
 };
 const running = () => ["starting", "booting", "ready"].includes(S.st);
 const current = () => worlds.find((w) => w.current);
-const meName = () => (S.who === "owner" ? OWNER_NAME : S.me);
+const meName = () => S.me || (S.who === "owner" ? OWNER_NAME : "");   // a name typed on this device wins
 // The real page sends its key with every API call; the mockup has none.
 function apiHeaders() { return {}; }
 // A skin arrived from /api/skin: swap it in with a little puff, and refresh any list heads.
@@ -186,7 +186,6 @@ function syncScene() {
   });
   $("todNote").textContent = S.loc === "camp" ? "Night camp is always night." : S.loc === "field" ? "Golden field is always golden hour." : "";
   $("motionNote").textContent = S.motionChosen ? "" : "Following your device's reduce-motion setting.";
-  $("meGrp").classList.toggle("hide", S.who === "owner");
 }
 document.querySelectorAll("#sceneScreen .opts .btn").forEach((b) => b.addEventListener("click", () => {
   const key = b.parentElement.dataset.key, v = b.dataset.v;

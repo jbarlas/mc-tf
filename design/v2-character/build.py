@@ -12,6 +12,8 @@ read = lambda p: open(p, encoding="utf-8").read()
 font = base64.b64encode(open(STATIC + "/ps2p.ttf", "rb").read()).decode()
 tex = {os.path.basename(f)[:-4]: "data:image/png;base64," + base64.b64encode(open(f, "rb").read()).decode()
        for f in sorted(glob.glob(STATIC + "/textures/*.png"))}
+# For this one-file local preview only. The live page (functions/main.py) serves its scripts and styles as
+# separate files under script-src 'self'; this policy, which allows inline script and style, must not be copied there.
 CSP = ("default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'")
 MOCK_CSS = """
@@ -24,7 +26,7 @@ MOCK_CSS = """
 .mock button[aria-pressed="true"] { background: #3d7a2a; border-color: #6c6; }
 .mock .notes { font-size: 11px; opacity: .85; margin: 0; padding-left: 16px; }
 """
-js = "\n".join(read("src/" + f) for f in ["ui.js", "core.js", "pack.js", "actors.js", "game.js", "title.js"])
+js = "\n".join(read("src/" + f) for f in ["ui.js", "core.js", "pack.js", "hearts.js", "actors.js", "game.js", "title.js"])
 html = f"""<!doctype html>
 <html lang="en">
 <head>

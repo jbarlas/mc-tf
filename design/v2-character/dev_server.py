@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """Local preview server for the v2 prototype. Nothing here is deployed.
 
-Serves dist/index.html and a MOCK of /api/skin. The mock runs the real handler
-(functions/skin.py) with a fake upstream, so no request ever leaves this machine:
-the "Mojang" answers and the skins below are made up and painted in code.
+Serves dist/index.html and /api/skin, always through the real handler (functions/skin.py).
+
+Default: a MOCK upstream. No request leaves this machine; the "Mojang" answers (in Mojang's real
+format) and the skins below are made up and painted in code.
 
     python3 build.py && python3 dev_server.py [port]
 
 Demo names: BlockFan_42 (frog), pixel_pal (robot), RetroRita (old 64x32 format),
 Lefty_Lou (different left and right sides), MossyMiner (on the list, no skin of
 their own). Any other name gets the same generic "not found".
+
+Your real skin: REAL_SKINS=1 uses the real upstream (api.mojang.com, sessionserver.mojang.com,
+textures.minecraft.net), exactly as production would, and only for the names in ALLOW:
+
+    python3 build.py && REAL_SKINS=1 ALLOW=YourName,AFriend python3 dev_server.py
+
+Then open the page, SCENE..., type your username under YOUR CHARACTER and press USE (or add
+?me=YourName to the address). Skins are held in memory only; nothing is written to disk.
 """
 import base64, json, os, struct, sys, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,7 +68,7 @@ def base(h, head, top, body, arm, leg, arm2=None, leg2=None):
 
 def frog():
     c = base(64, (88, 168, 72), (88, 168, 72), (232, 188, 52), (232, 188, 52), (60, 110, 70))
-    for x, y in ((9, 9), (13, 9), (5, 9), (17, 9)):        # big eyes: front and both sides
+    for x, y in ((9, 9), (13, 9)):                         # big eyes, on the front face only
         c.face(x, y, 2, 2, (250, 250, 250), 0); c.face(x + (1 if x in (13, 5) else 0), y + 1, 1, 1, (21, 21, 21), 0)
     c.face(10, 13, 4, 1, (62, 122, 50), 0)
     for x in range(32, 64):                                 # striped beanie on the hat layer
@@ -80,7 +89,7 @@ def robot():
 
 def retro():   # the old 64x32 format: no left-limb area, hat layer present
     c = base(32, (236, 188, 150), (120, 60, 140), (70, 110, 190), (70, 110, 190), (60, 60, 70))
-    c.face(10, 11, 1, 1, (30, 30, 60), 0); c.face(13, 11, 1, 1, (30, 30, 60), 0); c.face(6, 11, 1, 1, (30, 30, 60), 0); c.face(17, 11, 1, 1, (30, 30, 60), 0)
+    c.face(10, 11, 1, 1, (30, 30, 60), 0); c.face(13, 11, 1, 1, (30, 30, 60), 0)
     for x in range(32, 64): c.face(x, 8, 1, 3, (120, 60, 140))
     c.face(40, 0, 8, 8, (120, 60, 140))
     return c.png()
@@ -102,37 +111,62 @@ IDS = {n: f"{i + 1:032x}" for i, n in enumerate(SKINS)}
 
 
 def fake_fetch(url, timeout, max_bytes):
-    """Stands in for Mojang: answers from the tables above and never touches the network."""
+    """Stands in for Mojang: answers in Mojang's format from the tables above; never touches the network."""
+    pretty = lambda o: json.dumps(o, indent=2, separators=(",", " : ")).encode()
     u = urlparse(url)
     if u.hostname == "api.mojang.com":
         name = u.path.rsplit("/", 1)[1].lower()
-        return (200, json.dumps({"id": IDS[name], "name": name}).encode()) if name in IDS else (404, b"")
+        if name not in IDS:
+            return 404, pretty({"path": u.path, "errorMessage": "Couldn't find any profile with name " + name})
+        return 200, pretty({"id": IDS[name], "name": next(n for n in ALLOWLIST if n.lower() == name)})
     if u.hostname == "sessionserver.mojang.com":
         name = next(n for n, i in IDS.items() if i == u.path.rsplit("/", 1)[1])
-        tex = {"textures": {"SKIN": {"url": "http://textures.minecraft.net/texture/" + IDS[name] * 2}} if SKINS[name] else {}}
-        return 200, json.dumps({"id": IDS[name], "properties": [{"name": "textures", "value": base64.b64encode(json.dumps(tex).encode()).decode()}]}).encode()
+        tex = {"timestamp": 1700000000000, "profileId": IDS[name], "profileName": name,
+               "textures": {"SKIN": {"url": "http://textures.minecraft.net/texture/" + IDS[name] * 2}} if SKINS[name] else {}}
+        return 200, pretty({"id": IDS[name], "name": name, "properties": [{"name": "textures", "value": base64.b64encode(pretty(tex)).decode()}], "profileActions": []})
     if u.hostname == "textures.minecraft.net" and u.scheme == "https":
         name = next(n for n, i in IDS.items() if i * 2 == u.path.rsplit("/", 1)[1])
         return 200, SKINS[name]
     return 599, b""
 
 
+REAL = bool(os.environ.get("REAL_SKINS"))
+if REAL:   # the real upstream, still only for the names given
+    ALLOWLIST = [n for n in os.environ.get("ALLOW", "").replace(" ", "").split(",") if n]
+
+
+ASKED = []   # mock mode only: the names the page asked about, so tests can check it asks for nothing else
+
+
 class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        u = urlparse(self.path)
-        if u.path == "/api/skin":
-            status, headers, body = skin.handle_skin(parse_qs(u.query).get("name", [""])[0], self.client_address[0], ALLOWLIST, fetch=fake_fetch)
-        elif u.path in ("/", "/index.html"):
-            body = open(os.path.join(HERE, "dist", "index.html"), "rb").read()
-            status, headers = 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
-        else:
-            status, headers, body = 404, {"Content-Type": "text/plain"}, b"not found\n"
+    def reply(self, status, headers, body):
         self.send_response(status)
         for k, v in headers.items():
             self.send_header(k, str(v))
         if "Content-Length" not in headers:
             self.send_header("Content-Length", str(len(body)))
         self.end_headers(); self.wfile.write(body)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path in ("/", "/index.html"):
+            self.reply(200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}, open(os.path.join(HERE, "dist", "index.html"), "rb").read())
+        elif u.path == "/__asked" and not REAL:
+            self.reply(200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, json.dumps(ASKED).encode())
+        else:
+            self.reply(404, {"Content-Type": "text/plain"}, b"not found\n")
+
+    def do_POST(self):   # the same shape as the live route: POST /api/skin {"name": ...}
+        n = int(self.headers.get("Content-Length") or 0)
+        if urlparse(self.path).path != "/api/skin" or n > 4096:
+            return self.reply(404, {"Content-Type": "text/plain"}, b"not found\n")
+        try:
+            name = json.loads(self.rfile.read(n) or b"{}").get("name")
+        except (ValueError, AttributeError):
+            return self.reply(400, {"Content-Type": "text/plain"}, b"bad request\n")
+        if not REAL:
+            ASKED.append(name)
+        self.reply(*skin.handle_skin(name, self.client_address[0], ALLOWLIST, fetch=None if REAL else fake_fetch))
 
     def log_message(self, *a):
         pass
@@ -142,5 +176,7 @@ if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     if os.environ.get("MOCK_FAST"):
         skin.IP_RATE_PER_MIN = 100000   # test runs fire many requests from one address
-    print(f"http://127.0.0.1:{port}/  (mock /api/skin, local only)")
+    if REAL and not ALLOWLIST:
+        sys.exit("REAL_SKINS=1 needs ALLOW=Name1,Name2 (the usernames whose skins may be fetched)")
+    print(f"http://127.0.0.1:{port}/  (" + ("REAL skins from Mojang for: " + ", ".join(ALLOWLIST) if REAL else "mock /api/skin, nothing leaves this machine") + ")")
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

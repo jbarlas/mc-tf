@@ -11,6 +11,15 @@ python3 build.py            # writes dist/index.html (one file, works offline)
 python3 dev_server.py       # http://127.0.0.1:8765/ with a MOCK /api/skin (made-up skins)
 ```
 
+To see **your real skin** locally (this asks Mojang's servers for the names you allow, and nothing else):
+
+```sh
+python3 build.py && REAL_SKINS=1 ALLOW=YourName python3 dev_server.py
+```
+
+Then open http://127.0.0.1:8765/?me=YourName, or press SCENE..., type the name under YOUR
+CHARACTER and press USE. It needs only Python 3; the skin is held in memory, never written to disk.
+
 Controls: `A`/`D` or arrows walk, `Space`/`W`/`Up` jumps. On touch: tap where you want to go,
 hold or drag to keep walking, tap yourself (or flick up, or a second finger) to jump. Tap the dog.
 Scene settings > Your character: type `BlockFan_42`, `pixel_pal`, `RetroRita` or `Lefty_Lou`
@@ -35,13 +44,16 @@ Scene settings > Your character: type `BlockFan_42`, `pixel_pal`, `RetroRita` or
   Walking is side-on. Turning round is a turn about the upright axis in about 0.2 s, the head
   leading the body, so the front of the character sweeps past; after standing a moment the
   character eases to a three-quarter view. Drawn flat-on with exact affine maps, never smoothed.
-- **The dog** is one rig with stand, sit and sleep poses that blend; it follows, jumps gaps,
-  paddles through water, sits when you stop, answers a tap with hearts, a hop and a wag (the scene, time and light
+- **The dog** is a box model as well, with stand, sit and sleep poses that blend and the same
+  0.2 s turn (head first, three-quarter view at rest, a sitting dog looks about); it follows, jumps gaps,
+  paddles through water, sits when you stop, answers a tap with a burst of small pixel hearts (`src/hearts.js`, the same file as the live page's
+  `functions/static/hearts.js`), a hop and a wag (the scene, time and light
   stay as they are), and reappears beside you (with a puff) if it would
   fall more than 3 blocks behind.
 - **Skins.** Both sides of the skin are used (facing left shows the left side), the second layer
-  is drawn, and old 64x32 skins work. Friends type their username once (kept in this browser);
-  the page asks the server only about that one name and never lists the allowlist.
+  is drawn, and old 64x32 skins work. You type your username once (kept in this browser); the
+  page asks the server only about that one name, in the request body, and never lists the
+  allowlist.
 - **Battery.** Hidden tab: paused. Reduced motion: one still frame. After 5 minutes without
   input the stroll stops and the scene redraws about 10 times a second.
 
@@ -57,27 +69,37 @@ and nothing else. Grey textures (leaves, grass, water) are coloured when drawn. 
 checks all of this with a synthetic pack of flat colours built by the test itself. The settings
 also say where the game file is on Mac, Windows and Linux, with a button that copies the folder path.
 
-## /api/skin (functions/skin.py)
+## /api/skin (functions/skin.py, routed in functions/main.py)
 
-`handle_skin(name, client_ip, allowlist)` returns `(status, headers, body)`:
+`POST /api/skin` with `{"name": "..."}` and the page key in `X-Key`, like the other API routes:
 
-- answers only for allowlisted names; every miss (bad name, not on the list, no such player,
-  no skin of their own, a built-in default skin, upstream trouble, bad image) is the same 404,
-  delayed to a common floor so timing says little;
-- rate-limited per address before the name is even looked at, plus a global cap on lookups;
+- no key or a wrong key gets the same 404 as any unknown route, and the proxy is never reached;
+- the name travels in the body, never in the address, so it does not land in request logs;
+- it answers for **any** real account, not only players on the allowlist. A skin is public, and
+  this way an answer says nothing about who is on the list (an earlier draft answered only for
+  allowlisted names, which let anyone with the link confirm a guessed name). Given a list
+  (`handle_skin(name, ip, [names])`, as the local preview server does), it answers only for those;
+- every miss (bad name, no such player, no skin of their own, a built-in default skin, upstream
+  trouble, bad image) is the same 404, delayed to a common floor;
+- rate-limited per address before the name is even looked at (the address is the last
+  `X-Forwarded-For` entry, the one Google's front end adds; earlier entries are caller-supplied),
+  plus a global cap on lookups;
 - image bytes are fetched only from `https://textures.minecraft.net/texture/<hash>` (the URL is
-  rebuilt, never followed as given; redirects off); name and profile lookups go only to
-  `api.mojang.com` and `sessionserver.mojang.com`;
-- the PNG must be 64x64 or 64x32 and at most 16 KB; it is decoded and re-encoded with the
-  standard library, which drops every extra chunk;
+  rebuilt, never followed as given; no redirects); name and profile lookups go only to
+  `api.mojang.com` and `sessionserver.mojang.com`, with the standard library and nothing else;
+- the PNG must be 64x64 or 64x32 and at most 16 KB; it is decoded and re-encoded, which drops
+  every extra chunk. A hit is always exactly `Content-Type: image/png` (the page checks that);
 - built-in default skins are recognised by pixel hash (`functions/default_skins.sha256`, hashes
   only, generated from a locally installed game) and by "no skin entry"; both give the explorer.
 
-Tests: `python3 -m unittest discover -s tests` (offline). The dev server here runs the real
-handler against a fake upstream, so the prototype exercises the same code.
+Tests: `python3 -m unittest discover -s tests` (offline), including upstream answers in Mojang's
+exact format and the route through `main.page`. `node tests/skin.mjs` drives the whole path in a
+browser: type a name once, the skin shows, and a later visit remembers it.
 
-Still to do when wiring it into the page: pass the real allowlist and the caller's address
-(from the trusted proxy header), and call it behind the page key like the other API routes.
+**Not yet on the live page:** the route is live once deployed, but the page in `functions/static/`
+has no character yet. Moving this scene there means separate script and style files under the
+live page's strict policy (`script-src 'self'`); the prototype's single-file policy, which allows
+inline script and style, must not be carried over.
 
 ## Tests (headless Chrome, nothing on screen, no downloads)
 
@@ -92,6 +114,7 @@ WebSocket. Start `MOCK_FAST=1 python3 dev_server.py` first.
   3 blocks and on screen; every 0.4 s it renders the player and the dog alone and checks each
   is one connected shape (no loose limbs); at the end, frame pacing and console errors.
 - `tests/soak-all.sh <dir>`: the 3-minute matrix: 4 locations x keyboard, touch and hands-off.
+- `node tests/skin.mjs`: your own skin, end to end (type the name once, it shows, it is remembered).
 - `node tests/pack.mjs`: the own-textures feature, with a synthetic pack.
 - `node tests/demo.mjs <dir>`: short scripted recordings to watch.
 - `node tests/sheet.mjs <out.png> <walk|turn|jump|dog|sit|nap> [query]`: frame-by-frame contact

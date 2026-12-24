@@ -8,7 +8,7 @@
 // for smooth sub-tick stepping), walking 4.317 blocks/s.
 const PHYS = { g: 512, drag: 0.98, jump: 150.6, walk: 69, stroll: 44, kGround: 12, kAir: 3, coyote: 0.09, buffer: 0.13 };
 const player = { x: 8 * TS, y: 0, vx: 0, vy: 0, w: 8, h: 29, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, swing: 0, amount: 0, wet: false, blocked: 0, coyote: 0, jumpBuf: 0, safeX: 8 * TS, safeY: 0, air: 0, movedAt: 0 };
-const dog = { x: 6 * TS, y: 0, vx: 0, vy: 0, w: 12, h: 10, onGround: false, facing: 1, flip: 1, phase: 0, walkAmp: 0, air: 0, happy: 0, wagHz: 2.2, follow: false, pose: { ...DOG_POSE.stand }, mode: "stand", blocked: 0, wet: false };
+const dog = { x: 6 * TS, y: 0, vx: 0, vy: 0, w: 12, h: 10, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, phase: 0, walkAmp: 0, air: 0, happy: 0, wagHz: 2.2, follow: false, pose: { ...DOG_POSE.stand }, mode: "stand", blocked: 0, wet: false };
 
 function hits(e, x, y) {
   const l = Math.floor((x - e.w / 2) / TS), rr = Math.floor((x + e.w / 2 - 0.01) / TS), tp = Math.floor((y - e.h) / TS), bt = Math.floor((y - 0.01) / TS);
@@ -83,6 +83,7 @@ function placeDog(quiet) {
 // ---------------------------------------------------------------- controls
 const input = { keys: new Set(), jumpHeld: false, jumpTap: false, goal: null, hold: false, goalT: 0, last: -12 };   // starts in ambient mode
 const auto = { dir: 1, t: 0, pause: 0, nextPause: 9, stuckT: 0, stuckX: 0, tries: 0 };
+let hearts = [];
 let clock = 0, flash = 0, restFrames = 0;
 const AMBIENT_AFTER = 12, REST_AFTER = 300;   // seconds without input: stroll on its own; later, stand still and redraw slowly
 function titleShown() { return document.getElementById("titleScreen").classList.contains("on"); }
@@ -198,10 +199,16 @@ function updateDog(dt) {
   if (d.walkAmp < 0.02) d.phase = 0;
   d.air += ((d.onGround || d.wet ? 0 : 1) - d.air) * Math.min(1, dt * 14);
   if (Math.abs(d.vx) > 4) d.facing = Math.sign(d.vx); else if (adx > 6) d.facing = Math.sign(dx);
-  d.flip = clamp(d.flip + d.facing * dt * 13, -1, 1);
   d.happy = Math.max(0, d.happy - dt / 3); d.wagHz = 2.2 + 3.2 * Math.min(1, d.happy);
   const still = d.onGround && !d.wet && Math.abs(d.vx) < 1, idle = clock - player.movedAt;
   d.mode = !still || idle < 0.5 ? "stand" : WORLD.kind === "camp" && idle > 8 ? "sleep" : "sit";
+  // The dog turns the way the player does: about 0.2 s about its upright axis, head first. Walking is
+  // side-on; sitting or asleep it rests in a three-quarter view, and a sitting dog looks about a little.
+  { const rest = d.mode !== "stand", want = d.facing * (rest ? 0.87 : Math.PI / 2), big = Math.abs(want - d.yaw) > 1 || d.turning;
+    d.turning = big && Math.abs(want - d.yaw) > 0.001;
+    const look = want + (d.mode === "sit" && !d.turning ? d.facing * 0.4 * Math.sin(clock * 0.8) : 0);
+    d.yaw += clamp(want - d.yaw, -(big ? 15.7 : 3.2) * dt, (big ? 15.7 : 3.2) * dt);
+    d.headYaw += clamp(look - d.headYaw, -(big ? 24 : 4) * dt, (big ? 24 : 4) * dt); }
   dogPoseStep(d, d.mode, dt);
 }
 
@@ -235,7 +242,7 @@ function update(dt) {
   if (Math.abs(player.x - x0) > 0.001 || !player.onGround) player.movedAt = clock;
   updateCamera(dt, player.x - x0);
   updateDog(dt);
-  stepParticles(dt);
+  stepParticles(dt); hearts = stepHearts(hearts, dt);
   flash = Math.max(0, flash - dt * 2.2);
   // positions are never wrapped: a double stays exact to far below a pixel for months of walking
 }
@@ -259,7 +266,7 @@ function paint(dt) {
   // water over the actors, so wading legs sit under the surface
   const wf = TEX.water[Math.floor(clock * 4) % TEX.water.length];
   for (let c = c0; c <= c1; c++) for (let r = 0; r < ROWS; r++) if (cell(c, r) === WATER) sc.drawImage(wf, c * TS - cx, r * TS);
-  drawParticles(sc, cx);
+  drawParticles(sc, cx); drawHearts(sc, hearts, cx);
   drawWeather(clock, dt, S.weather, S.motion);
   tint(sk, S.weather);
   if (WORLD.kind === "camp" || sk.d < 0.3) fireflies(sk);
@@ -371,7 +378,11 @@ function release(ev) {
 addEventListener("pointerup", release); addEventListener("pointercancel", release);
 function egg() {   // a tap on the dog: hearts, a hop and a wag. The scene, time and light stay as they are.
   dog.hop = true; dog.happy = 1; wake();
-  for (let i = 0; i < 5; i++) particles.push({ x: dog.x - 7 + i * 3, y: dog.y - 16, vx: 0, vy: -26, g: 0, t: -i * 0.12, life: 1.6, col: "#ff6b8a", heart: i + 1 });
+  hearts = hearts.concat(heartBurst(dog.x, dog.y - 15, Math.random));   // hearts.js is shared with the live page: same sprite, same timing
+  if (!animating()) {   // motion off: no loop runs, so show the burst as one still picture and clear it afterwards
+    const mine = hearts; mine.forEach((h) => (h.t = 0.2));
+    setTimeout(() => { if (hearts === mine && !animating()) { hearts = []; paint(0); } }, 1200);
+  }
   const toast = document.getElementById("egg");
   toast.textContent = "Good dog!";
   toast.hidden = false; clearTimeout(egg.timer); egg.timer = setTimeout(() => (toast.hidden = true), 2200);
@@ -382,6 +393,6 @@ function egg() {   // a tap on the dog: hearts, a hop and a wag. The scene, time
 function probe() {
   return { clock, W, VT, K, kind: WORLD.kind,
     px: player.x, py: player.y, pvx: player.vx, pvy: player.vy, ground: player.onGround, wet: player.wet, facing: player.facing, yaw: player.yaw, headYaw: player.headYaw, sx: player.x - cam.x,
-    dx: dog.x, dy: dog.y, dsx: dog.x - cam.x, dmode: dog.mode, ddist: Math.hypot(player.x - dog.x, player.y - dog.y),
-    lead: cam.lead, goal: input.goal, auto: clock - input.last > AMBIENT_AFTER, stats: { ...stats }, particles: particles.length };
+    dx: dog.x, dy: dog.y, dsx: dog.x - cam.x, dmode: dog.mode, ddist: Math.hypot(player.x - dog.x, player.y - dog.y), dyaw: dog.yaw, dheadYaw: dog.headYaw,
+    lead: cam.lead, goal: input.goal, auto: clock - input.last > AMBIENT_AFTER, stats: { ...stats }, particles: particles.length, hearts: hearts.length };
 }
