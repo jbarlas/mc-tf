@@ -350,7 +350,7 @@ function beginSeq(kind, world, generate, title) {
   seq = { kind, steps, at: 0, world, title: title || worldTitle(st, world), began: Date.now(), error: null };
   $("loadErr").textContent = ""; $("loadErr").classList.add("hide");
   ["pbar", "loadStep", "loadDetail"].forEach((id) => $(id).classList.remove("hide"));
-  $("loadBack").textContent = HIDE_LABEL[kind] || "HIDE THIS (IT KEEPS GOING)";
+  backButton(HIDE_WHY[kind] || "Back to the title screen. It keeps going in the background.");
   showScreen("loadingScreen"); paintSeq();
   $("loadBack").focus({ preventScroll: true });   // the button that opened it is hidden now
 }
@@ -454,10 +454,14 @@ function failSeq(msg) {
   seq.error = msg; $("loadErr").textContent = msg; $("loadErr").classList.remove("hide");
   $("loadTitle").textContent = FAIL_TITLE[seq.kind] || "That didn't work"; $("loadSub").textContent = "";
   ["pbar", "loadStep", "loadDetail", "chatLine"].forEach((id) => $(id).classList.add("hide"));
-  $("loadBack").textContent = "BACK";
+  backButton("Back to the title screen");
 }
-// Hiding the loading screen doesn't cancel anything; the label says so.
-const HIDE_LABEL = { start: "HIDE THIS (THE SERVER KEEPS STARTING)" };
+// The button just says BACK; leaving doesn't cancel anything, and its tooltip and label say so.
+const HIDE_WHY = { start: "Back to the title screen. The server keeps starting." };
+function backButton(why) {
+  const b = $("loadBack");
+  setText(b, "BACK"); b.title = why; b.setAttribute("aria-label", why);
+}
 $("loadBack").onclick = () => { seq = null; showScreen("titleScreen"); refresh(); };
 
 async function act(kind, world, generate, path, body, title) {

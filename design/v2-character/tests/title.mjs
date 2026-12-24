@@ -74,6 +74,8 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     barAt.push((await box("#pbar"))[1]);
     ok(w + "starting: no address on the screen", !(await p.eval("document.getElementById('loadingScreen').textContent.includes('203.0.113.7')")));
     ok(w + "starting: the bar doesn't move between steps", barAt[0] === barAt[1], barAt.join(" -> "));
+    ok(w + "starting: the button just says BACK; its tooltip says the start keeps going", (await p.eval("[loadBack.textContent, loadBack.title, loadBack.getAttribute('aria-label')].join('|')")) === "BACK|Back to the title screen. The server keeps starting.|Back to the title screen. The server keeps starting.");
+    ok(w + "starting: no 'rough guess' under the bar", !(await p.eval("loadNow.textContent")).includes("rough guess"));
     const [ll, , lr] = await box("#loadBack");
     ok(w + "starting: the button is a stone button as wide as HOW TO JOIN", Math.abs((lr - ll) - (br - bl)) <= 2 && Math.abs((ll + lr) / 2 - width / 2) <= 2, [ll, lr, bl, br].join(","));
     await p.eval("(st = { ...st, ready: true }, followSeq(), clearTimeout(pollTimer), 0)"); await sleep(900);

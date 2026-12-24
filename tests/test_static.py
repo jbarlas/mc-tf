@@ -285,7 +285,7 @@ class StartFlowText(unittest.TestCase):
         # The hourly cap's time in the visitor's own clock.
         self.assertIn('return e.message.replace(/Try again after .*$/, "Try again after " + t + ".");', self.js)
         fail = self.fn("function failSeq(msg)")
-        for text in ('["pbar", "loadStep", "loadDetail", "chatLine"].forEach((id) => $(id).classList.add("hide"));', '$("loadBack").textContent = "BACK";'):
+        for text in ('["pbar", "loadStep", "loadDetail", "chatLine"].forEach((id) => $(id).classList.add("hide"));', 'backButton("Back to the title screen");'):
             self.assertIn(text, fail)
         self.assertIn('start: "Couldn\'t start"', self.js)
 
@@ -311,11 +311,15 @@ class StartFlowText(unittest.TestCase):
         self.assertNotIn('id="loadAddrText"', self.html)   # the starting screen shows no address at all
         self.assertIn('"Your address (works when this says READY): "', self.js)
         self.assertIn('"Minecraft is starting " + seq.title', self.js)
-        self.assertIn('start: "HIDE THIS (THE SERVER KEEPS STARTING)"', self.js)
+        # The button just says BACK; "the start keeps going" is its tooltip and accessible name.
+        self.assertIn('const HIDE_WHY = { start: "Back to the title screen. The server keeps starting." };', self.js)
+        self.assertIn('setText(b, "BACK"); b.title = why; b.setAttribute("aria-label", why);', self.js)
+        self.assertNotIn("HIDE THIS", self.html + self.js)
+        self.assertNotIn("rough guess", read("progress.js").decode())
         self.assertIn('$("loadBack").focus({ preventScroll: true });', self.js)
         self.assertNotIn("BACK TO TITLE", self.html)
         # The one button there is a stone button as wide as the title screen's.
-        self.assertIn('<div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button">HIDE THIS (THE SERVER KEEPS STARTING)</button></div>', self.html)
+        self.assertIn('<div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button" title="Back to the title screen. The server keeps starting." aria-label="Back to the title screen. The server keeps starting.">BACK</button></div>', self.html)
 
     def test_sign_wording_with_a_fixed_name(self):
         self.assertIn('"Press Start. When this says READY, join at " + st.fixed_name + "."', self.js)

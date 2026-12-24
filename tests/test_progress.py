@@ -289,7 +289,8 @@ console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: boot
         self.assertEqual((got["now"], got["left"]), ("world", 4 + 5 - 3 + 22 + 5))
         self.assertEqual(got["line"], "Loading the world \u00b7 2:05 so far \u00b7 about 30 s left")
         self.assertIn("taking a little longer than usual", got["late"])
-        self.assertTrue(got["guess"].endswith("left (rough guess)"), got["guess"])
+        self.assertTrue(got["guess"].endswith(" left"), got["guess"])   # an estimate, said plainly
+        self.assertNotIn("rough guess", got["guess"])
         self.assertEqual(got["sw"], ["Setting up the server files", "Starting Java", "Generating the world", "Preparing spawn area", "Opening to players"])
         self.assertEqual(got["swNow"], "files")
         self.assertEqual((got["spawn"], got["spawnLeft"]), ("Preparing spawn area 50% \u00b7 2:10 so far \u00b7 about 20 s left", 16))
