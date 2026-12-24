@@ -407,5 +407,70 @@ class SkinTest(unittest.TestCase):
         self.assertEqual(self.clock.slept, [])
 
 
+
+# The three upstream answers in the exact format Mojang sends them (layout, key names and key order
+# as observed from the live services in December 2026). All values are made up.
+REC_UUID = "0a1b2c3d4e5f40718293a4b5c6d7e8f9"
+REC_TEX = "5d" * 32
+REC_PROFILE = ('{\n  "id" : "%s",\n  "name" : "Made_Up_Name"\n}' % REC_UUID).encode()
+REC_TEXTURES = ('{\n  "timestamp" : 1798089367286,\n  "profileId" : "%s",\n  "profileName" : "Made_Up_Name",\n'
+                '  "textures" : {\n    "SKIN" : {\n      "url" : "http://textures.minecraft.net/texture/%s",\n'
+                '      "metadata" : {\n        "model" : "slim"\n      }\n    },\n'
+                '    "CAPE" : {\n      "url" : "http://textures.minecraft.net/texture/%s"\n    }\n  }\n}'
+                % (REC_UUID, REC_TEX, "ee" * 32)).encode()
+REC_SESSION = ('{\n  "id" : "%s",\n  "name" : "Made_Up_Name",\n  "properties" : [ {\n    "name" : "textures",\n'
+               '    "value" : "%s"\n  } ],\n  "profileActions" : [ ]\n}'
+               % (REC_UUID, base64.b64encode(REC_TEXTURES).decode())).encode()
+REC_NOT_FOUND = (b'{\n  "path" : "/users/profiles/minecraft/nobody_here",\n'
+                 b'  "errorMessage" : "Couldn\'t find any profile with name nobody_here"\n}')
+
+
+class RecordedFormatTest(unittest.TestCase):
+    """handle_skin against upstream answers shaped exactly like the real ones."""
+
+    def setUp(self):
+        skin._reset_state()
+        self.clock, self.calls, self.png = Clock(), [], make_png()
+
+    def fetch(self, url, timeout, max_bytes):
+        self.calls.append(url)
+        return {
+            skin.PROFILE_URL + "made_up_name": (200, REC_PROFILE),
+            skin.PROFILE_URL + "Made_Up_Name": (200, REC_PROFILE),
+            skin.SESSION_URL + REC_UUID: (200, REC_SESSION),
+            "https://textures.minecraft.net/texture/" + REC_TEX: (200, self.png),
+        }.get(url, (404, REC_NOT_FOUND))
+
+    def ask(self, name, allow=("Made_Up_Name", "nobody_here")):
+        return skin.handle_skin(name, "198.51.100.7", list(allow), fetch=self.fetch, now=self.clock.now, sleep=self.clock.sleep)
+
+    def test_allowlisted_name_gets_their_skin(self):
+        status, headers, body = self.ask("Made_Up_Name")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertEqual(skin.pixel_digest(body), skin.pixel_digest(self.png))
+        self.assertEqual(len(self.calls), 3)
+        self.assertTrue(all(u.startswith("https://") for u in self.calls))  # the http texture URL is upgraded
+        self.assertEqual(self.calls[2], "https://textures.minecraft.net/texture/" + REC_TEX)  # the skin, never the cape
+
+    def test_second_ask_is_served_from_memory(self):
+        self.ask("Made_Up_Name")
+        status, _, _ = self.ask("made_up_name")
+        self.assertEqual((status, len(self.calls)), (200, 3))
+
+    def test_unknown_and_not_allowed_names_look_the_same(self):
+        unknown = self.ask("nobody_here")  # allowed, but Mojang has no such player
+        calls = len(self.calls)
+        stranger = self.ask("Stranger_99")  # a real-looking name that is not on the list
+        self.assertEqual(unknown, MISS)
+        self.assertEqual(stranger, MISS)
+        self.assertEqual(len(self.calls), calls)  # nothing is fetched for a name that is not allowed
+
+    def test_without_a_list_any_real_name_is_answered(self):
+        status, _, _ = skin.handle_skin("Made_Up_Name", "198.51.100.8", None, fetch=self.fetch, now=self.clock.now, sleep=self.clock.sleep)
+        self.assertEqual(status, 200)
+        self.assertEqual(skin.handle_skin("nobody_here", "198.51.100.8", None, fetch=self.fetch, now=self.clock.now, sleep=self.clock.sleep), MISS)
+
+
 if __name__ == "__main__":
     unittest.main()

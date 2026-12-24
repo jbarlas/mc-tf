@@ -1,12 +1,17 @@
-"""Same-origin Minecraft skin proxy for the start page: ``GET /api/skin?name=...``.
+"""Same-origin Minecraft skin proxy for the start page: ``POST /api/skin`` with
+``{"name": "..."}`` (main.py routes it, behind the page key).
 
 Security properties, in plain sentences:
 
-* It answers only for usernames on the caller-supplied allowlist. Every other
-  outcome (bad name, not on the list, no such player, no skin, a default skin,
-  an upstream failure, an image that fails validation) gets ONE response that
-  is identical in status, headers and body, so a friend cannot use this
-  endpoint to learn who is on the list.
+* Which names it answers for is the caller's choice. On the live page it sits
+  behind the page key and answers for ANY real account (``allowlist=None``): a
+  skin is public data, and this way an answer says nothing about who is on the
+  server's allowlist. Given a list, it answers only for those names; then a hit
+  does confirm that the name is on the list (to whoever may call it), so pass a
+  list only where that is acceptable, such as the local preview server.
+* Every miss (bad name, not on the list, no such player, no skin, a default
+  skin, an upstream failure, an image that fails validation) gets ONE response
+  that is identical in status, headers and body.
 * Misses are also held back to a common minimum duration (MISS_FLOOR_S plus a
   little jitter, measured from the start of the request). This narrows the
   timing channel; it does not eliminate it (a slow upstream can still push an
@@ -275,21 +280,23 @@ def pixel_digest(png_bytes):
 
 
 def _default_fetch(url, timeout, max_bytes):
-    import requests  # imported here so tests need no network stack
+    """One plain https GET with the standard library: verified TLS, no redirects,
+    no proxies, no cookies, no credentials, and at most max_bytes + 1 bytes read."""
+    import http.client  # imported here so tests need no network stack
+    import ssl
 
-    session = requests.Session()
-    session.trust_env = False  # no proxies, no ~/.netrc credentials
+    parts = urlsplit(url)
+    conn = http.client.HTTPSConnection(parts.netloc, timeout=timeout, context=ssl.create_default_context())
     try:
-        with session.get(
-            url,
-            timeout=timeout,
-            allow_redirects=False,
-            stream=True,
-            headers={"User-Agent": "skin-proxy/1.0", "Accept": "*/*"},
-        ) as resp:
-            return resp.status_code, resp.raw.read(max_bytes + 1, decode_content=True)
+        conn.request(
+            "GET",
+            parts.path,
+            headers={"User-Agent": "skin-proxy/1.0", "Accept": "*/*", "Accept-Encoding": "identity", "Connection": "close"},
+        )
+        resp = conn.getresponse()
+        return resp.status, resp.read(max_bytes + 1)
     finally:
-        session.close()
+        conn.close()
 
 
 def _get(fetch, url, max_bytes, missing=()):
@@ -387,7 +394,12 @@ def _hit(png):
 
 
 def handle_skin(name, client_ip, allowlist, *, fetch=None, now=time.monotonic, sleep=time.sleep):
-    """Answer GET /api/skin. Returns ``(status, headers, body_bytes)``."""
+    """Answer one skin request. Returns ``(status, headers, body_bytes)``.
+
+    ``allowlist=None`` answers for any real account; a list restricts it to those names.
+    ``client_ip`` must be an address the caller cannot choose (see main.py).
+    A hit is always ``Content-Type: image/png`` exactly; the page checks for that.
+    """
     start = now()
     ip = str(client_ip or "?")[:64]
     with _lock:
@@ -408,7 +420,7 @@ def handle_skin(name, client_ip, allowlist, *, fetch=None, now=time.monotonic, s
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         return _miss(start, now, sleep)
     key = name.lower()
-    if key not in {str(n).lower() for n in allowlist or ()}:
+    if allowlist is not None and key not in {str(n).lower() for n in allowlist}:
         return _miss(start, now, sleep)
 
     with _lock:
