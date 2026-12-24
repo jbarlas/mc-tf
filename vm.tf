@@ -1,4 +1,16 @@
 locals {
+  // Container settings the start page manages per world (see scripts/mc-agent.py).
+  managed_env = ["LEVEL", "MODE", "DIFFICULTY", "HARDCORE", "LEVEL_TYPE", "SEED", "WHITELIST", "OPS"]
+
+  // Starting point for the start page's settings: the first world and the
+  // allowlist from terraform.tfvars. Once the owner changes anything on the
+  // page, its own metadata key (mc-config) takes over; terraform ignores it.
+  mc_defaults = jsonencode({
+    world      = "world"
+    difficulty = var.mc_difficulty
+    players    = [for u in var.whitelist : { name = u, op = contains(var.ops, u) }]
+  })
+
   // Environment for the itzg/minecraft-server container.
   // See https://docker-minecraft-server.readthedocs.io/
   mc_env = merge(
@@ -7,7 +19,6 @@ locals {
       TYPE                       = var.mc_type
       VERSION                    = var.mc_version
       MEMORY                     = var.mc_memory
-      DIFFICULTY                 = var.mc_difficulty
       OVERRIDE_SERVER_PROPERTIES = "true"
       MAX_TICK_TIME              = "-1"
       ALLOW_FLIGHT               = "true"
@@ -15,7 +26,8 @@ locals {
       MOTD                       = "A Minecraft Server"
     },
     var.mc_type == "FORGE" && var.forge_version != "" ? { FORGE_VERSION = var.forge_version } : {},
-    var.extra_env,
+    // The start page owns these (world.env, written by mc-agent).
+    { for k, v in var.extra_env : k => v if !contains(local.managed_env, k) },
     // Merged last so extra_env cannot weaken them.
     {
       // Auto-off: the container exits after this long with nobody online; the
@@ -28,11 +40,13 @@ locals {
       AUTOSTOP_TIMEOUT_INIT = tostring(var.autostop_init_minutes * 60)
 
       // Access control: Mojang-authenticated accounts on the whitelist only.
-      ONLINE_MODE             = "TRUE"
-      ENABLE_WHITELIST        = "TRUE"
-      ENFORCE_WHITELIST       = "TRUE"
-      WHITELIST               = join(",", var.whitelist)
-      EXISTING_WHITELIST_FILE = "SYNCHRONIZE" // terraform.tfvars is the source of truth
+      ONLINE_MODE       = "TRUE"
+      ENABLE_WHITELIST  = "TRUE"
+      ENFORCE_WHITELIST = "TRUE"
+      // The allowlist and ops come from the start page's settings (WHITELIST
+      // and OPS in world.env); these make the server match them at each start.
+      EXISTING_WHITELIST_FILE = "SYNCHRONIZE"
+      EXISTING_OPS_FILE       = "SYNCHRONIZE"
 
       // Keep a low profile. The status ping itself stays on: autostop counts
       // players through it, so ENABLE_STATUS=false would stop auto-off working.
@@ -174,11 +188,15 @@ resource "google_compute_instance" "minecraft_server_instance" {
   // editing the script does not destroy and recreate the VM. Changes apply on next boot.
   metadata = {
     enable-oslogin = "TRUE"
+    // mc-agent reports progress to the start page here (guest attribute mc/state).
+    enable-guest-attributes = "TRUE"
+    mc-defaults             = local.mc_defaults
     startup-script = templatefile("${path.module}/scripts/startup.sh.tftpl", {
       mc_image       = var.mc_image
       mc_env         = local.mc_env
       mc_port        = var.mc_port
       autooff_script = file("${path.module}/scripts/autooff.sh")
+      agent_script   = file("${path.module}/scripts/mc-agent.py")
     })
     shutdown-script = file("${path.module}/scripts/shutdown.sh")
   }
@@ -196,7 +214,9 @@ resource "google_compute_instance" "minecraft_server_instance" {
   }
 
   lifecycle {
-    ignore_changes = [scheduling]
+    // mc-config holds the owner's world/player settings, written by the start
+    // page: an apply must never reset them.
+    ignore_changes = [scheduling, metadata["mc-config"]]
   }
 
   depends_on = [google_project_service.apis]

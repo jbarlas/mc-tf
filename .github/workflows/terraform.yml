@@ -20,7 +20,11 @@ jobs:
       - name: Check scripts and function source
         run: |
           bash -n scripts/autooff.sh scripts/shutdown.sh scripts/tf.sh
-          python3 -m py_compile functions/main.py
+          python3 -m py_compile functions/main.py scripts/mc-agent.py
+          node --check functions/static/app.js
+          node --check functions/static/scene.js
+      - name: Unit tests (no cloud access; Google modules are stubbed)
+        run: python3 -m unittest discover -s tests -v
 
   secret-scan:
     runs-on: ubuntu-latest

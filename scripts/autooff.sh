@@ -32,6 +32,10 @@
 #  - The unit is also enabled at boot as a backstop (in case the startup script
 #    never runs); with no "armed" marker only the 30-min safety net applies.
 #
+# mc-agent holds it too while it switches worlds (it stops the container on
+# purpose): /run/mc-agent.busy, honoured only while younger than BUSY_LIMIT so
+# a crashed agent can't keep the VM up forever.
+#
 # Hold it (maintenance): sudo touch /mnt/world/data/.skip-stop
 # That same file also pauses itzg's autostop. Remove it when done.
 set -u
@@ -43,6 +47,8 @@ HEALTH_LIMIT=${HEALTH_LIMIT:-3600}
 HEALTH_EVERY=${HEALTH_EVERY:-60}
 ARMED=/run/mc-autooff.armed
 HOLD=/mnt/world/data/.skip-stop
+BUSY=/run/mc-agent.busy
+BUSY_LIMIT=${BUSY_LIMIT:-900}
 
 log() { echo "mc-autooff: $*"; }
 d() { timeout 30 docker "$@"; }
@@ -62,7 +68,13 @@ poweroff_now() {
 while sleep "$POLL"; do
   now=$(date +%s)
 
-  if [ -e "$HOLD" ]; then
+  busy=no
+  if [ -e "$BUSY" ]; then
+    busy_at=$(stat -c %Y "$BUSY" 2>/dev/null || echo 0)
+    [ $((now - busy_at)) -lt "$BUSY_LIMIT" ] && busy=yes
+  fi
+
+  if [ -e "$HOLD" ] || [ "$busy" = yes ]; then
     down_since=$now
     healthy_at=$now
     continue

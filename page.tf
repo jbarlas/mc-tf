@@ -64,13 +64,21 @@ resource "google_service_account" "page" {
 // Granted on the one VM only (instance-level IAM), not the project.
 // setScheduling: switch Spot/standard before a start (Spot fallback).
 // setLabels: clear the budget lock when the owner starts the server.
+// setMetadata: save world/player settings (the mc-config key) for mc-agent.
+//   NOTE: setMetadata can change any metadata key, including startup-script,
+//   so this service account can effectively run code as root on the VM. The VM
+//   has no service account (no Google API access), and the page only ever
+//   rewrites mc-config, but treat the page identity as VM-admin. See README.
+// getGuestAttributes: read mc-agent's progress report (mc/state).
 resource "google_project_iam_custom_role" "instance_control" {
   role_id     = "minecraftInstanceControl"
   title       = "Minecraft VM start/stop"
-  description = "Get, start, stop and reschedule the Minecraft VM (bound on that instance only)."
+  description = "Get, start, stop, reschedule and configure the Minecraft VM (bound on that instance only)."
   permissions = [
     "compute.instances.get",
+    "compute.instances.getGuestAttributes",
     "compute.instances.setLabels",
+    "compute.instances.setMetadata",
     "compute.instances.setScheduling",
     "compute.instances.start",
     "compute.instances.stop",
@@ -118,7 +126,7 @@ data "archive_file" "functions" {
   type        = "zip"
   source_dir  = "${path.module}/functions"
   output_path = "${path.module}/.build/functions.zip" // gitignored
-  excludes    = ["__pycache__", ".venv"]
+  excludes    = ["__pycache__", ".venv", "static/__pycache__"]
 }
 
 resource "random_id" "functions_src" {
@@ -260,6 +268,12 @@ resource "google_cloudfunctions2_function" "page" {
       MC_PORT                = tostring(var.mc_port)
       START_COOLDOWN_SECONDS = tostring(var.start_cooldown_minutes * 60)
       MAX_STARTS_PER_HOUR    = tostring(var.max_starts_per_hour)
+      FRIENDS_CAN_SWITCH     = tostring(var.friends_can_switch_worlds)
+      MC_TYPE                = var.mc_type
+      MC_VERSION             = var.mc_version
+      AUTOSTOP_MINUTES       = tostring(var.autostop_idle_minutes)
+      BUDGET_AMOUNT          = tostring(var.budget_amount)
+      BUDGET_CURRENCY        = var.budget_currency
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.

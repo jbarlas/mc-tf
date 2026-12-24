@@ -34,6 +34,31 @@ systemctl daemon-reload
 systemctl enable mc-autooff
 systemctl restart mc-autooff
 
+# --- 0b. Settings agent (applies the start page's world/player settings) ----
+# See mc-agent.py. Debian 12 images ship python3; install it if missing.
+command -v python3 >/dev/null 2>&1 || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3; }
+cat > /usr/local/sbin/mc-agent <<'MC_AGENT_SCRIPT'
+${agent_script}
+MC_AGENT_SCRIPT
+chmod 0755 /usr/local/sbin/mc-agent
+cat > /etc/systemd/system/mc-agent.service <<'EOF'
+[Unit]
+Description=Apply the start page's world and player settings
+After=docker.service network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/mc-agent run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+# Started at the end of this script, once the server is up (it waits for the
+# "armed" marker anyway). Not enabled at boot: it needs this boot's world.env.
+systemctl stop mc-agent 2>/dev/null || true
+
 # --- 1. Mount the persistent world disk -----------------------------------
 DEV=/dev/disk/by-id/google-world
 MNT=/mnt/world
@@ -84,6 +109,10 @@ services:
       - "${mc_port}:25565"   # game port only; RCON (25575) is never published
     tty: true
     stdin_open: true
+    # World, difficulty, allowlist and ops come from the start page's
+    # settings, written by mc-agent (validated values only).
+    env_file:
+      - /mnt/world/world.env
     environment:
 %{ for k, v in mc_env ~}
       ${k}: ${jsonencode(replace(v, "$", "$$"))}
@@ -94,8 +123,11 @@ services:
 EOF
 
 # --- 4. Start the server ---------------------------------------------------
+# Pending world deletions, then world.env for the chosen world.
+/usr/bin/python3 -I /usr/local/sbin/mc-agent render
 docker compose -f "$MNT/compose.yml" pull
 docker compose -f "$MNT/compose.yml" up -d
 # Arm the fast auto-off path now that this boot's container is running.
 touch /run/mc-autooff.armed
-echo "=== mc server started; auto-off armed ==="
+systemctl start mc-agent
+echo "=== mc server started; auto-off armed; settings agent running ==="

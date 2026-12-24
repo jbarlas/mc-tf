@@ -132,7 +132,7 @@ variable "mc_difficulty" {
 }
 
 variable "whitelist" {
-  description = "Minecraft usernames allowed to join (enforced; synced to the server on each boot). Keep real names in terraform.tfvars only."
+  description = "Minecraft usernames allowed to join at first (enforced). After the first apply the owner manages the list on the start page; this seeds it. Keep real names in terraform.tfvars only."
   type        = list(string)
 
   validation {
@@ -144,6 +144,23 @@ variable "whitelist" {
     condition     = alltrue([for u in var.whitelist : can(regex("^[A-Za-z0-9_]{3,16}$", u))])
     error_message = "Minecraft usernames are 3-16 characters of letters, digits and underscores."
   }
+}
+
+variable "ops" {
+  description = "Usernames from whitelist to make operators at first. After the first apply the owner manages players (and ops) on the start page; changing this later does not override that."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for u in var.ops : contains(var.whitelist, u)])
+    error_message = "Every operator must also be in whitelist."
+  }
+}
+
+variable "friends_can_switch_worlds" {
+  description = "Let friends (start link) switch between existing worlds. Creating and deleting worlds stays owner-only."
+  type        = bool
+  default     = false
 }
 
 variable "subnet_cidr" {
@@ -230,7 +247,7 @@ variable "budget_alert_emails" {
 }
 
 variable "extra_env" {
-  description = "Extra environment variables for the server container (see the itzg docs)."
+  description = "Extra environment variables for the server container (see the itzg docs). The keys the start page manages (LEVEL, MODE, DIFFICULTY, HARDCORE, LEVEL_TYPE, SEED, WHITELIST, OPS) are ignored here."
   type        = map(string)
   default     = {}
 }

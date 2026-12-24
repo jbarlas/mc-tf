@@ -1,0 +1,446 @@
+"use strict";
+// Start page client. Talks only to this origin's /api/* with the token from the
+// URL fragment (#k=...), which never reaches the server's logs. All text is set
+// with textContent; nothing from the server is parsed as HTML.
+
+const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
+const KEY = new URLSearchParams(location.hash.slice(1)).get("k") || "";
+const $ = (id) => document.getElementById(id);
+const NAME_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
+const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
+const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
+const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
+
+let st = null;          // last /api/status
+let seq = null;         // the action the loading screen is following
+let pollTimer = 0, selected = null, titleFor = null;
+
+// ---------------------------------------------------------------- API
+async function call(method, path, body) {
+  const opts = { method, headers: { "X-Key": KEY }, cache: "no-store" };
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  const r = await fetch(path, opts);
+  let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
+  if (!r.ok) throw new Error(j.error || (r.status === 404 ? "This link is not valid." : "Something went wrong (HTTP " + r.status + ")."));
+  return j;
+}
+function say(text, isErr) { const m = $("msgLine"); m.textContent = text || ""; m.classList.toggle("err", !!isErr); }
+
+async function refresh() {
+  clearTimeout(pollTimer);
+  try { st = await call("GET", "/api/status"); render(); if (seq) followSeq(); }
+  catch (e) { say(e.message, true); }
+  pollTimer = setTimeout(refresh, seq || (st && transitional()) ? 3000 : 10000);
+}
+function transitional() {
+  return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
+}
+const busyPhase = () => st && st.phase && ["warn", "stopping", "starting"].includes(st.phase.name);
+const running = () => st && RUNNING.includes(st.status);
+
+// ---------------------------------------------------------------- title screen
+function plaqueState() {
+  if (!st) return ["LOADING...", "Checking the server...", "off"];
+  const s = st.status;
+  if (s === "TERMINATED") return st.budget_locked
+    ? ["RESTING", st.role === "owner" ? "Budget reached: closed to friends. You can override." : "This month's budget is used up. Back next month.", "locked"]
+    : ["ASLEEP", "Press Start, then copy the address here.", "off"];
+  if (s === "STOPPING" || s === "SUSPENDING") return ["SAVING", "Saving the world and shutting down...", "stopping"];
+  if (s === "PROVISIONING" || s === "STAGING") return ["WAKING UP", "Starting the machine...", "starting"];
+  if (s === "RUNNING") {
+    if (st.phase && st.phase.name === "warn") return ["SWITCHING SOON", "Players are being warned in chat.", "starting"];
+    if (st.phase && st.phase.name === "stopping") return ["SAVING", "Saving the world before switching...", "stopping"];
+    if (st.running_world && st.running_world !== st.world && !st.agent_error) return ["SWITCHING WORLDS", "Loading " + st.world + "...", "booting"];
+    if (st.ready && !busyPhase()) return ["READY!", null, "ready"];
+    return ["LOADING WORLD", null, "booting"];
+  }
+  return [s, "", "off"];
+}
+function render() {
+  const owner = st && st.role === "owner";
+  document.body.classList.toggle("owner", !!owner);
+  document.body.classList.toggle("can-switch", !!(st && (owner || st.friends_can_switch)));
+  const shown = st && (st.running_world || st.world);
+  if (st && titleFor !== shown) { titleFor = shown; drawTitle(shown); document.title = shown + " · Minecraft server"; }
+  const [label, line, cls] = plaqueState();
+  $("plaque").className = "plaque st-" + cls;
+  $("statusText").textContent = label;
+  const al = $("addrLine"); al.textContent = "";
+  if (line === null && st.address) {
+    al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
+    const code = document.createElement("code"); code.textContent = st.address; al.append(code);
+  } else al.textContent = line || "";
+  const off = st && st.status === "TERMINATED";
+  $("startBtn").classList.toggle("hide", !off);
+  $("startBtn").textContent = owner && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER";
+  $("startBtn").disabled = !st || (st.budget_locked && !owner);
+  $("copyBtn").disabled = !(st && st.address);
+  $("stopBtn").disabled = !running();
+  $("ownerBtn").textContent = owner ? "OWNER TOOLS" : "WORLDS";
+  $("versionText").textContent = st ? (st.version || st.profile || "") : "";
+  $("cornerStatus").textContent = !st ? "" : cls === "ready"
+    ? (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves"
+    : off ? "Turns itself off when nobody is playing" : "";
+  $("friendsNote").textContent = st && st.friends_can_switch
+    ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
+    : "Friends can start the current world only (friends_can_switch_worlds = false).";
+  $("agentErr").textContent = owner && st.agent_error ? st.agent_error : "";
+  if (owner && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
+  if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
+  renderWorlds(); renderPlayers(); renderBudget();
+}
+
+// ---------------------------------------------------------------- loading screen
+// Steps come from the server's real state: config saved and picked up by the
+// VM agent (pending), the chat countdown and save (phase), the VM booting
+// (status) and the Minecraft status ping (ready).
+const STEP_TEXT = {
+  save: ["Saving settings...", "Writing your choice to the server"],
+  warn: ["Warning players...", "Telling everyone in chat"],
+  stop: ["Saving the world...", "Save & stop, then restart"],
+  wake: ["Waking up...", "Starting the machine"],
+  gen:  ["Generating world...", "Building the first chunks"],
+  load: ["Loading terrain...", "Minecraft is starting"],
+  ready: ["Ready!", "Answering pings"],
+};
+function showScreen(id) {
+  document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("on", s.id === id));
+  const loading = id === "loadingScreen";
+  if (document.body.classList.contains("loading") !== loading) { document.body.classList.toggle("loading", loading); restartLoop(); }
+}
+function beginSeq(kind, world, generate) {
+  const wasRunning = running(), online = st && st.ready ? (st.online || 0) : 0;
+  let steps;
+  if (kind === "start") steps = ["wake", "load", "ready"];
+  else if (wasRunning) steps = ["save", ...(online > 0 ? ["warn"] : []), "stop", generate ? "gen" : "load", "ready"];
+  else steps = ["save", "wake", generate ? "gen" : "load", "ready"];
+  seq = { kind, steps, at: 0, world, began: Date.now(), error: null };
+  $("loadErr").textContent = ""; $("loadErr").classList.add("hide");
+  showScreen("loadingScreen"); paintSeq();
+}
+function seqDone() {
+  const s = st;
+  if (!(s.status === "RUNNING" && s.ready && !busyPhase())) return false;
+  // A plain start is done when Minecraft answers. A switch or new world is
+  // done when the VM agent reports that world running.
+  return seq.kind === "start" || (s.agent && !s.pending && s.running_world === seq.world);
+}
+function stepNow() {
+  const s = st;
+  if (seqDone()) return "ready";
+  if (s.pending) return "save";
+  if (s.phase && s.phase.name === "warn") return "warn";
+  if (s.phase && s.phase.name === "stopping") return "stop";
+  if (["PROVISIONING", "STAGING", "TERMINATED"].includes(s.status)) return "wake";
+  if (s.status === "RUNNING") return seq.steps.includes("gen") ? "gen" : "load";
+  return null;
+}
+function followSeq() {
+  if (seq.error) return;
+  if (seq.kind !== "start" && st.agent && !st.pending && st.phase && st.phase.name === "error" && st.running_world !== seq.world) {
+    failSeq(st.agent_error ? st.agent_error : "The server couldn't switch worlds. The owner can check the VM's mc-agent log.");
+    paintSeq(); return;
+  }
+  const k = stepNow(), idx = seq.steps.indexOf(k);
+  if (idx > seq.at) seq.at = idx;
+  if (k === "ready") {
+    seq = null; render(); showScreen("titleScreen");
+    say("Ready! Copy the address and join."); $("copyBtn").focus({ preventScroll: true });
+    return;
+  }
+  if (st.status === "TERMINATED" && seq.at > seq.steps.indexOf("wake") && Date.now() - seq.began > 60000) {
+    failSeq("The server stopped while loading. Check the owner's logs, then try again.");
+  } else if (Date.now() - seq.began > 20 * 60000) {
+    failSeq("This is taking much longer than usual. The server may still finish; check back in a few minutes.");
+  }
+  paintSeq();
+}
+function paintSeq() {
+  if (!seq) return;
+  const k = seq.steps[seq.at], [t, sub] = STEP_TEXT[k], pct = Math.round((seq.at + 0.5) / seq.steps.length * 100);
+  $("loadTitle").textContent = t;
+  $("loadSub").textContent = (k === "gen" || k === "load") ? sub + " (" + seq.world + ")" : sub;
+  $("pfill").style.width = pct + "%";
+  $("pbar").setAttribute("aria-valuenow", String(pct));
+  $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
+  const showAddr = (k === "load" || k === "gen") && st && st.address;
+  $("loadAddr").classList.toggle("hide", !showAddr);
+  if (showAddr) $("loadAddrText").textContent = st.address;
+  const warn = k === "warn" && st && st.phase && st.phase.name === "warn";
+  $("chatLine").classList.toggle("hide", !warn);
+  if (warn) $("chatLine").textContent = "[Server] Switching to " + seq.world + " in " + (st.phase.seconds || 0) + " seconds";
+}
+function failSeq(msg) {
+  if (!seq) return;
+  seq.error = msg; $("loadErr").textContent = msg; $("loadErr").classList.remove("hide");
+}
+$("loadBack").onclick = () => { seq = null; showScreen("titleScreen"); refresh(); };
+
+async function act(kind, world, generate, path, body) {
+  beginSeq(kind, world, generate);
+  try { st = await call("POST", path, body); render(); followSeq(); }
+  catch (e) { failSeq(e.message); }
+  refresh();
+}
+$("startBtn").onclick = () => act("start", st.world, false, "/api/start");
+$("stopBtn").onclick = async () => {
+  $("stopBtn").disabled = true;
+  try { st = await call("POST", "/api/stop"); render(); say(st.message || "Stopping."); } catch (e) { say(e.message, true); }
+  refresh();
+};
+
+// ---------------------------------------------------------------- copy
+function fallbackCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.className = "offscreen";
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  document.body.removeChild(ta); return ok;
+}
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) { try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back */ } }
+  return fallbackCopy(text);
+}
+function copyButton(btn, label) {
+  btn.onclick = async () => {
+    if (!st || !st.address) return;
+    const ok = await copyText(st.address);
+    btn.textContent = ok ? "COPIED!" : "COPY FAILED: " + st.address;
+    btn.classList.toggle("done", ok);
+    setTimeout(() => { btn.textContent = label; btn.classList.remove("done"); }, 1600);
+  };
+}
+copyButton($("copyBtn"), "COPY ADDRESS"); copyButton($("loadCopy"), "COPY ADDRESS");
+
+// ---------------------------------------------------------------- menu screens
+let returnFocus = null;
+function openScreen(id) {
+  returnFocus = document.activeElement; showScreen(id);
+  const first = $(id).querySelector(".btn[aria-pressed='true'], input, .btn, summary"); if (first) first.focus({ preventScroll: true });
+}
+function closeScreen() { showScreen("titleScreen"); if (returnFocus && returnFocus.focus) returnFocus.focus({ preventScroll: true }); }
+document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = closeScreen));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.querySelector(".menu-screen.on")) closeScreen(); });
+$("helpBtn").onclick = () => { $("opsBox").open = !!(st && st.role === "owner"); openScreen("helpScreen"); };
+$("sceneBtn").onclick = () => { syncScene(); openScreen("sceneScreen"); };
+$("ownerBtn").onclick = () => { if (st && st.role !== "owner") document.querySelector('.tabs .btn[data-tab="worlds"]').click(); openScreen("ownerScreen"); };
+
+// ---------------------------------------------------------------- scene settings (saved in this browser)
+function loadScene() {
+  try {
+    const v = JSON.parse(localStorage.getItem("mc-scene") || "{}");
+    if (["meadow", "island", "camp", "field"].includes(v.loc)) S.loc = v.loc;
+    if (["cycle", "day", "sunset", "night"].includes(v.tod)) S.tod = v.tod;
+    if (["clear", "rain", "snow"].includes(v.weather)) S.weather = v.weather;
+    if (typeof v.motion === "boolean") { S.motion = v.motion; S.motionChosen = true; }
+  } catch (e) { /* ignore bad storage */ }
+  if (!S.motionChosen) S.motion = !reduceMQ.matches;
+}
+function saveScene() {
+  try { localStorage.setItem("mc-scene", JSON.stringify({ loc: S.loc, tod: S.tod, weather: S.weather, ...(S.motionChosen ? { motion: S.motion } : {}) })); } catch (e) { /* private mode */ }
+}
+function syncScene() {
+  document.querySelectorAll("#sceneScreen .opts").forEach((g) => {
+    const key = g.dataset.key, cur = key === "motion" ? (S.motion ? "animate" : "reduced") : S[key];
+    g.querySelectorAll(".btn").forEach((b) => {
+      b.setAttribute("aria-pressed", b.dataset.v === cur ? "true" : "false");
+      if (key === "tod") b.disabled = S.loc === "camp" || S.loc === "field";
+    });
+  });
+  $("todNote").textContent = S.loc === "camp" ? "Night camp is always night." : S.loc === "field" ? "Golden field is always golden hour." : "";
+  $("motionNote").textContent = S.motionChosen ? "" : "Following your device's reduce-motion setting.";
+}
+document.querySelectorAll("#sceneScreen .opts .btn").forEach((b) => b.addEventListener("click", () => {
+  const key = b.parentElement.dataset.key, v = b.dataset.v;
+  if (key === "motion") { S.motion = v === "animate"; S.motionChosen = true; } else S[key] = v;
+  saveScene(); syncScene();
+  if (key === "motion") restartLoop(); else applyScene();
+}));
+
+// ---------------------------------------------------------------- tabs
+document.querySelectorAll(".tabs .btn").forEach((t) => t.addEventListener("click", () => {
+  document.querySelectorAll(".tabs .btn").forEach((x) => x.setAttribute("aria-pressed", x === t ? "true" : "false"));
+  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + t.dataset.tab));
+}));
+
+// ---------------------------------------------------------------- worlds
+function fmtSize(mb) { return mb == null ? "size unknown" : mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : mb + " MB"; }
+function fmtAgo(ts) {
+  if (!ts) return "never played";
+  const d = (Date.now() / 1000 - ts) / 86400;
+  return d < 1 ? "played today" : d < 2 ? "played yesterday" : d < 30 ? "played " + Math.floor(d) + " days ago" : "played " + new Date(ts * 1000).toLocaleDateString();
+}
+function renderWorlds() {
+  const ul = $("worldList"); ul.textContent = "";
+  const list = (st && st.worlds) || [];
+  if (!selected || !list.some((w) => w.name === selected)) selected = st ? st.world : null;
+  list.forEach((w) => {
+    const li = document.createElement("li");
+    li.className = "world"; li.tabIndex = 0;
+    li.setAttribute("aria-selected", w.name === selected ? "true" : "false");
+    const n = document.createElement("span"); n.className = "wn"; n.textContent = w.name;
+    const b = document.createElement("span");
+    if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
+    const m = document.createElement("span"); m.className = "wm";
+    m.textContent = st.role === "owner"
+      ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played), fmtSize(w.mb), w.seed ? "seed " + w.seed : ""].filter(Boolean).join(" \u00b7 ")
+      : fmtAgo(w.played);
+    li.append(n, b, m);
+    const choose = () => { selected = w.name; $("switchWarn").classList.remove("on"); $("delBox").classList.remove("on"); renderWorlds(); };
+    li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
+    ul.appendChild(li);
+  });
+  const isCur = st && selected === st.world;
+  $("switchBtn").textContent = isCur ? (running() ? "PLAYING NOW" : "START IT") : (running() ? "SWITCH" : "SWITCH & START");
+  $("switchBtn").disabled = !st || (isCur && running()) || !!seq;
+  $("delBtn").disabled = !st || isCur;
+  $("delBtn").title = isCur ? "Switch to another world before deleting this one" : "";
+  const disk = st && st.disk;
+  $("diskText").textContent = disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "unknown until the server runs";
+  $("diskFill").style.width = disk ? Math.max(2, disk.used_mb / disk.total_mb * 100) + "%" : "0%";
+}
+function doSwitch() {
+  $("switchWarn").classList.remove("on");
+  if (selected === st.world) { closeScreen(); act("start", st.world, false, "/api/start"); return; }
+  closeScreen(); act("switch", selected, false, "/api/world/switch", { name: selected });
+}
+$("switchBtn").onclick = () => {
+  if (selected !== st.world && st.status === "RUNNING" && st.ready && (st.online || 0) > 0) {
+    $("switchWarnText").textContent = st.online + (st.online === 1 ? " player is" : " players are") + " online on " + st.world +
+      ". They get a 30-second warning in chat, then the world is saved and they're disconnected.";
+    $("switchWarn").classList.add("on"); return;
+  }
+  doSwitch();
+};
+$("switchConfirm").onclick = doSwitch;
+$("switchCancel").onclick = () => $("switchWarn").classList.remove("on");
+$("delBtn").onclick = () => { $("delName").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
+$("delInput").oninput = () => { $("delConfirm").disabled = $("delInput").value !== selected; };
+$("delCancel").onclick = () => $("delBox").classList.remove("on");
+$("delConfirm").onclick = async () => {
+  $("delConfirm").disabled = true;
+  try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value }); $("delBox").classList.remove("on"); selected = st.world; render(); toast(st.message || "Deleted."); }
+  catch (e) { toast(e.message, true); }
+};
+
+// ---------------------------------------------------------------- create (same rules the server enforces)
+$("wHard").onchange = () => { $("wDiff").disabled = $("wHard").checked; if ($("wHard").checked) $("wDiff").value = "hard"; };
+$("createForm").onsubmit = (e) => {
+  e.preventDefault();
+  const name = $("wName").value.trim(), seed = $("wSeed").value.trim();
+  let ok = true;
+  $("wNameErr").textContent = ""; $("wSeedErr").textContent = "";
+  if (!NAME_RE.test(name)) { $("wNameErr").textContent = "2-32 characters: lowercase letters, digits and dashes; start with a letter or digit."; ok = false; }
+  else if (st && st.worlds && st.worlds.some((w) => w.name === name)) { $("wNameErr").textContent = "A world with that name already exists."; ok = false; }
+  if (seed && !SEED_RE.test(seed)) { $("wSeedErr").textContent = "A number, or up to 32 letters, digits, - and _."; ok = false; }
+  if (!ok) return;
+  const body = { name, seed, mode: $("wMode").value, difficulty: $("wHard").checked ? "hard" : $("wDiff").value, level_type: $("wType").value, hardcore: $("wHard").checked };
+  $("createForm").reset(); $("wDiff").disabled = false;
+  document.querySelector('.tabs .btn[data-tab="worlds"]').click();
+  closeScreen(); act("create", name, true, "/api/world/create", body);
+};
+
+// ---------------------------------------------------------------- players (owner)
+function headFor(name) {
+  // An identicon face from the name (no skins in v1).
+  const c = document.createElement("canvas"); c.width = 8; c.height = 8; c.className = "head";
+  const g = c.getContext("2d");
+  let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const hue = h % 360;
+  g.fillStyle = "hsl(" + hue + ",45%,55%)"; g.fillRect(0, 0, 8, 8);
+  g.fillStyle = "hsl(" + hue + ",45%,35%)"; g.fillRect(0, 0, 8, 2 + (h >> 9) % 2);
+  g.fillStyle = "#fff"; g.fillRect(1, 3, 2, 2); g.fillRect(5, 3, 2, 2);
+  g.fillStyle = "#222"; g.fillRect(2 - ((h >> 4) & 1), 4, 1, 1); g.fillRect(6 - ((h >> 4) & 1), 4, 1, 1);
+  g.fillStyle = "hsl(" + hue + ",45%,30%)"; g.fillRect(3, 6, 2, 1);
+  return c;
+}
+function toast(msg, isErr) {
+  const t = $("pToast"); t.textContent = msg; t.classList.toggle("err", !!isErr);
+  setTimeout(() => { if (t.textContent === msg) t.textContent = ""; }, 4000);
+}
+async function playerAction(action, name, extra) {
+  try { st = await call("POST", "/api/players", { action, name, ...(extra || {}) }); render(); toast(st.message || "Saved."); return true; }
+  catch (e) { toast(e.message, true); $("pErr").textContent = e.message; return false; }
+}
+function renderPlayers() {
+  const ul = $("playerList"); ul.textContent = "";
+  ((st && st.players) || []).forEach((p) => {
+    const li = document.createElement("li"); li.className = "player";
+    const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;
+    const op = document.createElement("button"); op.className = "btn"; op.type = "button";
+    op.textContent = "OP"; op.setAttribute("aria-pressed", p.op ? "true" : "false"); op.title = "Operator";
+    op.onclick = () => playerAction(p.op ? "deop" : "op", p.name);
+    const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
+    x.setAttribute("aria-label", "Remove " + p.name);
+    x.onclick = () => playerAction("remove", p.name);
+    li.append(headFor(p.name), n, op, x); ul.appendChild(li);
+  });
+}
+$("addForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("pName").value.trim();
+  $("pErr").textContent = "";
+  if (!USER_RE.test(name)) { $("pErr").textContent = "Usernames are 3-16 letters, digits or _."; return; }
+  if (await playerAction("add", name, { verify: $("pVerify").checked })) $("pName").value = "";
+};
+
+// ---------------------------------------------------------------- budget (owner)
+function renderBudget() {
+  const b = st && st.budget; if (!b) return;
+  const pct = b.spent_cents == null ? null : Math.round(b.spent_cents / (b.amount * 100) * 100);
+  $("lockChip").textContent = b.locked ? "LOCKED" : "UNLOCKED"; $("lockChip").classList.toggle("locked", b.locked);
+  $("bar").className = "bar" + (pct === null ? "" : pct >= 100 ? " red" : pct >= 90 ? " orange" : pct >= 50 ? " amber" : "");
+  const money = (cents) => (b.currency === "USD" ? "$" : b.currency + " ") + (cents / 100).toFixed(2);
+  if (pct === null) {
+    $("bSpent").textContent = "? of " + money(b.amount * 100); $("bPct").textContent = "--"; $("barFill").style.width = "0%";
+    $("bNote").textContent = "No budget update yet this month (Google sends the first within a day). Alerts at 50% and 90%; at 100% the server stops and the page closes.";
+    return;
+  }
+  $("bSpent").textContent = money(b.spent_cents) + " of " + money(b.amount * 100);
+  $("bPct").textContent = pct + "%";
+  $("barFill").style.width = Math.min(pct, 100) + "%";
+  const crossed = pct >= 90 ? " The 50% and 90% alerts were sent." : pct >= 50 ? " The 50% alert was sent." : "";
+  $("bNote").textContent = "As of " + new Date(b.at * 1000).toLocaleString() + " (Google updates spend a few times a day)." + crossed +
+    (b.locked ? " Raise budget_amount and apply to reopen for everyone." : " At 100% the server stops and the page closes.");
+}
+
+// ---------------------------------------------------------------- help
+const CMDS = [
+  ["/gamemode <survival|creative|adventure|spectator> [player]", "Change how you (or someone else) plays: survive, build freely, adventure-map rules, or fly around as a ghost.", "/gamemode creative <player>"],
+  ["/whitelist add|remove <player>", "Let someone join, or take them off the list. Prefer Owner tools > Players: it is what the server reloads at every start.", "/whitelist add <player>"],
+  ["/whitelist list", "Show everyone who is allowed to join.", "/whitelist list"],
+  ["/op <player>  \u00b7  /deop <player>", "Give or take away operator rights (these commands). Like the allowlist, the Players list on this page is the lasting setting.", "/op <player>"],
+  ["/tp <player> <other player | x y z>", "Teleport a player to someone else or to exact coordinates.", "/tp <player> 0 80 0"],
+  ["/time set day", "Skip straight to morning.", "/time set day"],
+  ["/weather clear", "Stop the rain or thunderstorm.", "/weather clear"],
+  ["/difficulty <peaceful|easy|normal|hard>", "Make mobs friendlier or tougher. Hardcore worlds stay on hard.", "/difficulty normal"],
+  ["/gamerule keepInventory true", "Keep your items and XP when you die (set false to turn it off again).", "/gamerule keepInventory true"],
+  ["/give <player> <item> [amount]", "Hand items to a player. Item names autocomplete with Tab.", "/give <player> minecraft:torch 16"],
+  ["/seed", "Show this world's seed, e.g. to make a copy of it elsewhere.", "/seed"],
+  ["/kick <player> [reason]", "Send someone off the server for now; they can come back.", "/kick <player> taking a break"],
+  ["/ban <player> [reason]", "Stop someone from joining until you undo it with /pardon <player>.", "/ban <player> broke the rules"],
+];
+function renderHelp() {
+  const ul = $("cmdList"); ul.textContent = "";
+  CMDS.forEach(([syntax, desc, example]) => {
+    const li = document.createElement("li"); li.className = "cmd";
+    const c = document.createElement("code"); c.textContent = syntax;
+    const d = document.createElement("span"); d.className = "d"; d.textContent = desc;
+    const ex = document.createElement("span"); ex.className = "ex"; ex.textContent = "e.g. " + example;
+    const b = document.createElement("button"); b.className = "btn copy"; b.type = "button"; b.textContent = "COPY";
+    b.setAttribute("aria-label", "Copy example: " + example);
+    b.onclick = async () => { const ok = await copyText(example); b.textContent = ok ? "COPIED!" : "FAILED"; b.classList.toggle("done", ok); setTimeout(() => { b.textContent = "COPY"; b.classList.remove("done"); }, 1400); };
+    li.append(c, b, d, ex); ul.appendChild(li);
+  });
+}
+
+// ---------------------------------------------------------------- boot
+function init() {
+  reduceMQ.addEventListener("change", () => { if (!S.motionChosen) { S.motion = !reduceMQ.matches; restartLoop(); syncScene(); } });
+  loadScene(); buildTextures(); buildWorld(S.loc, S.weather === "snow"); resizeCanvas();
+  applyScene(); loadTexturePack(); renderHelp(); syncScene();
+  drawTitle("minecraft");
+  if (!KEY) { $("statusText").textContent = "NO KEY"; $("addrLine").textContent = "Open this page with the full link you were given."; $("startBtn").disabled = true; return; }
+  refresh();
+}
+init();
