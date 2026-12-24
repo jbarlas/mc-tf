@@ -1,0 +1,25 @@
+# SHA-256 digests (skin.pixel_digest: width, height and canonical RGBA pixels) of Mojang's built-in
+# default player skins. A skin whose digest is listed here is treated as 'no custom skin', so the
+# page shows our own explorer instead. Only hashes are stored: no Mojang pixels are in this repo.
+# Generated from a locally installed game (versions/26.4.1/26.4.1.jar, read-only copy), files
+# assets/minecraft/textures/entity/player/{wide,slim}/*.png, with functions/skin.py pixel_digest().
+# Pixel-based on purpose: it does not depend on how textures.minecraft.net encodes the PNG.
+# One hex digest per line; text after '#' is a comment.
+b3c20094038702c6b74985b62a617c4441a1d89899eb36a211794a567a321ab2  # slim/alex
+96bc166c0d33900d2c9a539275b233434733e597e523fb702f0048316e940de0  # slim/ari
+b8c61cf07b087b660314e389d8def3ba670eb2ed81fa5cafb8948a04604e8ea0  # slim/efe
+2e19169625723a7082c9408ee9f9c448eb5cf1113ec17071817621c1f733b675  # slim/kai
+64cf8da7dac26f7cf4b684db76ef0832abcb6bf7227f7325d0f24c8445162d09  # slim/makena
+1351a035a69210016a7e0def9e46c392c047e95aab2646f7ca50d0b25dfcabe7  # slim/noor
+86d7625ab28b17c3572402a432110c806b89f8ac1ed22b0a951091825cb80095  # slim/steve
+56ac4e160f5ac9da66435dac0def8464a6cfb8d476a588fdac430801b1a9d605  # slim/sunny
+78fde0361cbbfe8d2813184f1ba8e7f1f3d23d44523b0698c9a0a9b102f10a59  # slim/zuri
+4260aaf705c8d417221975a1af580ee9f558bb58553597bf28c3f77796acb16d  # wide/alex
+015b8af09770d2d77e40546409576401245245c9a98f47f8e4437f848f669518  # wide/ari
+377c074f11c3773d46b34588989206e2f3af42e6c29c9617f7f9cb285f834af8  # wide/efe
+74a241cff2ecf0fa914bff606e993b62d5ac44c5597c02a63963d45cfdaf5c3a  # wide/kai
+1177782fb1167e324f9966cef6511d1588f04f958077942567f0f761a4672872  # wide/makena
+f5e7b3b473ca8846134cc5e7256351c1db4cafe3fd7dad8903182f7c74af676b  # wide/noor
+b84ac9a32c374ef1441cb9c0f90ba18ad63039a0db8afb4df8cd37d18ffa8867  # wide/steve
+069f740e11523d1daed281fb938bc81154c923a8b2c4cbcb5d061ec3567e7236  # wide/sunny
+55d873354554d9528ab38e95592a02224f77321a54fd376fa126618879b60cef  # wide/zuri
