@@ -122,7 +122,11 @@ console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)]))
             self.assertIn(show, css)
         # Escape hides it even while the IP or (i) is hovered or focused, until pointer or focus leave.
         self.assertIn(".ipfb:not(.empty):not(.tip-off) .ipfb-ip:hover ~ .ipfb-tip", css)
-        self.assertIn('if (e.key === "Escape") document.querySelectorAll(".ipfb").forEach(closeIpTip);', js)
+        self.assertIn('if (e.key === "Escape") dismissIpTips();', js)
+        # ...but only when one is showing: an unrelated Escape, an empty row or a tap elsewhere never suppress it.
+        self.assertIn('if (getComputedStyle(row.querySelector(".ipfb-tip")).visibility !== "visible") return;', js)
+        self.assertNotRegex(js, r"function closeIpTip\(row\) \{[^}]*tip-off")
+        # Real-browser check of first hover / first focus: design/v2-character/tests/tooltip.mjs
         self.assertIn('ipl.addEventListener("mouseleave", reset);', js)
         # Polls that change nothing touch nothing (#19): tabIndex only when it changes.
         self.assertIn("if (t.tabIndex !== (ip ? 0 : -1))", js)

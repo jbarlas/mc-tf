@@ -31,6 +31,7 @@ If you write a new browser test, import `launch` from `cdp.mjs`. Don't start a b
 | `node tests/skin.mjs` | `dev_server.py` on 8765 | your own skin, end to end |
 | `node tests/pack.mjs` | `dev_server.py` on 8765 | "use my Minecraft textures" |
 | `node tests/live.mjs` | `live_server.py` on 8813 | the live page with the character |
+| `node tests/tooltip.mjs` | `LIVE_FIXED_NAME=1 live_server.py` on 8813 | the backup-address tooltip: first hover and focus, Escape, (i) |
 | `node tests/soak.mjs <name> <keys\|touch\|ambient> <query> [seconds]` | `dev_server.py` on 8765 | long runs |
 
 Build first with `python3 build.py`. Both servers are local only and make no outside calls.

@@ -421,9 +421,8 @@ document.addEventListener("keydown", (e) => {
 
 // The backup-address tooltip: shown on hover and keyboard focus (CSS), and toggled by
 // the (i) button for touch screens. Escape or a tap elsewhere closes it.
-function closeIpTip(row) {
+function closeIpTip(row) {   // closes a tooltip opened with (i); doesn't suppress hover or focus
   setCls(row, "tip-open", false);
-  setCls(row, "tip-off", true);   // Escape wins over hover and focus too, until they leave
   const b = row.querySelector(".infobtn"); if (b.getAttribute("aria-expanded") !== "false") b.setAttribute("aria-expanded", "false");
 }
 document.querySelectorAll(".ipfb .infobtn").forEach((b) => {
@@ -440,7 +439,15 @@ document.querySelectorAll(".ipfb-ip").forEach((ipl) => {
   ipl.addEventListener("focusout", (e) => { if (!ipl.contains(e.relatedTarget)) reset(); });
 });
 document.addEventListener("click", () => document.querySelectorAll(".ipfb.tip-open").forEach(closeIpTip));
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".ipfb").forEach(closeIpTip); });
+// Escape hides a tooltip that is showing (opened by (i), hover or focus) and keeps it hidden
+// until the pointer or focus leave. An Escape with no tooltip showing changes nothing.
+function dismissIpTips() {
+  document.querySelectorAll(".ipfb").forEach((row) => {
+    if (getComputedStyle(row.querySelector(".ipfb-tip")).visibility !== "visible") return;
+    closeIpTip(row); setCls(row, "tip-off", true);
+  });
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") dismissIpTips(); });
 
 // ---------------------------------------------------------------- menu screens
 let returnFocus = null;
