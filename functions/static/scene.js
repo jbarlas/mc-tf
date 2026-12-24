@@ -115,12 +115,14 @@ function buildTextures() {
   TEX.leaf = [tLeaf(51), tLeaf(52)]; TEX.snowLeaf = [tLeaf(53, true), tLeaf(54, true)];
   TEX.farm = [tFarm(61), tFarm(62)]; TEX.sand = [tSand(71)];
   TEX.water = [0, 1, 2, 3].map(tWater);
-  // CSS textures for the UI (planks sign, dirt panels, stone buttons)
-  const css = (c) => "url(" + c.toDataURL() + ")";
-  const root = document.documentElement.style;
+  // Stone buttons are always our own texture. Planks and dirt for the UI come
+  // from the pack, straight from app.css; proceduralUi() below is the fallback.
+  document.documentElement.style.setProperty("--tex-stone", "url(" + tStone(35).toDataURL() + ")");
+}
+function proceduralUi() {
+  const css = (c) => "url(" + c.toDataURL() + ")", root = document.documentElement.style;
   root.setProperty("--tex-planks", css(tPlanks()));
   root.setProperty("--tex-dirt", css(tDirt(9, 0.42)));
-  root.setProperty("--tex-stone", css(tStone(35)));
 }
 
 // ---------------------------------------------------------------- texture pack (swappable)
@@ -128,6 +130,9 @@ function buildTextures() {
 // replacing that folder (and this map if names differ). Anything missing or
 // failing to load keeps the procedural texture above, so the page never breaks.
 // Served same-origin from /static/textures/ (credits and licence beside them).
+const SHEET_TILES = ["grass_block_side", "grass_block_snow", "dirt", "stone", "coal_ore", "iron_ore", "oak_log", "oak_leaves",
+  "sand", "farmland", "grass", "dandelion", "poppy", "oxeye_daisy", "wheat_stage5", "wheat_stage6", "wheat_stage7", "oak_planks"];
+const SHEET_COLS = 16, WATER_FRAMES = 16;
 const TEXTURE_MAP = {
   grass:     { file: "grass_block_side" },
   snowGrass: { file: "grass_block_snow" },
@@ -137,48 +142,55 @@ const TEXTURE_MAP = {
   log:       { file: "oak_log" },
   leaf:      { file: "oak_leaves", tint: "#5fa83a" },         // grey in the pack; tinted at runtime like a biome colour
   snowLeaf:  { file: "oak_leaves", tint: "#7fa878", snow: true },
-  water:     { file: "water_still", frames: 16 },            // 16x256 strip = 16 animation frames
   sand:      { file: "sand" },
   farm:      { file: "farmland" },
   tuft:      { file: "grass", tint: "#6fb043" },
   flowers:   { files: ["dandelion", "poppy", "oxeye_daisy", "dandelion"] },
   wheat:     { files: ["wheat_stage6", "wheat_stage7", "wheat_stage7"] },
-  planks:    { file: "oak_planks", css: "--tex-planks" },
-  dirtCss:   { file: "dirt", css: "--tex-dirt" },
 };
-const TEXTURE_BASE = "/static/textures/";
-function loadImg(name) {
-  return new Promise((ok, fail) => {
-    const src = TEXTURE_BASE + name + ".png";
-    const im = new Image(); im.onload = () => ok(im); im.onerror = fail; im.src = src;
-  });
-}
-function cut(im, y, tint, snow) {
+// One image holds every tile (scripts/make-texture-sheet.py packs them, pixel
+// for pixel): one request, cached for good under its versioned address.
+const SHEET_SRC = "/static/textures/sheet.png";
+const UI_TILES = ["/static/textures/oak_planks.png", "/static/textures/dirt.png"];   // the two app.css uses
+function cut(im, sx, sy, tint, snow) {
   const c = document.createElement("canvas"); c.width = c.height = TS; const g = c.getContext("2d");
-  g.imageSmoothingEnabled = false; g.drawImage(im, 0, y, TS, TS, 0, 0, TS, TS);
+  g.imageSmoothingEnabled = false; g.drawImage(im, sx, sy, TS, TS, 0, 0, TS, TS);
   if (tint) {   // multiply tint, then restore the original alpha (holes stay holes)
     g.globalCompositeOperation = "multiply"; g.fillStyle = tint; g.fillRect(0, 0, TS, TS);
-    g.globalCompositeOperation = "destination-in"; g.drawImage(im, 0, y, TS, TS, 0, 0, TS, TS);
+    g.globalCompositeOperation = "destination-in"; g.drawImage(im, sx, sy, TS, TS, 0, 0, TS, TS);
     g.globalCompositeOperation = "source-over";
   }
   if (snow) { const r = rng(7); g.globalCompositeOperation = "source-atop"; g.fillStyle = "#eef3fa"; for (let x = 0; x < TS; x++) g.fillRect(x, 0, 1, 1 + Math.floor(r() * 3)); g.globalCompositeOperation = "source-over"; }
   return c;
 }
+// Resolves true when the pack is in use, false when the built-in procedural
+// textures stay (the image is missing or the wrong size). Never rejects.
 let packLoaded = false;
-async function loadTexturePack() {
-  const results = await Promise.all(Object.entries(TEXTURE_MAP).map(async ([key, m]) => {
-    try {
-      const names = m.files || [m.file];
-      const imgs = await Promise.all(names.map(loadImg));
-      if (imgs.some((im) => im.width !== TS || im.height % TS)) throw new Error("not 16px");
-      if (m.css) { document.documentElement.style.setProperty(m.css, "url(" + imgs[0].src + ")"); return true; }
-      TEX[key] = m.frames ? Array.from({ length: Math.min(m.frames, imgs[0].height / TS) }, (_, i) => cut(imgs[0], i * TS))
-                          : imgs.map((im) => cut(im, 0, m.tint, m.snow));
-      return true;
-    } catch (e) { return false; }   // keep procedural fallback for this key
-  }));
-  packLoaded = results.some(Boolean);
-  if (packLoaded) { paintLayers(); if (!animating()) paint(0); }
+function loadUiTiles() {
+  return Promise.all(UI_TILES.map((src) => new Promise((done) => {
+    const im = new Image(); im.onload = () => done(im.width === TS); im.onerror = () => done(false); im.src = src;
+  }))).then((oks) => { if (!oks.every(Boolean)) proceduralUi(); });
+}
+function loadTexturePack() {
+  return new Promise((done) => {
+    const im = new Image();
+    im.onerror = () => done(false);
+    im.onload = () => {
+      try {
+        const waterRow = Math.ceil(SHEET_TILES.length / SHEET_COLS);
+        if (im.width !== SHEET_COLS * TS || im.height !== (waterRow + 1) * TS) throw new Error("not the sheet");
+        const tile = (name, m) => { const i = SHEET_TILES.indexOf(name); if (i < 0) throw new Error(name); return cut(im, (i % SHEET_COLS) * TS, Math.floor(i / SHEET_COLS) * TS, m.tint, m.snow); };
+        const next = {};
+        for (const [key, m] of Object.entries(TEXTURE_MAP)) next[key] = (m.files || [m.file]).map((n) => tile(n, m));
+        next.water = Array.from({ length: WATER_FRAMES }, (_, i) => cut(im, i * TS, waterRow * TS));
+        Object.assign(TEX, next);
+        packLoaded = true;
+        paintLayers(); if (!animating()) paint(0);
+      } catch (e) { /* keep the procedural textures */ }
+      done(packLoaded);
+    };
+    im.src = SHEET_SRC;
+  });
 }
 
 // ---------------------------------------------------------------- world

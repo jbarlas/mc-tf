@@ -1855,22 +1855,53 @@ def _load_static():
 
 
 STATIC = _load_static()
+STATIC_REF_RE = re.compile(rb"/static/[A-Za-z0-9_./-]+\.(?:js|css|png|svg|ttf)(?![A-Za-z0-9_?])")
+
+
+def _version_assets(files):
+    """Content-hash every static file and stamp the references between them.
+
+    Returns (files, versions). A style sheet or script that names another static file
+    (app.css: the font and two textures; scene.js: the texture sheet; title.js: the icons)
+    gets that file's ?v=<hash> written in, and its own hash is taken AFTER that, so a changed
+    texture changes the address of the style sheet that uses it. Only files that are not
+    themselves rewritten can be referenced this way (images, the font); a reference from one
+    script or style sheet to another is left alone, and tests/test_static.py fails if one appears.
+    """
+    def digest(body):
+        return hashlib.sha256(body).hexdigest()[:10]
+    text = (".js", ".css")
+    versions = {p: digest(body) for p, (body, _) in files.items() if not p.endswith(text)}
+
+    def stamp(m):
+        path = m.group(0).decode()
+        return m.group(0) + (b"?v=" + versions[path].encode() if path in versions else b"")
+    out = dict(files)
+    for p, (body, ctype) in files.items():
+        if p.endswith(text):
+            out[p] = (STATIC_REF_RE.sub(stamp, body), ctype)
+    versions.update({p: digest(out[p][0]) for p in files if p.endswith(text)})
+    return out, versions
+
+
+STATIC, STATIC_VERSIONS = _version_assets(STATIC)
 
 
 def _versioned(html):
     """Add ?v=<content hash> to every /static/ URL in the page, so a deploy is picked
-    up at once: the page itself is never cached, while assets are (max-age 3600).
-    Without this, a cached old app.js can run against the new page."""
+    up at once: the page itself is never cached, while assets are kept for good under
+    that address (see page()). Without this, a cached old app.js can run against the new page."""
     def ver(m):
         path = m.group(2).decode()
-        if path not in STATIC:
+        if path not in STATIC_VERSIONS:
             return m.group(0)
-        return m.group(1) + m.group(2) + b"?v=" + hashlib.sha256(STATIC[path][0]).hexdigest()[:10].encode() + m.group(3)
+        return m.group(1) + m.group(2) + b"?v=" + STATIC_VERSIONS[path].encode() + m.group(3)
     return re.sub(rb'((?:href|src)=")(/static/[^"?#]+)(")', ver, html)
 
 
 with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
     INDEX_HTML = _versioned(_f.read())
+STATIC_CACHE_FOREVER = "public, max-age=31536000, immutable"
 
 # Same-origin only. 'data:' images: the page draws its fallback textures on a
 # canvas and uses them as CSS backgrounds.
@@ -1967,8 +1998,13 @@ def page(request):
         return INDEX_HTML, 200, dict(INDEX_HEADERS)
     if request.method == "GET" and path in STATIC:
         body, ctype = STATIC[path]
-        # Public, token-free assets; short cache so a deploy shows up quickly.
-        return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": "public, max-age=3600"}
+        # Public, token-free assets. Asked for by its current content hash (which is how the page
+        # asks): keep it for good, a change gives it a new address. With another version (a page
+        # from before a deploy): never kept, so an old address can't pin a new file. Without
+        # one (an icon, a bookmark): a short cache.
+        asked = request.args.get("v")
+        cache = STATIC_CACHE_FOREVER if asked == STATIC_VERSIONS[path] else "public, max-age=3600" if asked is None else "no-store"
+        return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": cache}
 
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.
     # (The route is checked first: nothing but a real route reads any header.)

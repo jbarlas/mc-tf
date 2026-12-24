@@ -8,6 +8,10 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" id="iconSvg">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <title>Minecraft server</title>
+<link rel="preload" href="/static/ps2p.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="/static/textures/sheet.png" as="image">
+<link rel="preload" href="/static/textures/oak_planks.png" as="image">
+<link rel="preload" href="/static/textures/dirt.png" as="image">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/hearts.js" defer></script>
 <script src="/static/scene.js" defer></script>
@@ -16,7 +20,7 @@
 <script src="/static/app.js" defer></script>
 <script src="/static/character.js" defer></script>
 </head>
-<body>
+<body class="boot">
 <canvas id="bg" aria-hidden="true"></canvas>
 <canvas id="fg" aria-label="A little dog sits in the scene. Tap it for a surprise."></canvas>
 <canvas id="scene" tabindex="0" role="img" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>

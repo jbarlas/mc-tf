@@ -211,9 +211,10 @@ class FakeCompute:
 
 
 class FakeRequest:
-    def __init__(self, method, path, key=None, body=None, raw=None, headers=None, gtoken=None):
+    def __init__(self, method, path, key=None, body=None, raw=None, headers=None, gtoken=None, args=None):
         self.method = method
         self.path = path
+        self.args = args or {}   # the query string
         self.headers = {**({"X-Key": key} if key else {}), **(headers or {})}
         if gtoken:
             self.headers["X-Google-Token"] = gtoken
