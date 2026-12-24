@@ -415,5 +415,30 @@ class WhichMinecraft(unittest.TestCase):
         self.assertIn('"mc"', re.search(r"const SNAP_KEYS = \[(.*?)\];", app, re.S).group(1))   # drawn at once on a reload too
 
 
+class YourCharacter(unittest.TestCase):
+    """#17: USE says whether the skin was found, once the lookup has answered."""
+
+    def test_the_answer_waits_for_the_lookup(self):
+        with open(os.path.join(ROOT, "design", "v2-character", "live", "post.js"), encoding="utf-8") as f:
+            post = f.read()
+        self.assertNotIn("If your skin can be shown", post + read("character.js"))
+        self.assertIn('return found ? "Found " + name + "\'s skin. Press DONE to see it."', post)
+        self.assertIn("so you're still the explorer. Check the spelling", post)
+        handler = section(post, 'el("meForm").addEventListener("submit"', "\n});")
+        self.assertIn("Promise.resolve(entry && entry.done).then(() => { if (asked === meAsked)", handler)   # a later USE wins
+        self.assertIn('el("meNote").textContent = "Looking for " + n + "\'s skin...";', handler)
+        with open(os.path.join(ROOT, "design", "v2-character", "src", "actors.js"), encoding="utf-8") as f:
+            self.assertIn("e.done = loadSkin(key);", f.read())
+        self.assertIn("meResult(n, !!(entry && entry.parts))", read("character.js"))   # the built file has it
+
+    def test_scene_labels_read_at_once(self):
+        scene = section(read("index.html"), 'id="sceneScreen"', "</section>")
+        self.assertIn('<span>MOVEMENT</span><div class="opts" data-key="motion">', scene)
+        self.assertIn('<button class="btn" data-v="animate">ON</button><button class="btn" data-v="reduced">LESS</button>', scene)
+        self.assertIn('<span>WALKING CHARACTER</span><div class="opts" data-key="character">', scene)
+        for old in ("ANIMATE", "REDUCED", "WALK AROUND"):
+            self.assertNotIn(old, scene)
+
+
 if __name__ == "__main__":
     unittest.main()

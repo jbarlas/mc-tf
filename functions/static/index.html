@@ -140,17 +140,17 @@
       <p class="note" id="todNote"></p></div>
     <div class="grp"><span>WEATHER</span><div class="opts three" data-key="weather">
       <button class="btn" data-v="clear">CLEAR</button><button class="btn" data-v="rain">RAIN</button><button class="btn" data-v="snow">SNOW</button></div></div>
-    <div class="grp"><span>MOTION</span><div class="opts" data-key="motion">
-      <button class="btn" data-v="animate">ANIMATE</button><button class="btn" data-v="reduced">REDUCED</button></div>
+    <div class="grp"><span>MOVEMENT</span><div class="opts" data-key="motion">
+      <button class="btn" data-v="animate">ON</button><button class="btn" data-v="reduced">LESS</button></div>
       <p class="note" id="motionNote"></p></div>
-    <div class="grp hide" id="charGrp"><span>CHARACTER</span><div class="opts" data-key="character">
-      <button class="btn" data-v="on">WALK AROUND</button><button class="btn" data-v="off">OFF</button></div></div>
+    <div class="grp hide" id="charGrp"><span>WALKING CHARACTER</span><div class="opts" data-key="character">
+      <button class="btn" data-v="on">ON</button><button class="btn" data-v="off">OFF</button></div></div>
     <div class="grp" id="meGrp"><span>YOUR CHARACTER</span>
       <form class="addrow" id="meForm" novalidate>
         <input class="inp" id="meName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your Minecraft username" aria-label="Your Minecraft username">
         <button class="btn go" type="submit">USE</button>
       </form>
-      <p class="note" id="meNote">Type your username to walk around as your own skin.</p></div>
+      <p class="note" id="meNote" role="status">Type your username to walk around as your own skin.</p></div>
     <p class="small">Saved in this browser only.</p>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
