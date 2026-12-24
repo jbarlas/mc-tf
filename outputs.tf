@@ -15,7 +15,7 @@ output "start_link" {
 }
 
 output "owner_signin" {
-  description = "Whether Owner tools can be used at all (they need google_oauth_client_id and owner_emails)."
+  description = "Whether Server settings can be used at all (they need google_oauth_client_id and owner_emails)."
   // Only "is the list empty" leaves the sensitive variable, never an address.
   value = var.google_oauth_client_id != "" && nonsensitive(length(var.owner_emails) > 0) ? "on" : "OFF: set google_oauth_client_id and owner_emails (README \"Owner sign-in\")"
 }

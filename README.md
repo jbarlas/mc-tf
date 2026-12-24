@@ -69,7 +69,7 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
 - **Loading screen:** after Start (or a world switch) the page follows the real steps: settings
   saved and picked up by the VM, players warned in chat, world saved and stopped, VM waking, world
   generating or loading, then ready.
-- **Owner tools** (after signing in with the owner's Google account; see
+- **Server settings** (after signing in with the owner's Google account; see
   [Owner sign-in](#4-owner-sign-in-google)):
   - **Worlds:** switch, create (folder name, display name, seed, mode, difficulty, type, hardcore),
     rename and delete worlds, plus disk use. New worlds use the server's configured type and version
@@ -259,7 +259,7 @@ Secret Manager.
 There is **one link** for everybody. What someone may do is decided by the Google account they
 sign in with: an account in `owner_emails` is the owner, one in `moderator_emails` is a
 [moderator](#5-moderators-optional), and everyone else (signed in or not) is a friend. Friends
-never need a Google account. **Until this step is done, Owner tools are off for everyone**
+never need a Google account. **Until this step is done, Server settings are off for everyone**
 (`./scripts/tf.sh output owner_signin` says which). Nothing from Google is ever loaded into the
 page: signing in takes the browser to Google's own sign-in page and back, so it doesn't depend on
 pop-ups, third-party cookies or a browser's tracking protection.
@@ -291,8 +291,9 @@ the console with your personal account:
    google_oauth_client_id = "123456789012-xxxxxxxx.apps.googleusercontent.com"
    ```
    then `./scripts/tf.sh apply`.
-5. Open the start link. Under the menu there is now a small **Sign in with Google** button. It takes you
-   to Google; pick the account from `owner_emails`, and you land back on the page with Owner tools.
+5. Open the start link. In the top-right corner there is now a small **Sign in** button (a G; just the G on a
+   phone). It takes you to Google; pick the account from `owner_emails`, and you land back on the page
+   with Server settings in the same corner.
    Google can take a few minutes (sometimes longer) to accept a new redirect URI; until then
    Google shows "Error 400: redirect_uri_mismatch" instead of the account list.
 
@@ -310,7 +311,7 @@ A sign-in lasts about an hour (that's how long Google's ID token is valid); afte
 says so and you sign in again. It is kept in a cookie for this site that scripts can't read, so it
 is shared by the tabs of one browser (and belongs to one address: `run.app` and `web.app` each have their own). When you press the button, the page takes the key out of the
 address bar and keeps it for that tab, because the way back from Google lands on the bare page
-address; so keep the link itself somewhere safe rather than copying it back from the browser. **Sign out** is at the bottom of Owner tools. To give someone else the full owner role, add their
+address; so keep the link itself somewhere safe rather than copying it back from the browser. **Sign out** is at the bottom of Server settings. To give someone else the full owner role, add their
 address to `owner_emails` (and to the test users) and apply; they sign in on the same link. To let
 someone help without that much power, make them a moderator instead:
 
@@ -333,7 +334,7 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | See who the moderators are | | | yes |
 
 Nobody can change roles on the page: owners and moderators are set only in `terraform.tfvars`.
-Owner tools › **Roles** shows the moderator list, read only.
+Server settings › **Roles** shows the moderator list, read only.
 
 **Operators are yours to hand out.** In Minecraft an operator has full control in the game: they
 can make other operators, turn the allowlist off, stop the server and wreck a world. So only the
@@ -353,15 +354,15 @@ entry is protected even when you are not an operator. A moderator who *is* an op
    moderator_emails = ["their-address@gmail.com"]
    ```
 4. `./scripts/tf.sh apply`
-5. They open the start link, press **Sign in with Google** under the menu and pick that account.
-   **Mod tools** appears in the menu.
+5. They open the start link, press **Sign in** (the G in the top-right corner) and pick that account.
+   **Server settings** appears in the same corner.
 
 **Remove a moderator:**
 
 1. Take the address out of `moderator_emails` and apply. It takes effect with the new revision
    (within a minute); every request is checked against the current list, so there is no session to
    revoke.
-2. Open Owner tools › **Players** and look through the list: remove anyone they added that you
+2. Open Server settings › **Players** and look through the list: remove anyone they added that you
    don't want, and if you had made them an operator, press **OP** to take that away (and remove
    them from the allowlist if they shouldn't play at all). Operator rights are separate from the
    moderator role and stay until you remove them.
@@ -473,10 +474,10 @@ the `mc-duckdns-token` secret and the token in it, so turning it back on means r
 | **Start** | the start link |
 | **Stop now** | signed in as owner or moderator › Stop. Otherwise just leave it: it powers off by itself |
 | Current address | the start page, or `$(./scripts/tf.sh output -raw address_cmd)` |
-| **Add a friend** | Owner tools › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
-| **Make someone an operator** | Owner tools › Players › **OP** |
-| **New world / switch / delete** | Owner tools › Worlds or New world. Deleting needs the name typed again; the disk is backed up first, so a restore can bring a world back |
-| **Back up now / restore / download the world** | Owner tools › Backups. In game, an operator can type `!backup` in chat |
+| **Add a friend** | Server settings › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
+| **Make someone an operator** | Server settings › Players › **OP** |
+| **New world / switch / delete** | Server settings › Worlds or New world. Deleting needs the name typed again; the disk is backed up first, so a restore can bring a world back |
+| **Back up now / restore / download the world** | Server settings › Backups. In game, an operator can type `!backup` in chat |
 | **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
 | Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
 | Server console (`/say`, `/time`, …) | on the VM: `sudo docker exec -it mc rcon-cli`. Use the start page for the allowlist and ops: it is what the server reloads at each start |
@@ -576,7 +577,7 @@ kept, however old, so an idle server never ends up with none. A snapshot that fa
 finished doesn't count for any of this and is deleted after a day. Only snapshots named `mc-world-*`,
 labelled `mc-backup=world` and made from this disk are ever listed, restored or deleted.
 
-**Restore** (Owner tools › Backups › pick one › Restore…, then type the current world's name).
+**Restore** (Server settings › Backups › pick one › Restore…, then type the current world's name).
 It replaces the **whole disk**, so every world goes back to that moment:
 
 1. The request is recorded on the chosen snapshot and the VM is asked to stop (the world is saved).
@@ -698,7 +699,7 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     Google, not expired, `email_verified`, and the e-mail in `owner_emails` (or
     `moderator_emails`). An ID token is never looked at without the valid key.
     Owner addresses are never sent to the browser or logged; the moderator list is sent only to
-    the signed-in owner (Owner tools › Roles). A friend's page only learns that sign-in exists.
+    the signed-in owner (Server settings › Roles). A friend's page only learns that sign-in exists.
   - **Moderators** are a Google sign-in by an account in `moderator_emails`
     ([what they can do](#5-moderators-optional)). An address in both lists is an owner.
     Operator changes are owner-only (an operator has full in-game control), and a moderator can't
@@ -911,18 +912,18 @@ There used to be two links: the start link for friends and an owner link. Now th
 start link, and the owner and moderators sign in with Google on it.
 
 - **Before you apply**, check that [Owner sign-in](#4-owner-sign-in-google) works (you can open
-  Owner tools today), and turn on 2-Step Verification for the accounts in `owner_emails` and
+  Server settings today), and turn on 2-Step Verification for the accounts in `owner_emails` and
   `moderator_emails`.
 - `./scripts/tf.sh apply` deletes the owner key (the `mc-owner-token` secret and its generated
   password) and the `owner_link` output. Expect a few resources "to destroy" in the plan; that is
   this. If your tfvars sets `owner_token`, remove that line (Terraform only warns about it).
 - **Old owner links stop working** as soon as the new version is live: they show the same error as any wrong key. Open the start link instead (`./scripts/tf.sh output -raw start_link`) and
-  press **Sign in with Google**. Delete the old owner link from your bookmarks and notes.
+  press **Sign in** (top-right corner). Delete the old owner link from your bookmarks and notes.
 - Nothing changes in the Google console, and friends' links stay the same.
 
 ## Upgrading to owner sign-in
 
-Applying this version turns **Owner tools off** until you finish
+Applying this version turns **Server settings off** until you finish
 [Owner sign-in](#4-owner-sign-in-google): the page works as a friend's page (start, status,
 address) in the meantime, and `stop_cmd`/`start_cmd` from the CLI work as always. Friends are
 not affected. Do the console steps first and put both values in tfvars before you apply, and there
@@ -954,7 +955,7 @@ is no gap.
   you apply, stop it and start it again** from the page: until then there is no agent, so world
   switches, live player changes and deletions wait (a plain start still works).
 - If the agent hits a problem (for example a world folder that isn't a world), the owner sees its
-  message in Owner tools and on the title screen (fixed messages from the page, never text written
+  message in Server settings and on the title screen (fixed messages from the page, never text written
   by the VM, including when a world is refused at boot); details are in `journalctl -u mc-agent` on the VM.
 
 ## Troubleshooting

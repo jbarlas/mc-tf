@@ -116,6 +116,6 @@ function bootLine(view, sinceClick) {
   if (!view.now) return "";
   const parts = [view.now.label + (view.now.pct != null ? " " + view.now.pct + "%" : ""), fmtClock(sinceClick) + " so far"];
   if (view.over) parts.push("taking a little longer than usual");
-  else parts.push(fmtLeft(view.left) + " left" + (view.measured ? "" : " (rough guess)"));
+  else if (view.left > 0 && isFinite(view.left)) parts.push(fmtLeft(view.left) + " left");   // no estimate: say nothing
   return parts.join(" \u00b7 ");
 }

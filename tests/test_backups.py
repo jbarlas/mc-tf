@@ -386,6 +386,89 @@ class PageBackups(PageBase):
         self.assertEqual(self.asked, [("savelogs", {}), ("tick", {})])   # the log tail is saved first
 
 
+class StartFlow(PageBase):
+    """What a refused start says, how cloud errors read by role, and RESTORING in the status."""
+
+    def test_cooldown_in_minutes_with_a_time(self):
+        now = time.time()
+        self.api.inst["lastStartTimestamp"] = iso(now - 60)
+        code, out = call(self.main, "POST", "/api/start", FRIEND)
+        self.assertEqual(code, 429)
+        self.assertEqual(out["error"], "The server was switched on a few minutes ago and has stopped again. "
+                                       "You can start it again in about 4 minutes.")
+        self.assertAlmostEqual(out["retry_at"], now + 240, delta=3)
+        self.api.inst["lastStartTimestamp"] = iso(now - 250)
+        self.assertIn("in about 1 minute.", call(self.main, "POST", "/api/start", FRIEND)[1]["error"])
+
+    def test_hourly_cap_says_how_many_and_until_when(self):
+        now = time.time()
+        self.main._starts[:] = [now - 3000, now - 2000, now - 1000, now - 500]
+        code, out = call(self.main, "POST", "/api/start", FRIEND)
+        self.assertEqual(code, 429)
+        at = int(now - 3000 + 3600) + 1
+        self.assertEqual(out["retry_at"], at)
+        self.assertEqual(out["error"], "The server has been started 4 times in the last hour. Try again after "
+                                       + time.strftime("%H:%M", time.gmtime(at)) + " UTC.")
+        self.assertFalse(any(c[1] == "/start" for c in self.api.calls))
+
+    def test_cloud_errors_are_technical_for_the_owner_only(self):
+        def broken(*a, **k):
+            raise self.main.ComputeError("boom")
+        self.main.do_start = broken
+        self.main._starts[:] = []
+        friend = call(self.main, "POST", "/api/start", FRIEND)
+        self.assertEqual(friend, (502, {"error": "Something went wrong on our side. Try again in a minute. "
+                                                 "If it keeps happening, tell the owner."}))
+        self.assertIn("function logs", call(self.main, "POST", "/api/start", OWNER)[1]["error"])
+
+    def test_status_says_restoring_until_the_restore_is_over(self):
+        status = lambda: call(self.main, "GET", "/api/status", FRIEND)[1]
+        self.assertFalse(status()["restoring"])
+        self.assertEqual(self.asked, [])   # no label, no question to the backup function
+        name = self.main.backups.snap_name("shutdown", NOW)
+        self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 200)
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "pending", "from": name, "at": NOW}}
+        self.assertTrue(status()["restoring"])
+        asked = len(self.asked)
+        self.assertTrue(status()["restoring"])
+        self.assertEqual(len(self.asked), asked)   # asked at most every RESTORE_RECHECK seconds
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "done", "from": name, "at": NOW}}
+        self.main._restore_seen["at"] = 0
+        self.assertFalse(status()["restoring"])
+        self.assertNotIn("mc-restore", self.api.inst["labels"])
+        self.api.inst["disks"] = [{"deviceName": "persistent-disk-0", "boot": True}]   # world disk off: a restore
+        self.assertTrue(status()["restoring"])
+
+    def test_a_failed_label_clean_up_never_fails_the_status(self):
+        name = self.main.backups.snap_name("shutdown", NOW)
+        self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 200)
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "done", "from": name, "at": NOW}}
+
+        def broken(inst, labels):
+            raise self.main.ComputeError("labels refused")
+        self.main.set_labels = broken
+        code, out = call(self.main, "GET", "/api/status", FRIEND)
+        self.assertEqual((code, out["restoring"]), (200, False))   # over, even though the label stays for now
+        self.assertIn("mc-restore", self.api.inst["labels"])
+        self.main._restore_seen["at"] = 0
+        self.answers["list"] = self.main.BackupError("down")       # can't tell: still a normal answer
+        self.assertEqual(call(self.main, "GET", "/api/status", FRIEND)[0], 200)
+
+    def test_one_restore_check_at_a_time(self):
+        name = self.main.backups.snap_name("shutdown", NOW)
+        self.assertEqual(call(self.main, "POST", "/api/backups/restore", OWNER, {"name": name, "confirm": "world"})[0], 200)
+        self.answers["list"] = {"ok": True, "backups": [], "restore": {"state": "pending", "from": name, "at": NOW}}
+        asked = len(self.asked)
+        self.assertTrue(self.main._restore_check_lock.acquire(blocking=False))   # another request is checking
+        try:
+            self.assertTrue(call(self.main, "GET", "/api/status", FRIEND)[1]["restoring"])   # the last answer
+            self.assertEqual(len(self.asked), asked)                                         # and no second check
+        finally:
+            self.main._restore_check_lock.release()
+        call(self.main, "GET", "/api/status", FRIEND)
+        self.assertEqual(self.asked[asked][0], "list")
+
+
 class PageExport(PageBase):
     def setUp(self):
         super().setUp()

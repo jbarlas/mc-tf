@@ -271,7 +271,7 @@ resource "google_cloudfunctions2_function" "page" {
       AUTOSTOP_MINUTES             = tostring(var.autostop_idle_minutes)
       BUDGET_AMOUNT                = tostring(var.budget_amount)
       BUDGET_CURRENCY              = var.budget_currency
-      // Owner sign-in: both empty = no one is the owner (Owner tools off).
+      // Owner sign-in: both empty = no one is the owner (Server settings off).
       GOOGLE_CLIENT_ID = var.google_oauth_client_id
       OWNER_EMAILS     = join(",", [for e in var.owner_emails : lower(e)])
       BACKUP_URL       = google_cloudfunctions2_function.backup.service_config[0].uri
@@ -305,7 +305,7 @@ resource "google_cloudfunctions2_function" "page" {
   lifecycle {
     precondition {
       condition     = (var.google_oauth_client_id == "") == (length(var.owner_emails) == 0)
-      error_message = "Set google_oauth_client_id and owner_emails together (README \"Owner sign-in\"), or leave both empty (Owner tools stay off)."
+      error_message = "Set google_oauth_client_id and owner_emails together (README \"Owner sign-in\"), or leave both empty (Server settings stay off)."
     }
     precondition {
       condition     = length(var.moderator_emails) == 0 || (var.google_oauth_client_id != "" && length(var.owner_emails) > 0)

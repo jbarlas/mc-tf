@@ -234,7 +234,7 @@ variable "start_token" {
 }
 
 variable "owner_emails" {
-  description = "Google account e-mail(s) allowed to use Owner tools. Whoever signs in on the start link with one of these is the owner, so protect these accounts with 2-Step Verification (README \"Owner sign-in\"). Keep in terraform.tfvars; never commit it."
+  description = "Google account e-mail(s) allowed to use Server settings. Whoever signs in on the start link with one of these is the owner, so protect these accounts with 2-Step Verification (README \"Owner sign-in\"). Keep in terraform.tfvars; never commit it."
   type        = list(string)
   default     = []
   sensitive   = true

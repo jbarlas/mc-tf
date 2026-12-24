@@ -82,7 +82,7 @@ canvas#bg { position: fixed; inset: 0; width: 100%; height: 100%; image-renderin
 .btn.copy { min-width: 96px; } .btn.copy.done { color: #b6ff8f; }
 .btn[aria-pressed="true"] { color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
 
-/* ---------- dark dirt menu panels (owner tools, scene menu, help) ---------- */
+/* ---------- dark dirt menu panels (server settings, scene menu, help) ---------- */
 .dirt {
   position: relative; color: var(--light);
   background: #2e2016 var(--tex-dirt) 0 0 / 48px 48px repeat; image-rendering: pixelated;
@@ -191,7 +191,6 @@ body.owner .owner-only { display: grid; }
 .pbar i { display: block; height: 100%; width: 0; background: #6fcf3a; transition: width .6s steps(12);
   background-image: repeating-linear-gradient(90deg, transparent 0 14px, rgba(0,0,0,.35) 14px 16px); }
 .load-step { font: 9px/1.4 var(--pix); color: #ccc; margin: 10px 0 18px; }
-.load-addr p { font: 13px/1.5 var(--body); margin: 0 0 8px; } .load-addr code { font: 13px/1 var(--pix); color: #ffef3a; }
 .loading-screen .linkbtn { color: #ccc; }
 
 /* menu screens */
@@ -247,7 +246,7 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .menu-panel summary { font: 10px/1.5 var(--pix); color: #ffd36b; cursor: pointer; margin: 14px 0 8px; }
 #agentErr { color: #ffb4a8; font: 12px/1.5 var(--body); margin: 0 0 8px; } #agentErr:empty { display: none; }
 
-/* ---------- who is online (title screen) and Owner tools > Activity ---------- */
+/* ---------- who is online (title screen) and Server settings > Activity ---------- */
 .heads { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 8px 0 0; padding: 0; }
 .heads li { display: flex; }
 .heads .head { width: 24px; height: 24px; box-shadow: 0 0 0 2px #43280f; }
@@ -283,7 +282,7 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .signin .linkbtn { margin-top: 8px; }
 .owner-signout { display: block; margin: 10px auto 0; color: #ddd; }
 
-/* ---------- Owner tools > Logs (read only) ---------- */
+/* ---------- Server settings > Logs (read only) ---------- */
 .logbar { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 8px; }
 .logopts { display: flex; gap: 4px; }
 .tools .logopts .btn { font-size: 8px; padding: 9px 8px; }
@@ -392,10 +391,15 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
 .ipfb-or::before, .ipfb-or::after { content: ""; width: 24px; height: 2px; background: currentColor; opacity: .5; }
 .ipfb-ip { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; white-space: nowrap; }
 .ipfb code { font: 11px/1.4 var(--pix); padding: 1px 4px; }
-/* Address text that copies on click: pointer, a subtle underline on hover, a visible focus ring. */
-.copyable { cursor: pointer; text-underline-offset: 3px; text-decoration-thickness: 1px; }
-.copyable:hover { text-decoration-line: underline; }
+/* Address text that copies on click or tap (there are no copy buttons): a dotted underline always,
+   so it reads as something to press, solid on hover and focus; a pointer; a visible focus ring;
+   "COPIED!" flashes just above it. */
+.copyable { position: relative; cursor: pointer; text-decoration-line: underline; text-decoration-style: dotted; text-underline-offset: 3px; text-decoration-thickness: 2px; }
+.copyable:hover, .copyable:focus-visible { text-decoration-style: solid; }
 .copyable:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.copyable[data-flash]::after { content: attr(data-flash); position: absolute; left: 50%; bottom: calc(100% + 4px); z-index: 31; transform: translateX(-50%);
+  padding: 4px 6px; font: 8px/1 var(--pix); color: #fff; background: #3f7a2a; box-shadow: 0 0 0 2px #1b120a; white-space: nowrap; pointer-events: none; text-shadow: none; }
+.copyable.copy-failed[data-flash]::after { background: #8a2b20; }
 /* (i): opens the tooltip on touch screens; hover and focus open it too. */
 .infobtn { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; font: bold 11px/18px Georgia, serif; font-style: italic;
   color: #fff4dc; background: #5a3d22; box-shadow: inset 0 0 0 1px rgba(0,0,0,.35); }
@@ -410,10 +414,8 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
   font: 12px/1.5 var(--body); color: #2b1a0c; background: rgba(255, 238, 205, .82); box-shadow: inset 0 0 0 2px rgba(43,26,12,.45); }
 .plaque .ipfb code { font-size: 12px; color: #2b1a0c; background: none; padding: 1px 2px; }
 /* Starting screen: same size and near-white like "Address is ready". */
-.load-addr .ipfb { font: 13px/1.5 var(--body); color: #e6e0d4; margin: 0 0 8px; } .load-addr .ipfb code { font-size: 12px; color: #ffef3a; background: none; }
-.load-addr .infobtn { color: #1b120a; background: #e6d3b0; }
 @media (max-width: 400px) { .plaque .addrline code { font-size: 12px; } }   /* the name fits inside the sign on phones */
-@media (max-width: 400px) { .ipfb code, .plaque .ipfb code, .load-addr .ipfb code { font-size: 9px; } }   /* IP + port + COPY on one line (after the rules above) */
+@media (max-width: 400px) { .ipfb code, .plaque .ipfb code { font-size: 9px; } }   /* IP + port + (i) on one line (after the rules above) */
 @media (max-width: 340px) { .plaque .ipfb { padding: 4px 5px; gap: 4px 4px; } .plaque .ipfb code { padding: 1px 0; } }
 .minibtn { font: 8px/1 var(--pix); padding: 6px 7px; cursor: pointer; color: var(--light, #fff); background: #555; border: 0;
   box-shadow: inset 0 0 0 2px #1b1b1b, inset 2px 2px 0 rgba(255,255,255,.3); text-shadow: 1px 1px 0 #000; }
@@ -450,8 +452,40 @@ body.loading canvas#scene { visibility: hidden; }
 /* Room for two lines always, so the bar above never moves as the text changes. */
 .load-detail { margin: -8px 0 16px; font: 10px/1.5 var(--body); color: #c9c2b3; }
 .load-detail p { margin: 0; min-height: 3em; }
-/* The "Address is ready" box keeps its space before it has anything to show (and can't be tabbed to). */
-.load-addr.ghost { visibility: hidden; }
-/* With a fixed name the line shows the IP first and the (longer) name later, which can take a
-   second line on a phone: keep room for two from the start. */
-.load-addr.named > p:first-child { min-height: 3em; }
+/* Empty, the line still keeps its space (and nothing is read out), so the bar above never moves. */
+.load-detail.ghost { visibility: hidden; }
+/* The line over the bar stays one line (a long world name ends in "..."), so it can't push the bar down. */
+.load-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The one button under the bar: a stone button as wide as the title screen's. */
+.load-actions { margin: 4px auto 0; }
+.load-actions .btn.wide { font-size: 10px; line-height: 1.5; }
+
+/* Title screen: the sign holds the one thing to do (START SERVER asleep, the address with its COPY
+   when there is one); HOW TO JOIN is the one stone button under it; scene settings and the account
+   spot (Google sign-in, then the owner's or a moderator's tools) are small stone buttons top right. */
+.btn.insign { width: min(100%, 300px); margin: 2px auto 0; padding: 12px 10px; }
+.half.owner-only { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }   /* one or two buttons, always the full width */
+.corner-btns { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; z-index: 1; }
+.btn.iconbtn { width: auto; min-width: 44px; height: 44px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 9px; text-shadow: 1px 1px 0 #333; }
+.btn.iconbtn .gmark { width: 22px; height: 22px; box-shadow: 0 0 0 1px #111; }
+.btn.iconbtn .gmark img { width: 15px; height: 15px; }
+.btn.iconbtn .sun { display: block; image-rendering: pixelated; }
+.btn.iconbtn .ilabel.short { display: none; }
+/* Keep the title lettering clear of the corner buttons where they would overlap it. */
+@media (max-width: 1100px) { .title-screen { padding-top: 64px; } }
+@media (max-width: 520px) {
+  .btn.gsign.iconbtn .ilabel, .btn.iconbtn .ilabel.long { display: none; }   /* phone: just the G for sign-in */
+  .btn.iconbtn .ilabel.short { display: inline; }
+}
+
+/* Phones: the scene (ground, character, dog) starts below the title's sign and buttons, never behind
+   them. app.js sets --scene-top where they end; above it, the sky's own colour (--sky-top). */
+html, body { background: var(--sky-top, #0d1020); }
+canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px)); }
+
+/* "Playing now: name, name +2 more" on the READY sign: the names in words, each head before its name. */
+.heads { align-items: center; gap: 4px 10px; font: 12px/1.4 var(--body); color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; }
+.heads li { align-items: center; gap: 5px; }
+.heads .head { width: 20px; height: 20px; }
+.heads .lead { font-weight: 700; }
+.heads .more { font: 12px/1.4 var(--body); }
