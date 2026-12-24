@@ -509,5 +509,25 @@ class SigninRunsOut(unittest.TestCase):
         self.assertIn('$("signOutBtn").onclick = async () => {\n  signedOut = { staff: false, expired: false };', app)
 
 
+class TouchTargets(unittest.TestCase):
+    """#24: on touch screens nothing tappable in the menu screens is under 40 px (measured in a
+    headless phone-size browser; this pins the rule that does it)."""
+
+    def test_menu_screens_have_a_40px_floor_on_touch(self):
+        css = read("app.css")
+        rule = css[css.index("/* ---------- touch targets (UX #24)"):]
+        self.assertIn("@media (pointer: coarse), (max-width: 520px) {", rule)
+        floor = section(rule, ".menu-screen .btn,", "}")
+        for sel in (".menu-screen .btn", ".menu-screen .minibtn", ".menu-screen .linkbtn", ".menu-screen .inp", ".menu-screen .tsel-box",
+                    ".menu-screen summary", ".menu-screen .check"):
+            self.assertIn(sel, floor)
+        self.assertIn("min-height: 40px;", floor)
+        # only the menu screens: the title screen and its sign are laid out elsewhere
+        self.assertNotRegex(rule, r"\.title-screen|\.plaque|\.corner|\.loading-screen")
+
+    def test_log_search_placeholder_fits_a_phone(self):
+        self.assertIn('placeholder="Search" aria-label="Search these log lines"', read("index.html"))
+
+
 if __name__ == "__main__":
     unittest.main()

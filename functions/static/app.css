@@ -530,3 +530,16 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .heads .head { width: 20px; height: 20px; }
 .heads .lead { font-weight: 700; }
 .heads .more { font: 12px/1.4 var(--body); }
+
+/* ---------- touch targets (UX #24) ----------
+   On touch screens and phone-width windows nothing you tap in the menu screens (How to join,
+   Scene settings, the tools, the question screen) is under 40 px tall. Desktop keeps its compact sizes. */
+@media (pointer: coarse), (max-width: 520px) {
+  .menu-screen .btn, .menu-screen .minibtn, .menu-screen .linkbtn, .menu-screen .inp, .menu-screen .tsel-box, .menu-screen .tsel-opt,
+  .menu-screen summary, .menu-screen .check { min-height: 40px; }
+  .menu-screen .minibtn, .menu-screen .linkbtn { min-width: 44px; }
+  .menu-screen .linkbtn { padding: 4px 12px; }
+  .menu-screen summary { margin: 8px 0 4px; }
+  .tools .logopts .btn { padding: 9px 10px; }
+  .logbar { gap: 8px 14px; } .logopts { gap: 6px; }
+}
