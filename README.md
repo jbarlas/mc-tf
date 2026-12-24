@@ -38,7 +38,7 @@ Only usernames on the allowlist can join (online mode, so real Mojang/Microsoft 
 
 The page looks like a game title screen: the current world's name in stone letters over a small
 animated scene (clouds, day/night, water, rain or snow, fireflies, a campfire), with a dog that sits
-near the bottom. Tap the dog (it only makes the dog happy; the scene stays as it is). Scene settings has a DOG picker with nine breeds (Beagle by default), all drawn in code and saved in this browser like the other scene choices. While it sits, the dog
+near the bottom. Tap the dog (it only makes the dog happy; the scene stays as it is). Scene settings has a DOG picker with ten breeds (Beagle by default), all drawn in code and saved in this browser like the other scene choices. While it sits, the dog
 looks at your mouse pointer (on a touch screen, at your last tap); not with reduced motion. **Scene…** picks the location, time, weather and motion; that choice is
 saved in your browser only. Motion follows the device's reduce-motion setting until you choose.
 

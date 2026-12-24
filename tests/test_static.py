@@ -626,9 +626,9 @@ BEAGLE_STILL_SHA = "6e85a6b7ecf252fd4fabe4bd863b8b996fa6e5eb25d88479cd7db235f1f9
 
 
 class DogBreeds(unittest.TestCase):
-    """Scene settings > DOG: nine breeds, our own art, the same list in both scenes, saved in this browser."""
+    """Scene settings > DOG: ten breeds, our own art, the same list in both scenes, saved in this browser."""
 
-    IDS = ["beagle", "collie", "golden", "chihuahua", "corgi", "husky", "dachshund", "lab", "poodle"]
+    IDS = ["beagle", "collie", "golden", "chihuahua", "corgi", "husky", "dachshund", "lab", "poodle", "samoyed"]
 
     def node(self, script, *files):
         out = subprocess.run(["node", "-e", script, *files], capture_output=True, text=True, timeout=30)
@@ -714,7 +714,7 @@ console.log(JSON.stringify(out));""", self.still())
         self.assertLess(h["chihuahua"], h["beagle"]); self.assertLess(h["corgi"], h["beagle"]); self.assertGreater(h["golden"], h["beagle"])
         w = {b: res[b]["box"]["walk"][1] - res[b]["box"]["walk"][0] for b in self.IDS}
         self.assertGreater(w["dachshund"], w["beagle"]); self.assertLess(w["chihuahua"], w["beagle"])
-        self.assertEqual(len({res[b]["px"]["sit"] for b in self.IDS}), 9)
+        self.assertEqual(len({res[b]["px"]["sit"] for b in self.IDS}), len(self.IDS))
 
     def test_walk_around_rig(self):
         char = read("character.js").decode()
@@ -733,7 +733,7 @@ for (const id in o.DOG_BREEDS) {
     if (b.uv[0] < 0 || b.uv[1] < 0 || b.uv[0] + 4 * (d + w) > 256 || b.uv[1] + 2 * (d + h) > 128) r.uv.push(k);
   }
   // no two nets overlap on the texture (the two ears and the legs of a pair share one on purpose)
-  const ks = Object.keys(X).filter((k) => !/^(ear|leg)L$/.test(k)), rect = (b) => [b.uv[0], b.uv[1], 4 * (b.f[1] - b.f[0] + b.r[1] - b.r[0]), 2 * (b.f[1] - b.f[0] + b.y[1] - b.y[0])];
+  const ks = Object.keys(X).filter((k) => !/^(ear|leg)L$/.test(k) && !X[k].twin), rect = (b) => [b.uv[0], b.uv[1], 4 * (b.f[1] - b.f[0] + b.r[1] - b.r[0]), 2 * (b.f[1] - b.f[0] + b.y[1] - b.y[0])];
   for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) { const a = rect(X[ks[i]]), c = rect(X[ks[j]]);
     if (a[0] < c[0] + c[2] && c[0] < a[0] + a[2] && a[1] < c[1] + c[3] && c[1] < a[1] + a[3]) r.uv.push(ks[i] + "/" + ks[j]); }
   r.sc = B.sc; r.stand = -P.stand.ky * B.sc; r.sitFl = P.sit.fl; r.lean = -P.sit.br; r.len = B.bl * B.sc; r.eye = [P.stand.eye, P.sit.eye, P.sleep.eye];
@@ -756,6 +756,15 @@ console.log(JSON.stringify({ out, names }));""", part)
         self.assertLess(tall["dachshund"], tall["beagle"]); self.assertGreater(tall["golden"], tall["beagle"])
         self.assertGreater(out["dachshund"]["len"], out["beagle"]["len"])
         self.assertLess(out["corgi"]["lean"], out["beagle"]["lean"])           # short legs: a flatter back when sitting
+        # the Samoyed is the beagle's build (the same head, snout, legs and poses), fluffed out; only its tail is carried its own way
+        self.assertIn('samoyed:   { bl: 9.5, bh: 3, bw: 3.25, lt: 1.25, ear: ["prick", 3, 2], tail: [5, 1.5, 0], tailPose: [0.55, 0.3, -1.5],', char)
+        self.assertEqual((out["samoyed"]["sc"], out["samoyed"]["stand"] - 1), (1, out["beagle"]["stand"]))   # (a deeper, fluffier body: a unit taller)
+        # the chihuahua's ears are parts of its head (broad, pink inside), not the plain standing pair
+        chi = char[char.index("  chihuahua: {"):char.index("  corgi:")]
+        self.assertIn('ear: ["parts"]', chi)
+        self.assertEqual(chi.count('on: "head", pair: true'), 2)
+        self.assertIn('inner: "i"', chi)
+        self.assertIn('if (ek === "parts") { delete raw.earR; delete raw.earL; }', char)
 
     def test_every_pose_and_the_look_work_for_every_breed(self):
         char, scene = read("character.js").decode(), read("scene.js").decode()
