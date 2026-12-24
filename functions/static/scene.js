@@ -453,7 +453,7 @@ function tod() { return S.tod === "cycle" ? (clock / 120 + 0.08) % 1 : { day: 0,
 function sceneKind() { return S.loc; }  // only the Scene menu changes the scene
 
 // The dog: a fixed spot near the bottom-left, sits, wags, looks around now and then.
-const dog = { x: 0, y: 0, facing: 1, tilt: 0, hopT: -9, hopY: 0 };
+const dog = { x: 0, y: 0, facing: 1, tilt: 0, asleep: false, hopT: -9, hopY: 0 };
 function placeDog() {
   // a dry, solid column with air above, about a fifth of the way in (clear of the centred menu)
   const want = Math.floor((camX + Math.max(W * 0.18, 30)) / TS);
@@ -465,7 +465,7 @@ function placeDog() {
 }
 function update(dt) {
   clock += dt;
-  if (lookingNow()) {   // something to look at (see "the dog looks at the pointer"): face it, head up or down a pixel
+  if (lookingNow() && !dog.asleep) {   // something to look at (see "the dog looks at the pointer"): face it, head up or down a pixel; a sleeping dog takes no notice
     const lx = look.x - (dog.x - camX), ly = look.y - (dog.y - 12);
     if (Math.abs(lx) > 4) dog.facing = lx < 0 ? -1 : 1;
     dog.tilt = ly < -10 ? -1 : ly > 10 ? 1 : 0;
@@ -497,6 +497,7 @@ function paint(dt) {
   const night = kind === "camp" && sk.d < 0.2;
   const happy = clock - dog.hopT < 3;  // after a tap: awake, fast wag
   const mode = night && S.motion && !happy && (clock % 40) > 12 ? "sleep" : "sit";
+  dog.asleep = mode === "sleep";
   drawDog(fx, dog.x - camX, dog.y + dog.hopY, dog.facing, mode, 0, S.motion && Math.floor(clock * (happy ? 12 : 4)) % 2 === 1, dog.tilt);
   if (mode === "sleep") { const zt = (clock % 3) / 3; fx.globalAlpha = 1 - zt; fx.fillStyle = "#e6ecff"; const zx = Math.round(dog.x - camX + 6 + zt * 4), zy = Math.round(dog.y - 10 - zt * 10); fx.fillRect(zx, zy, 3, 1); fx.fillRect(zx + 1, zy + 1, 1, 1); fx.fillRect(zx, zy + 2, 3, 1); fx.globalAlpha = 1; }
   drawHearts(fx, hearts, camX);

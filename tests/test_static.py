@@ -600,6 +600,9 @@ class DogLooks(unittest.TestCase):
         self.assertIn('seeing = d.mode === "sit" && !d.turning && lookingNow()', char)
         self.assertIn("clamp(aim, want - LOOK.neck, want + LOOK.neck)", char)   # the head never turns further than a neck can
         scene = read("scene.js").decode()
+        # asleep, the still scene's dog takes no notice of the pointer
+        self.assertIn("if (lookingNow() && !dog.asleep) {", scene)
+        self.assertIn('dog.asleep = mode === "sleep";', scene)
         # the still scene's dog only ever sits or sleeps, and the tilt is drawn for the sitting pose alone
         sit = scene[scene.index('if (mode === "sit") {'):scene.index("const lift = frame")]
         self.assertIn("tilt", sit)
