@@ -237,7 +237,8 @@ $("forgetBtn").onclick = async () => {
   try { await call("POST", "/api/signout", {}); } catch (e) { signinErr = e.message; }
   refresh();
 };
-$("modSignBtn").onclick = () => { setWant(true); renderSignin(); };
+// One press on the friend link: straight to Google. The box (shown from now on) is where any problem is explained.
+$("modSignBtn").onclick = () => { setWant(true); renderSignin(); goSignin(); };
 $("signOutBtn").onclick = async () => {
   setWant(false);
   try { await call("POST", "/api/signout", {}); } catch (e) { say(e.message, true); }

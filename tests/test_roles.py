@@ -408,7 +408,10 @@ class PageSource(unittest.TestCase):
         fn = re.search(r"function renderSignin\(\) \{(.*?)\n\}", self.js, re.S).group(1)
         self.assertIn("si.prompt === true || wantSignin", fn)
         self.assertLess(fn.index("if (!show) return;"), fn.index('$("gSignBtn")'))
-        self.assertEqual(self.js.count("goSignin"), 2)  # the definition and the button
+        # Going to Google happens only on a press: the definition, and the two buttons' handlers.
+        self.assertEqual(self.js.count("goSignin"), 3)
+        self.assertIn('$("gSignBtn").onclick = goSignin;', self.js)
+        self.assertIn('$("modSignBtn").onclick = () => { setWant(true); renderSignin(); goSignin(); };', self.js)
 
 
 if __name__ == "__main__":

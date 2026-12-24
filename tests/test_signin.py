@@ -554,6 +554,23 @@ class PageSource(unittest.TestCase):
         self.assertIn("location.hash === \"\"", hide)
         self.assertNotIn('localStorage.setItem("mc-k"', self.js)
 
+    def test_sign_in_buttons_are_our_own_with_googles_mark_unaltered(self):
+        with open(os.path.join(ROOT, "functions", "static", "google-g.svg"), "rb") as f:
+            svg = f.read()
+        import hashlib
+        # Google's "G" exactly as Google publishes it: four paths, four colours, nothing else.
+        self.assertEqual(hashlib.sha256(svg).hexdigest(), "fc6f20c2f91e7da3ebf423a4ed710cc6ca05c0f5cc0f1b6382774b5409b5f541")
+        self.assertEqual(re.findall(rb'fill="(#[0-9A-F]{6})"', svg), [b"#EA4335", b"#4285F4", b"#FBBC05", b"#34A853"])
+        for banned in (b"<script", b"href", b"<style", b"<image", b"onload"):
+            self.assertNotIn(banned, svg)
+        mark = '<span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span>'
+        self.assertIn(f'<button class="btn wide gsign" id="gSignBtn" type="button">{mark}<span>SIGN IN WITH GOOGLE</span></button>', self.html)
+        self.assertIn(f'<button class="btn wide gsign hide" id="modSignBtn" type="button">{mark}<span>MODERATOR SIGN-IN</span></button>', self.html)
+        self.assertEqual(self.html.count("google-g.svg"), 2)
+        main = load_main()
+        body, code, h = main.page(FakeRequest("GET", "/static/google-g.svg"))
+        self.assertEqual((code, h["Content-Type"], body), (200, "image/svg+xml", svg))
+
     def test_the_page_never_touches_the_token(self):
         self.assertNotIn("document.cookie", self.js)
         self.assertNotIn("id_token", self.js)
