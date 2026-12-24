@@ -1,7 +1,7 @@
 "use strict";
 // Start-up progress: turns what the server reports about a start (fixed
-// milestone codes and seconds, see "boot" in /api/status) into the small list
-// of steps, the time estimate and the bar's fill. Pure functions, no page access.
+// milestone codes and seconds, see "boot" in /api/status) into the one
+// small status line under the bar and the bar's fill. Pure functions, no page access.
 
 // Milestones in the order a start reaches them. script..up come from the VM's
 // startup script, java..done from the Minecraft server's log.
@@ -10,18 +10,18 @@ const BOOT_ORDER = ["script", "disk", "install", "docker", "settings", "pull", "
 // What is being worked on, and the milestone that finishes it ("running" and
 // "ready" are the page's own: the machine is on, and Minecraft answers).
 const BOOT_TASKS = [
-  { id: "wake", end: "running", label: "Wake the machine" },
-  { id: "boot", end: "script", label: "Boot the system" },
-  { id: "disk", end: "disk", label: "Attach the world disk" },
-  { id: "docker", end: "docker", label: "Start Docker" },
-  { id: "settings", end: "settings", label: "Apply the world's settings" },
-  { id: "image", end: "pulled", label: "Check the Minecraft image" },
-  { id: "container", end: "up", label: "Create the container" },
-  { id: "files", end: "java", label: "Set up the server files" },
-  { id: "java", end: "server", label: "Start Java" },
-  { id: "world", end: "spawn", label: "Load the world" },
-  { id: "spawn", end: "done", label: "Prepare the spawn area" },
-  { id: "open", end: "ready", label: "Open to players" },
+  { id: "wake", end: "running", label: "Waking the machine" },
+  { id: "boot", end: "script", label: "Booting the system" },
+  { id: "disk", end: "disk", label: "Attaching the world disk" },
+  { id: "docker", end: "docker", label: "Starting Docker" },
+  { id: "settings", end: "settings", label: "Applying the world's settings" },
+  { id: "image", end: "pulled", label: "Checking the Minecraft image" },
+  { id: "container", end: "up", label: "Creating the container" },
+  { id: "files", end: "java", label: "Setting up the server files" },
+  { id: "java", end: "server", label: "Starting Java" },
+  { id: "world", end: "spawn", label: "Loading the world" },
+  { id: "spawn", end: "done", label: "Preparing spawn area" },
+  { id: "open", end: "ready", label: "Opening to players" },
 ];
 // Usual seconds from one milestone to the next, used until this server has
 // measured its own starts (about three and a half minutes in all).
@@ -29,9 +29,10 @@ const BOOT_DEFAULT = { script: 25, disk: 4, install: 0, docker: 4, settings: 2, 
   java: 30, mods: 30, server: 40, level: 10, spawn: 10, done: 30 };
 const WAKE_USUAL = 25, OPEN_USUAL = 5;
 
-function fmtSecs(s) {
-  s = Math.max(0, Math.round(s));
-  return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + String(s % 60).padStart(2, "0") + " s";
+// Time so far, as a clock: "0:07", "1:05".
+function fmtClock(s) {
+  s = Math.max(0, Math.floor(s));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
 // A rounded "time left": never more exact than the estimate is.
 function fmtLeft(s) {
@@ -75,9 +76,9 @@ function bootView(inp) {
     // While waiting, the bar creeps only as far as the next milestone usually takes.
     const next = k.id === "wake" || k.id === "open" ? dur : (ahead.length ? usual[ahead[0]] : 0);
     let label = k.label;
-    if (k.id === "docker" && "install" in t) label = "Install Docker (first boot)";
-    if (k.id === "java" && "mods" in t) label = "Start Java and load mods";
-    if (k.id === "world" && (inp.gen || (boot && boot.kind === "gen"))) label = "Generate the world";
+    if (k.id === "docker" && "install" in t) label = "Installing Docker (first boot)";
+    if (k.id === "java" && "mods" in t) label = "Starting Java and loading mods";
+    if (k.id === "world" && (inp.gen || (boot && boot.kind === "gen"))) label = "Generating the world";
     return { id: k.id, label, state: done ? "done" : "todo", dur, todo: k.id === "wake" || k.id === "open" ? dur : todo, next, mine, secs: null };
   });
   // How long each finished task took, from the milestones' own times.
@@ -113,7 +114,7 @@ function bootView(inp) {
 // The one small line under the bar.
 function bootLine(view, sinceClick) {
   if (!view.now) return "";
-  const parts = [view.now.label + (view.now.pct != null ? " " + view.now.pct + "%" : ""), fmtSecs(sinceClick) + " so far"];
+  const parts = [view.now.label + (view.now.pct != null ? " " + view.now.pct + "%" : ""), fmtClock(sinceClick) + " so far"];
   if (view.over) parts.push("taking a little longer than usual");
   else parts.push(fmtLeft(view.left) + " left" + (view.measured ? "" : " (rough guess)"));
   return parts.join(" \u00b7 ");

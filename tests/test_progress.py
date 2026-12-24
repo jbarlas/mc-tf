@@ -239,7 +239,7 @@ const vm = require("vm"), fs = require("fs");
 const ctx = {}; vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
 const R = (src) => vm.runInContext(src, ctx);
-const bootView = R("bootView"), bootLine = R("bootLine"), fmtLeft = R("fmtLeft"), fmtSecs = R("fmtSecs");
+const bootView = R("bootView"), bootLine = R("bootLine"), fmtLeft = R("fmtLeft"), fmtClock = R("fmtClock");
 """ + body
         out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "progress.js")], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -284,18 +284,18 @@ const sw = bootView({ boot: { stage: "up", pct: null, t: { up: 0 }, typ: {}, kin
 const spawn = bootView({ boot: { ...mid, stage: "spawn", pct: 50, t: { ...mid.t, level: 99, spawn: 104 }, elapsed: 110 }, running: true, ready: false, sinceClick: 130, sincePoll: 0, from: "wake" });
 console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: bootLine(v, 125), late: bootLine(late, 430), guess: bootLine(guess, 3),
   sw: sw.tasks.map((k) => k.label), swNow: sw.now.id, spawn: bootLine(spawn, 130), spawnLeft: Math.round(spawn.left),
-  fmt: [0, 7, 12, 59, 61, 80, 125, 3600].map(fmtLeft), secs: [0, 59, 60, 125].map(fmtSecs) }));
+  fmt: [0, 7, 12, 59, 61, 80, 125, 3600].map(fmtLeft), secs: [0, 7, 59, 60, 65, 3725].map(fmtClock) }));
 """ % json.dumps(self.TYP))
         self.assertEqual((got["now"], got["left"]), ("world", 4 + 5 - 3 + 22 + 5))
-        self.assertEqual(got["line"], "Load the world \u00b7 2 min 05 s so far \u00b7 about 30 s left")
+        self.assertEqual(got["line"], "Loading the world \u00b7 2:05 so far \u00b7 about 30 s left")
         self.assertIn("taking a little longer than usual", got["late"])
         self.assertTrue(got["guess"].endswith("left (rough guess)"), got["guess"])
-        self.assertEqual(got["sw"], ["Set up the server files", "Start Java", "Generate the world", "Prepare the spawn area", "Open to players"])
+        self.assertEqual(got["sw"], ["Setting up the server files", "Starting Java", "Generating the world", "Preparing spawn area", "Opening to players"])
         self.assertEqual(got["swNow"], "files")
-        self.assertEqual((got["spawn"], got["spawnLeft"]), ("Prepare the spawn area 50% \u00b7 2 min 10 s so far \u00b7 about 20 s left", 16))
+        self.assertEqual((got["spawn"], got["spawnLeft"]), ("Preparing spawn area 50% \u00b7 2:10 so far \u00b7 about 20 s left", 16))
         self.assertEqual(got["fmt"], ["a few seconds", "a few seconds", "about 10 s", "about 1 min", "about 1 min", "about 1 min 20 s",
                                       "about 2 min 10 s", "about 60 min"])
-        self.assertEqual(got["secs"], ["0 s", "59 s", "1 min 00 s", "2 min 05 s"])
+        self.assertEqual(got["secs"], ["0:00", "0:07", "0:59", "1:00", "1:05", "62:05"])
 
     def test_wired_into_the_page_without_touching_the_bars_look(self):
         def read(name):
@@ -308,9 +308,14 @@ console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: boot
         self.assertIn("seq.pct = Math.round(Math.max(seq.pct || 0, pct))", js)                   # never backwards
         self.assertIn(".pbar { height: 18px; background: #000; box-shadow: inset 0 0 0 2px #8a8a8a; padding: 4px; }", css)
         self.assertIn("transition: width .6s steps(12)", css)
-        # The text under the bar keeps its height (two lines reserved, steps never wrap), so the bar doesn't move.
-        self.assertIn(".load-detail p { margin: 0 0 6px; color: #c9c2b3; min-height: 3em; }", css)
-        self.assertIn(".load-detail li { break-inside: avoid; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", css)
+        fn = js[js.index("function paintDetail("):js.index("function paintSeq()")]
+        # One status line under the bar, no step list; its height is reserved, so the bar doesn't move.
+        self.assertIn(".load-detail p { margin: 0; min-height: 3em; }", css)
+        detail = html[html.index('id="loadDetail"'):html.index("</div>", html.index('id="loadDetail"'))]
+        self.assertEqual((detail.count("<p"), detail.count("<ol"), detail.count("<li")), (1, 0, 0))
+        for gone in ("loadSteps", "createElement"):
+            self.assertNotIn(gone, fn)
+        self.assertNotIn(".load-detail li", css)
         self.assertIn('<div class="load-addr ghost" id="loadAddr">', html)        # space kept from the start
         self.assertIn(".load-addr.ghost { visibility: hidden; }", css)
         self.assertIn('setCls($("loadAddr"), "ghost", !showAddr)', js)
@@ -324,7 +329,6 @@ console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: boot
         self.assertIn("usual !== seq.usualSaved", js)
         for banned in ("innerHTML", "document.", "window.", "fetch(", "localStorage"):
             self.assertNotIn(banned, prog)                                                       # pure functions
-        fn = js[js.index("function paintDetail("):js.index("function paintSeq()")]
         self.assertNotIn("innerHTML", fn)
         _, code, h = load_main().page(FakeRequest("GET", "/static/progress.js"))
         self.assertEqual((code, h["Content-Type"]), (200, "text/javascript; charset=utf-8"))

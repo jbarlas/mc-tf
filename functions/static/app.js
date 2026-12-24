@@ -322,7 +322,7 @@ function followSeq() {
   }
   paintSeq();
 }
-// ---- the small print under the bar: which sub-step, how long so far, how long left
+// ---- the one small line under the bar: which sub-step, how long so far, how long left
 // (progress.js works it out from st.boot: fixed milestone codes and seconds from the VM).
 const STARTUP_STEPS = ["wake", "load", "gen"];
 function usualRemembered() { try { return JSON.parse(localStorage.getItem("mc-boot-usual") || "null"); } catch (e) { return null; } }
@@ -349,19 +349,9 @@ function seqFine() {
     from: seq.steps.includes("wake") ? "wake" : "files", gen: seq.steps.includes("gen") });
 }
 function paintDetail(fine) {
-  const box = $("loadDetail");
-  setCls(box, "hide", !fine);
-  if (!fine) return;
-  setText($("loadNow"), bootLine(fine, (Date.now() - seq.began) / 1000));
-  const key = fine.tasks.map((k) => k.state + k.label + (k.secs == null ? "" : k.secs)).join("|");
-  if (seq.listKey === key) return;
-  seq.listKey = key;
-  const ol = $("loadSteps"); ol.textContent = "";
-  fine.tasks.forEach((k) => {
-    const li = document.createElement("li"); li.className = k.state;
-    li.textContent = k.label + (k.secs == null ? "" : " " + fmtSecs(k.secs));
-    ol.appendChild(li);
-  });
+  // One line, updated in place; app.css keeps its height so the bar above never moves.
+  setCls($("loadDetail"), "hide", !fine);
+  if (fine) setText($("loadNow"), bootLine(fine, (Date.now() - seq.began) / 1000));
 }
 setInterval(() => { if (seq && !seq.error && $("loadingScreen").classList.contains("on")) paintSeq(); }, 1000);
 function paintSeq() {

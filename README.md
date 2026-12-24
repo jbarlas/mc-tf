@@ -23,9 +23,9 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
    Connection** (or Add Server) and paste it. **The IP changes every start**, so check the page each time.
    With a [fixed server name](#fixed-server-name-optional-duckdns), the page shows that name instead:
    save it once with Add Server, and it keeps working.
-   While it starts, the page shows the usual steps and bar, and under them in small print the
-   exact sub-step (machine, disk, Docker, image, container, Java and mods, world, "Prepare the spawn
-   area 43%"), the time so far and an estimate of the time left. See
+   While it starts, the page shows the usual steps and bar, and under them one small line with the
+   exact sub-step, the time so far and an estimate of the time left, e.g. "Preparing spawn area 43%
+   · 1:05 so far · about 20 s left". See
    [Start-up progress](#start-up-progress).
 3. **Auto-off:** the server stops after 15 minutes with nobody online, or 30 minutes after a start if nobody
    joins. The VM then powers itself off, so leaving it alone is all you need to do.
@@ -456,7 +456,7 @@ arrive several times a day, so a failed step is retried by the next one.
 
 ## Start-up progress
 
-The starting screen's small print comes from two places on the VM, and reaches the page as one
+The starting screen's small status line comes from two places on the VM, and reaches the page as one
 guest attribute (`mc/boot`) holding **only fixed milestone codes, a percentage and seconds**:
 
 - The startup script calls `mc-agent mark <code>` as it goes (`script`, `disk`, `install` on a first
