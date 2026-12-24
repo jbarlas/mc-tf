@@ -24,6 +24,7 @@ jobs:
           node --check functions/static/title.js
           node --check functions/static/hearts.js
           for f in design/v2-character/src/*.js; do node --check "$f"; done
+          node --check functions/static/controls.js
           node --check functions/static/app.js
           node --check functions/static/scene.js
       - name: Unit tests (no cloud access; Google modules are stubbed)

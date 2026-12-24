@@ -723,6 +723,7 @@ function renderHelp() {
 
 // ---------------------------------------------------------------- boot
 function init() {
+  themeControls(document);
   reduceMQ.addEventListener("change", () => { if (!S.motionChosen) { S.motion = !reduceMQ.matches; restartLoop(); syncScene(); } });
   loadScene(); buildTextures(); buildWorld(S.loc, S.weather === "snow"); resizeCanvas();
   applyScene(); loadTexturePack(); renderHelp(); syncScene();
