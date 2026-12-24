@@ -248,7 +248,7 @@ variable "owner_emails" {
 }
 
 variable "moderator_emails" {
-  description = "Google account e-mail(s) of moderators. With the normal start link plus a Google sign-in they can add and remove ordinary players (operators are owner-only), switch worlds, start and stop, and read logs and activity; they can't delete or create worlds, touch the budget or see roles. Needs owner_emails and google_oauth_client_id. Keep in terraform.tfvars; never commit it."
+  description = "Google account e-mail(s) of moderators. With the normal start link plus a Google sign-in they can add and remove ordinary players (operators are owner-only), switch, create and rename worlds, start and stop, take a backup, download the current world, and read logs and activity; they can't delete worlds, restore a backup, touch the budget or see roles. This list is a starting point: the owner can add and remove more moderators on the page (Server settings, Roles) with no apply, but one listed here is removed only here. Needs owner_emails and google_oauth_client_id. Keep in terraform.tfvars; never commit it."
   type        = list(string)
   default     = []
   sensitive   = true

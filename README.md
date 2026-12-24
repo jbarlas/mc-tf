@@ -334,13 +334,15 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
 | Logs and Activity | | yes | yes |
 | Backups: see the list, **Back up now** | | yes | yes |
-| Create, rename or delete worlds, world sizes and seeds | | | yes |
-| Backups: restore one, download a world (.zip) | | | yes |
+| Create a world (folder, display name, seed, mode, type), rename a world | | yes | yes |
+| Backups: download the current world (.zip) | | yes | yes |
+| Delete a world, adopt a folder found on disk; world sizes, seeds and disk use | | | yes |
+| Backups: restore one | | | yes |
 | Budget: see spend, start past the budget lock | | | yes |
-| See who the moderators are | | | yes |
+| See who the moderators are, add or remove one | | | yes |
 
-Nobody can change roles on the page: owners and moderators are set only in `terraform.tfvars`.
-Server settings › **Roles** shows the moderator list, read only.
+Owners are set only in `terraform.tfvars`. Moderators are added and removed by the owner in
+Server settings › **Roles** (no apply needed), or listed in `terraform.tfvars` as a starting point.
 
 **Operators are yours to hand out.** In Minecraft an operator has full control in the game: they
 can make other operators, turn the allowlist off, stop the server and wreck a world. So only the
@@ -355,24 +357,40 @@ entry is protected even when you are not an operator. A moderator who *is* an op
 2. While the sign-in app is still in **Testing** (it is, unless you published it): in the console
    go to **Google Auth Platform › Audience › Test users › Add users**, add that address and save.
    Without this, Google refuses their sign-in with "access blocked".
-3. In `terraform.tfvars` (never committed):
-   ```hcl
-   moderator_emails = ["their-address@gmail.com"]
-   ```
-4. `./scripts/tf.sh apply`
-5. They open the start link, press **Sign in** (the G in the top-right corner) and pick that account.
+3. Signed in as the owner, open **Server settings › Roles**, type the address under the list and
+   press **ADD**. It works at once: no `terraform.tfvars` change and no apply.
+4. They open the start link, press **Sign in** (the G in the top-right corner) and pick that account.
    **Server settings** appears in the same corner.
+
+Addresses are compared the way Gmail delivers mail: capitals never matter, and for a Gmail address
+the dots and any `+tag` don't either (`Some.Body+mc@gmail.com` is `somebody@gmail.com`). There can
+be 20 moderators at most. Owner addresses can't be added or removed there. Every add and remove is
+listed for the owner under **Activity › Moderator changes**.
+
+You can also list moderators in `terraform.tfvars` (never committed), as a starting point merged
+with the ones added on the page:
+
+```hcl
+moderator_emails = ["their-address@gmail.com"]
+```
+
+then `./scripts/tf.sh apply`. Those show as **TFVARS** in Roles and can only be removed there.
 
 **Remove a moderator:**
 
-1. Take the address out of `moderator_emails` and apply. It takes effect with the new revision
-   (within a minute); every request is checked against the current list, so there is no session to
-   revoke.
+1. Server settings › **Roles**: press **X** next to them, then **REMOVE**. Their next request is
+   already refused (the role is checked on every request against a list at most a few seconds
+   old), so there is no session to revoke. For one marked **TFVARS**: take the address out of
+   `moderator_emails` and apply instead (it takes effect with the new revision, within a minute).
 2. Open Server settings › **Players** and look through the list: remove anyone they added that you
    don't want, and if you had made them an operator, press **OP** to take that away (and remove
    them from the allowlist if they shouldn't play at all). Operator rights are separate from the
    moderator role and stay until you remove them.
 3. Optional: remove them from the test users in the console.
+
+The moderators added on the page are kept in the VM's own metadata (the `mc-roles` key, next to the
+world settings), which Terraform leaves alone. Like the world settings, a process on the VM could
+read that list (the VM never acts on it).
 
 If an address is in both lists it counts as an owner address. Friends can tell that the server has
 Google sign-in (the start page shows the button), but not who the owner or the moderators are.

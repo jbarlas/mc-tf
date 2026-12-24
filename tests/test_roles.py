@@ -194,9 +194,9 @@ MATRIX = [
     ("switch world",                "N", "Y", "Y"),
     ("switch past the budget lock", "N", "N", "Y"),
     ("switch to a folder on disk",  "N", "N", "Y"),
-    ("create world",                "N", "N", "Y"),
+    ("create world",                "N", "Y", "Y"),
     ("delete world",                "N", "N", "Y"),
-    ("rename world",                "N", "N", "Y"),
+    ("rename world",                "N", "Y", "Y"),
     ("add player",                  "N", "Y", "Y"),
     ("remove player",               "N", "Y", "Y"),
     ("remove an operator",          "N", "N", "Y"),
@@ -207,8 +207,10 @@ MATRIX = [
     ("list backups",                "N", "Y", "Y"),
     ("back up now",                 "N", "Y", "Y"),
     ("restore a backup",            "N", "N", "Y"),
-    ("zip a world for download",    "N", "N", "Y"),
-    ("get the download link",       "N", "N", "Y"),
+    ("zip a world for download",    "N", "Y", "Y"),
+    ("get the download link",       "N", "Y", "Y"),
+    ("add a moderator",             "N", "N", "Y"),
+    ("remove a moderator",          "N", "N", "Y"),
 ]
 ROLES = ("friend", "moderator", "owner")
 SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
@@ -292,6 +294,14 @@ class Matrix(Base):
             name = self.main.backups.snap_name("manual", int(time.time()) - 3600)
             code = self.as_role(role, "POST", "/api/backups/restore", {"name": name, "confirm": "world"})[0]
             return code, self.asked == ["restore"] and self.did("/setLabels")
+        if action == "add a moderator":
+            code = self.as_role(role, "POST", "/api/roles", {"action": "add", "email": "helper@example.org"})[0]
+            return code, self.did("/setMetadata")
+        if action == "remove a moderator":
+            self.api.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps(
+                {"v": 1, "moderators": ["helper@example.org"], "history": []})})
+            code = self.as_role(role, "POST", "/api/roles", {"action": "remove", "email": "helper@example.org"})[0]
+            return code, self.did("/setMetadata")
         if action == "zip a world for download":
             now = int(time.time())
             self.fresh(status="RUNNING", guest={"at": now, "rev": 3, "world": "world", "phase": "idle", "worlds": []})
@@ -318,10 +328,19 @@ class Matrix(Base):
                                          "refused, but something was changed")
                         self.assertEqual(self.asked, [], "refused, but the backup function was asked")
 
+    def test_a_moderator_at_the_world_limit_is_told_to_ask_the_owner(self):
+        for role, want in (("moderator", "Ask the owner to delete one first."), ("owner", "Delete one first.")):
+            self.fresh()
+            self.main.MAX_WORLDS = 2   # "world" and "second" already exist
+            code, out = self.as_role(role, "POST", "/api/world/create", {"name": "brand-new", **WORLD})
+            self.assertEqual(code, 409, role)
+            self.assertTrue(out["error"].endswith(" " + want), out["error"])
+            self.assertFalse(self.did("/setMetadata"))
+
     def test_matrix_covers_every_route(self):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
-                   "/api/backups/restore", "/api/backups/export", "/api/backups/download",
+                   "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout"}  # any valid key; see test_signin.Redirect
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
@@ -354,7 +373,7 @@ FIELDS = [
     ("budget",        "N", "N", "Y"),
     ("moderators",    "N", "N", "Y"),
     ("backups",       "N", "Y", "Y"),   # is the backups feature on
-    ("export",        "N", "N", "Y"),   # progress of a world download
+    ("export",        "N", "Y", "Y"),   # progress of a world download
 ]
 
 
@@ -375,7 +394,7 @@ class Fields(Base):
 
     def test_owner_sees_moderators_but_owner_addresses_are_never_sent(self):
         st = self.as_role("owner", "GET", "/api/status")[1]
-        self.assertEqual(st["moderators"], [MOD_EMAIL])
+        self.assertEqual(st["moderators"], [{"email": MOD_EMAIL, "tfvars": True}])
         self.assertNotIn(OWNER_EMAIL, json.dumps(st))
         for role in ("friend", "moderator"):
             self.assertNotIn("example.com", json.dumps(self.as_role(role, "GET", "/api/status")[1]))
@@ -413,13 +432,14 @@ class Fields(Base):
         can = {r: set(self.as_role(r, "GET", "/api/status")[1]["can"]) for r in ROLES}
         self.assertEqual(can["friend"], {"start"})
         self.assertEqual(can["moderator"], {"start", "start.unlimited", "stop", "world.switch", "players",
-                                            "online.names", "logs", "activity", "backup.list", "backup.now"})
+                                            "online.names", "logs", "activity", "backup.list", "backup.now",
+                                            "world.create", "world.rename", "backup.export"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
         self.assertLess(can["moderator"], can["owner"])
         # What the brief says a moderator must never have.
-        for perm in ("world.delete", "world.create", "backup.restore", "backup.export", "budget.override",
-                     "budget.view", "roles.view", "world.adopt", "world.rename", "worlds.detail", "players.ops"):
+        for perm in ("world.delete", "backup.restore", "budget.override", "budget.view", "roles.view",
+                     "world.adopt", "worlds.detail", "players.ops", "errors.detail"):
             self.assertEqual([r for r in ROLES if self.main.may(r, perm)], ["owner"], perm)
 
     def test_unknown_permission_or_role_is_refused(self):

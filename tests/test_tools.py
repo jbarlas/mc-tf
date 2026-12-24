@@ -294,11 +294,13 @@ class EmptyStates(unittest.TestCase):
 
 class RolesPane(unittest.TestCase):
     """#23: what moderators can and can't do is two short lists, and they agree with the server's table."""
-    CAN = {"players": "add players", "stop": "stop the server", "world.switch": "switch worlds",
-           "backup.now": "take a backup", "logs": "Logs", "activity": "Activity"}
-    CANT = {"players.ops": "operators", "world.create": "create", "world.rename": "rename", "world.delete": "delete worlds",
-            "backup.restore": "restore a backup", "backup.export": "download a world", "budget.view": "see the budget",
-            "budget.override": "start past the budget limit", "roles.view": "see this list"}
+    CAN = {"players": "add players", "stop": "stop the server", "world.switch": "switch, create and rename worlds",
+           "world.create": "create", "world.rename": "rename", "backup.now": "take a backup",
+           "backup.export": "download the current world", "logs": "Logs", "activity": "Activity"}
+    CANT = {"players.ops": "operators", "world.delete": "delete worlds",
+            "backup.restore": "restore a backup", "budget.view": "see the budget",
+            "budget.override": "start past the budget limit", "roles.view": "see or change this list",
+            "roles.manage": "change this list"}
 
     def test_two_lists_that_match_what_the_server_allows(self):
         pane = section(read("index.html"), 'id="pane-roles"', "</section>")

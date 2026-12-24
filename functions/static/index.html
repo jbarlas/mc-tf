@@ -300,6 +300,10 @@
       <h3>PLAYERS</h3>
       <ul class="players acts" id="actList"></ul>
       <p class="small" id="aNote"></p>
+      <div data-can="roles.view">
+        <h3>MODERATOR CHANGES</h3>
+        <ul class="players acts" id="roleChanges"></ul>
+      </div>
     </div>
 
     <div class="pane" id="pane-logs">
@@ -330,8 +334,14 @@
       <h3>OWNER</h3>
       <p class="muted lead">You. Owners are set with <code>owner_emails</code> in <code>terraform.tfvars</code>.</p>
       <h3>MODERATORS</h3>
-      <ul class="players roles" id="modList"></ul>
+      <ul class="players mods" id="modList"></ul>
       <p class="small" id="modNote"></p>
+      <form class="addrow gap-above" id="modForm" novalidate data-can="roles.manage">
+        <input class="inp" id="modEmail" type="email" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="their-address@gmail.com" aria-label="Google address of the new moderator" aria-describedby="modErr">
+        <button class="btn go" type="submit">ADD</button>
+      </form>
+      <p class="err" id="modErr" role="alert"></p>
+      <p class="toast" id="modToast" role="status"></p>
       <p class="small">Moderators open the same link as everyone, press <b>Sign in</b> (the G in the top-right corner) and use their own Google account.</p>
       <div class="cando">
         <div>
@@ -339,8 +349,8 @@
           <ul>
             <li>add players, and remove ordinary players</li>
             <li>start and stop the server</li>
-            <li>switch worlds</li>
-            <li>take a backup</li>
+            <li>switch, create and rename worlds</li>
+            <li>take a backup, and download the current world</li>
             <li>read Logs and Activity</li>
           </ul>
         </div>
@@ -348,14 +358,15 @@
           <h4>MODERATORS CAN'T</h4>
           <ul>
             <li>make or remove operators, or remove an operator or your own player</li>
-            <li>create, rename or delete worlds</li>
-            <li>restore a backup or download a world</li>
+            <li>delete worlds, or see their seeds and sizes</li>
+            <li>restore a backup</li>
             <li>see the budget, or start past the budget limit</li>
-            <li>see this list</li>
+            <li>see or change this list</li>
           </ul>
         </div>
       </div>
-      <p class="small">This list can't be changed here. To add or remove a moderator: change <code>moderator_emails</code> in <code>terraform.tfvars</code>, add their Google address under <b>Audience &rsaquo; Test users</b> in the Google Cloud console (Google Auth Platform), then run <code>./scripts/tf.sh apply</code>. Steps: README, "Moderators".</p>
+      <p class="small">Added or removed here, it works at once. If your Google sign-in app is still in Testing, also add their Google address under <b>Audience &rsaquo; Test users</b> in the Google Cloud console (Google Auth Platform), or Google won't let them sign in.</p>
+      <p class="small">Moderators marked <b>TFVARS</b> come from <code>moderator_emails</code> in <code>terraform.tfvars</code>: to remove one, take it out there and run <code>./scripts/tf.sh apply</code>. Steps: README, "Moderators".</p>
     </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>

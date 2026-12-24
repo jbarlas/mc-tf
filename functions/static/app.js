@@ -285,13 +285,54 @@ function render() {
   renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
   layoutScene();
 }
+// Roles (owner): the moderators, from terraform.tfvars (TFVARS, removed only there) or added
+// here (X removes, after asking). Every change is checked again on the server.
 function renderRoles() {
   const mods = (st && Array.isArray(st.moderators)) ? st.moderators : [];
-  if (!changed("roles", mods)) return;
-  const ul = $("modList"); ul.textContent = "";
-  mods.forEach((m) => { const li = document.createElement("li"); li.textContent = m; ul.appendChild(li); });
-  $("modNote").textContent = mods.length ? "" : "No moderators yet.";
+  const changes = (st && Array.isArray(st.role_changes)) ? st.role_changes : [];
+  if (changed("roleChanges", changes)) {
+    const ul = $("roleChanges"); ul.textContent = "";
+    changes.forEach((c) => {
+      const li = document.createElement("li"); li.className = "player act";
+      const n = document.createElement("span"); n.className = "pn"; n.textContent = c.email;
+      const badge = document.createElement("span"); badge.className = "badge" + (c.op === "remove" ? " gone" : ""); badge.textContent = c.op === "add" ? "ADDED" : "REMOVED";
+      const m = document.createElement("span"); m.className = "pm"; m.textContent = new Date(c.at * 1000).toLocaleString();
+      li.append(document.createElement("span"), n, badge, m); ul.appendChild(li);
+    });
+    if (!changes.length) { const li = document.createElement("li"); li.className = "small empty"; li.textContent = "No changes made on this page yet."; ul.appendChild(li); }
+  }
+  if (!changed("roles", [mods, can("roles.manage"), st && st.max_moderators])) return;
+  const ul = $("modList"); ul.textContent = ""; askBox = null;
+  mods.forEach((m) => {
+    const li = document.createElement("li"); li.className = "player mod";
+    const n = document.createElement("span"); n.className = "pn"; n.textContent = m.email;
+    li.append(n);
+    if (m.tfvars) { const b = document.createElement("span"); b.className = "badge legacy"; b.textContent = "TFVARS"; b.title = "Set in terraform.tfvars: remove it there"; li.append(b); }
+    else if (can("roles.manage")) {
+      const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
+      x.setAttribute("aria-label", "Remove moderator " + m.email);
+      x.onclick = () => askPlayer(li, x, m.email + " stops being a moderator at once. Remove?", "REMOVE", "stop", () => roleAction("remove", m.email));
+      li.append(x);
+    }
+    ul.appendChild(li);
+  });
+  const full = st && st.max_moderators && mods.length >= st.max_moderators;
+  $("modNote").textContent = !mods.length ? "No moderators yet." : full ? "That's the most there can be (" + st.max_moderators + "). Remove one to add another." : "";
 }
+async function roleAction(action, email) {
+  $("modErr").textContent = ""; $("modToast").textContent = "";
+  try { st = await call("POST", "/api/roles", { action, email }); render(); $("modToast").textContent = st.message || "Done."; return true; }
+  catch (e) { $("modErr").textContent = errText(e); return false; }
+}
+// The same rule as the server's (clean_email in main.py): a plain address, up to 254 characters.
+const EMAIL_RE = /^[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}$/;
+$("modForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const email = $("modEmail").value.trim().toLowerCase();
+  $("modErr").textContent = ""; $("modToast").textContent = "";
+  if (email.length > 254 || !EMAIL_RE.test(email) || email.includes("..")) { $("modErr").textContent = "That doesn't look like an e-mail address."; return; }
+  if (await roleAction("add", email)) $("modEmail").value = "";
+};
 
 // ---------------------------------------------------------------- sign-in
 // The server adds `signin` to its answers when Google sign-in is set up. There

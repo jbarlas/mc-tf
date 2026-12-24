@@ -264,6 +264,11 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 [data-can]:not(.can) { display: none !important; }
 .mod-signin { color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; flex: none; }
 .roles li { display: block; font: 12px/1.6 var(--body); color: var(--light); overflow-wrap: anywhere; }
+/* Roles: one row per moderator (address, then TFVARS or X), the add form under them. */
+.player.mod { grid-template-columns: 1fr auto; min-height: 40px; }
+.mods { margin: 0 0 4px; }
+.badge.gone { background: #8a3a2e; }
+#roleChanges .pn { grid-column: 2; }
 .row-actions .btn { min-width: 0; overflow-wrap: anywhere; }
 /* Roles: what moderators can and can't do, as two short lists side by side (stacked on phones). */
 .cando { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; margin: 10px 0 4px; }

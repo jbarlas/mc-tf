@@ -381,7 +381,7 @@ def save_config(inst, cfg):
 
 def set_metadata_key(inst, key, value):
     """Write one of the page's own metadata keys; every other item stays as it is."""
-    assert key in (CONFIG_KEY, EXPORT_KEY)
+    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY)
     meta = inst.get("metadata") or {}
     items = [i for i in meta.get("items") or [] if i.get("key") != key]
     items.append({"key": key, "value": value})
@@ -914,10 +914,29 @@ GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 OWNER_EMAILS = frozenset(e.strip().lower() for e in os.environ.get("OWNER_EMAILS", "").split(",") if e.strip())
 CLIENT_ID_RE = re.compile(r"[0-9]{6,30}-[a-z0-9]{16,64}\.apps\.googleusercontent\.com\Z")
 SIGNIN_READY = bool(CLIENT_ID_RE.fullmatch(GOOGLE_CLIENT_ID)) and bool(OWNER_EMAILS)
+GMAIL_DOMAINS = ("gmail.com", "googlemail.com")
+
+
+def email_key(email):
+    """How two addresses are compared, everywhere a role is decided: lowercase, and for Gmail the
+    dots and any +tag in the name don't count (Gmail delivers them all to the one account, and
+    googlemail.com is gmail.com)."""
+    email = email.lower()   # not trimmed: an address with spaces around it matches nothing
+    name, at, domain = email.rpartition("@")
+    if at and domain in GMAIL_DOMAINS:
+        return name.split("+", 1)[0].replace(".", "") + "@gmail.com"
+    return email
+
+
+OWNER_KEYS = frozenset(email_key(e) for e in OWNER_EMAILS)
 # Moderators exist only on top of a working owner sign-in. An address in both lists is an owner.
+# MODERATOR_EMAILS (moderator_emails in terraform.tfvars) is the seed; the owner adds and removes
+# more on the page (Server settings > Roles, stored in the mc-roles metadata key: see page_roles).
 MODERATOR_EMAILS = frozenset(
-    e.strip().lower() for e in os.environ.get("MODERATOR_EMAILS", "").split(",") if e.strip()
-) - OWNER_EMAILS if SIGNIN_READY else frozenset()
+    e for e in (e.strip().lower() for e in os.environ.get("MODERATOR_EMAILS", "").split(",") if e.strip())
+    if email_key(e) not in OWNER_KEYS
+) if SIGNIN_READY else frozenset()
+SEED_KEYS = frozenset(email_key(e) for e in MODERATOR_EMAILS)
 # A compact JWT: three base64url parts. Google's ID tokens are about 1.2 kB.
 ID_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{1,3072}\.[A-Za-z0-9_-]{1,512}\Z")
 GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v1/certs"  # x509 PEM by key id
@@ -1244,7 +1263,8 @@ def caller_role(request):
     The key only opens the page; the role is the Google account's:
 
     owner      signed in with an account in OWNER_EMAILS
-    moderator  signed in with an account in MODERATOR_EMAILS
+    moderator  signed in with an account in MODERATOR_EMAILS, or one the owner added on the
+               page (read again at least every ROLES_CACHE_SECONDS, so a removal is prompt)
     friend     the key and nothing more: not signed in, signed in as anyone
                else, or the sign-in ran out
 
@@ -1262,13 +1282,124 @@ def caller_role(request):
     state, email = google_account(session_token(request))
     role = "friend"
     if state == "ok":
-        if email in OWNER_EMAILS:
+        key = email_key(email)
+        if key in OWNER_KEYS:
             role = "owner"
-        elif email in MODERATOR_EMAILS:
+        elif key in SEED_KEYS or key in page_moderator_keys():
             role = "moderator"
         else:
             state = "denied"
     return role, {"state": state}
+
+
+# ---- Moderators the owner adds on the page -----------------------------------------
+# Stored in the instance's own metadata, next to mc-config (terraform ignores the key), as
+# {"v": 1, "moderators": [addresses], "history": [{"at", "op": "add"|"remove", "email"}]}.
+# Merged with moderator_emails from terraform.tfvars: those stay until they are taken out there.
+ROLES_KEY = "mc-roles"
+MAX_MODERATORS = 20          # tfvars and page together
+ROLE_HISTORY = 20            # changes kept for Activity
+ROLES_CACHE_SECONDS = 5      # how stale the list a role check uses can be
+EMAIL_RE = re.compile(r"[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}\Z")
+EMPTY_ROLES = {"moderators": [], "history": []}
+_roles_cache = [0.0, None]   # [time read, page_roles()]
+
+
+def clean_email(value):
+    """A plain address, lowercased and trimmed, or None. Nothing else is ever stored or compared."""
+    if not isinstance(value, str):
+        return None
+    email = value.strip().lower()
+    return email if len(email) <= 254 and EMAIL_RE.fullmatch(email) and ".." not in email else None
+
+
+def parse_roles(raw):
+    """mc-roles, validated again on every read (anything odd is dropped, never trusted)."""
+    try:
+        r = json.loads(raw) if raw else None
+    except ValueError:
+        r = None
+    if not isinstance(r, dict) or r.get("v") != 1:
+        return {"moderators": [], "history": []}
+    mods, seen = [], set()
+    for e in r.get("moderators") if isinstance(r.get("moderators"), list) else []:
+        e = clean_email(e)
+        if e and email_key(e) not in seen and email_key(e) not in OWNER_KEYS and len(mods) < MAX_MODERATORS:
+            seen.add(email_key(e))
+            mods.append(e)
+    history = []
+    for h in r.get("history") if isinstance(r.get("history"), list) else []:
+        if (isinstance(h, dict) and h.get("op") in ("add", "remove") and clean_email(h.get("email"))
+                and _int(h.get("at"), 1, 2**40)):
+            history.append({"at": h["at"], "op": h["op"], "email": clean_email(h["email"])})
+    return {"moderators": mods, "history": history[:ROLE_HISTORY]}
+
+
+def page_roles(inst=None):
+    """The moderators added on the page. From `inst` when given, otherwise read at most every
+    ROLES_CACHE_SECONDS. If it can't be read, nobody added on the page is a moderator (fails closed)."""
+    if inst is None:
+        if _roles_cache[1] is not None and time.time() - _roles_cache[0] < ROLES_CACHE_SECONDS:
+            return _roles_cache[1]
+        try:
+            inst = get_instance()
+        except Exception as exc:  # noqa: BLE001 - a role check must never crash the request
+            log_event("error", f"moderator list: couldn't read it ({type(exc).__name__}); page-added moderators are friends until it can be read")
+            _roles_cache[:] = [0.0, None]
+            return EMPTY_ROLES
+    roles = parse_roles(metadata_items(inst).get(ROLES_KEY))
+    _roles_cache[:] = [time.time(), roles]
+    return roles
+
+
+def page_moderator_keys():
+    return {email_key(e) for e in page_roles()["moderators"]} if SIGNIN_READY else set()
+
+
+def roles_change(role, body):
+    """POST /api/roles {"action": "add"|"remove", "email"}: the owner adds or removes a moderator.
+
+    Takes effect at once (the next role check reads the new list). Owners, and moderators set
+    in terraform.tfvars, can't be changed here."""
+    no = denied(role, "roles.manage", "change the moderators")
+    if no:
+        return no
+    if not SIGNIN_READY:
+        return _bad("Google sign-in isn't set up.", 409)
+    action, email = body.get("action"), clean_email(body.get("email"))
+    if action not in ("add", "remove"):
+        return _bad("Bad request.")
+    if email is None:
+        return _bad("That doesn't look like an e-mail address.")
+    key = email_key(email)
+    if key in OWNER_KEYS:
+        return _bad("That's an owner's address. Owners are set only in terraform.tfvars.")
+    if key in SEED_KEYS:
+        return _bad("Already a moderator, set in terraform.tfvars." if action == "add" else
+                    "This moderator is set in terraform.tfvars: take them out of moderator_emails there and apply.", 409)
+    with _action_lock:
+        inst = get_instance()
+        roles = parse_roles(metadata_items(inst).get(ROLES_KEY))
+        mods = roles["moderators"]
+        listed = [m for m in mods if email_key(m) == key]
+        if action == "add":
+            if listed:
+                return 200, {"message": "Already a moderator.", **describe(inst, role)}
+            if len(SEED_KEYS) + len(mods) >= MAX_MODERATORS:
+                return _bad(f"That's the maximum of {MAX_MODERATORS} moderators. Remove one first.", 409)
+            mods = mods + [email]
+        else:
+            if not listed:
+                return _bad("That address isn't a moderator.", 404)
+            email = listed[0]
+            mods = [m for m in mods if email_key(m) != key]
+        history = ([{"at": int(time.time()), "op": action, "email": email}] + roles["history"])[:ROLE_HISTORY]
+        new = {"v": 1, "moderators": mods, "history": history}
+        set_metadata_key(inst, ROLES_KEY, json.dumps(new, separators=(",", ":"), sort_keys=True))
+        _roles_cache[:] = [time.time(), parse_roles(json.dumps(new))]
+        print(f"roles: the owner {'added' if action == 'add' else 'removed'} a moderator")  # Cloud Logging; no address
+        done = f"{email} is now a moderator." if action == "add" else f"{email} is no longer a moderator."
+        return 200, {"message": done, **describe(get_instance(), role)}
 
 
 # ---- What each role may do -------------------------------------------------------
@@ -1283,9 +1414,9 @@ PERMS = {
     "stop": _STAFF,
     "world.switch": _STAFF,         # friends too if FRIENDS_CAN_SWITCH (see may())
     "world.adopt": _OWNER,          # switch to a folder found on disk that isn't in the settings yet
-    "world.create": _OWNER,
+    "world.create": _STAFF,         # needs nothing owner-only: the form posts its own seed and settings
     "world.delete": _OWNER,
-    "world.rename": _OWNER,         # change a world's display name (its folder never changes)
+    "world.rename": _STAFF,         # change a world's display name (its folder never changes)
     "worlds.detail": _OWNER,        # seeds, sizes, disk use
     "players": _STAFF,              # see the allowlist; add players, remove ordinary players
     "players.ops": _OWNER,          # make or unmake operators, remove an operator or the owner's own entry
@@ -1294,14 +1425,15 @@ PERMS = {
     "activity": _STAFF,
     "budget.view": _OWNER,
     "budget.override": _OWNER,      # start despite the budget lock
-    "roles.view": _OWNER,           # the moderator list (changed only in terraform.tfvars)
+    "roles.view": _OWNER,           # the moderator list, and the record of changes to it
+    "roles.manage": _OWNER,         # add or remove a moderator on the page (not one set in terraform.tfvars)
     "dns.error": _OWNER,            # why the fixed name (DuckDNS) couldn't be updated
     "errors.detail": _OWNER,        # cloud errors in technical words (function logs); others get FRIEND_ERROR
-    # Backups: moderators may look at the list and take one now, nothing more.
+    # Backups: moderators may look at the list, take one now and download the current world.
     "backup.list": _STAFF,
     "backup.now": _STAFF,
     "backup.restore": _OWNER,
-    "backup.export": _OWNER,        # zip a world and download it
+    "backup.export": _STAFF,        # zip the current world and download it
 }
 
 
@@ -1650,8 +1782,13 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     if may(role, "dns.error"):
         out["dns_error"] = DNS_ERRORS[dns_error] if fixed and dns_error else None
     if may(role, "roles.view"):
-        # Read-only: roles change only in terraform.tfvars. Owner addresses are never sent.
-        out["moderators"] = sorted(MODERATOR_EMAILS)
+        # Owner addresses are never sent. "tfvars": set in terraform.tfvars (removed only there).
+        added = page_roles(inst)
+        out["moderators"] = ([{"email": e, "tfvars": True} for e in sorted(MODERATOR_EMAILS)]
+                             + [{"email": e, "tfvars": False} for e in sorted(added["moderators"])
+                                if email_key(e) not in SEED_KEYS])
+        out["role_changes"] = added["history"]
+        out["max_moderators"] = MAX_MODERATORS
     return out
 
 
@@ -1906,7 +2043,8 @@ def world_create(role, body):
         if gs and name in gs["others"]:
             return _bad("The server already has a folder with that name. Pick another name.", 409)
         if len(cfg["worlds"]) >= MAX_WORLDS:
-            return _bad(f"That's the maximum of {MAX_WORLDS} worlds. Delete one first.", 409)
+            first = "Delete one first." if may(role, "world.delete") else "Ask the owner to delete one first."
+            return _bad(f"That's the maximum of {MAX_WORLDS} worlds. {first}", 409)
         worlds = dict(cfg["worlds"], **{name: w})
         return apply_world_change(inst, role, _prune_deletes(dict(cfg, world=name, worlds=worlds), gs),
                                   f"Creating {w['title']}.")
@@ -2451,6 +2589,7 @@ ACTIONS = {
     "/api/backups/restore": backup_restore,
     "/api/backups/export": export_start,
     "/api/backups/download": export_download,
+    "/api/roles": roles_change,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
            ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
