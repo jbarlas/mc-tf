@@ -31,9 +31,13 @@ Only usernames on the allowlist can join (online mode, so real Mojang/Microsoft 
 
 The page looks like a game title screen: the current world's name in stone letters over a small
 animated scene (clouds, day/night, water, rain or snow, fireflies, a campfire), with a dog that sits
-near the bottom. Tap the dog. **Scene…** picks the location, time, weather and motion; that choice is
+near the bottom. Tap the dog (it only makes the dog happy; the scene stays as it is). **Scene…** picks the location, time, weather and motion; that choice is
 saved in your browser only. Motion follows the device's reduce-motion setting until you choose.
 
+- **Browser tab:** `<World> · <status>`, e.g. `Survival · Online 2/10`, `Survival · Starting…`,
+  `Survival · Asleep` (owner link: `· Owner`), and the icon gets a green dot while the server is
+  ready. The title never contains the link's key or any player names. The phone home-screen icon
+  is `apple-touch-icon.png`.
 - **Title screen:** status plaque (ASLEEP, WAKING UP, LOADING WORLD, READY!, SAVING, RESTING),
   the address, **Copy address**, **How to join** and **Scene…**. READY! means the Minecraft server
   itself answered a status ping, not just that the VM is up.
@@ -55,7 +59,7 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
 The block textures are Pixel Perfection by XSSheep (CC BY-SA 4.0), served from
 `functions/static/textures/` with their licence and credits
 ([CREDITS.md](functions/static/textures/CREDITS.md)). Everything else on the page (lettering,
-buttons, dog, scene) is our own; the font is Press Start 2P (SIL OFL, licence beside it).
+buttons, dog, scene, and the grass-block tab icon drawn by `scripts/make-favicon.py`) is our own; the font is Press Start 2P (SIL OFL, licence beside it).
 
 ## What it creates
 

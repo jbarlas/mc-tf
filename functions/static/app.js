@@ -61,7 +61,8 @@ function render() {
   document.body.classList.toggle("owner", !!owner);
   document.body.classList.toggle("can-switch", !!(st && (owner || st.friends_can_switch)));
   const shown = st && (st.running_world || st.world);
-  if (st && titleFor !== shown) { titleFor = shown; drawTitle(shown); document.title = shown + " · Minecraft server"; }
+  if (st && titleFor !== shown) { titleFor = shown; drawTitle(shown); }
+  setTab(st);
   const [label, line, cls] = plaqueState();
   $("plaque").className = "plaque st-" + cls;
   $("statusText").textContent = label;

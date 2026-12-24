@@ -428,10 +428,10 @@ function drawDog(g, x, y, facing, mode, frame, wag) {
 function drawHeart(g, x, y, a) { g.globalAlpha = a; g.fillStyle = "#ff6b8a"; [[1, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [1, 2], [2, 2], [3, 2], [2, 3]].forEach(([i, j]) => g.fillRect(Math.round(x) + i, Math.round(y) + j, 1, 1)); g.globalAlpha = 1; }
 
 // ---------------------------------------------------------------- loop
-let clock = 0, camX = 0, raf = 0, lastFrame = 0, lastStep = 0, eggUntil = 0, hearts = [];
+let clock = 0, camX = 0, raf = 0, lastFrame = 0, lastStep = 0, hearts = [];
 const reduceMQ = matchMedia("(prefers-reduced-motion: reduce)");
 function tod() { return S.tod === "cycle" ? (clock / 120 + 0.08) % 1 : { day: 0, sunset: 0.25, night: 0.5 }[S.tod]; }
-function sceneKind() { return clock < eggUntil ? "field" : S.loc; }
+function sceneKind() { return S.loc; }  // only the Scene menu changes the scene
 
 // The dog: a fixed spot near the bottom-left, sits, wags, looks around now and then.
 const dog = { x: 0, y: 0, facing: 1, hopT: -9, hopY: 0 };
@@ -470,8 +470,8 @@ function paint(dt) {
   // sharp foreground: dog and hearts
   fx.clearRect(0, 0, W, H);
   const night = kind === "camp" && sk.d < 0.2;
-  const mode = night && S.motion && (clock % 40) > 12 ? "sleep" : "sit";
-  const happy = clock - dog.hopT < 3;
+  const happy = clock - dog.hopT < 3;  // after a tap: awake, fast wag
+  const mode = night && S.motion && !happy && (clock % 40) > 12 ? "sleep" : "sit";
   drawDog(fx, dog.x - camX, dog.y + dog.hopY, dog.facing, mode, 0, S.motion && Math.floor(clock * (happy ? 12 : 4)) % 2 === 1);
   if (mode === "sleep") { const zt = (clock % 3) / 3; fx.globalAlpha = 1 - zt; fx.fillStyle = "#e6ecff"; const zx = Math.round(dog.x - camX + 6 + zt * 4), zy = Math.round(dog.y - 10 - zt * 10); fx.fillRect(zx, zy, 3, 1); fx.fillRect(zx + 1, zy + 1, 1, 1); fx.fillRect(zx, zy + 2, 3, 1); fx.globalAlpha = 1; }
   hearts.forEach((h) => drawHeart(fx, h.x - camX + Math.sin(h.t * 6 + h.p) * 3, h.y - h.t * 26, 1 - h.t / 1.6));
@@ -524,7 +524,9 @@ function resizeCanvas() {
 document.addEventListener("visibilitychange", restartLoop);
 addEventListener("resize", resizeCanvas);
 
-// ---------------------------------------------------------------- touch + the dog easter egg
+// ---------------------------------------------------------------- touch + the dog
+// Tapping the dog only makes the dog react (hop, hearts, a fast wag, a toast).
+// It never changes the scene, time of day or light.
 function toLow(ev) { const r = fgc.getBoundingClientRect(); return [(ev.clientX - r.left) * W / r.width, (ev.clientY - r.top) * H / r.height]; }
 function onDog(x, y) { const mx = dog.x - camX, my = dog.y + dog.hopY; return x > mx - 13 && x < mx + 13 && y > my - 17 && y < my + 3; }
 fgc.addEventListener("pointermove", (ev) => { const [x, y] = toLow(ev); fgc.style.cursor = onDog(x, y) ? "pointer" : "default"; });
@@ -533,10 +535,8 @@ function egg() {
   dog.hopT = clock;
   for (let i = 0; i < 5; i++) hearts.push({ x: dog.x - 7 + i * 3, y: dog.y - 16, t: -i * 0.12, p: i });
   const toast = document.getElementById("egg");
-  const already = S.loc === "field";
-  toast.textContent = already ? "Good dog!" : "Good dog! Golden hour!";
+  toast.textContent = "Good dog!";
   toast.hidden = false; setTimeout(() => (toast.hidden = true), 2200);
-  if (!already) { eggUntil = clock + 8; applyScene(true); setTimeout(() => { eggUntil = 0; applyScene(true); }, 8000); }
   if (!animating()) { update(0); paint(0); }
 }
 
