@@ -86,7 +86,14 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
     settings agent did since boot, and the page's own recent problems. Filter by level
     (info/warn/error), search, and jump to the latest line; it refreshes while open. IP addresses
     are shown as `[ip]`. There is no command box: nothing can be sent to the server from here.
-    Like Activity, it shows the last copy the page received once the server is off.
+    While the server is off it shows **the end of the last session** ("Last session (ended …)"),
+    server and agent logs both; while it runs, **Previous session** shows the one before (handy
+    after a crash and a restart). How that is kept: the VM's log tail lives in guest attributes,
+    which are gone once the VM stops, so the backup function copies it (cleaned, IPs already
+    `[ip]`) to `logs/` in the private exports bucket once a minute while the VM runs or is
+    stopping. A crash or an unclean stop loses a minute at most. It is the same ~600 lines the
+    live view shows, not the whole log; the last 3 sessions are kept, and a lifecycle rule
+    deletes them after 14 days. The VM is not involved and gets no credentials.
 - Friends see only the current world, the status and who is online right now (heads and names, only
   for players on the allowlist). They never get play time, last-seen times or anyone's history from
   the page. Be aware that someone who keeps the page open can note when each name appears and
@@ -523,6 +530,7 @@ refused), a signed size limit, 30 minutes, and the page removes it from the meta
 | | disks: get, createSnapshot, setLabels, use, delete | the world disk only, by name (IAM condition; a policy on the disk itself would be lost when a restore recreates it) |
 | | snapshots: get, setLabels, delete, useReadOnly | snapshots named `mc-world-*` only (IAM condition) |
 | | snapshots.list, snapshots.create, disks.create, zoneOperations.get | project. Compute checks listing and creation on the project, so these can't be narrowed; they can't read, change or delete anything that exists |
+| | objects: create, get, delete | the `logs/` prefix of the exports bucket (IAM condition), for the saved session logs; delete is what replacing an object needs. No list |
 | `mc-backup-scheduler` | invoke the backup function | that one Cloud Run service |
 | `mc-start-page` (new) | invoke the backup function | that one Cloud Run service |
 | | objects: create, get | the `exports/` prefix of the exports bucket (IAM condition); no list, delete or overwrite |
@@ -548,7 +556,7 @@ Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](htt
 | 20 GB pd-balanced world disk | ~$2.00 | ~$2.00 |
 | Backups (incremental snapshots: 48 h + 14 daily + 8 weekly) | ~$0.15–0.40 | ~$0.10–0.30 |
 | Egress (a few players) | ~$0.10–0.50 | $0 |
-| Start page, budget and backup functions, Cloud Scheduler (1 job), Secret Manager, Pub/Sub | $0 (free tier) | $0 |
+| Start page, budget and backup functions, Cloud Scheduler (2 jobs: the backup check and the once-a-minute log save; 3 per billing account are free, then $0.10 each), Secret Manager, Pub/Sub | $0 (free tier) | $0 |
 | World .zip downloads (stored ≤ 1 day; egress ~$0.12/GB) | ~$0.25 per 2 GB download | $0 |
 | **Total** | **~$3–4** | **~$2.50** |
 
@@ -652,7 +660,11 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   with the link keeps the server running until the budget stops it.
 - **Backups.**
   - The backup function has no public invoker: only Cloud Scheduler's and the page's service
-    accounts can call it, and it accepts four fixed actions with strictly matched arguments.
+    accounts can call it, and it accepts six fixed actions with strictly matched arguments.
+  - Saved session logs are cleaned (same rules as the live viewer, IPs redacted) before they are
+    stored, and cleaned again by the page when read back; the page reads them only through the
+    backup function and only for a role that may read logs. The objects are fixed names under
+    `logs/`, private, and deleted after 14 days.
   - Backup actions on the page (list, back up now, restore, download) are owner-only: the owner
     key **and** the Google sign-in, through the same check as every other owner action
     (`caller_role`, then `is_owner` / `owner_only`, in `functions/main.py`).

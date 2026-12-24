@@ -591,12 +591,67 @@ def clean_logs(v):
     return {"at": v["at"], "lines": rows}
 
 
-def logs_view(role):
+LAST_LOGS_CACHE_SECONDS = 30
+_last_logs = {}  # before -> (time read, cleaned session or None)
+
+
+def clean_session_logs(v):
+    """One saved session from the backup function, cleaned again before it reaches a browser."""
+    logs = clean_logs(v)
+    start = _int(v.get("start"), 1, 2**40) if isinstance(v, dict) else None
+    if not logs or not start or not logs["lines"]:
+        return None
+    return {"start": start, "at": logs["at"], "lines": logs["lines"]}
+
+
+def last_session_logs(before=None):
+    """The newest saved session (started before `before`, if given), or None. Never raises.
+
+    The backup function saves the VM's log tail every minute while it runs (see save_logs),
+    because guest attributes are gone once the VM stops."""
+    if not BACKUP_URL:
+        return None
+    with _guest_lock:
+        hit = _last_logs.get(before)
+        if hit and time.time() - hit[0] < LAST_LOGS_CACHE_SECONDS:
+            return hit[1]
+    try:
+        args = {"before": before} if before else {}
+        found = clean_session_logs(call_backup("logs", timeout=15, **args).get("session"))
+    except BackupError as exc:
+        log_event("warn", f"saved logs: {exc}")
+        return hit[1] if hit else None
+    with _guest_lock:
+        if len(_last_logs) > 8:
+            _last_logs.clear()
+        _last_logs[before] = (time.time(), found)
+    return found
+
+
+def kick_logs():
+    """Best effort: have the backup function save the log tail now (a stop is coming)."""
+    if not BACKUP_URL:
+        return
+    try:
+        call_backup("savelogs", timeout=1.5)
+    except BackupError:
+        pass
+
+
+def logs_view(role, previous=False):
+    """The log viewer. `last` is a saved earlier session: the latest one while the server is
+    off, or (previous=True) the one before the session that is running now."""
     no = denied(role, "logs", "read the logs")
     if no:
         return no
     inst = get_instance()
     running = inst.get("status") == "RUNNING"
+    started = int(_parse_ts(inst.get("lastStartTimestamp")))
+    last = None
+    if previous and started and inst.get("status") != "TERMINATED":
+        last = last_session_logs(started)
+    elif not running:
+        last = last_session_logs()
     with _guest_lock:
         _logs_cache[0] = time.time()  # the next guest read (at most one per 10 s) brings the log tail too
     if running:
@@ -605,7 +660,10 @@ def logs_view(role):
         logs = _logs_cache[1]
     live = bool(logs and running and time.time() - logs["at"] < STATE_FRESH
                 and logs["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
-    return 200, {"at": logs["at"] if logs else None, "live": live, "running": running,
+    if logs and logs["at"] < started:
+        logs = None  # from before this boot: the saved sessions have it
+    return 200, {"at": logs["at"] if logs else None, "live": live, "running": running, "last": last,
+                 "started": started,
                  "lines": (logs["lines"] if logs else []) + list(_events)}
 
 
@@ -1492,6 +1550,7 @@ def stop_vm(role):
         inst = get_instance()
         if inst.get("status") in ("TERMINATED", "STOPPING"):
             return 200, {"message": "Already stopped.", **describe(inst, role)}
+        kick_logs()    # save the log tail: guest attributes don't survive a stop
         kick_backup()  # let the backup function note the latest change marker before it's gone
         # Don't wait: a graceful stop (world save) takes up to ~90 s.
         _api("POST", f"{INSTANCE_URL}/stop")
@@ -2165,7 +2224,7 @@ def _dispatch(request, path, role):
         if path == "/api/status":
             return 200, describe(get_instance(), role, dns=True)
         if path == "/api/logs":
-            return logs_view(role)
+            return logs_view(role, previous=request.args.get("prev") == "1")
         if path == "/api/backups":
             return backups_list(role)
         if path == "/api/start":
@@ -2558,15 +2617,116 @@ def backup_restore_request(name, now):
     return {"ok": True}
 
 
+# ---- The last sessions' logs ------------------------------------------------
+# The log viewer reads the VM's guest attribute mclog/tail, which is gone once
+# the VM stops. So this function (which may already read that VM's guest
+# attributes) copies the tail, cleaned, into the private bucket once a minute
+# while the VM runs or is stopping: one object per session, overwritten, so a
+# crash loses a minute at most. The VM needs no credentials and isn't changed.
+# logs/index.json names the sessions kept, so nothing needs list permission.
+
+LOGS_BUCKET = os.environ.get("LOGS_BUCKET", "")
+LOG_SESSIONS = 3
+LOG_INDEX = "logs/index.json"
+GCS_URL = "https://storage.googleapis.com"
+_saved_log = [0, ""]  # [session, digest of its lines] as last written by this instance
+_logs_mutex = threading.Lock()
+
+
+def log_object(session):
+    return f"logs/session-{int(session)}.json"
+
+
+def gcs_get(name):
+    """A JSON object from the logs bucket, or None if it isn't there or isn't JSON."""
+    try:
+        return _api("GET", f"{GCS_URL}/storage/v1/b/{LOGS_BUCKET}/o/{quote(name, safe='')}", params={"alt": "media"})
+    except (NotFound, ValueError):
+        return None
+
+
+def gcs_put(name, doc):
+    _api("POST", f"{GCS_URL}/upload/storage/v1/b/{LOGS_BUCKET}/o", params={"uploadType": "media", "name": name},
+         data=json.dumps(doc, separators=(",", ":")).encode(), headers={"Content-Type": "application/json"})
+
+
+def clean_log_index(v):
+    items = v.get("sessions") if isinstance(v, dict) and isinstance(v.get("sessions"), list) else []
+    return sorted({s for s in items if _int(s, 1, 2**40)}, reverse=True)[:LOG_SESSIONS + 2]
+
+
+def read_guest_logs():
+    try:
+        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?variableKey=mclog%2Ftail", timeout=8)
+        raw = r.get("variableValue")
+        return clean_logs(json.loads(raw)) if isinstance(raw, str) and len(raw) <= MAX_GUEST_LOG else None
+    except (NotFound, ValueError, RecursionError):
+        return None
+
+
+def save_logs():
+    """Copy the running VM's log tail to this session's object, if it changed."""
+    if not LOGS_BUCKET:
+        return {"ok": True, "saved": False}
+    inst = get_instance()
+    start = int(_parse_ts(inst.get("lastStartTimestamp")))
+    if inst.get("status") not in ("RUNNING", "STOPPING") or start <= 0:
+        return {"ok": True, "saved": False}
+    logs = read_guest_logs()
+    if not logs or not logs["lines"] or logs["at"] < start:  # nothing yet, or left over from before this boot
+        return {"ok": True, "saved": False}
+    digest = hashlib.sha256(json.dumps(logs["lines"]).encode()).hexdigest()
+    if _saved_log == [start, digest]:
+        return {"ok": True, "saved": False}
+    gcs_put(log_object(start), {"v": 1, "start": start, "at": logs["at"], "lines": logs["lines"]})
+    if _saved_log[0] != start:  # first save of this session by this instance: make sure it is listed
+        index = clean_log_index(gcs_get(LOG_INDEX))
+        if start not in index:
+            index = sorted(index + [start], reverse=True)
+            gcs_put(LOG_INDEX, {"v": 1, "sessions": index[:LOG_SESSIONS]})
+            for old in index[LOG_SESSIONS:]:
+                try:
+                    _api("DELETE", f"{GCS_URL}/storage/v1/b/{LOGS_BUCKET}/o/{quote(log_object(old), safe='')}")
+                except (ComputeError, ValueError) as exc:  # the 14-day lifecycle rule removes it anyway
+                    print(f"logs: couldn't delete session {old}: {exc}")
+    _saved_log[:] = [start, digest]
+    return {"ok": True, "saved": True}
+
+
+def saved_logs(before):
+    """The newest saved session (started before `before`, if given), cleaned; None if there is none."""
+    if not LOGS_BUCKET:
+        return None
+    for start in clean_log_index(gcs_get(LOG_INDEX)):
+        if before and start >= before:
+            continue
+        logs = clean_logs(gcs_get(log_object(start)))
+        if logs and logs["lines"]:
+            return {"v": 1, "start": start, "at": logs["at"], "lines": logs["lines"]}
+    return None
+
+
 @functions_framework.http
 def backup(request):
     """Only reachable with Cloud Run IAM (roles/run.invoker): Cloud Scheduler and the page."""
     body = _body(request) if request.method == "POST" else None
     action = body.get("action") if body else None
-    if action not in ("tick", "list", "snapshot", "restore"):
+    if action not in ("tick", "list", "snapshot", "restore", "savelogs", "logs"):
         return _json(400, {"ok": False, "error": "failed"})
     now = int(time.time())
     try:
+        if action == "savelogs":
+            if not _logs_mutex.acquire(timeout=0):
+                return _json(200, {"ok": True, "saved": False})
+            try:
+                return _json(200, save_logs())
+            finally:
+                _logs_mutex.release()
+        if action == "logs":
+            before = body.get("before")
+            if before is not None and not _int(before, 1, 2**40):
+                return _json(400, {"ok": False, "error": "failed"})
+            return _json(200, {"ok": True, "session": saved_logs(before)})
         if action == "list":
             snaps = list_backups()
             return _json(200, {"ok": True, "backups": [backups.public(s) for s in snaps],
@@ -2590,4 +2750,4 @@ def backup(request):
     except ComputeError as exc:
         print(f"backup {action} failed: {exc}")
         # 500 for the scheduler (so a failing tick shows up as a failed job run).
-        return _json(500 if action == "tick" else 200, {"ok": False, "error": "failed"})
+        return _json(500 if action in ("tick", "savelogs") else 200, {"ok": False, "error": "failed"})

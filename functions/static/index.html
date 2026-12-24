@@ -288,6 +288,9 @@
           <button class="btn warn" type="button" data-level="warn" aria-pressed="true">WARN</button>
           <button class="btn stop" type="button" data-level="error" aria-pressed="true">ERROR</button>
         </div>
+        <div class="logopts" role="group" aria-label="Which session">
+          <button class="btn" type="button" id="logPrev" aria-pressed="false" disabled>PREVIOUS SESSION</button>
+        </div>
       </div>
       <div class="addrow">
         <input class="inp" id="logSearch" type="search" maxlength="100" autocomplete="off" spellcheck="false" placeholder="Search these lines" aria-label="Search the log">
@@ -295,7 +298,7 @@
       </div>
       <div class="logbox" id="logBox" role="log" aria-label="Log lines" aria-live="off" tabindex="0"></div>
       <p class="small" id="logNote" role="status"></p>
-      <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Agent: what the VM's settings agent did since it booted. Page: this page's own recent problems.</p>
+      <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Agent: what the VM's settings agent did since it booted. Page: this page's own recent problems. While the server is off you see the end of its last session (saved every minute while it runs, kept for 14 days); Previous session shows the one before the session running now.</p>
     </div>
 
     <div class="pane" id="pane-roles">

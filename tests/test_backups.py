@@ -383,7 +383,7 @@ class PageBackups(PageBase):
     def test_stop_lets_the_backup_function_look_first(self):
         self.api.inst["status"] = "RUNNING"
         self.assertEqual(call(self.main, "POST", "/api/stop", OWNER)[0], 200)
-        self.assertEqual(self.asked, [("tick", {})])
+        self.assertEqual(self.asked, [("savelogs", {}), ("tick", {})])   # the log tail is saved first
 
 
 class PageExport(PageBase):
