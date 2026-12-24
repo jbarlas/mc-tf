@@ -151,6 +151,11 @@ MATRIX = [
     ("make operator",               "N", "N", "Y"),
     ("remove operator",             "N", "N", "Y"),
     ("read logs",                   "N", "Y", "Y"),
+    ("list backups",                "N", "Y", "Y"),
+    ("back up now",                 "N", "Y", "Y"),
+    ("restore a backup",            "N", "N", "Y"),
+    ("zip a world for download",    "N", "N", "Y"),
+    ("get the download link",       "N", "N", "Y"),
 ]
 ROLES = ("friend", "moderator", "owner")
 SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
@@ -162,9 +167,16 @@ SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
 
 
 class Matrix(Base):
+    env = dict(Base.env, BACKUP_URL="https://backup.example", EXPORT_BUCKET="bkt",
+               PAGE_SA="page@p.iam.gserviceaccount.com")
+
     def fresh(self, status="TERMINATED", labels=None, guest=None):
         self.main = load_main(**self.env)
         self.main.ping_cached = lambda host, port: None
+        self.asked = []  # what the page asked the backup function to do
+        self.main.call_backup = lambda action, timeout=30, **args: self.asked.append(action) or {"ok": True, "backups": []}
+        self.main.kick_backup = lambda: None
+        self.main.sign_blob = lambda payload: b"\x01"
         self.api = FakeCompute(self.main, status=status, labels=labels, guest=guest)
         self.api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(SECOND)})
         self.main._api = self.api
@@ -216,6 +228,24 @@ class Matrix(Base):
             return code, self.did("/setMetadata")
         if action == "read logs":
             return self.as_role(role, "GET", "/api/logs")[0], True
+        if action == "list backups":
+            return self.as_role(role, "GET", "/api/backups")[0], self.asked == ["list"]
+        if action == "back up now":
+            return self.as_role(role, "POST", "/api/backups/now", {})[0], self.asked == ["snapshot"]
+        if action == "restore a backup":
+            name = self.main.backups.snap_name("manual", int(time.time()) - 3600)
+            code = self.as_role(role, "POST", "/api/backups/restore", {"name": name, "confirm": "world"})[0]
+            return code, self.asked == ["restore"] and self.did("/setLabels")
+        if action == "zip a world for download":
+            now = int(time.time())
+            self.fresh(status="RUNNING", guest={"at": now, "rev": 3, "world": "world", "phase": "idle", "worlds": []})
+            self.api.inst["lastStartTimestamp"] = "2020-01-01T00:00:00+00:00"
+            code = self.as_role(role, "POST", "/api/backups/export", {})[0]
+            return code, self.did("/setMetadata")
+        if action == "get the download link":
+            # No export exists here, so the owner's answer is "expired" (404): past the gate, which is the point.
+            code = self.as_role(role, "POST", "/api/backups/download", {"id": "0123456789abcdef"})[0]
+            return (200 if code == 404 else code), True
         raise AssertionError(action)
 
     def test_matrix(self):
@@ -230,10 +260,12 @@ class Matrix(Base):
                         self.assertEqual(code, 403)
                         self.assertFalse(self.did("/setMetadata", "/start", "/stop", "/setLabels"),
                                          "refused, but something was changed")
+                        self.assertEqual(self.asked, [], "refused, but the backup function was asked")
 
     def test_matrix_covers_every_route(self):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
-                   "/api/world/delete", "/api/players", "/api/logs",
+                   "/api/world/delete", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
+                   "/api/backups/restore", "/api/backups/export", "/api/backups/download",
                    "/api/skin"}  # any valid key; see test_signin.SkinRoute
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
                          "a route was added: give it a row in MATRIX (and a permission in PERMS)")
@@ -264,6 +296,8 @@ FIELDS = [
     ("disk",          "N", "N", "Y"),
     ("budget",        "N", "N", "Y"),
     ("moderators",    "N", "N", "Y"),
+    ("backups",       "N", "Y", "Y"),   # is the backups feature on
+    ("export",        "N", "N", "Y"),   # progress of a world download
 ]
 
 

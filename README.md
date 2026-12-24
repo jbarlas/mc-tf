@@ -271,9 +271,9 @@ A moderator is a helper who signs in with their own Google account. They never g
 | Operators: make or unmake one; remove an operator or the owner's own player | | | yes |
 | Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
 | Logs and Activity | | yes | yes |
-| Back up now (once backups are installed) | | yes | yes |
+| Backups: see the list, **Back up now** | | yes | yes |
 | Create or delete worlds, world sizes and seeds | | | yes |
-| Restore a backup, download a world | | | yes |
+| Backups: restore one, download a world (.zip) | | | yes |
 | Budget: see spend, start past the budget lock | | | yes |
 | See who the moderators are | | | yes |
 
