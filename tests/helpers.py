@@ -49,6 +49,9 @@ def load_main(**env):
                        "START_TOKEN": "friend-token", "OWNER_TOKEN": "owner-token",
                        "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1"})
     os.environ.update(env)
+    functions_dir = os.path.join(ROOT, "functions")
+    if functions_dir not in sys.path:
+        sys.path.insert(0, functions_dir)  # main.py imports skin.py from beside it
     sys.modules.pop("main", None)
     spec = importlib.util.spec_from_file_location("main", os.path.join(ROOT, "functions", "main.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -121,10 +124,10 @@ class FakeCompute:
 
 
 class FakeRequest:
-    def __init__(self, method, path, key=None, body=None, raw=None):
+    def __init__(self, method, path, key=None, body=None, raw=None, headers=None):
         self.method = method
         self.path = path
-        self.headers = {"X-Key": key} if key else {}
+        self.headers = {**({"X-Key": key} if key else {}), **(headers or {})}
         self._raw = raw if raw is not None else (json.dumps(body).encode() if body is not None else b"")
         self.content_length = len(self._raw)
 
