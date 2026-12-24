@@ -402,10 +402,46 @@ class SkinTest(unittest.TestCase):
         self.assertMiss(self.call("alice", very_slow))
         self.assertEqual(self.clock.slept, [])
 
-    def test_hit_is_not_delayed(self):
-        self.call("alice", FakeMojang({"alice": make_png()}))
-        self.assertEqual(self.clock.slept, [])
+    def test_hits_wait_out_the_same_floor_as_misses(self):
+        fetch = FakeMojang({"alice": make_png()})
+        t0 = self.clock.t
+        self.assertEqual(self.call("alice", fetch)[0], 200)  # a new lookup
+        first = self.clock.t - t0
+        t0 = self.clock.t
+        self.assertEqual(self.call("alice", fetch)[0], 200)  # already in memory
+        again = self.clock.t - t0
+        for took in (first, again):  # neither is quicker than the floor, so "already looked up" does not show
+            self.assertGreaterEqual(took, skin.MISS_FLOOR_S)
+            self.assertLessEqual(took, skin.MISS_FLOOR_S + skin.MISS_JITTER_S + 1e-9)
 
+    def test_one_address_cannot_use_up_the_global_lookup_cap(self):
+        clock = Clock(sleeping_advances=False)
+        names = [f"player{i}" for i in range(skin.IP_LOOKUPS_PER_MIN + 2)]
+        fetch = FakeMojang({n: make_png() for n in names})
+        for n in names[:skin.IP_LOOKUPS_PER_MIN]:
+            self.assertEqual(self.call(n, fetch, allow=names, ip="10.9.9.9", clock=clock)[0], 200)
+        seen = len(fetch.calls)
+        self.assertMiss(self.call(names[-2], fetch, allow=names, ip="10.9.9.9", clock=clock))  # its share is spent
+        self.assertEqual(len(fetch.calls), seen)
+        self.assertEqual(self.call(names[0], fetch, allow=names, ip="10.9.9.9", clock=clock)[0], 200)  # known names still served
+        self.assertEqual(self.call(names[-1], fetch, allow=names, ip="10.9.9.8", clock=clock)[0], 200)  # others unaffected
+
+    def test_too_many_at_once_get_an_immediate_429(self):
+        inside = []
+
+        def slow_fetch(url, timeout, max_bytes):  # while one request is inside, others arrive
+            if not inside:
+                inside.append(1)
+                for i in range(skin.MAX_IN_FLIGHT - 1):
+                    self.assertMiss(self.call("x", slow_fetch, allow=()))  # still room
+                slept = len(self.clock.slept)
+                status, headers, _ = self.call("alice", slow_fetch)
+                self.assertEqual((status, headers["Retry-After"]), (429, "1"))
+                self.assertEqual(len(self.clock.slept), slept)  # refused at once, not held back
+            return 404, b""
+        self.assertMiss(self.call("alice", slow_fetch))
+        self.assertEqual(skin._in_flight[0], 0)
+        self.assertMiss(self.call("bob_2", slow_fetch))  # and it recovers
 
 
 # The three upstream answers in the exact format Mojang sends them (layout, key names and key order

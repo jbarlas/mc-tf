@@ -49,7 +49,7 @@ for (const loc of ["meadow", "island", "camp", "field"]) for (const weather of [
   const side = (set) => p.eval(`(() => { const d = partsFor('lefty_lou').skin.getContext('2d').getImageData(41, '${set}' === 'R' ? 25 : 57, 1, 1).data;   // outer face of the right / left arm
     return d[0] > d[2] ? 'red' : 'blue'; })()`);
   ok("skin: right and left sides come from their own parts of the skin", (await side("R")) === "red" && (await side("L")) === "blue", (await side("R")) + "/" + (await side("L")));
-  const miss = await p.eval(`Promise.all(['MossyMiner', 'Stranger_99', 'NotARealAccount_1', 'x', 'bad name!'].map(async (n) => { const r = await fetch('/api/skin', { method: 'POST', body: JSON.stringify({ name: n }) }); return [r.status, r.headers.get('content-type'), r.headers.get('cache-control'), await r.text()].join('~'); }))`);
+  const miss = await p.eval(`(async () => { const out = []; for (const n of ['MossyMiner', 'Stranger_99', 'NotARealAccount_1', 'x', 'bad name!']) { const r = await fetch('/api/skin', { method: 'POST', body: JSON.stringify({ name: n }) }); out.push([r.status, r.headers.get('content-type'), r.headers.get('cache-control'), await r.text()].join('~')); } return out; })()`);
   ok("skin: every kind of miss is the same response", new Set(miss).size === 1 && miss[0].startsWith("404~"), miss[0]);
   await p.eval("S.me = 'Lefty_Lou'; 0"); await p.keyDown("d"); await step(p, 40); await p.shot(join(out, "skin-lefty-right.png")); await p.keyUp("d"); await p.keyDown("a"); await step(p, 60); await p.shot(join(out, "skin-lefty-left.png")); await p.keyUp("a");
   await p.close(); }
@@ -259,6 +259,45 @@ for (const loc of ["meadow", "island", "camp", "field"]) for (const weather of [
   ok("dog turn: mid-turn the front of the face is in view (both eyes)", r.mid.eyeL + r.mid.eyeR > 1.5 && r.mid.wide > 10 && r.mid.wide < 19, JSON.stringify(r.mid));
   ok("dog turn: no part comes loose at any angle, pose or stride", r.loose === 0, r.loose + " of " + r.poses + " poses " + JSON.stringify(r.worst));
   ok("no console errors (dog turn)", !realErrors(p).length, realErrors(p).join("|"));
+  await p.close(); }
+
+// 14. sneaking, as in the game: Shift (or S / Down) held; slower, lower, leaning, no stepping off edges, no auto-jump
+{ const p = await open("clock=manual&loc=camp&me=pixel_pal"); await put(p, 12); await step(p, 30);
+  const tall = await p.eval("player.h");
+  await p.keyDown("Shift"); await step(p, 30); const down = await p.eval("probe()"), h = await p.eval("player.h");
+  await p.keyDown("d"); await step(p, 30); const x0 = await p.eval("player.x"); await step(p, 60); const x1 = await p.eval("player.x"); await p.shot(join(out, "sneak.png"));
+  const speed = (x1 - x0) / 16, side = await p.eval("Math.abs(player.yaw - Math.PI / 2) < 1e-6");
+  await p.keyUp("d"); await p.keyUp("Shift"); await step(p, 30); const up = await p.eval("probe()");
+  ok("sneak: Shift held lowers the body to 1.5 blocks", tall === 29 && h === 24 && down.crouch && down.crouchAmt > 0.99, JSON.stringify([tall, h, down.crouchAmt]));
+  ok("sneak: walking speed is 0.3 of normal (1.30 blocks/s), still side-on", Math.abs(speed - 0.3 * 69 / 16) < 0.03 && side, speed.toFixed(3));
+  ok("sneak: letting go stands up again", !up.crouch && up.crouchAmt < 0.01 && (await p.eval("player.h")) === 29);
+  for (const k of ["s", "ArrowDown"]) { await p.keyDown(k); await step(p, 4); const on = await p.eval("player.crouch"); await p.keyUp(k); await step(p, 4); ok("sneak: " + k + " works too", on && !(await p.eval("player.crouch"))); }
+  const r = await p.eval(`(() => {
+    const parts = partsFor("pixel_pal"), Z = 6, c = document.createElement("canvas"); c.width = 64 * Z; c.height = 56 * Z; const x = c.getContext("2d", { willReadFrequently: true }); x.imageSmoothingEnabled = false;
+    const draw = (o) => { x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); x.setTransform(Z, 0, 0, Z, 32 * Z, 48 * Z); drawFigure(x, parts, 0, 0, o, 0); return x.getImageData(0, 0, c.width, c.height).data; };
+    const box = (d) => { let top = 1e9, minX = 1e9, maxX = -1e9, headX = 0, hn = 0; const w = c.width; for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 128) continue; const px = (i / 4) % w, py = (i / 4 / w) | 0; top = Math.min(top, py); minX = Math.min(minX, px); maxX = Math.max(maxX, px); if (py < (48 - 22) * Z) { headX += px; hn++; } } return { top: top / Z - 48, wide: (maxX - minX + 1) / Z, headX: headX / hn / Z - 32 }; };
+    const shapes = (d) => { const w = c.width, h = c.height, seen = new Uint8Array(w * h); let k = 0; for (let s = 0; s < w * h; s++) { if (seen[s] || d[s * 4 + 3] < 128) continue; k++; const st = [s]; seen[s] = 1; while (st.length) { const q = st.pop(), qx = q % w; for (const o of [q - w, q + w, qx ? q - 1 : -1, qx < w - 1 ? q + 1 : -1, q - w - 1, q - w + 1, q + w - 1, q + w + 1]) if (o >= 0 && o < w * h && !seen[o] && d[o * 4 + 3] >= 128) { seen[o] = 1; st.push(o); } } } return k; };
+    const R = Math.PI / 2, out = { stand: box(draw({ yaw: R, headYaw: R, swing: 0, amount: 0, crouchAmt: 0 })), sneak: box(draw({ yaw: R, headYaw: R, swing: 0, amount: 0, crouchAmt: 1 })), loose: 0, poses: 0 };
+    for (const ca of [0.25, 0.5, 0.75, 1]) for (let yi = -16; yi <= 16; yi += 2) for (const sw of [0, 1.2, 2.4, 3.6, 4.7]) for (const am of [0, 0.3, 0.86]) { const yaw = yi * Math.PI / 32; out.poses++; if (shapes(draw({ yaw, headYaw: clamp(yaw * 1.4, -R, R), swing: sw, amount: am, crouchAmt: ca })) !== 1) out.loose++; }
+    return out; })()`);
+  ok("sneak pose: the head drops 4.2 and the body leans forward over the legs", Math.abs(r.sneak.top - r.stand.top - 4.2) < 0.25 && r.sneak.wide > r.stand.wide + 3 && r.sneak.headX > r.stand.headX + 1, JSON.stringify([r.stand, r.sneak]));
+  ok("sneak pose: nothing comes apart at any angle, stride or stage of crouching", r.loose === 0, r.loose + " of " + r.poses);
+  ok("no console errors (sneak)", !realErrors(p).length, realErrors(p).join("|"));
+  await p.close(); }
+{ const p = await open("clock=manual&loc=island"); await put(p, 3);   // sneak to the edge of a sky island: you stop there
+  await p.keyDown("Shift"); await p.keyDown("d"); let fell = false, y0 = await p.eval("player.y");
+  for (let i = 0; i < 40; i++) { await step(p, 30); const s = await p.eval("probe()"); if (s.py > y0 + 20 || !s.ground) fell = true; }
+  const edge = await p.eval("({x: player.x, vx: player.vx, gap: !solidCell(Math.floor((player.x + 6) / 16), Math.floor(player.y / 16)), ground: player.onGround})");
+  ok("sneak: you cannot walk off an edge", !fell && edge.ground && edge.gap && Math.abs(edge.vx) < 0.01, JSON.stringify(edge));
+  await p.tapKey(" ", 60); await step(p, 12); const air = await p.eval("!player.onGround && player.crouch");
+  ok("sneak: you can still jump", air);
+  await p.keyUp("Shift"); await p.keyUp("d"); await p.close(); }
+{ const p = await open("clock=manual&loc=camp", { width: 390, height: 844, dpr: 2, mobile: true, touch: true }); await put(p, 12); await step(p, 10);   // touch: swipe down toggles
+  const swipe = async () => { await p.touch("touchStart", [[200, 600]]); for (let i = 1; i <= 6; i++) await p.touch("touchMove", [[200, 600 + i * 12]]); await p.touch("touchEnd", []); await step(p, 20); };
+  const x0 = await p.eval("player.x"); await swipe(); const on = await p.eval("({c: player.crouch, x: player.x, goal: input.goal})");
+  await swipe(); const off = await p.eval("player.crouch");
+  ok("touch: swipe down switches sneaking on, and again off, without walking", on.c && !off && Math.abs(on.x - x0) < 3 && on.goal === null, JSON.stringify(on));
+  ok("no console errors (touch sneak)", !realErrors(p).length, realErrors(p).join("|"));
   await p.close(); }
 
 console.log(`\n${results.length - failed}/${results.length} passed`);

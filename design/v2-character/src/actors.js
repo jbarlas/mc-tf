@@ -172,9 +172,15 @@ function figurePose(p, t) {
   const s = Math.cos(p.swing * RIG.freq) * p.amount, idle = Math.sin(t * 20 * 0.067) * 0.05;
   return { legR: s * RIG.legSwing, legL: -s * RIG.legSwing, armR: -s * RIG.armSwing + idle, armL: s * RIG.armSwing - idle };
 }
+// Sneaking uses the game's pose: the body leans 0.5 rad and drops 3.2, the head drops 4.2, the arms drop with the
+// body and hang 0.4 rad off it, and the legs sit 4 behind. c = 0 standing .. 1 sneaking.
 function drawFigure(g, parts, x, y, p, t) {
-  const pose = figurePose(p, t);
-  drawBoxes(g, parts.skin, parts.dark, BOXES.map((b) => ({ b, yaw: b.k === "head" ? p.headYaw : p.yaw, th: pose[b.k] || 0, py: b.py || 0, oy: b.py || 0 })), x, y);
+  const pose = figurePose(p, t), c = p.crouchAmt || 0;
+  drawBoxes(g, parts.skin, parts.dark, BOXES.map((b) => {
+    const k = b.k, leg = k[0] === "l", arm = k[0] === "a", py = b.py || -24;
+    return { b, yaw: k === "head" ? p.headYaw : p.yaw, oy: py, pf: leg ? -2 * c : 2 * c,
+      py: py + (k === "head" ? 4.2 : leg ? 0 : 3.2) * c, th: (pose[k] || 0) - (k === "body" ? 0.5 : arm ? 0.4 : 0) * c };
+  }), x, y);
 }
 
 // ---------------------------------------------------------------- dog companion (our own design)

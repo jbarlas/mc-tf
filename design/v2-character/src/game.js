@@ -6,8 +6,9 @@
 // Movement numbers follow the game (16 texels = 1 block, 20 ticks = 1 s): gravity 0.08 blocks/tick^2
 // with 0.98 drag, a jump that tops out at 1.25 blocks and lasts 0.6 s (the game's 0.42 blocks/tick, converted
 // for smooth sub-tick stepping), walking 4.317 blocks/s.
-const PHYS = { g: 512, drag: 0.98, jump: 150.6, walk: 69, stroll: 44, kGround: 12, kAir: 3, coyote: 0.09, buffer: 0.13 };
-const player = { x: 8 * TS, y: 0, vx: 0, vy: 0, w: 8, h: 29, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, swing: 0, amount: 0, wet: false, blocked: 0, coyote: 0, jumpBuf: 0, safeX: 8 * TS, safeY: 0, air: 0, movedAt: 0 };
+// sneak: 0.3 of walking speed and a 1.5-block-tall body, as in the game
+const PHYS = { sneak: 0.3, standH: 29, sneakH: 24, g: 512, drag: 0.98, jump: 150.6, walk: 69, stroll: 44, kGround: 12, kAir: 3, coyote: 0.09, buffer: 0.13 };
+const player = { x: 8 * TS, y: 0, vx: 0, vy: 0, w: 8, h: 29, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, crouch: false, crouchAmt: 0, swing: 0, amount: 0, wet: false, blocked: 0, coyote: 0, jumpBuf: 0, safeX: 8 * TS, safeY: 0, air: 0, movedAt: 0 };
 const dog = { x: 6 * TS, y: 0, vx: 0, vy: 0, w: 12, h: 10, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, phase: 0, walkAmp: 0, air: 0, happy: 0, wagHz: 2.2, follow: false, pose: { ...DOG_POSE.stand }, mode: "stand", blocked: 0, wet: false };
 
 function hits(e, x, y) {
@@ -81,7 +82,7 @@ function placeDog(quiet) {
 }
 
 // ---------------------------------------------------------------- controls
-const input = { keys: new Set(), jumpHeld: false, jumpTap: false, goal: null, hold: false, goalT: 0, last: -12 };   // starts in ambient mode
+const input = { keys: new Set(), jumpHeld: false, jumpTap: false, goal: null, hold: false, goalT: 0, sneak: false, last: -12 };   // starts in ambient mode
 const auto = { dir: 1, t: 0, pause: 0, nextPause: 9, stuckT: 0, stuckX: 0, tries: 0 };
 let hearts = [];
 let clock = 0, flash = 0, restFrames = 0;
@@ -89,18 +90,18 @@ const AMBIENT_AFTER = 12, REST_AFTER = 300;   // seconds without input: stroll o
 function titleShown() { return document.getElementById("titleScreen").classList.contains("on"); }
 function typingTarget(a) { return a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable); }
 function controlsAllowed() { return S.motion && !document.hidden && titleShown() && !typingTarget(document.activeElement); }
-const WALK_KEYS = { a: -1, arrowleft: -1, d: 1, arrowright: 1 };
+const WALK_KEYS = { a: -1, arrowleft: -1, d: 1, arrowright: 1 }, SNEAK_KEYS = { shift: 1, s: 1, arrowdown: 1 };
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || !controlsAllowed()) return;
   const k = e.key.toLowerCase(), a = document.activeElement, onScene = !a || a === document.body || a === cv;
   if (k in WALK_KEYS) { input.keys.add(k); input.goal = null; }
   else if (k === "w" || k === "arrowup" || (k === " " && onScene)) { if (!e.repeat) input.jumpTap = true; input.jumpHeld = true; input.keys.add(k); }
-  else if (k === "s" || k === "arrowdown") { /* reserved; stops the page from scrolling */ }
+  else if (k in SNEAK_KEYS) { input.keys.add(k); input.sneak = false; }   // held = sneak (a key also ends a sneak switched on by a swipe)
   else return;
   e.preventDefault(); input.last = clock;
 });
 document.addEventListener("keyup", (e) => { const k = e.key.toLowerCase(); input.keys.delete(k); if (!["w", "arrowup", " "].some((j) => input.keys.has(j))) input.jumpHeld = false; });
-addEventListener("blur", () => { input.keys.clear(); input.jumpHeld = false; input.hold = false; });
+addEventListener("blur", () => { input.keys.clear(); input.sneak = false; input.jumpHeld = false; input.hold = false; });
 
 function autopilot(dt) {
   auto.t += dt;
@@ -120,9 +121,9 @@ function intent(dt) {
   let dir = 0;
   for (const k of input.keys) dir += WALK_KEYS[k] || 0;
   dir = Math.sign(dir);
-  const out = { dir, jump: input.jumpTap, held: input.jumpHeld, speed: PHYS.walk };
+  const out = { dir, jump: input.jumpTap, held: input.jumpHeld, speed: PHYS.walk, crouch: input.sneak || [...input.keys].some((k) => k in SNEAK_KEYS) };
   input.jumpTap = false;
-  if (!S.motion || !titleShown()) { out.dir = 0; out.jump = false; return out; }
+  if (!S.motion || !titleShown()) { out.dir = 0; out.jump = false; out.crouch = false; return out; }
   if (dir) return out;
   if (input.goal !== null) {   // touch or click: walk to that spot, hopping gaps on the way
     const dx = input.goal - player.x; input.goalT += dt;
@@ -132,20 +133,25 @@ function intent(dt) {
     if (gap === 1) out.jump = true; else if (gap === -1) { out.dir = 0; if (!input.hold) input.goal = null; }
     return out;
   }
-  if (clock - input.last > AMBIENT_AFTER && !out.jump) return autopilot(dt);
+  if (clock - input.last > AMBIENT_AFTER && !out.jump && !out.crouch) return autopilot(dt);
   return out;
 }
 
 function updatePlayer(dt) {
   const p = player, it = intent(dt), x0 = p.x;
   p.want = it.dir;
-  const target = it.dir * (it.speed || PHYS.walk) * (p.wet ? 0.55 : 1);
+  // Sneaking, as in the game: a lower body, 0.3 of walking speed, no auto-jump, and you cannot step off an edge.
+  // Standing up again needs head room.
+  if (it.crouch && !p.wet) { p.crouch = true; p.h = PHYS.sneakH; }
+  else if (p.crouch) { p.h = PHYS.standH; if (hits(p, p.x, p.y)) p.h = PHYS.sneakH; else p.crouch = false; }
+  p.crouchAmt += ((p.crouch ? 1 : 0) - p.crouchAmt) * (1 - Math.exp(-18 * dt));
+  const target = it.dir * (it.speed || PHYS.walk) * (p.wet ? 0.55 : 1) * (p.crouch ? PHYS.sneak : 1);
   p.vx += (target - p.vx) * (1 - Math.exp(-(p.onGround || p.wet ? PHYS.kGround : PHYS.kAir) * dt));
   if (!it.dir && Math.abs(p.vx) < 0.5) p.vx = 0;
   if (it.dir) p.facing = it.dir;
   p.coyote = p.onGround ? PHYS.coyote : p.coyote - dt;
   p.jumpBuf = it.jump ? PHYS.buffer : p.jumpBuf - dt;
-  if (p.onGround && it.dir && !p.wet && stepAhead(p, it.dir, Math.abs(p.vx) * 0.1 + 0.5)) p.jumpBuf = PHYS.buffer;   // auto-jump
+  if (p.onGround && it.dir && !p.wet && !p.crouch && stepAhead(p, it.dir, Math.abs(p.vx) * 0.1 + 0.5)) p.jumpBuf = PHYS.buffer;   // auto-jump
   if (p.jumpBuf > 0 && p.coyote > 0 && !p.wet) {
     p.vy = -PHYS.jump; p.jumpBuf = 0; p.coyote = 0; p.onGround = false;
     puff(p.x, p.y, 3, "rgba(230,225,210,.7)", { speed: 12, up: 0.3, life: 0.25 });
@@ -154,6 +160,7 @@ function updatePlayer(dt) {
     if (it.held || p.jumpBuf > 0) p.vy += (-46 - p.vy) * Math.min(1, dt * 10);                                    // swim up
     if (p.blocked && p.blocked === it.dir && !hits(p, p.x + it.dir * 3, Math.floor(p.y / TS - 0.4) * TS - 0.5)) p.vy = -96;   // climb out at the bank
   }
+  if (p.crouch && p.onGround && p.vy >= 0 && p.vx && !hits(p, p.x + p.vx * dt + Math.sign(p.vx) * 0.5, p.y + 10)) p.vx = 0;   // the edge of a drop: stay on it
   moveBody(p, dt);
   if (p.onGround && !p.wet && solidCell(Math.floor(p.x / TS), Math.floor(p.y / TS))) { p.safeX = Math.floor(p.x / TS) * TS + 8; p.safeY = p.y; }
   if (p.y > H + 26) {   // fell out of the world: back to the last safe block
@@ -275,7 +282,7 @@ function paint(dt) {
 }
 function drawNameTag(px, py) {
   const name = meName(); if (!name) return;
-  const size = 8 * Math.ceil(K / 4), x = Math.round(px * K), y = Math.round((py - 36 - VT) * K);
+  const size = 8 * Math.ceil(K / 4), x = Math.round(px * K), y = Math.round((py - 36 + 4.2 * player.crouchAmt - VT) * K);
   sc.setTransform(1, 0, 0, 1, 0, 0); sc.font = size + 'px "Press Start 2P", monospace'; sc.textAlign = "center"; sc.textBaseline = "bottom";
   const w = Math.ceil(sc.measureText(name).width) + size / 2;
   sc.fillStyle = "rgba(0,0,0,.3)"; sc.fillRect(Math.round(x - w / 2), y - size - size / 4, w, size + size / 4);
@@ -354,6 +361,7 @@ cv.addEventListener("pointermove", (ev) => {
     const [x] = toWorld(ev); input.goal = x; input.goalT = 0; input.last = clock;
     if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 12) press.moved = true;
     if (!press.flicked && press.y - ev.clientY > 34 && performance.now() - press.t < 400) { press.flicked = true; input.jumpTap = true; }
+    if (!press.flicked && ev.clientY - press.y > 34 && performance.now() - press.t < 400) { press.flicked = true; input.sneak = !input.sneak; input.goal = null; input.hold = false; }   // swipe down: sneak on or off
   } else if (ev.pointerType === "mouse") { const [x, y] = toWorld(ev); cv.style.cursor = onDog(x, y) || onPlayer(x, y) ? "pointer" : "default"; }
 });
 cv.addEventListener("pointerdown", (ev) => {
@@ -392,7 +400,7 @@ function egg() {   // a tap on the dog: hearts, a hop and a wag. The scene, time
 // ---------------------------------------------------------------- test probe (read-only snapshot)
 function probe() {
   return { clock, W, VT, K, kind: WORLD.kind,
-    px: player.x, py: player.y, pvx: player.vx, pvy: player.vy, ground: player.onGround, wet: player.wet, facing: player.facing, yaw: player.yaw, headYaw: player.headYaw, sx: player.x - cam.x,
+    px: player.x, py: player.y, pvx: player.vx, pvy: player.vy, ground: player.onGround, wet: player.wet, facing: player.facing, crouch: player.crouch, crouchAmt: player.crouchAmt, yaw: player.yaw, headYaw: player.headYaw, sx: player.x - cam.x,
     dx: dog.x, dy: dog.y, dsx: dog.x - cam.x, dmode: dog.mode, ddist: Math.hypot(player.x - dog.x, player.y - dog.y), dyaw: dog.yaw, dheadYaw: dog.headYaw,
     lead: cam.lead, goal: input.goal, auto: clock - input.last > AMBIENT_AFTER, stats: { ...stats }, particles: particles.length, hearts: hearts.length };
 }
