@@ -31,6 +31,14 @@ Security notes
     stop/up, and `docker exec mc rcon-cli` with one of say / whitelist add /
     whitelist remove / op / deop. Names in those commands have already passed
     the strict regexes below, so they can't carry spaces, quotes or slashes.
+  * Backups: the agent keeps a change marker (the time it last saw a player
+    online, a join in the server log, or a world switch) and reports it in
+    guest attribute mc/backup; the backup function snapshots the disk only when
+    it moved. An operator typing exactly `!backup` in chat asks for one (at
+    most once per 10 minutes); the agent answers with fixed messages. For a
+    world download it zips the current world and uploads it to the one signed
+    URL the page put in `mc-export` (checked to be a storage.googleapis.com
+    exports/ object). The VM still has no service account.
   * Deletion only removes a direct child of /mnt/world/data that is a real
     directory (not a symlink) holding level.dat, plus its _nether/_the_end
     siblings, and never the current world or the one being switched to.
@@ -51,11 +59,14 @@ import hashlib
 import json
 import os
 import re
+import http.client
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
+import zipfile
 import urllib.error
 import urllib.request
 import zlib
@@ -79,6 +90,26 @@ COUNTDOWN = (30, 20, 10, 5, 4, 3, 2, 1)
 # Problems are reported to the page as one of these fixed codes (the page shows
 # its own text for each); details go to the journal (journalctl -u mc-agent).
 ERROR_CODES = ("world_refused", "players_later", "apply_failed")
+# ---- backups ----
+CHG_FILE = MNT + "/.mc-backup-marker"   # the change marker; on the world disk, so it is restored with it
+EXPORT_DIR = MNT + "/.mc-exports"       # the .zip while it is built and uploaded
+EXPORT_LAST = MNT + "/.mc-export-last"  # id of the last export handled (never repeated)
+CHAT_COOLDOWN = 600                     # one !backup per 10 minutes
+SAY_BACKUP_OK = "Backup requested. A snapshot of the world is taken within 5 minutes."
+SAY_BACKUP_WAIT = "A backup was already requested in the last 10 minutes. Try again later."
+EXPORT_STATES = ("zipping", "uploading", "done", "failed", "no_space", "too_big")
+EXPORT_ID_RE = re.compile(r"^[a-f0-9]{16}\Z")
+# The only place a world .zip may be uploaded: an exports/ object on Cloud Storage, by signed URL.
+EXPORT_URL_RE = re.compile(r"^https://storage\.googleapis\.com(/[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]/exports/"
+                           r"[a-z0-9-]{1,80}\.zip\?[A-Za-z0-9%&=._~-]{1,3000})\Z")
+EXPORT_SPARE = 200_000_000              # free bytes to leave on the world disk
+# A chat line in the server log (logs/latest.log), matched whole. Vanilla: "[12:00:00] [Server
+# thread/INFO]: ..."; Forge, Fabric and NeoForge add a date and/or a logger name; Paper writes
+# "[12:00:00 INFO]: ...". The name is the sender Minecraft itself wrote. (Joins and leaves are
+# recognised by JOIN_RE below, shared with the usage stats; either moves the change marker.)
+LOG_HEAD = (r"^(?:\[[^\]\n]{1,40}\] \[Server thread/INFO\](?: \[[^\]\n]{1,120}\])?"
+            r"|\[[0-9]{2}:[0-9]{2}:[0-9]{2} INFO\]): ")
+CHAT_BACKUP_RE = re.compile(LOG_HEAD + r"(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> !backup\Z")
 
 # ---- validation (keep identical to functions/main.py) -----------------------
 # Used with fullmatch; \Z (not $) as well, since "$" would accept a trailing newline.
@@ -279,6 +310,10 @@ def delete_world(name, protected, data=None):
 
 
 def dir_mb(path):
+    return tree_bytes(path) // 1_000_000
+
+
+def tree_bytes(path):
     total = 0
     for root, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
@@ -287,7 +322,7 @@ def dir_mb(path):
                 total += os.lstat(os.path.join(root, f)).st_size
             except OSError:
                 pass
-    return total // 1_000_000
+    return total
 
 
 def scan_others(data=None):
@@ -357,8 +392,25 @@ def get_attributes(etag=None, wait=55):
 _scan = [0.0, [], []]  # time, worlds, others: walking big worlds is slow, so at most once a minute
 
 
+_report_lock = threading.RLock()
+_last_report = [None]  # (applied, phase, seconds, error) of the newest report
+
+
 def report(applied, phase="idle", seconds=0, error=None, rescan=True):
     """Write mc/state. error is one of ERROR_CODES (anything else is sent as apply_failed)."""
+    with _report_lock:  # the export thread reports too (report_again)
+        _last_report[0] = (applied, phase, seconds, error)
+        _report(applied, phase, seconds, error, rescan)
+
+
+def report_again():
+    """Send the newest report once more (same phase), e.g. with new .zip progress in it."""
+    with _report_lock:
+        if _last_report[0]:
+            _report(*_last_report[0], rescan=False)
+
+
+def _report(applied, phase, seconds, error, rescan):
     if error and error not in ERROR_CODES:
         error = "apply_failed"
     if rescan or time.time() - _scan[0] > REPORT_EVERY:
@@ -372,12 +424,21 @@ def report(applied, phase="idle", seconds=0, error=None, rescan=True):
     state = {"v": 1, "at": int(time.time()), "rev": applied.get("rev", 0), "world": applied.get("world"),
              "phase": phase, "seconds": seconds, "worlds": _scan[1], "others": _scan[2], "disk": disk,
              "error": error or ""}
+    if _export["id"]:
+        state["export"] = dict(_export)
+    put_guest("state", state)
+
+
+def put_guest(key, value):
+    """Write guest attribute mc/<key>. Returns False if the metadata server didn't take it."""
     try:
-        req = urllib.request.Request(MD + "/guest-attributes/mc/state", data=json.dumps(state).encode(),
+        req = urllib.request.Request(MD + "/guest-attributes/mc/" + key, data=json.dumps(value).encode(),
                                      headers=HDR, method="PUT")
         urllib.request.urlopen(req, timeout=10).read()
+        return True
     except (urllib.error.URLError, OSError) as exc:
         log(f"report failed: {exc}")
+        return False
 
 
 # ---- usage stats (server log -> ledger -> mc/stats) -----------------------------
@@ -820,6 +881,7 @@ def container_run():
 
 
 RCON_ACTIONS = {"say", "whitelist add", "whitelist remove", "op", "deop"}
+RCON_FIXED = ("save-off", "save-all flush", "save-on")  # no arguments
 
 
 def rcon(action, arg):
@@ -830,10 +892,294 @@ def rcon(action, arg):
     return bool(r and r.returncode == 0)
 
 
+def rcon_fixed(cmd):
+    assert cmd in RCON_FIXED
+    r = run(["docker", "exec", "mc", "rcon-cli", *cmd.split()], 120)
+    return bool(r and r.returncode == 0)
+
+
 def compose(*args, timeout=300):
     r = run(["docker", "compose", "-f", COMPOSE, *args], timeout)
     if not r or r.returncode != 0:
         raise RuntimeError(f"docker compose {args[0]} failed: {(r.stderr if r else '')[-200:]}")
+
+
+# ---- backups: the change marker and !backup ---------------------------------------
+
+def read_int_file(path):
+    try:
+        with open(path) as f:
+            v = f.read(32).strip()
+        return int(v) if v.isdigit() and len(v) <= 15 else 0
+    except OSError:
+        return 0
+
+
+class BackupWatch:
+    """Runs in its own thread: keeps the change marker and watches the server log.
+
+    The marker (`chg`) is the unix time the world last changed as far as the
+    agent can tell: a player was online at the minute's check, a player joined
+    (server log), or the agent switched, created or deleted a world. The backup
+    function snapshots only when it has moved. `req` is the time of the last
+    accepted !backup from an operator. Both go out in guest attribute mc/backup.
+    """
+
+    def __init__(self, log_path=None, chg_file=None):
+        self.lock = threading.Lock()
+        self.log_path = log_path or SERVER_LOG
+        self.chg_file = chg_file or CHG_FILE
+        self.chg = read_int_file(self.chg_file)
+        self.req = 0
+        self.ops = frozenset()
+        self.dirty = True
+        self._seen_log = False
+        self._ino, self._pos, self._buf, self._skip = None, 0, b"", False
+        self._wait_reply = 0.0
+
+    def set_ops(self, players):
+        self.ops = frozenset(p["name"].lower() for p in players if p["op"])
+
+    def mark_changed(self, now=None):
+        with self.lock:
+            self.chg = max(self.chg, int(now or time.time()))
+            self.dirty = True
+            chg = self.chg
+        try:
+            write_atomic(self.chg_file, f"{chg}\n", 0o600)
+        except OSError as exc:
+            log(f"change marker not saved: {exc}")
+
+    def read_lines(self):
+        """Complete lines added to the server log since the last call.
+
+        Lines already there when the agent starts are never replayed (an old
+        !backup must not fire again); a new log file is read from its start.
+        """
+        # The container owns the logs folder: open_log refuses symlinks (folder and file) and
+        # anything that isn't a regular file (a FIFO would block), and never blocks.
+        fd = open_log(self.log_path)
+        if fd is None:
+            self._seen_log, self._ino = True, None
+            return []
+        try:
+            st = os.fstat(fd)
+            if not self._seen_log:
+                self._seen_log, self._ino, self._pos = True, st.st_ino, st.st_size
+                return []
+            if st.st_ino != self._ino or st.st_size < self._pos:
+                self._ino, self._pos, self._buf, self._skip = st.st_ino, 0, b"", False
+            if st.st_size == self._pos:
+                return []
+            data = os.pread(fd, 262144, self._pos)
+        finally:
+            os.close(fd)
+        self._pos += len(data)
+        *lines, rest = (self._buf + data).split(b"\n")
+        if self._skip and lines:  # the tail of an over-long line: not a line of its own
+            lines, self._skip = lines[1:], False
+        if len(rest) > 4096 or (self._skip and not lines):
+            rest, self._skip = b"", True
+        self._buf = rest
+        return [ln.decode("utf-8", "replace").rstrip("\r") for ln in lines if len(ln) <= 4096]
+
+    def handle_line(self, line, now):
+        if JOIN_RE.fullmatch(line):
+            self.mark_changed(now)
+            return
+        m = CHAT_BACKUP_RE.fullmatch(line)
+        if not m:
+            return
+        if m.group(1).lower() not in self.ops:
+            log("!backup from a player who isn't an operator: ignored")
+            return
+        if now - self.req < CHAT_COOLDOWN:
+            if now - self._wait_reply >= 60:
+                self._wait_reply = now
+                rcon("say", SAY_BACKUP_WAIT)
+            return
+        rcon_fixed("save-all flush")
+        with self.lock:
+            self.req = int(now)
+        self.mark_changed(now)
+        rcon("say", SAY_BACKUP_OK)
+        log(f"backup requested in chat by operator {m.group(1)}")
+
+    def publish(self, force=False):
+        with self.lock:
+            if not (self.dirty or force):
+                return
+            state = {"v": 1, "at": int(time.time()), "chg": self.chg, "req": self.req}
+            self.dirty = False
+        if not put_guest("backup", state):
+            self.dirty = True
+
+    def run(self):
+        sampled = published = 0.0
+        while True:
+            now = time.time()
+            try:
+                for line in self.read_lines():
+                    self.handle_line(line, now)
+                if now - sampled >= 60:
+                    sampled = now
+                    if container_running() and (online_players() or 0) > 0:
+                        self.mark_changed(now)
+                force = now - published >= 60
+                self.publish(force)
+                if force:
+                    published = now
+            except Exception as exc:  # noqa: BLE001 - keep watching
+                log(f"backup watch: {exc}")
+            time.sleep(2)
+
+
+WATCH = None  # the running BackupWatch (None in `render` and in tests)
+
+
+def world_changed():
+    if WATCH:
+        WATCH.mark_changed()
+
+
+# ---- backups: the world .zip -------------------------------------------------------
+
+_export = {"id": None, "state": None}  # reported in mc/state
+_switching = False  # switch_world holds BUSY too; an export finishing meanwhile must leave it
+
+
+def parse_export(raw):
+    """The page's request (metadata mc-export) for a .zip of the current world, re-validated."""
+    try:
+        e = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(e, dict) or e.get("v") != 1:
+        return None
+    eid, url, mx = e.get("id"), e.get("url"), e.get("max_bytes")
+    if not (isinstance(eid, str) and EXPORT_ID_RE.fullmatch(eid) and valid_world_name(e.get("world"))
+            and isinstance(url, str) and EXPORT_URL_RE.fullmatch(url) and f"-{eid}.zip?" in url
+            and isinstance(mx, int) and not isinstance(mx, bool) and 0 < mx <= 10**12):
+        return None
+    return {"id": eid, "url": url, "max_bytes": mx, "world": e["world"]}
+
+
+def world_dirs(world, data=None):
+    """The world's folder and its dimension folders (real directories only)."""
+    data = data or DATA
+    paths = [os.path.join(data, n) for n in (world, world + "_nether", world + "_the_end")]
+    return [p for p in paths if os.path.isdir(p) and not os.path.islink(p)]
+
+
+def zip_world(world, dest, data=None, touch=lambda: None):
+    data = data or DATA
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as z:
+        for top in world_dirs(world, data):
+            for root, dirs, files in os.walk(top):
+                dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+                for f in sorted(files):
+                    p = os.path.join(root, f)
+                    if f == "session.lock" or os.path.islink(p) or not os.path.isfile(p):
+                        continue
+                    try:
+                        z.write(p, os.path.relpath(p, data))
+                    except OSError as exc:
+                        log(f"export: skipped a file ({exc})")
+                touch()
+
+
+def upload_zip(path, url, max_bytes, touch=lambda: None):
+    """PUT the file to the signed URL (already checked against EXPORT_URL_RE)."""
+    m = EXPORT_URL_RE.fullmatch(url)
+    conn = http.client.HTTPSConnection("storage.googleapis.com", timeout=120)
+    try:
+        conn.putrequest("PUT", m.group(1))
+        conn.putheader("Content-Length", str(os.path.getsize(path)))
+        conn.putheader("Content-Type", "application/zip")
+        conn.putheader("x-goog-content-length-range", f"0,{max_bytes}")
+        conn.endheaders()
+        with open(path, "rb") as f:
+            for i, chunk in enumerate(iter(lambda: f.read(1 << 20), b"")):
+                conn.send(chunk)
+                if i % 64 == 0:
+                    touch()
+        r = conn.getresponse()
+        r.read(2000)
+        if r.status != 200:
+            log(f"export: upload refused (HTTP {r.status})")
+        return r.status == 200
+    finally:
+        conn.close()
+
+
+def do_export(exp, applied, set_state):
+    """Zip the current world and upload it. Returns the final state (one of EXPORT_STATES)."""
+    world = exp["world"]
+    if world != applied["world"] or world_dir_state(world) != "world":
+        return "failed"
+
+    def touch():  # holds mc-autooff off while this runs (see autooff.sh)
+        open(BUSY, "w").close()
+    try:
+        need = sum(tree_bytes(p) for p in world_dirs(world))
+        if need > exp["max_bytes"]:
+            return "too_big"
+        st = os.statvfs(MNT)
+        if st.f_bavail * st.f_frsize < need + EXPORT_SPARE:
+            return "no_space"
+        shutil.rmtree(EXPORT_DIR, ignore_errors=True)
+        os.makedirs(EXPORT_DIR, 0o700)
+        dest = os.path.join(EXPORT_DIR, exp["id"] + ".zip")
+        touch()
+        set_state("zipping")
+        live = container_running()
+        if live:  # a consistent copy: flush, and hold autosave off while reading
+            rcon_fixed("save-off")
+            rcon_fixed("save-all flush")
+        try:
+            zip_world(world, dest, touch=touch)
+        finally:
+            if live:
+                rcon_fixed("save-on")
+        if os.path.getsize(dest) > exp["max_bytes"]:
+            return "too_big"
+        set_state("uploading")
+        return "done" if upload_zip(dest, exp["url"], exp["max_bytes"], touch) else "failed"
+    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, http.client.HTTPException, ValueError) as exc:
+        log(f"export failed: {exc}")
+        return "failed"
+    finally:
+        shutil.rmtree(EXPORT_DIR, ignore_errors=True)
+        if not _switching:
+            try:
+                os.remove(BUSY)
+            except OSError:
+                pass
+
+
+def run_export(exp, applied):
+    """The export thread: zipping and uploading a big world takes minutes, and settings
+    changes, world switches and the usage stats must not wait for it."""
+    def set_state(state):
+        _export.update(id=exp["id"], state=state)
+        report_again()
+    log(f"export {exp['id']}: zipping {exp['world']}")
+    try:
+        final = do_export(exp, applied, set_state)
+    except Exception as exc:  # noqa: BLE001 - always end in a final state
+        log(f"export failed: {exc}")
+        final = "failed"
+    set_state(final)
+    log(f"export {exp['id']}: {final}")
+
+
+def read_last_export():
+    try:
+        with open(EXPORT_LAST) as f:
+            v = f.read(32).strip()
+        return v if EXPORT_ID_RE.fullmatch(v) else None
+    except OSError:
+        return None
 
 
 # ---- applying ----------------------------------------------------------------------
@@ -955,7 +1301,9 @@ def switch_world(applied, cfg, target):
     Progress is reported with the new rev (picked up) and the old world (still
     running), so the page can show the countdown and knows when it's done.
     """
+    global _switching
     picked = dict(applied, rev=cfg["rev"])
+    _switching = True
     open(BUSY, "w").close()
     try:
         online = online_players() if container_running() else 0
@@ -972,6 +1320,7 @@ def switch_world(applied, cfg, target):
         report(dict(picked, world=target), "starting", rescan=False)
         compose("up", "-d", "--force-recreate", timeout=600)
     finally:
+        _switching = False
         try:
             os.remove(BUSY)
         except OSError:
@@ -985,13 +1334,15 @@ def apply(cfg, applied):
     if target != applied["world"]:
         log(f"switching {applied['world']} -> {target} (rev {cfg['rev']})")
         switch_world(applied, cfg, target)
+        world_changed()
     else:
         if [p for p in cfg["players"]] != applied["players"]:
             write_atomic(WORLD_ENV, render_env(target, world_settings(cfg, target), cfg["players"]))
             if container_running() and not apply_players(applied["players"], cfg["players"]):
                 error = "players_later"
     for name in cfg["delete"]:
-        delete_world(name, {target, cfg["world"]})
+        if world_dir_state(name) != "missing" and delete_world(name, {target, cfg["world"]}):
+            world_changed()
     if target != cfg["world"]:
         log(f"world {cfg['world']!r} can't be used: its folder isn't a world")
         error = "world_refused"
@@ -1008,6 +1359,13 @@ def do_run():
         do_render()
         applied = load_applied() or {"rev": 0, "world": "world", "players": []}
     etag, error = None, applied.get("error")  # e.g. a world refused at boot by render
+    global WATCH
+    WATCH = BackupWatch()
+    WATCH.set_ops(applied["players"])
+    threading.Thread(target=WATCH.run, name="backup-watch", daemon=True).start()
+    if container_running():
+        rcon_fixed("save-on")  # in case a previous agent died between save-off and save-on
+    last_export, exporting = read_last_export(), None
     report(applied, "error" if error else "idle", error=error)
     last = time.time()
     while True:
@@ -1032,9 +1390,16 @@ def do_run():
                 report(applied, "error", error=error)
                 last = time.time()
                 continue
+            WATCH.set_ops(applied["players"])
             report(applied, "error" if error else "idle", error=error)
             last = time.time()
-        elif time.time() - last >= REPORT_EVERY:
+        exp = parse_export(attrs.get("mc-export"))
+        if exp and exp["id"] != last_export and not (exporting and exporting.is_alive()):
+            last_export = exp["id"]  # one at a time; never the same one twice
+            write_atomic(EXPORT_LAST, exp["id"] + "\n", 0o600)
+            exporting = threading.Thread(target=run_export, args=(exp, dict(applied)), name="export", daemon=True)
+            exporting.start()
+        if time.time() - last >= REPORT_EVERY:
             report(applied, "error" if error else "idle", error=error)
             last = time.time()
 

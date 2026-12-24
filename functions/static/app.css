@@ -269,3 +269,7 @@ body:not(.owner) #friendsNote, body:not(.owner) .tabs .btn:not([data-tab="worlds
 .logbox .lv-warn { color: #ffd36b; border-left-color: #e3b23c; }
 .logbox .lv-error { color: #ffb4a8; border-left-color: #d9453b; }
 .logbox .none { color: var(--light-soft); }
+
+/* ---------- backups (owner) ---------- */
+.backups { max-height: 38vh; overflow: auto; }
+.badge.reason { background: #4a5a78; }
