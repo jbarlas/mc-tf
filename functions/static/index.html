@@ -207,8 +207,9 @@
 
     <div class="pane" id="pane-create">
       <form id="createForm" novalidate>
-        <label class="field"><span>FOLDER NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. spring-2027"></label>
-        <p class="err" id="wNameErr"></p>
+        <label class="field"><span>FOLDER NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. spring-2027" aria-describedby="wNameHint wNameErr"></label>
+        <p class="small hint" id="wNameHint">Lowercase letters, digits and dashes, e.g. spring-2027. This is the folder on the server; it can't be changed later.</p>
+        <p class="err" id="wNameErr" role="status"></p>
         <label class="field"><span>DISPLAY NAME (OPTIONAL)</span><input class="inp" id="wTitle" maxlength="64" autocomplete="off" spellcheck="false" placeholder="e.g. Spring 2027"></label>
         <p class="err" id="wTitleErr"></p>
         <label class="field"><span>SEED (OPTIONAL)</span><input class="inp" id="wSeed" maxlength="32" autocomplete="off" spellcheck="false" placeholder="random"></label>
@@ -219,15 +220,7 @@
         </div>
         <label class="field"><span>WORLD TYPE</span><select class="inp" id="wType"><option value="normal">normal</option><option value="flat">flat</option><option value="amplified">amplified</option><option value="large_biomes">large biomes</option></select></label>
         <label class="check"><input type="checkbox" id="wHard"> Hardcore (one life; difficulty locked to hard)</label>
-        <fieldset class="soon" disabled>
-          <legend>PROFILE &amp; MODS (COMING SOON)</legend>
-          <div class="grid2">
-            <label class="field"><span>SERVER TYPE</span><select class="inp"><option>VANILLA</option><option>FABRIC</option><option>FORGE</option><option>NEOFORGE</option></select></label>
-            <label class="field"><span>VERSION</span><select class="inp"><option>(server version)</option></select></label>
-          </div>
-          <label class="field"><span>MODS (MODRINTH / CURSEFORGE IDS)</span><input class="inp" placeholder="e.g. fabric-api, lithium"></label>
-          <p class="small" id="profileNote">New worlds use the server's configured type and version.</p>
-        </fieldset>
+        <p class="small gap-below" id="profileNote">New worlds use this server's Minecraft.</p>
         <div class="warnbox" id="createWarn">
           <p id="createWarnText"></p>
           <div class="row-actions"><button class="btn warn" id="createConfirm" type="button">CREATE ANYWAY</button><button class="btn" id="createCancel" type="button">CANCEL</button></div>

@@ -62,3 +62,15 @@ function zipWhy(st) {
   if (!st || st.status !== "RUNNING") return "Start the server first: the world is zipped on the server.";
   return st.agent && st.running_world ? "" : "The server is still starting. Try again when it says READY.";
 }
+
+// ---- New world
+// `profile` is the server's own type and version, e.g. "Forge 1.20.1" (every world uses it).
+function newWorldLine(profile) { return "New worlds use this server's Minecraft" + (profile ? ": " + profile + "." : "."); }
+// Why a folder name is refused, said for what was typed ("My World" is what most people try first).
+function nameProblem(name) {
+  if (!name) return "Type a folder name.";
+  if (/[A-Z]/.test(name)) return "Lowercase letters only (the display name below can have capitals).";
+  if (/\s/.test(name)) return "No spaces: use dashes, e.g. " + name.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "").slice(0, 32) + ".";
+  if (name.length < 2) return "At least 2 characters.";
+  return "Lowercase letters, digits and dashes only, starting with a letter or digit (2-32 characters).";
+}

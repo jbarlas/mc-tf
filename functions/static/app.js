@@ -257,7 +257,7 @@ function render() {
   setText($("agentErr"), st && st.agent_error ? st.agent_error : "");
   if (st && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.dns_error && !st.agent_error && !seq && !$("msgLine").textContent) say(st.dns_error, true);
-  if (st && st.profile) setText($("profileNote"), "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.");
+  setText($("profileNote"), newWorldLine(st && st.profile));
   setCls($("backupsTab"), "hide", !(can("backup.list") && st.backups));
   layoutTabs();
   // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
@@ -759,7 +759,7 @@ function submitCreate(confirmed) {
   const title = $("wTitle").value, titleErr = titleProblem(title);
   $("wNameErr").textContent = ""; $("wSeedErr").textContent = ""; $("wTitleErr").textContent = titleErr;
   if (titleErr) ok = false;
-  if (!NAME_RE.test(name)) { $("wNameErr").textContent = "2-32 characters: lowercase letters, digits and dashes; start with a letter or digit."; ok = false; }
+  if (!NAME_RE.test(name)) { $("wNameErr").textContent = nameProblem(name); ok = false; }
   else if (st && st.worlds && st.worlds.some((w) => w.name === name)) { $("wNameErr").textContent = "A world with that name already exists."; ok = false; }
   if (seed && !SEED_RE.test(seed)) { $("wSeedErr").textContent = "A number, or up to 32 letters, digits, - and _."; ok = false; }
   if (!ok) { hideCreateWarn(); return; }

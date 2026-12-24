@@ -225,5 +225,33 @@ class DownloadWorld(unittest.TestCase):
         self.assertNotIn('$("bZip").disabled', app)                         # one place decides
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class NewWorld(unittest.TestCase):
+    """#15: no greyed-out block for a feature that doesn't exist; the name rule is there from the start."""
+
+    def test_no_coming_soon_controls(self):
+        pane = section(read("index.html"), 'id="pane-create"', 'id="pane-players"')
+        for gone in ("COMING SOON", "fieldset", "VANILLA", "NEOFORGE", "MODRINTH", "(server version)"):
+            self.assertNotIn(gone, pane)
+        self.assertNotIn("fieldset.soon", read("app.css"))
+        self.assertNotIn("coming later", read("app.js"))
+        self.assertIn('id="profileNote"', pane)
+        self.assertEqual(js('[newWorldLine("Forge 1.20.1"), newWorldLine("")]'),
+                         ["New worlds use this server's Minecraft: Forge 1.20.1.", "New worlds use this server's Minecraft."])
+        self.assertIn('setText($("profileNote"), newWorldLine(st && st.profile));', read("app.js"))
+
+    def test_the_name_rule_is_shown_before_a_failed_submit(self):
+        pane = section(read("index.html"), 'id="pane-create"', 'id="pane-players"')
+        self.assertIn("Lowercase letters, digits and dashes, e.g. spring-2027.", pane)
+        self.assertLess(pane.index('id="wName"'), pane.index('id="wNameHint"'))
+        self.assertLess(pane.index('id="wNameHint"'), pane.index('id="wTitle"'))
+        self.assertIn('aria-describedby="wNameHint wNameErr"', pane)
+        got = js('[nameProblem("My World"), nameProblem("my world"), nameProblem("x"), nameProblem("-abc"), nameProblem("")]')
+        self.assertEqual(got, ["Lowercase letters only (the display name below can have capitals).",
+                               "No spaces: use dashes, e.g. my-world.", "At least 2 characters.",
+                               "Lowercase letters, digits and dashes only, starting with a letter or digit (2-32 characters).",
+                               "Type a folder name."])
+
+
 if __name__ == "__main__":
     unittest.main()
