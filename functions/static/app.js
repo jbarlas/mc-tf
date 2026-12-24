@@ -486,9 +486,12 @@ function renderPlayers() {
     const op = document.createElement("button"); op.className = "btn"; op.type = "button";
     op.textContent = "OP"; op.setAttribute("aria-pressed", p.op ? "true" : "false"); op.title = "Operator";
     op.onclick = () => playerAction(p.op ? "deop" : "op", p.name);
+    // Operators are the owner's to hand out; without that the button only shows who is one.
+    if (!can("players.ops")) { op.disabled = true; op.title = p.op ? "Operator (only the owner can change this)" : "Only the owner can make operators"; }
     const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
     x.setAttribute("aria-label", "Remove " + p.name);
     x.onclick = () => playerAction("remove", p.name);
+    if (p.protected) { x.disabled = true; x.title = "Only the owner can remove this player"; }
     li.append(headFor(p.name), n, op, x); ul.appendChild(li);
   });
 }

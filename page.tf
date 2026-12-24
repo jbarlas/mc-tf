@@ -284,6 +284,8 @@ resource "google_cloudfunctions2_function" "page" {
       EXPORT_MAX_GB    = tostring(var.export_max_gb)
       PAGE_SA          = google_service_account.page.email
       MODERATOR_EMAILS = join(",", [for e in var.moderator_emails : lower(e)])
+      // The owner's own allowlist entry, which moderators can't remove.
+      OWNER_MINECRAFT_NAME = var.owner_minecraft_name
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.

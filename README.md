@@ -267,7 +267,8 @@ A moderator is a helper who signs in with their own Google account. They never g
 |---|---|---|---|
 | See status and address, start the server | yes (rate limited) | yes | yes |
 | Stop the server | | yes | yes |
-| Players: allowlist and operators | | yes | yes |
+| Players: add someone to the allowlist, remove an ordinary player | | yes | yes |
+| Operators: make or unmake one; remove an operator or the owner's own player | | | yes |
 | Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
 | Logs and Activity | | yes | yes |
 | Back up now (once backups are installed) | | yes | yes |
@@ -278,6 +279,13 @@ A moderator is a helper who signs in with their own Google account. They never g
 
 Nobody can change roles on the page: owners and moderators are set only in `terraform.tfvars`.
 Owner tools › **Roles** shows the moderator list, read only.
+
+**Operators are yours to hand out.** In Minecraft an operator has full control in the game: they
+can make other operators, turn the allowlist off, stop the server and wreck a world. So only the
+owner can make or unmake operators on the page, and a moderator can't remove an operator, or your
+own player, from the allowlist. Set `owner_minecraft_name = "YourName"` in tfvars so your own
+entry is protected even when you are not an operator. A moderator who *is* an operator in the game
+(because you made them one) has those in-game powers whatever the page allows.
 
 **Add a moderator** (you need [Owner sign-in](#4-owner-sign-in-google) working first):
 
@@ -293,10 +301,19 @@ Owner tools › **Roles** shows the moderator list, read only.
 5. They open the **normal start link** (the one all friends have), press **Moderator sign-in**
    under the menu and sign in with Google. The button changes to **Mod tools**.
 
-**Remove a moderator:** take the address out of `moderator_emails` and apply. It takes effect
-with the new revision (within a minute); nothing else needs revoking, because every request is
-checked against the current list. Removing them from the test users as well is tidy but not
-needed. If an address is in both lists it counts as an owner address.
+**Remove a moderator:**
+
+1. Take the address out of `moderator_emails` and apply. It takes effect with the new revision
+   (within a minute); every request is checked against the current list, so there is no session to
+   revoke.
+2. Open Owner tools › **Players** and look through the list: remove anyone they added that you
+   don't want, and if you had made them an operator, press **OP** to take that away (and remove
+   them from the allowlist if they shouldn't play at all). Operator rights are separate from the
+   moderator role and stay until you remove them.
+3. Optional: remove them from the test users in the console.
+
+If an address is in both lists it counts as an owner address. Friends can tell that the server has
+moderators (the start page shows Moderator sign-in), but not who they are.
 
 ## Day-to-day
 
@@ -497,7 +514,9 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     the signed-in owner (Owner tools › Roles).
   - **Moderators** are either key plus a Google sign-in by an account in `moderator_emails`
     ([what they can do](#5-moderators-optional)). The owner key never lifts a moderator to owner,
-    and an owner account with only the friend key is a moderator: owner always needs both. A
+    and an owner account with only the friend key is a moderator: owner always needs both.
+    Operator changes are owner-only (an operator has full in-game control), and a moderator can't
+    remove an operator or the owner's own player (`owner_minecraft_name`). A
     permission that isn't in the table is refused for everyone, and the page only *hides* what a
     role can't do; the server refuses it regardless. A test checks every route against every role.
   - The token is an identity proof only (no access to your Google account), is valid for about an

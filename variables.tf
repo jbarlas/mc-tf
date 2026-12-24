@@ -262,6 +262,17 @@ variable "moderator_emails" {
   }
 }
 
+variable "owner_minecraft_name" {
+  description = "Your own Minecraft username. Moderators can't remove it from the allowlist (operators are owner-only anyway). Optional; keep in terraform.tfvars."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.owner_minecraft_name == "" || can(regex("^[A-Za-z0-9_]{3,16}$", var.owner_minecraft_name))
+    error_message = "A Minecraft username: 3-16 letters, digits or _."
+  }
+}
+
 variable "google_oauth_client_id" {
   description = "OAuth 2.0 Web client ID for Google sign-in on the start page (ends in .apps.googleusercontent.com). Created once in the console: README \"Owner sign-in\". Not a secret, but keep it in terraform.tfvars."
   type        = string

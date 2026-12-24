@@ -122,7 +122,7 @@ def load_main(real_jwt=None, **env):
                        "START_TOKEN": "friend-token", "OWNER_TOKEN": "owner-token",
                        "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1",
                        "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL,
-                       "MODERATOR_EMAILS": ""})  # tests that want moderators pass MODERATOR_EMAILS
+                       "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": ""})  # tests that want moderators pass MODERATOR_EMAILS
     for k in ("BACKUP_URL", "EXPORT_BUCKET", "PAGE_SA", "DISK"):
         os.environ.pop(k, None)
     os.environ.update(env)

@@ -9,8 +9,9 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
   - START_TOKEN ("friend") may view status and start the current world, and
     switch worlds only if FRIENDS_CAN_SWITCH is on.
   - Either key *plus* a Google ID token for an account in MODERATOR_EMAILS is a
-    moderator: players and operators, switching worlds, start and stop, logs
-    and activity; never deleting or creating worlds, the budget, or roles.
+    moderator: the allowlist (not operators, not the owner's own entry),
+    switching worlds, start and stop, logs and activity; never deleting or
+    creating worlds, the budget, or roles.
   - OWNER_TOKEN *plus* a Google ID token for an account in OWNER_EMAILS (the
     ``X-Google-Token`` header) is the owner, who may also stop, start despite
     the budget lock, create, switch and delete worlds, and edit the allowlist
@@ -893,7 +894,8 @@ PERMS = {
     "world.create": _OWNER,
     "world.delete": _OWNER,
     "worlds.detail": _OWNER,        # seeds, sizes, disk use
-    "players": _STAFF,              # the allowlist and operators, and seeing them
+    "players": _STAFF,              # see the allowlist; add players, remove ordinary players
+    "players.ops": _OWNER,          # make or unmake operators, remove an operator or the owner's own entry
     "online.names": _STAFF,         # friends too if SHOW_ONLINE_NAMES
     "logs": _STAFF,
     "activity": _STAFF,
@@ -926,6 +928,22 @@ def denied(role, perm, what):
 
 def permissions(role):
     return sorted(p for p in PERMS if may(role, p))
+
+
+# The owner's own Minecraft account (terraform: owner_minecraft_name). An
+# operator has full control in the game (it can op others, turn the allowlist
+# off, stop the server), so only the owner hands that out, and nobody but the
+# owner can take the owner, or any operator, off the list.
+OWNER_MC_NAME = os.environ.get("OWNER_MINECRAFT_NAME", "").strip().lower()
+if not USER_RE.fullmatch(OWNER_MC_NAME):
+    OWNER_MC_NAME = ""
+
+
+def player_protected(role, player):
+    """True if `role` may not remove or change this allowlist entry."""
+    if may(role, "players.ops"):
+        return False
+    return bool(player.get("op")) or (bool(OWNER_MC_NAME) and player["name"].lower() == OWNER_MC_NAME)
 
 
 def _parse_ts(ts):
@@ -1017,7 +1035,8 @@ def describe(inst, role, gs=None, cfg=None):
     elif may(role, "world.switch"):
         out["worlds"] = [{"name": n, "played": on_disk.get(n, {}).get("played")} for n in cfg["worlds"]]
     if may(role, "players"):
-        out["players"] = cfg["players"]
+        # "protected": this caller can't remove or change the entry (an operator, or the owner's own).
+        out["players"] = [dict(p, protected=True) if player_protected(role, p) else p for p in cfg["players"]]
         # Shown to whoever can act on it (switch worlds, change players).
         out["agent_error"] = AGENT_ERRORS[gs["error"]].format(world=cfg["world"]) if fresh and gs["error"] else None
     if may(role, "budget.view"):
@@ -1298,6 +1317,10 @@ def players_change(role, body):
     action, name = body.get("action"), body.get("name")
     if action not in ("add", "remove", "op", "deop"):
         return _bad("Unknown action.")
+    if action in ("op", "deop"):
+        no = denied(role, "players.ops", "change operators")
+        if no:
+            return no
     if not isinstance(name, str) or not USER_RE.fullmatch(name):
         return _bad("Usernames are 3-16 letters, digits or _.")
     unchecked = ""
@@ -1324,6 +1347,8 @@ def players_change(role, body):
             msg = f"Added {name}."
         elif not match:
             return _bad("That player isn't on the list.", 404)
+        elif player_protected(role, match):
+            return _bad("Only the owner can remove an operator or the owner's own player.", 403)
         elif action == "remove":
             players.remove(match)
             msg = f"Removed {match['name']}."

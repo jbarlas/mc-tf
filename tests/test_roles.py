@@ -16,7 +16,7 @@ WORLD = {"mode": "survival", "difficulty": "normal", "level_type": "normal"}
 
 
 class Base(unittest.TestCase):
-    env = {"MODERATOR_EMAILS": MOD_EMAIL}
+    env = {"MODERATOR_EMAILS": MOD_EMAIL, "OWNER_MINECRAFT_NAME": "TheOwner"}
 
     def setUp(self):
         self.main = load_main(**self.env)
@@ -138,21 +138,27 @@ MATRIX = [
     ("start",                       "Y", "Y", "Y"),
     ("start past the budget lock",  "N", "N", "Y"),
     ("stop",                        "N", "Y", "Y"),
+    ("stop when already stopped",   "N", "Y", "Y"),
     ("switch world",                "N", "Y", "Y"),
+    ("switch past the budget lock", "N", "N", "Y"),
     ("switch to a folder on disk",  "N", "N", "Y"),
     ("create world",                "N", "N", "Y"),
     ("delete world",                "N", "N", "Y"),
     ("add player",                  "N", "Y", "Y"),
     ("remove player",               "N", "Y", "Y"),
-    ("make operator",               "N", "Y", "Y"),
-    ("remove operator",             "N", "Y", "Y"),
+    ("remove an operator",          "N", "N", "Y"),
+    ("remove the owner's player",   "N", "N", "Y"),
+    ("make operator",               "N", "N", "Y"),
+    ("remove operator",             "N", "N", "Y"),
     ("read logs",                   "N", "Y", "Y"),
 ]
 ROLES = ("friend", "moderator", "owner")
 SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
           "worlds": {n: {"seed": "", "mode": "survival", "difficulty": "normal", "level_type": "normal",
                          "hardcore": False, "created": 0} for n in ("world", "second")},
-          "players": [{"name": "OwnerName", "op": True}, {"name": "Friend_1", "op": False}]}
+          # TheOwner is the owner's own player (OWNER_MINECRAFT_NAME) and, here, not an operator.
+          "players": [{"name": "OwnerName", "op": True}, {"name": "Friend_1", "op": False},
+                      {"name": "theowner", "op": False}]}
 
 
 class Matrix(Base):
@@ -179,6 +185,14 @@ class Matrix(Base):
         if action == "stop":
             self.fresh(status="RUNNING")
             return self.as_role(role, "POST", "/api/stop")[0], self.did("/stop")
+        if action == "stop when already stopped":
+            code = self.as_role(role, "POST", "/api/stop")[0]
+            self.assertFalse(self.did("/stop"))
+            return code, True
+        if action == "switch past the budget lock":
+            self.fresh(labels={"mc-budget-lock": "true"})
+            code = self.as_role(role, "POST", "/api/world/switch", {"name": "second"})[0]
+            return code, self.did("/setMetadata") and self.did("/start")
         if action == "switch world":
             code = self.as_role(role, "POST", "/api/world/switch", {"name": "second"})[0]
             return code, self.did("/setMetadata") and self.api.config()["world"] == "second"
@@ -193,9 +207,11 @@ class Matrix(Base):
         if action == "delete world":
             code = self.as_role(role, "POST", "/api/world/delete", {"name": "second", "confirm": "second"})[0]
             return code, self.did("/setMetadata")
-        if action in ("add player", "remove player", "make operator", "remove operator"):
-            verb, name = {"add player": ("add", "NewPlayer"), "remove player": ("remove", "Friend_1"),
-                          "make operator": ("op", "Friend_1"), "remove operator": ("deop", "OwnerName")}[action]
+        players = {"add player": ("add", "NewPlayer"), "remove player": ("remove", "Friend_1"),
+                   "remove an operator": ("remove", "OwnerName"), "remove the owner's player": ("remove", "TheOwner"),
+                   "make operator": ("op", "Friend_1"), "remove operator": ("deop", "OwnerName")}
+        if action in players:
+            verb, name = players[action]
             code = self.as_role(role, "POST", "/api/players", {"action": verb, "name": name})[0]
             return code, self.did("/setMetadata")
         if action == "read logs":
@@ -273,6 +289,35 @@ class Fields(Base):
         for role in ("friend", "moderator"):
             self.assertNotIn("example.com", json.dumps(self.as_role(role, "GET", "/api/status")[1]))
 
+    def test_players_a_moderator_cannot_touch_are_marked(self):
+        main = self.main
+        api = FakeCompute(main)
+        api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(SECOND)})
+        main._api = api
+        mod = {p["name"]: p.get("protected", False) for p in self.as_role("moderator", "GET", "/api/status")[1]["players"]}
+        self.assertEqual(mod, {"OwnerName": True, "Friend_1": False, "theowner": True})
+        owner = self.as_role("owner", "GET", "/api/status")[1]["players"]
+        self.assertFalse(any("protected" in p for p in owner))
+
+    def test_moderator_cannot_reach_operator_by_any_player_action(self):
+        # Adding never makes an operator, and "op" in the body is ignored.
+        for body in ({"action": "add", "name": "NewOne", "op": True}, {"action": "add", "name": "NewTwo", "verify": False}):
+            self.assertEqual(self.as_role("moderator", "POST", "/api/players", body)[0], 200)
+        cfg = self.api.config()
+        self.assertEqual({p["name"]: p["op"] for p in cfg["players"]}["NewOne"], False)
+        for verb in ("op", "deop"):
+            for name in ("NewOne", "OwnerName", "Nobody_here"):
+                code, out = self.as_role("moderator", "POST", "/api/players", {"action": verb, "name": name})
+                self.assertEqual((code, out["error"]), (403, "Only the owner can change operators."))
+        self.assertEqual(self.api.config(), cfg)
+
+    def test_without_owner_minecraft_name_operators_are_still_protected(self):
+        main = load_main(MODERATOR_EMAILS=MOD_EMAIL, OWNER_MINECRAFT_NAME="not a name!")
+        self.assertEqual(main.OWNER_MC_NAME, "")
+        self.assertTrue(main.player_protected("moderator", {"name": "Anyone", "op": True}))
+        self.assertFalse(main.player_protected("moderator", {"name": "Anyone", "op": False}))
+        self.assertFalse(main.player_protected("owner", {"name": "Anyone", "op": True}))
+
     def test_can_lists(self):
         can = {r: set(self.as_role(r, "GET", "/api/status")[1]["can"]) for r in ROLES}
         self.assertEqual(can["friend"], {"start"})
@@ -283,7 +328,7 @@ class Fields(Base):
         self.assertLess(can["moderator"], can["owner"])
         # What the brief says a moderator must never have.
         for perm in ("world.delete", "world.create", "backup.restore", "backup.export", "budget.override",
-                     "budget.view", "roles.view", "world.adopt", "worlds.detail"):
+                     "budget.view", "roles.view", "world.adopt", "worlds.detail", "players.ops"):
             self.assertEqual([r for r in ROLES if self.main.may(r, perm)], ["owner"], perm)
 
     def test_unknown_permission_or_role_is_refused(self):

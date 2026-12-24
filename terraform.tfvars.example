@@ -11,6 +11,7 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # owner_emails           = ["you@gmail.com"]                                  # your Google account
 # google_oauth_client_id = "000000000000-xxxxxxxx.apps.googleusercontent.com" # from the console, once
 # moderator_emails       = ["a-friend@gmail.com"]                             # optional helpers (README "Moderators")
+# owner_minecraft_name   = "YourMinecraftName"                                # moderators can't remove this player
 
 # Optional overrides (defaults shown in variables.tf)
 # gcp_region            = "us-west1"
