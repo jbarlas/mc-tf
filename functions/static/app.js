@@ -2,8 +2,11 @@
 // Start page client. Talks only to this origin's /api/* with the token from the
 // URL fragment (#k=...), which never reaches the server's logs. All text is set
 // with textContent; nothing from the server is parsed as HTML.
-// The owner link also needs a Google sign-in ("owner sign-in" below): Google's
-// script is loaded only when the server says this is the owner link.
+// The owner (owner link) and moderators (any link) also sign in with Google
+// ("sign-in" below). Google's script is loaded only on the owner link, or when
+// a visitor presses Moderator sign-in. What the page shows follows `st.can`,
+// the server's list of what this visitor may do; the server checks every
+// action itself, so hiding is only for tidiness.
 
 const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
 // The key: from the link, or (owner link, after hideKey() below) from this tab's storage.
@@ -18,7 +21,9 @@ const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 const ID_TOKEN_RE = /^[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{1,3072}\.[A-Za-z0-9_-]{1,512}$/;
 const CLIENT_ID_RE = /^[0-9]{6,30}-[a-z0-9]{16,64}\.apps\.googleusercontent\.com$/;
 const GSI_SRC = "https://accounts.google.com/gsi/client";
-let gToken = "";        // Google ID token (owner link only); kept for this tab
+let gToken = "";        // Google ID token (owner or moderator); kept for this tab
+let wantSignin = false; // friend link: the visitor pressed Moderator sign-in (kept for this tab)
+try { wantSignin = sessionStorage.getItem("mc-mod") === "1"; } catch (e) { /* private mode */ }
 try { const t = sessionStorage.getItem("mc-gid") || ""; if (ID_TOKEN_RE.test(t)) gToken = t; } catch (e) { /* private mode */ }
 let gsi = "";           // "", "loading", "ready", "nobutton" or "failed"
 let st = null;          // last /api/status
@@ -55,7 +60,7 @@ function plaqueState() {
   if (!st) return ["LOADING...", "Checking the server...", "off"];
   const s = st.status;
   if (s === "TERMINATED") return st.budget_locked
-    ? ["RESTING", st.role === "owner" ? "Budget reached: closed to friends. You can override." : "This month's budget is used up. Back next month.", "locked"]
+    ? ["RESTING", can("budget.override") ? "Budget reached: closed to friends. You can override." : "This month's budget is used up. Back next month.", "locked"]
     : ["ASLEEP", "Press Start, then copy the address here.", "off"];
   if (s === "STOPPING" || s === "SUSPENDING") return ["SAVING", "Saving the world and shutting down...", "stopping"];
   if (s === "PROVISIONING" || s === "STAGING") return ["WAKING UP", "Starting the machine...", "starting"];
@@ -68,10 +73,18 @@ function plaqueState() {
   }
   return [s, "", "off"];
 }
+// What this visitor may do, as the server's last status said (see PERMS in main.py).
+function can(perm) { return !!(st && Array.isArray(st.can) && st.can.includes(perm)); }
+const staff = () => !!st && (st.role === "owner" || st.role === "moderator");
 function render() {
-  const owner = st && st.role === "owner";
+  const owner = st && st.role === "owner", override = can("budget.override");
   document.body.classList.toggle("owner", !!owner);
-  document.body.classList.toggle("can-switch", !!(st && (owner || st.friends_can_switch)));
+  document.body.classList.toggle("staff", staff());
+  document.body.classList.toggle("can-switch", can("world.switch"));
+  document.querySelectorAll("[data-can]").forEach((el) => el.classList.toggle("can", can(el.dataset.can)));
+  // A tab this visitor can no longer use (signed out, or a moderator): back to Worlds.
+  const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
+  if (tab && tab.dataset.can && !can(tab.dataset.can)) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
   const shown = st && (st.running_world || st.world);
   if (st && titleFor !== shown) { titleFor = shown; drawTitle(shown); }
   setTab(st);
@@ -85,11 +98,12 @@ function render() {
   } else al.textContent = line || "";
   const off = st && st.status === "TERMINATED";
   $("startBtn").classList.toggle("hide", !off);
-  $("startBtn").textContent = owner && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER";
-  $("startBtn").disabled = !st || (st.budget_locked && !owner);
+  $("startBtn").textContent = override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER";
+  $("startBtn").disabled = !st || (st.budget_locked && !override);
   $("copyBtn").disabled = !(st && st.address);
   $("stopBtn").disabled = !running();
-  $("ownerBtn").textContent = owner ? "OWNER TOOLS" : "WORLDS";
+  $("ownerBtn").textContent = owner ? "OWNER TOOLS" : staff() ? "MOD TOOLS" : "WORLDS";
+  $("ownerTitle").textContent = owner ? "OWNER TOOLS" : staff() ? "MODERATOR TOOLS" : "WORLDS";
   $("versionText").textContent = st ? (st.version || st.profile || "") : "";
   $("cornerStatus").textContent = !st ? "" : cls === "ready"
     ? (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves"
@@ -97,24 +111,40 @@ function render() {
   $("friendsNote").textContent = st && st.friends_can_switch
     ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
     : "Friends can start the current world only (friends_can_switch_worlds = false).";
-  $("agentErr").textContent = owner && st.agent_error ? st.agent_error : "";
-  if (owner && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
+  $("agentErr").textContent = st && st.agent_error ? st.agent_error : "";
+  if (st && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
-  $("backupsTab").classList.toggle("hide", !(owner && st.backups));
-  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderSignin(); followZip();
+  $("backupsTab").classList.toggle("hide", !(can("backup.list") && st.backups));
+  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
+}
+function renderRoles() {
+  const ul = $("modList"); ul.textContent = "";
+  const mods = (st && Array.isArray(st.moderators)) ? st.moderators : [];
+  mods.forEach((m) => { const li = document.createElement("li"); li.textContent = m; ul.appendChild(li); });
+  $("modNote").textContent = mods.length ? "" : "No moderators yet.";
 }
 
-// ---------------------------------------------------------------- owner sign-in
-// The server adds `signin` to its answers only for the owner link. Until its
-// state is "ok" that link is a friend link; signing in with the owner's Google
-// account (checked on the server, every request) unlocks Owner tools.
+// ---------------------------------------------------------------- sign-in
+// The server adds `signin` to its answers when this link can sign in: always
+// on the owner link (signin.prompt: ask straight away), and on the friend
+// link while the server has moderators (ask only after Moderator sign-in is
+// pressed). Until its state is "ok" the visitor is a friend. The account is
+// checked on the server, on every request; it decides owner or moderator.
 const SIGNIN_TEXT = {
-  needed: "Owner link: sign in with the owner's Google account to use Owner tools.",
-  invalid: "Your Google sign-in ran out (it lasts about an hour). Sign in again for Owner tools.",
-  denied: "That Google account isn't an owner of this server. Try another account.",
+  needed: "Owner link: sign in with your Google account (owner or moderator) to use the tools.",
+  invalid: "Your Google sign-in ran out (it lasts about an hour). Sign in again.",
+  denied: "That Google account isn't an owner or moderator of this server. Try another account.",
   error: "Couldn't check the sign-in with Google just now. Try again in a minute.",
   off: "Owner tools are off: Google sign-in isn't set up yet (see the README, \"Owner sign-in\").",
 };
+const MOD_SIGNIN_TEXT = {
+  needed: "Moderators: sign in with your Google account.",
+  denied: "That Google account isn't a moderator of this server. Try another account.",
+};
+function setWant(on) {
+  wantSignin = !!on;
+  try { if (wantSignin) sessionStorage.setItem("mc-mod", "1"); else sessionStorage.removeItem("mc-mod"); } catch (e) { /* private mode */ }
+}
 function setToken(t) {
   gToken = ID_TOKEN_RE.test(t || "") ? t : "";
   try { if (gToken) sessionStorage.setItem("mc-gid", gToken); else sessionStorage.removeItem("mc-gid"); } catch (e) { /* private mode */ }
@@ -150,13 +180,16 @@ function loadGsi(clientId) {
 }
 function renderSignin() {
   const si = st && st.signin, box = $("signinBox");
-  const show = !!si && si.state !== "ok";
+  const open = !!si && si.state !== "ok";
+  // Friend link: nothing from Google, and no box, until the visitor asks to sign in.
+  const show = open && (si.prompt === true || wantSignin);
   box.classList.toggle("hide", !show);
+  $("modSignBtn").classList.toggle("hide", !(open && !show && si.state !== "off"));
   $("signOutBtn").classList.toggle("hide", !(si && si.state === "ok"));
-  if (!show) return;
   // A token the server turned down is no use any more.
-  if (gToken && (si.state === "invalid" || si.state === "denied")) setToken("");
-  let text = SIGNIN_TEXT[si.state] || SIGNIN_TEXT.needed;
+  if (open && gToken && (si.state === "invalid" || si.state === "denied")) setToken("");
+  if (!show) return;
+  let text = (si.prompt !== true && MOD_SIGNIN_TEXT[si.state]) || SIGNIN_TEXT[si.state] || SIGNIN_TEXT.needed;
   if (si.state !== "off") {
     loadGsi(si.client_id);
     if (gsi === "failed") text = "Couldn't load Google sign-in. Check your connection or content blocker, then reload.";
@@ -165,8 +198,9 @@ function renderSignin() {
   $("gbtn").classList.toggle("hide", si.state === "off" || (gsi !== "ready" && gsi !== "nobutton"));
   $("signinNote").textContent = text;
 }
+$("modSignBtn").onclick = () => { setWant(true); renderSignin(); };
 $("signOutBtn").onclick = () => {
-  setToken("");
+  setToken(""); setWant(false);
   try { google.accounts.id.disableAutoSelect(); } catch (e) { /* script not loaded */ }
   closeScreen(); refresh();
 };
@@ -302,9 +336,9 @@ function openScreen(id) {
 function closeScreen() { showScreen("titleScreen"); if (returnFocus && returnFocus.focus) returnFocus.focus({ preventScroll: true }); }
 document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = closeScreen));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.querySelector(".menu-screen.on")) closeScreen(); });
-$("helpBtn").onclick = () => { $("opsBox").open = !!(st && st.role === "owner"); openScreen("helpScreen"); };
+$("helpBtn").onclick = () => { $("opsBox").open = staff(); openScreen("helpScreen"); };
 $("sceneBtn").onclick = () => { syncScene(); openScreen("sceneScreen"); };
-$("ownerBtn").onclick = () => { if (st && st.role !== "owner") document.querySelector('.tabs .btn[data-tab="worlds"]').click(); openScreen("ownerScreen"); };
+$("ownerBtn").onclick = () => { if (!staff()) document.querySelector('.tabs .btn[data-tab="worlds"]').click(); openScreen("ownerScreen"); };
 
 // ---------------------------------------------------------------- scene settings (saved in this browser)
 function loadScene() {
@@ -363,7 +397,7 @@ function renderWorlds() {
     const b = document.createElement("span");
     if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
     const m = document.createElement("span"); m.className = "wm";
-    m.textContent = st.role === "owner"
+    m.textContent = can("worlds.detail")
       ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played), fmtSize(w.mb), w.seed ? "seed " + w.seed : ""].filter(Boolean).join(" \u00b7 ")
       : fmtAgo(w.played);
     li.append(n, b, m);
@@ -452,9 +486,12 @@ function renderPlayers() {
     const op = document.createElement("button"); op.className = "btn"; op.type = "button";
     op.textContent = "OP"; op.setAttribute("aria-pressed", p.op ? "true" : "false"); op.title = "Operator";
     op.onclick = () => playerAction(p.op ? "deop" : "op", p.name);
+    // Operators are the owner's to hand out; without that the button only shows who is one.
+    if (!can("players.ops")) { op.disabled = true; op.title = p.op ? "Operator (only the owner can change this)" : "Only the owner can make operators"; }
     const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
     x.setAttribute("aria-label", "Remove " + p.name);
     x.onclick = () => playerAction("remove", p.name);
+    if (p.protected) { x.disabled = true; x.title = "Only the owner can remove this player"; }
     li.append(headFor(p.name), n, op, x); ul.appendChild(li);
   });
 }
@@ -481,7 +518,7 @@ function bToast(msg, isErr) {
 const backupsOpen = () => $("ownerScreen").classList.contains("on") && $("pane-backups").classList.contains("on");
 async function loadBackups() {
   clearTimeout(bkTimer);
-  if (!(st && st.role === "owner" && st.backups)) return;
+  if (!(can("backup.list") && st.backups)) return;
   try { bk = await call("GET", "/api/backups"); renderBackups(); }
   catch (e) { bToast(e.message, true); }
   if (backupsOpen()) bkTimer = setTimeout(loadBackups, bk && bk.restore && bk.restore.state === "pending" ? 5000 : 30000);
@@ -608,7 +645,7 @@ function fmtSeen(ts) {
   return d < 30 * 86400 ? "seen " + Math.floor(d / 86400) + (d < 2 * 86400 ? " day ago" : " days ago") : "seen " + new Date(ts * 1000).toLocaleDateString();
 }
 function renderActivity() {
-  if (!st || st.role !== "owner") return;
+  if (!can("activity")) return;
   const a = st.activity, b = st.budget, ul = $("actList"), sp = $("aSpark");
   if (b) { const v = budgetView(b); $("aCost").textContent = v.spent; $("aLock").textContent = v.chip; $("aLock").classList.toggle("locked", b.locked); }
   ul.textContent = ""; sp.textContent = "";
@@ -649,7 +686,7 @@ function renderActivity() {
 // redacted, capped) and are only ever put on the page with textContent.
 const LOG_REFRESH = 10000, LOG_MAX_ROWS = 800;
 const LG = { data: null, src: "mc", levels: { info: true, warn: true, error: true }, busy: false, err: "" };
-const logsOpen = () => !!(st && st.role === "owner" && $("ownerScreen").classList.contains("on") && $("pane-logs").classList.contains("on") && !document.hidden);
+const logsOpen = () => !!(can("logs") && $("ownerScreen").classList.contains("on") && $("pane-logs").classList.contains("on") && !document.hidden);
 function renderLogs(toEnd) {
   const box = $("logBox"), atEnd = toEnd || box.scrollHeight - box.scrollTop - box.clientHeight < 24;
   const q = $("logSearch").value.trim().toLowerCase();

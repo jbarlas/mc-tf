@@ -43,16 +43,20 @@ class Base(unittest.TestCase):
     def status(self, key, gtoken=None):
         return call(self.main, "GET", "/api/status", key, gtoken=gtoken)[1]
 
+    def signin(self, token):
+        """The sign-in state the owner link is told for this token."""
+        return self.status(OWNER, token)["signin"]["state"]
+
 
 class OwnerNeedsBoth(Base):
     def test_owner_key_and_sign_in_is_owner(self):
         st = self.status(OWNER, id_token())
-        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok", "client_id": CLIENT_ID}))
+        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok", "prompt": True, "client_id": CLIENT_ID}))
         self.assertIn("players", st)
 
     def test_owner_key_alone_is_exactly_a_friend(self):
         owner_link, friend = self.status(OWNER), self.status(FRIEND)
-        self.assertEqual(owner_link.pop("signin"), {"state": "needed", "client_id": CLIENT_ID})
+        self.assertEqual(owner_link.pop("signin"), {"state": "needed", "prompt": True, "client_id": CLIENT_ID})
         self.assertEqual(owner_link, friend)  # same role, same fields, no owner data
         self.assertEqual(friend["role"], "friend")
         for path, body in OWNER_POSTS:
@@ -208,20 +212,20 @@ class Certs(Base):
         fetches = []
         self.main._fetch_google_certs = lambda: fetches.append(1) or dict(FAKE_CERTS)
         for _ in range(5):
-            self.assertEqual(self.main.google_signin(id_token()), "ok")
+            self.assertEqual(self.signin(id_token()), "ok")
         self.assertEqual(len(fetches), 1)
         for _ in range(5):  # a flood of bad tokens can't make us hammer Google
-            self.assertEqual(self.main.google_signin(id_token(kid="nope")), "invalid")
+            self.assertEqual(self.signin(id_token(kid="nope")), "invalid")
         self.assertEqual(len(fetches), 1)
 
     def test_rotation_picks_up_a_new_key(self):
         certs = [{"old": "pem"}]
         self.main._fetch_google_certs = lambda: dict(certs[0])
-        self.assertEqual(self.main.google_signin(id_token(kid="old")), "ok")
+        self.assertEqual(self.signin(id_token(kid="old")), "ok")
         certs[0] = {"kid-2": "pem"}
-        self.assertEqual(self.main.google_signin(id_token(kid="kid-2")), "invalid")  # too soon to refetch
+        self.assertEqual(self.signin(id_token(kid="kid-2")), "invalid")  # too soon to refetch
         self.main._certs["tried"] -= self.main.CERTS_MIN_REFETCH + 1
-        self.assertEqual(self.main.google_signin(id_token(kid="kid-2")), "ok")
+        self.assertEqual(self.signin(id_token(kid="kid-2")), "ok")
 
     def test_unreachable_google_fails_closed(self):
         def down():
@@ -270,7 +274,7 @@ class NotConfigured(Base):
 
     def test_nobody_is_owner_and_page_keeps_the_same_origin_csp(self):
         st = self.status(OWNER, id_token())
-        self.assertEqual((st["role"], st["signin"]), ("friend", {"state": "off", "client_id": None}))
+        self.assertEqual((st["role"], st["signin"]), ("friend", {"state": "off", "prompt": True, "client_id": None}))
         self.assertEqual(call(self.main, "POST", "/api/stop", OWNER, {}, id_token())[0], 403)
         self.assertEqual(self.jwt.calls, [])
         _, code, h = self.main.page(FakeRequest("GET", "/"))
@@ -328,7 +332,8 @@ class PageSource(unittest.TestCase):
             self.html = f.read()
 
     def test_no_third_party_script_in_the_html(self):
-        self.assertNotIn("google", self.html.lower().replace("google sign-in", ""))
+        for host in ("google.com", "gstatic", "googleapis", "/gsi/", "//"):  # no address of anyone else's
+            self.assertNotIn(host, self.html.lower().replace("https://creativecommons.org/", ""))
         srcs = re.findall(r"<script([^>]*)>", self.html)
         self.assertTrue(srcs)
         for attrs in srcs:  # every script is one of our own files

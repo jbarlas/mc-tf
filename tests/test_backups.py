@@ -221,29 +221,32 @@ class PageBase(unittest.TestCase):
 
 
 class PageBackups(PageBase):
-    def test_everything_is_owner_only(self):
+    def test_a_key_alone_gets_nothing(self):
         for method, path in (("GET", "/api/backups"), ("POST", "/api/backups/now"), ("POST", "/api/backups/restore"),
                              ("POST", "/api/backups/export"), ("POST", "/api/backups/download")):
             for key in (FRIEND, OWNER):   # the owner key alone, without the Google sign-in, is a friend
                 code, body = call(self.main, method, path, key, {} if method == "POST" else None, signed_in=False)
                 self.assertEqual(code, 403, path)
-                self.assertTrue(body["error"].startswith("Only the owner can"))
+                self.assertRegex(body["error"], r"^Only the owner( or a moderator)? can ")
             self.assertEqual(call(self.main, method, path, "wrong", {})[0], 404, path)
         self.assertEqual((self.asked, self.api.calls), ([], []))
 
-    def test_owner_gate_is_one_helper(self):
-        self.assertIsNone(self.main.owner_only("owner", "x"))
-        self.assertEqual(self.main.owner_only("friend", "do it"), (403, {"error": "Only the owner can do it."}))
-        self.assertEqual(self.main.owner_only(None, "do it")[0], 403)
-        self.assertTrue(self.main.is_owner("owner"))
-        self.assertFalse(self.main.is_owner("friend") or self.main.is_owner(None))
-        self.main.owner_only = lambda role, what: (403, {"error": "closed"})   # e.g. a sign-in layer on top
-        for method, path in (("GET", "/api/backups"), ("POST", "/api/backups/now"), ("POST", "/api/backups/restore"),
-                             ("POST", "/api/backups/export"), ("POST", "/api/backups/download"), ("POST", "/api/stop"),
-                             ("POST", "/api/world/create"), ("POST", "/api/world/delete"), ("POST", "/api/players"),
-                             ("POST", "/api/world/switch")):
-            self.assertEqual(call(self.main, method, path, OWNER, {} if method == "POST" else None),
-                             (403, {"error": "closed"}), path)
+    def test_every_backup_action_goes_through_the_permission_table(self):
+        # Who may do what is main.PERMS (role x action for every route: tests/test_roles.py).
+        # Take a permission away from everyone and its routes close, the owner's included.
+        routes = {"backup.list": [("GET", "/api/backups")], "backup.now": [("POST", "/api/backups/now")],
+                  "backup.restore": [("POST", "/api/backups/restore")],
+                  "backup.export": [("POST", "/api/backups/export"), ("POST", "/api/backups/download")]}
+        for perm, paths in routes.items():
+            saved = self.main.PERMS[perm]
+            self.main.PERMS[perm] = ()
+            try:
+                for method, path in paths:
+                    self.assertEqual(call(self.main, method, path, OWNER, {} if method == "POST" else None)[0], 403, path)
+            finally:
+                self.main.PERMS[perm] = saved
+        self.assertEqual(self.asked, [])
+        self.assertFalse(hasattr(self.main, "owner_only") or hasattr(self.main, "is_owner"))
 
     def test_list_is_revalidated(self):
         b = self.main.backups

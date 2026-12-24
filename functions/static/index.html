@@ -41,12 +41,13 @@
     </div>
     <div class="half owner-only">
       <button class="btn" id="ownerBtn" type="button">OWNER TOOLS</button>
-      <button class="btn stop" id="stopBtn" type="button">STOP SERVER</button>
+      <button class="btn stop" id="stopBtn" type="button" data-can="stop">STOP SERVER</button>
     </div>
   </nav>
 
-  <!-- Owner link only: Google sign-in unlocks Owner tools (see app.js "owner sign-in"). -->
-  <section class="signin hide" id="signinBox" aria-label="Owner sign-in">
+  <!-- Google sign-in for the owner (owner link) and moderators (any link): see app.js "sign-in". -->
+  <button class="linkbtn mod-signin hide" id="modSignBtn" type="button">MODERATOR SIGN-IN</button>
+  <section class="signin hide" id="signinBox" aria-label="Sign in">
     <p class="signin-note" id="signinNote" role="status"></p>
     <div class="gbtn" id="gbtn"></div>
   </section>
@@ -128,12 +129,13 @@
   <div class="menu-panel tools">
     <div class="tabs" role="tablist">
       <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="create">NEW WORLD</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="players">PLAYERS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="backups" id="backupsTab">BACKUPS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="budget">BUDGET</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="activity">ACTIVITY</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="logs">LOGS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="create" data-can="world.create">NEW WORLD</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="players" data-can="players">PLAYERS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="backups" id="backupsTab" data-can="backup.list">BACKUPS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="budget" data-can="budget.view">BUDGET</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="activity" data-can="activity">ACTIVITY</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="logs" data-can="logs">LOGS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="roles" data-can="roles.view">ROLES</button>
     </div>
 
     <div class="pane on" id="pane-worlds">
@@ -144,20 +146,20 @@
       </div>
       <div class="row-actions gap-below">
         <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
-        <button class="btn stop" id="delBtn" type="button">DELETE...</button>
+        <button class="btn stop" id="delBtn" type="button" data-can="world.delete">DELETE...</button>
       </div>
       <div class="warnbox" id="delBox">
         <p>Delete <b id="delName"></b> for good? Type its name to confirm. (The world disk is backed up first; see Backups.)</p>
         <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
       </div>
-      <div class="disk">
+      <div class="disk" data-can="worlds.detail">
         <div class="brow brow-small"><span>WORLD DISK</span><span id="diskText"></span></div>
         <div class="bar"><i id="diskFill"></i></div>
         <p class="small">Grow it with <code>world_disk_gb</code> and an apply when it passes about 80%.</p>
       </div>
       <p class="load-err" id="agentErr" role="status"></p>
-      <p class="small" id="friendsNote"></p>
+      <p class="small" id="friendsNote" data-can="worlds.detail"></p>
     </div>
 
     <div class="pane" id="pane-create">
@@ -205,8 +207,8 @@
       <ul class="worlds backups" id="backupList"></ul>
       <div class="row-actions gap-below">
         <button class="btn go" id="bNow" type="button">BACK UP NOW</button>
-        <button class="btn warn" id="bRestoreBtn" type="button" disabled>RESTORE...</button>
-        <button class="btn" id="bZip" type="button">DOWNLOAD WORLD (.ZIP)</button>
+        <button class="btn warn" id="bRestoreBtn" type="button" data-can="backup.restore" disabled>RESTORE...</button>
+        <button class="btn" id="bZip" type="button" data-can="backup.export">DOWNLOAD WORLD (.ZIP)</button>
       </div>
       <div class="warnbox" id="bRestoreBox">
         <p>Replace the <b>whole world disk</b> (every world) with the backup from <b id="bRestoreName"></b>? The server is stopped and the current disk is backed up first. Type the current world's name (<b id="bWorldName"></b>) to confirm.</p>
@@ -230,7 +232,7 @@
     <div class="pane" id="pane-activity">
       <div class="tiles">
         <div class="tile"><span class="tl">SERVER HOURS THIS MONTH</span><span class="tv" id="aHours">--</span></div>
-        <div class="tile"><span class="tl">COST THIS MONTH</span><span class="tv" id="aCost">--</span>
+        <div class="tile" data-can="budget.view"><span class="tl">COST THIS MONTH</span><span class="tv" id="aCost">--</span>
           <span class="chip" id="aLock">UNLOCKED</span></div>
         <div class="tile wide-tile"><span class="tl">SESSIONS PER DAY, LAST 14 DAYS</span>
           <div class="spark" id="aSpark" role="img" aria-label=""></div>
@@ -262,9 +264,19 @@
       <p class="small" id="logNote" role="status"></p>
       <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Agent: what the VM's settings agent did since it booted. Page: this page's own recent problems.</p>
     </div>
+
+    <div class="pane" id="pane-roles">
+      <h3>OWNER</h3>
+      <p class="muted lead">You. Owners are set with <code>owner_emails</code>.</p>
+      <h3>MODERATORS</h3>
+      <ul class="players roles" id="modList"></ul>
+      <p class="small" id="modNote"></p>
+      <p class="small">Moderators open the normal start link, press <b>Moderator sign-in</b> and sign in with Google. They can add players and remove ordinary players, switch worlds, start and stop, take a backup, and read Logs and Activity. They can't make or remove operators, remove an operator or your own player, create or delete worlds, restore a backup or download a world, see the budget or start past the budget lock, or see this list.</p>
+      <p class="small">Read only here. To change it: edit <code>moderator_emails</code> in <code>terraform.tfvars</code>, add the person as a test user of the Google sign-in app, then apply (README, "Moderators").</p>
+    </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
-  <button class="linkbtn owner-signout" id="signOutBtn" type="button">SIGN OUT OF OWNER TOOLS</button>
+  <button class="linkbtn owner-signout" id="signOutBtn" type="button">SIGN OUT</button>
 </section>
 
 <div class="egg" id="egg" hidden></div>

@@ -207,7 +207,9 @@ class Activity(unittest.TestCase):
             self.assertNotIn(banned, js)
         self.assertNotIn("style=", html)  # the CSP allows no inline styles
         # Friends never see the owner's tabs (the data isn't sent to them either: see test_stats).
-        self.assertIn('body:not(.owner) .tabs .btn:not([data-tab="worlds"]) { display: none; }', css)
+        # Hidden unless the server says this visitor may see it (owner and moderators; tests/test_roles.py).
+        self.assertIn('[data-can]:not(.can) { display: none !important; }', css)
+        self.assertRegex(html, r'<button[^>]*data-tab="activity"[^>]*data-can="activity"')
 
 
 class Logs(unittest.TestCase):

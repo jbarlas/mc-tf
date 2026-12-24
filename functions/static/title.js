@@ -22,7 +22,7 @@ function tabTitle(st) {
   if (!st) return "Minecraft server";
   const w = String(st.running_world || st.world || "server");
   const name = w.charAt(0).toUpperCase() + w.slice(1);
-  return name + " \u00b7 " + tabStatus(st) + (st.role === "owner" ? " \u00b7 Owner" : "");
+  return name + " \u00b7 " + tabStatus(st) + (st.role === "owner" ? " \u00b7 Owner" : st.role === "moderator" ? " \u00b7 Moderator" : "");
 }
 
 function tabOnline(st) {

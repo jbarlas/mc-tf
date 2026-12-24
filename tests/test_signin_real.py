@@ -56,6 +56,10 @@ class RealSignatures(unittest.TestCase):
         self.main.ping_cached = lambda host, port: None
         self.main._api = FakeCompute(self.main)
 
+    def signin(self, token):
+        out, _, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, gtoken=token))
+        return json.loads(out)["signin"]["state"]
+
     def claims(self, **over):
         now = int(time.time())
         c = {"iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": OWNER_EMAIL, "email_verified": True,
@@ -93,25 +97,41 @@ class RealSignatures(unittest.TestCase):
         }
         for name, token in cases.items():
             with self.subTest(name):
-                self.assertEqual(self.main.google_signin(token), "invalid")
+                self.assertEqual(self.signin(token), "invalid")
                 out, _, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, gtoken=token))
                 self.assertEqual(json.loads(out)["role"], "friend")
 
     def test_real_signature_but_not_an_owner(self):
-        self.assertEqual(self.main.google_signin(self.token(email="someone@example.com")), "denied")
-        self.assertEqual(self.main.google_signin(self.token(email_verified=False)), "denied")
+        self.assertEqual(self.signin(self.token(email="someone@example.com")), "denied")
+        self.assertEqual(self.signin(self.token(email_verified=False)), "denied")
 
     def test_a_token_without_a_key_id_still_needs_a_real_signature(self):
         # The library then tries every certificate: still a genuine check.
-        self.assertEqual(self.main.google_signin(self.token(kid=None)), "ok")
-        self.assertEqual(self.main.google_signin(self.token(key=self.other_key, kid=None)), "invalid")
+        self.assertEqual(self.signin(self.token(kid=None)), "ok")
+        self.assertEqual(self.signin(self.token(key=self.other_key, kid=None)), "invalid")
+
+    def test_moderator_with_a_real_signature(self):
+        self.main = load_main(real_jwt=JWT, MODERATOR_EMAILS="mod@example.com")
+        self.addCleanup(os.environ.pop, "MODERATOR_EMAILS", None)
+        self.main._fetch_google_certs = lambda: {"g1": self.google_cert}
+        self.main.ping_cached = lambda host, port: None
+        self.main._api = FakeCompute(self.main)
+
+        def role(key, token):
+            out, _, _ = self.main.page(FakeRequest("GET", "/api/status", key, gtoken=token))
+            return json.loads(out)["role"]
+        self.assertEqual(role("friend-token", self.token(email="mod@example.com")), "moderator")
+        self.assertEqual(role(OWNER, self.token(email="mod@example.com")), "moderator")
+        self.assertEqual(role(OWNER, self.token()), "owner")
+        self.assertEqual(role("friend-token", self.token(email="mod@example.com", key=self.other_key)), "friend")
+        self.assertEqual(role("friend-token", self.token(email="someone@example.com")), "friend")
 
     def test_key_rotation_with_real_certificates(self):
         self.main._fetch_google_certs = lambda: {"old": self.other_cert}
-        self.assertEqual(self.main.google_signin(self.token()), "invalid")
+        self.assertEqual(self.signin(self.token()), "invalid")
         self.main._fetch_google_certs = lambda: {"g1": self.google_cert}
         self.main._certs["tried"] -= self.main.CERTS_MIN_REFETCH + 1
-        self.assertEqual(self.main.google_signin(self.token()), "ok")
+        self.assertEqual(self.signin(self.token()), "ok")
 
 
 if __name__ == "__main__":

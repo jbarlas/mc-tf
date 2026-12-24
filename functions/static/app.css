@@ -220,9 +220,12 @@ body.owner .owner-only { display: grid; }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } .pbar i { transition: none; } }
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .toast.err { color: #ffb4a8; }
-body.can-switch .owner-only { display: grid; }
-body:not(.owner) #stopBtn, body:not(.owner) #delBtn, body:not(.owner) .disk,
-body:not(.owner) #friendsNote, body:not(.owner) .tabs .btn:not([data-tab="worlds"]) { display: none; }
+body.can-switch .owner-only, body.staff .owner-only { display: grid; }
+/* Anything marked with a permission stays hidden until the server's status says this visitor has it
+   (render() adds .can). Hiding is for tidiness only: the server checks every action itself. */
+[data-can]:not(.can) { display: none !important; }
+.mod-signin { color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; flex: none; }
+.roles li { display: block; font: 12px/1.6 var(--body); color: var(--light); overflow-wrap: anywhere; }
 .row-actions .btn { min-width: 0; overflow-wrap: anywhere; }
 .menu-panel summary { font: 10px/1.5 var(--pix); color: #ffd36b; cursor: pointer; margin: 14px 0 8px; }
 #agentErr { color: #ffb4a8; font: 12px/1.5 var(--body); margin: 0 0 8px; } #agentErr:empty { display: none; }

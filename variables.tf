@@ -248,6 +248,31 @@ variable "owner_emails" {
   }
 }
 
+variable "moderator_emails" {
+  description = "Google account e-mail(s) of moderators. With the normal start link plus a Google sign-in they can manage players and operators, switch worlds, start and stop, and read logs and activity; they can't delete or create worlds, touch the budget or see roles. Needs owner_emails and google_oauth_client_id. Keep in terraform.tfvars; never commit it."
+  type        = list(string)
+  default     = []
+  sensitive   = true
+
+  validation {
+    condition = length(var.moderator_emails) <= 20 && alltrue([
+      for e in var.moderator_emails : can(regex("^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\\.[A-Za-z]{2,24}$", e))
+    ])
+    error_message = "Give at most 20 plain e-mail addresses, e.g. [\"friend@gmail.com\"]."
+  }
+}
+
+variable "owner_minecraft_name" {
+  description = "Your own Minecraft username. Moderators can't remove it from the allowlist (operators are owner-only anyway). Optional; keep in terraform.tfvars."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.owner_minecraft_name == "" || can(regex("^[A-Za-z0-9_]{3,16}$", var.owner_minecraft_name))
+    error_message = "A Minecraft username: 3-16 letters, digits or _."
+  }
+}
+
 variable "google_oauth_client_id" {
   description = "OAuth 2.0 Web client ID for Google sign-in on the start page (ends in .apps.googleusercontent.com). Created once in the console: README \"Owner sign-in\". Not a secret, but keep it in terraform.tfvars."
   type        = string
