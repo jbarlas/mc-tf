@@ -363,6 +363,7 @@ class PlainWords(unittest.TestCase):
 
     def test_only_the_owner_is_pointed_at_logs(self):
         main = load_main()
+        main.print = lambda *a, **k: None   # _backup_fail logs what it was given
         self.assertEqual(main.with_detail("It broke.", "apply_failed", "owner"), "It broke. Details: journalctl -u mc-agent on the VM.")
         self.assertEqual(main.with_detail("It broke.", "apply_failed", "moderator"), "It broke. Tell the owner.")
         self.assertEqual(main.with_detail("Later.", "players_later", "moderator"), "Later.")   # nothing to look up: unchanged
