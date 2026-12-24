@@ -54,8 +54,8 @@ class Route(unittest.TestCase):
         self.assertEqual(self.get(cookies={"__session": "s.x"})[0], anon)
 
     def test_only_get(self):
-        body, code, _ = self.main.page(FakeRequest("POST", "/privacy"))
-        self.assertEqual(code, 404)
+        body, code, headers = self.main.page(FakeRequest("POST", "/privacy"))
+        self.assertEqual((code, headers["Allow"], body), (405, "GET", self.main.WRONG_METHOD_PAGE))
 
     def test_static_and_strict(self):
         html = self.get()[0].decode()

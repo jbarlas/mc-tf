@@ -1240,14 +1240,19 @@ def signin_rejected(result):
 
 
 _signin_lock = threading.Lock()
-NOT_FOUND_PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">"
-                  b"<title>Not found</title></head><body><p>Not found.</p><p><a href=\"/\">Back to the page</a></p></body></html>")
 
 
 def not_found():
     """The 404 for an address a browser may be looking at (anything outside /api/): one fixed
-    page, the same whatever the reason. A sign-in that took too long ends here, hence the link."""
-    return NOT_FOUND_PAGE, 404, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+    page, the same whatever the reason. A sign-in that took too long ends here, hence the button."""
+    return NOT_FOUND_PAGE, 404, dict(ERROR_HEADERS)
+
+
+def wrong_method():
+    """The 405 for a public address (the page, the privacy note, a static file) asked for with
+    anything but GET. Those addresses are no secret, so saying they exist tells nobody anything;
+    the API and the sign-in callback keep their plain 404 for a wrong method."""
+    return WRONG_METHOD_PAGE, 405, {**ERROR_HEADERS, "Allow": "GET"}
 
 
 def signout():
@@ -2631,6 +2636,33 @@ SECURITY_HEADERS = {
 INDEX_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8",
                  "Cross-Origin-Opener-Policy": "same-origin"}
 PRIVACY_HEADERS = {**INDEX_HEADERS, "X-Robots-Tag": "noindex"}
+ERROR_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+
+
+def error_page(code, title, say):
+    """One error page: the sign, the puzzled dog (our own art) and the way back. Fixed text only:
+    nothing from the request (its address, its method, a header) and nothing about what went
+    wrong is ever written into it. The button goes to the bare page address; the link's key is
+    not in it (the page keeps a link that worked in the browser's own storage)."""
+    return _versioned((
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
+        '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">\n'
+        f'<title>{title}</title>\n'
+        '<link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">'
+        '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">\n'
+        '<link rel="stylesheet" href="/static/error.css"></head>\n'
+        '<body><main class="oops">\n'
+        '<img class="dog" src="/static/dog-puzzled.svg" alt="" width="132" height="120">\n'
+        f'<div class="plaque"><p class="code">{code}</p><h1>{title}</h1><p class="say">{say}</p></div>\n'
+        '<a class="btn" href="/">BACK TO THE PAGE</a>\n'
+        '</main></body></html>\n').encode())
+
+
+# Built once, at import: answering with one can't fail, whatever else has.
+NOT_FOUND_PAGE = error_page(404, "NOTHING HERE", "This address doesn't lead anywhere. The dog looked twice.")
+WRONG_METHOD_PAGE = error_page(405, "WRONG WAY IN", "That isn't how this address is used. Head back and try from the page.")
+SERVER_ERROR_PAGE = error_page(500, "SOMETHING BROKE", "It's not you, it's the server. Try again in a minute.")
 MAX_BODY = 4096
 
 
@@ -2707,11 +2739,7 @@ def page(request):
         traceback.print_exc()   # Cloud Logging
         if (getattr(request, "path", "") or "").startswith("/api/"):
             return _json(500, {"error": "Something went wrong on the server. Try again in a minute."})
-        return SERVER_ERROR_PAGE, 500, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
-
-
-SERVER_ERROR_PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">"
-                     b"<title>Error</title></head><body><p>Something went wrong. Try again in a minute.</p></body></html>")
+        return SERVER_ERROR_PAGE, 500, dict(ERROR_HEADERS)
 
 
 def _page(request):
@@ -2731,6 +2759,9 @@ def _page(request):
         asked = request.args.get("v")
         cache = STATIC_CACHE_FOREVER if asked == STATIC_VERSIONS[path] else STATIC_CACHE_UNVERSIONED if asked is None else NO_STORE
         return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": cache}
+
+    if path in ("/", "/privacy") or path in STATIC:   # public addresses, but GET only
+        return wrong_method()
 
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.
     # (The route is checked first: nothing but a real route reads any header.)

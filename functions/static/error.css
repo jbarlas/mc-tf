@@ -1,0 +1,36 @@
+/* The error pages (404, 405, 500; main.py error_page): the start page's night sky, its plank sign
+   and a stone button, with our own puzzled dog (scripts/make-error-art.py). No script at all.
+   The font is the page's own (see app.css); the planks are Pixel Perfection (CC BY-SA 4.0). */
+@font-face { font-family: "Press Start 2P"; src: url(/static/ps2p.ttf) format("truetype"); font-display: swap; }
+:root { --pix: "Press Start 2P", ui-monospace, Menlo, Consolas, monospace; --body: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+* { box-sizing: border-box; }
+html { height: 100%; background: #0d1020; }
+/* A few fixed stars, then the sky: darker at the top, like the page's night scene. */
+body { margin: 0; min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px 12px 32px;
+  background:
+    radial-gradient(2px 2px at 12% 18%, #fff 50%, transparent 51%), radial-gradient(2px 2px at 78% 12%, #dfe6ff 50%, transparent 51%),
+    radial-gradient(2px 2px at 34% 8%, #cfd8ff 50%, transparent 51%), radial-gradient(2px 2px at 91% 34%, #fff 50%, transparent 51%),
+    radial-gradient(2px 2px at 6% 52%, #cfd8ff 50%, transparent 51%), radial-gradient(2px 2px at 58% 24%, #fff 50%, transparent 51%),
+    radial-gradient(2px 2px at 22% 78%, #dfe6ff 50%, transparent 51%), radial-gradient(2px 2px at 84% 70%, #cfd8ff 50%, transparent 51%),
+    radial-gradient(2px 2px at 47% 90%, #fff 50%, transparent 51%), radial-gradient(2px 2px at 68% 56%, #dfe6ff 50%, transparent 51%),
+    linear-gradient(#0a0d1c, #131a36 70%, #1b2448) #0d1020; }
+.oops { width: min(100%, 400px); display: flex; flex-direction: column; align-items: center; }
+/* The dog sits on the sign's top edge. */
+.dog { display: block; width: 132px; height: 120px; margin: 0 0 -6px; position: relative; z-index: 1; image-rendering: pixelated; image-rendering: crisp-edges; }
+.plaque { width: 100%; padding: 22px 16px 18px; text-align: center; color: #2b1a0c;
+  background: #c0905a url(/static/textures/oak_planks.png) 0 0 / 48px 48px repeat; image-rendering: pixelated;
+  box-shadow: inset 0 0 0 3px #6b4320, inset 0 0 0 6px #43280f, 0 6px 0 rgba(0,0,0,.3); }
+.code { font: 40px/1 var(--pix); margin: 0 0 12px; color: #fff4dc; text-shadow: 4px 4px 0 #2b1a0c; }
+h1 { font: 15px/1.4 var(--pix); margin: 0 0 12px; color: #fff4dc; text-shadow: 2px 2px 0 #2b1a0c; overflow-wrap: anywhere; }
+.say { display: inline-block; font: 13px/1.55 var(--body); margin: 0; padding: 6px 10px; color: #2b1a0c; background: rgba(255, 238, 205, .82);
+  box-shadow: inset 0 0 0 2px rgba(43,26,12,.45); }
+/* The page's stone button, as a link. The page paints its stone texture from a script; here the
+   stone is two flat greys in a brick pattern. */
+.btn { display: block; width: 100%; margin: 16px 0 0; padding: 20px 10px; font: 14px/1.3 var(--pix); text-align: center; text-decoration: none;
+  color: #f0f0f0; text-shadow: 2px 2px 0 #333; touch-action: manipulation;
+  background: linear-gradient(90deg, rgba(0,0,0,.07) 50%, transparent 50%) 0 0 / 16px 16px, linear-gradient(rgba(255,255,255,.05) 50%, transparent 50%) 0 0 / 16px 16px, #7a7a7a;
+  box-shadow: inset 0 0 0 2px #111, inset 4px 4px 0 rgba(255,255,255,.32), inset -4px -4px 0 rgba(0,0,0,.38), 0 6px 0 rgba(0,0,0,.3); }
+.btn:hover { color: #ffffa0; box-shadow: inset 0 0 0 2px #f5f5f5, inset 4px 4px 0 rgba(255,255,255,.4), inset -4px -4px 0 rgba(0,0,0,.35), 0 6px 0 rgba(0,0,0,.3); }
+.btn:active { transform: translateY(1px); box-shadow: inset 0 0 0 2px #111, inset -4px -4px 0 rgba(255,255,255,.22), inset 4px 4px 0 rgba(0,0,0,.4), 0 5px 0 rgba(0,0,0,.3); }
+.btn:focus-visible { outline: 3px solid #fff3b0; outline-offset: 3px; }
+@media (max-width: 360px) { .code { font-size: 32px; } h1 { font-size: 13px; } .btn { font-size: 12px; } }
