@@ -38,7 +38,9 @@ for (const [name, base] of [["behind Hosting", HOSTED], ["on its own address", D
   ok(name + ": a visitor with the link is a friend, offered sign-in", (await role()) === "friend/needed", await role());
   const q = await signIn();
   ok(name + ": Google is asked to send the browser back to this address", q && q.redirect_uri === base + "/signin" && q.response_mode === "form_post", q && q.redirect_uri);
-  ok(name + ": back on the page as the owner, the key not in the address", (await role()) === "owner/ok" && (await p.eval("location.href")) === base + "/", await p.eval("location.href"));
+  // The key left the address before the trip (Google never saw it); back on the page it is put back in the fragment only (#37).
+  ok(name + ": back on the page as the owner, the key back in the fragment only and never sent to Google",
+    (await role()) === "owner/ok" && (await p.eval("location.href")) === base + "/#k=" + KEY && !JSON.stringify(q).includes(KEY), await p.eval("location.pathname + location.search"));
   const cs = await cookies(base), c = cs[0] || {};
   ok(name + ": one cookie, __session, that scripts can't read: Secure, HttpOnly, SameSite=Lax, this host only",
     cs.length === 1 && c.name === "__session" && c.value.startsWith("s.") && c.httpOnly && c.secure && c.sameSite === "Lax" && !c.domain.startsWith(".") && (await p.eval("document.cookie")) === "",
