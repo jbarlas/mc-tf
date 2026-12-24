@@ -292,5 +292,39 @@ class EmptyStates(unittest.TestCase):
         self.assertNotIn("end of each boot", fn)
 
 
+class RolesPane(unittest.TestCase):
+    """#23: what moderators can and can't do is two short lists, and they agree with the server's table."""
+    CAN = {"players": "add players", "stop": "stop the server", "world.switch": "switch worlds",
+           "backup.now": "take a backup", "logs": "Logs", "activity": "Activity"}
+    CANT = {"players.ops": "operators", "world.create": "create", "world.rename": "rename", "world.delete": "delete worlds",
+            "backup.restore": "restore a backup", "backup.export": "download a world", "budget.view": "see the budget",
+            "budget.override": "start past the budget limit", "roles.view": "see this list"}
+
+    def test_two_lists_that_match_what_the_server_allows(self):
+        pane = section(read("index.html"), 'id="pane-roles"', "</section>")
+        can = section(pane, "<h4>MODERATORS CAN</h4>", "</ul>")
+        cant = section(pane, "<h4>MODERATORS CAN'T</h4>", "</ul>")
+        main = load_main()
+        for perm, words in self.CAN.items():
+            self.assertTrue(main.may("moderator", perm), perm)
+            self.assertIn(words, can)
+        for perm, words in self.CANT.items():
+            self.assertFalse(main.may("moderator", perm), perm)
+            self.assertIn(words, cant)
+        # every permission a moderator lacks is in the second list (a new owner-only one must be added here)
+        self.assertEqual({p for p in main.PERMS if not main.may("moderator", p)} - {"world.adopt", "worlds.detail", "dns.error"},
+                         set(self.CANT))
+        for li in re.findall(r"<li>(.*?)</li>", can + cant):
+            self.assertLess(len(li.split()), 14, li)                        # short lines, not one 60-word sentence
+
+    def test_setup_line_names_the_real_steps(self):
+        pane = section(read("index.html"), 'id="pane-roles"', "</section>")
+        for text in ("<code>moderator_emails</code>", "<code>terraform.tfvars</code>", "Test users", "<code>./scripts/tf.sh apply</code>",
+                     "press <b>Sign in with Google</b>"):
+            self.assertIn(text, pane)
+        self.assertNotIn("Moderator sign-in", pane)                         # that button is gone (one link, Google decides the role)
+        self.assertNotIn("test user of the Google sign-in app", pane)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -265,6 +265,11 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .mod-signin { color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; flex: none; }
 .roles li { display: block; font: 12px/1.6 var(--body); color: var(--light); overflow-wrap: anywhere; }
 .row-actions .btn { min-width: 0; overflow-wrap: anywhere; }
+/* Roles: what moderators can and can't do, as two short lists side by side (stacked on phones). */
+.cando { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; margin: 10px 0 4px; }
+.cando h4 { font: 8px/1.5 var(--pix); margin: 0 0 6px; color: #b6ff8f; } .cando div + div h4 { color: #ff9c8f; }
+.menu-panel .cando ul { font: 12px/1.5 var(--body); padding-left: 18px; }
+@media (max-width: 520px) { .cando { grid-template-columns: 1fr; } }
 .menu-panel summary { font: 10px/1.5 var(--pix); color: #ffd36b; cursor: pointer; margin: 14px 0 8px; }
 #agentErr { color: #ffb4a8; font: 12px/1.5 var(--body); margin: 0 0 8px; } #agentErr:empty { display: none; }
 

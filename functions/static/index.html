@@ -317,12 +317,34 @@
 
     <div class="pane" id="pane-roles">
       <h3>OWNER</h3>
-      <p class="muted lead">You. Owners are set with <code>owner_emails</code>.</p>
+      <p class="muted lead">You. Owners are set with <code>owner_emails</code> in <code>terraform.tfvars</code>.</p>
       <h3>MODERATORS</h3>
       <ul class="players roles" id="modList"></ul>
       <p class="small" id="modNote"></p>
-      <p class="small">Moderators open the normal start link, press <b>Sign in</b> (the G in the top-right corner) and sign in with Google. They can add players and remove ordinary players, switch worlds, start and stop, take a backup, and read Logs and Activity. They can't make or remove operators, remove an operator or your own player, create, rename or delete worlds, restore a backup or download a world, see the budget or start past the budget lock, or see this list.</p>
-      <p class="small">Read only here. To change it: edit <code>moderator_emails</code> in <code>terraform.tfvars</code>, add the person as a test user of the Google sign-in app, then apply (README, "Moderators").</p>
+      <p class="small">Moderators open the same link as everyone, press <b>Sign in</b> (the G in the top-right corner) and use their own Google account.</p>
+      <div class="cando">
+        <div>
+          <h4>MODERATORS CAN</h4>
+          <ul>
+            <li>add players, and remove ordinary players</li>
+            <li>start and stop the server</li>
+            <li>switch worlds</li>
+            <li>take a backup</li>
+            <li>read Logs and Activity</li>
+          </ul>
+        </div>
+        <div>
+          <h4>MODERATORS CAN'T</h4>
+          <ul>
+            <li>make or remove operators, or remove an operator or your own player</li>
+            <li>create, rename or delete worlds</li>
+            <li>restore a backup or download a world</li>
+            <li>see the budget, or start past the budget limit</li>
+            <li>see this list</li>
+          </ul>
+        </div>
+      </div>
+      <p class="small">This list can't be changed here. To add or remove a moderator: change <code>moderator_emails</code> in <code>terraform.tfvars</code>, add their Google address under <b>Audience &rsaquo; Test users</b> in the Google Cloud console (Google Auth Platform), then run <code>./scripts/tf.sh apply</code>. Steps: README, "Moderators".</p>
     </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
