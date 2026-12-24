@@ -308,9 +308,8 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .signin-note { font: 12px/1.5 var(--body); margin: 0; color: #ffe9c0; }
 .signin .linkbtn { margin-top: 8px; }
 .owner-signout { display: block; margin: 10px auto 0; color: #ddd; }
-/* The sign-in ran out mid-session (app.js watchSignin): the tools button stays on the menu, and an
+/* The sign-in ran out mid-session (app.js watchSignin): the tools button stays in the corner, and an
    open tools screen shows only the "sign in again" box until the visitor is back. */
-body.expired .owner-only { display: grid; grid-template-columns: 1fr; }
 body.expired #expiredBox { display: block; margin: 0; }
 body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none !important; }
 #expiredBox .err { margin: 8px 0 0; } #expiredBox .err:empty { display: none; }

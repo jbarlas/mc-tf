@@ -414,7 +414,7 @@ def with_detail(text, code, role):
     """`text`, plus where the owner can look (or, for anyone else, 'Tell the owner.')."""
     if code not in OWNER_DETAILS:
         return text
-    return f"{text} {OWNER_DETAILS[code] if role == 'owner' else 'Tell the owner.'}"
+    return f"{text} {OWNER_DETAILS[code] if may(role, 'errors.detail') else 'Tell the owner.'}"
 STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
 # The agent's progress on a world .zip (mc-export). Fixed codes, like AGENT_ERRORS.
 EXPORT_STATES = ("zipping", "uploading", "done", "failed", "no_space", "too_big")

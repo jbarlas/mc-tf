@@ -24,6 +24,12 @@ const KEYS = keyKeeper({
   setFragment: (f) => { try { history.replaceState(null, "", location.pathname + location.search + f); } catch (e) { /* the page works without it */ } },
 });
 let KEY = KEYS.key;
+// A different link pasted into this open tab only changes the fragment, which doesn't load the
+// page again by itself: do that, so the new link is the one in use.
+addEventListener("hashchange", () => {
+  const k = new URLSearchParams(location.hash.slice(1)).get("k") || "";
+  if (k && k !== KEY) location.reload();
+});
 const $ = (id) => document.getElementById(id);
 const NAME_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
@@ -312,10 +318,13 @@ function hideKey() {
 // sign says so, the tools button stays, and an open tools screen stays open behind a
 // "sign in again" box. After signing in the page reopens the tools on the tab they were on.
 let signedOut = { staff: false, expired: false };
+let signingOut = false;   // SIGN OUT was pressed: until the server agrees, nothing here is "running out"
 function watchSignin() {
   const before = signedOut.expired;
-  signedOut = signinWatch(signedOut, st);
+  if (signingOut) { signedOut = { staff: false, expired: false }; if (!staff()) signingOut = false; }
+  else signedOut = signinWatch(signedOut, st);
   if (signedOut.expired && !before && !seq) say(SIGNED_OUT_TEXT, true);
+  if (before && !signedOut.expired && $("msgLine").textContent === SIGNED_OUT_TEXT) say("");   // signed in again: the notice goes
 }
 function keepPlace() {   // on the way to Google: which tools tab was open (nothing else, and only for this tab)
   try {
@@ -366,8 +375,10 @@ $("forgetBtn").onclick = async () => {
   refresh();
 };
 $("signOutBtn").onclick = async () => {
-  signedOut = { staff: false, expired: false };   // on purpose: nothing to explain
-  try { await call("POST", "/api/signout", {}); } catch (e) { say(e.message, true); }
+  // On purpose: nothing to explain. (A status answer from before the sign-out can still arrive; signingOut covers it.)
+  signedOut = { staff: false, expired: false }; signingOut = true;
+  if ($("msgLine").textContent === SIGNED_OUT_TEXT) say("");
+  try { await call("POST", "/api/signout", {}); } catch (e) { signingOut = false; say(e.message, true); }
   closeScreen(); refresh();
 };
 

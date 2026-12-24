@@ -1,5 +1,5 @@
 "use strict";
-// Words and small decisions for the tools screens (Owner tools, Moderator tools, Worlds).
+// Words and small decisions for the tools screens (Server settings, Worlds).
 // Plain functions of their arguments: no page, no network, so tests can run them as they are
 // (tests/test_tools.py). app.js puts what they return on the page with textContent.
 
@@ -42,7 +42,8 @@ function diskText(disk) {
 // The Worlds pane's main button: one verb whatever the state. The world that is running
 // can't be played "again", so the button says so instead of offering it.
 function playButton(title, isCurrent, isRunning) {
-  return isCurrent && isRunning ? { text: title + " IS RUNNING", off: true } : { text: "PLAY " + title, off: false };
+  const name = String(title).toUpperCase();   // the button is all capitals, the world's name included
+  return isCurrent && isRunning ? { text: name + " IS RUNNING", off: true } : { text: "PLAY " + name, off: false };
 }
 
 // ---- questions asked before something that disconnects people or can't be taken back lightly
@@ -133,12 +134,14 @@ function mcStepNote(st) {
 // ---- The Google sign-in running out (about an hour)
 const SIGNED_OUT_TEXT = "Signed out after an hour. Sign in again to get your tools back.";
 // `was`: { staff, expired } after the previous status. Expired = this tab had the tools and the
-// server now says the sign-in is no longer valid. Signing out on purpose, or an account that
-// isn't staff, is not "expired": there is nothing to get back.
+// server now has no valid sign-in for it. That is "needed" in practice: the browser drops the
+// sign-in cookie a few seconds before the token inside it would be judged "invalid". SIGN OUT
+// resets `was` itself, so pressing it is not "expired"; nor is an account that isn't staff
+// ("denied"): there is nothing to get back.
 function signinWatch(was, st) {
   const si = st && st.signin, isStaff = !!st && (st.role === "owner" || st.role === "moderator");
   if (isStaff) return { staff: true, expired: false };
-  if (was && was.staff && si && si.state === "invalid") return { staff: true, expired: true };
+  if (was && was.staff && si && (si.state === "invalid" || si.state === "needed")) return { staff: true, expired: true };
   return { staff: false, expired: false };
 }
 

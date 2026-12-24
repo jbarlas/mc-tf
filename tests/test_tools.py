@@ -114,8 +114,8 @@ class WorldsList(unittest.TestCase):
     def test_one_verb_whatever_the_state(self):
         got = js('[playButton("Creative Build", false, true), playButton("Creative Build", false, false), '
                  'playButton("World", true, false), playButton("World", true, true)]')
-        self.assertEqual(got, [{"text": "PLAY Creative Build", "off": False}, {"text": "PLAY Creative Build", "off": False},
-                               {"text": "PLAY World", "off": False}, {"text": "World IS RUNNING", "off": True}])
+        self.assertEqual(got, [{"text": "PLAY CREATIVE BUILD", "off": False}, {"text": "PLAY CREATIVE BUILD", "off": False},
+                               {"text": "PLAY WORLD", "off": False}, {"text": "WORLD IS RUNNING", "off": True}])   # all capitals, like the rest of the button
         app = read("app.js")
         for old in ("PLAYING NOW", "START IT", "SWITCH & START", '"SWITCH"'):
             self.assertNotIn(old, app)
@@ -468,13 +468,24 @@ class SigninRunsOut(unittest.TestCase):
         owner, friend = {"role": "owner", "signin": {"state": "ok"}}, {"role": "friend", "signin": {"state": "invalid"}}
         steps = [("fresh", None, friend), ("had", {"staff": True, "expired": False}, friend),
                  ("still", {"staff": True, "expired": True}, friend), ("back", {"staff": True, "expired": True}, owner),
-                 ("signed out on purpose", {"staff": True, "expired": False}, {"role": "friend", "signin": {"state": "needed"}}),
+                 # the real-life order: the cookie is gone before the token is judged invalid, so the server says "needed"
+                 ("cookie gone", {"staff": True, "expired": False}, {"role": "friend", "signin": {"state": "needed"}}),
                  ("wrong account", {"staff": True, "expired": False}, {"role": "friend", "signin": {"state": "denied"}}),
                  ("moderator", {"staff": False, "expired": False}, {"role": "moderator", "signin": {"state": "ok"}})]
         got = js("JSON.parse(%s).map((c) => signinWatch(c[1], c[2]))" % json.dumps(json.dumps(steps)))
         self.assertEqual(got, [{"staff": False, "expired": False}, {"staff": True, "expired": True}, {"staff": True, "expired": True},
-                               {"staff": True, "expired": False}, {"staff": False, "expired": False},
+                               {"staff": True, "expired": False}, {"staff": True, "expired": True},
                                {"staff": False, "expired": False}, {"staff": True, "expired": False}])
+        # a friend who never had the tools sees "needed" all day: never "expired"
+        self.assertEqual(js('signinWatch({staff:false,expired:false}, {role:"friend",signin:{state:"needed"}})'), {"staff": False, "expired": False})
+        # SIGN OUT is told apart by resetting the state itself, before the server answers "needed"
+        out = section(read("app.js"), '$("signOutBtn").onclick', "refresh();")
+        self.assertIn("signedOut = { staff: false, expired: false }; signingOut = true;", out)
+        self.assertLess(out.index("signingOut = true"), out.index('call("POST", "/api/signout"'))
+        watch = section(read("app.js"), "function watchSignin()", "\n}\n")
+        # a status answer from before the sign-out can't bring the notice up; and the notice goes once signed in again
+        self.assertIn("if (signingOut) { signedOut = { staff: false, expired: false }; if (!staff()) signingOut = false; }", watch)
+        self.assertIn('if (before && !signedOut.expired && $("msgLine").textContent === SIGNED_OUT_TEXT) say("");', watch)
         self.assertEqual(js("SIGNED_OUT_TEXT"), "Signed out after an hour. Sign in again to get your tools back.")
 
     def test_the_user_stays_where_they_are(self):
@@ -488,7 +499,8 @@ class SigninRunsOut(unittest.TestCase):
         self.assertIn('<button class="btn go" id="expiredSignin" type="button">SIGN IN AGAIN</button>', box)
         self.assertIn('$("expiredSignin").onclick = () => $("gSignBtn").click();', app)   # still the one way to Google, on a press
         self.assertLess(html.index('id="ownerScreen"'), html.index('id="expiredBox"'))
-        self.assertIn("body.expired .owner-only { display: grid;", css)                                                    # the tools button doesn't vanish
+        self.assertIn('setCls($("ownerBtn"), "hide", !(staff() || signedOut.expired));', render)                           # the tools button doesn't vanish
+        self.assertNotIn("body.expired .owner-only", css)
         self.assertIn("body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none !important; }", css)
         self.assertIn("#expiredBox", css)
         self.assertNotIn("id=\"expiredBox\" class", html)
@@ -507,7 +519,7 @@ class SigninRunsOut(unittest.TestCase):
         self.assertIn('sessionStorage.removeItem("mc-back");', back)                   # once
         self.assertIn("if (!tab || !staff()) return;", back)
         self.assertIn("(!b.dataset.can || can(b.dataset.can))", back)                  # only a tab this account may use
-        self.assertIn('$("signOutBtn").onclick = async () => {\n  signedOut = { staff: false, expired: false };', app)
+        self.assertIn("signedOut = { staff: false, expired: false }; signingOut = true;", section(app, '$("signOutBtn").onclick', "refresh();"))
 
 
 class TouchTargets(unittest.TestCase):
@@ -678,6 +690,14 @@ class RememberedKey(unittest.TestCase):
         self.assertEqual(len(re.findall(r'"X-Key": KEY', app)), 2)
         snap = section(app, "function saveSnap", "function loadSnap")
         self.assertNotRegex(snap, r"\bKEYS?\b")
+
+
+class PastedLink(unittest.TestCase):
+    def test_a_different_link_pasted_into_an_open_tab_is_used(self):
+        app = read("app.js")
+        on = section(app, 'addEventListener("hashchange"', "});")
+        self.assertIn('const k = new URLSearchParams(location.hash.slice(1)).get("k") || "";', on)
+        self.assertIn("if (k && k !== KEY) location.reload();", on)       # only for another key; the page's own replaceState fires no hashchange
 
 
 if __name__ == "__main__":
