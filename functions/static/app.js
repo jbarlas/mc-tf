@@ -2,6 +2,8 @@
 // Start page client. Talks only to this origin's /api/* with the token from the
 // URL fragment (#k=...), which never reaches the server's logs. All text is set
 // with textContent; nothing from the server is parsed as HTML.
+// The owner link also needs a Google sign-in ("owner sign-in" below): Google's
+// script is loaded only when the server says this is the owner link.
 
 const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
 const KEY = new URLSearchParams(location.hash.slice(1)).get("k") || "";
@@ -11,6 +13,12 @@ const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
 const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
 const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
+const ID_TOKEN_RE = /^[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{1,3072}\.[A-Za-z0-9_-]{1,512}$/;
+const CLIENT_ID_RE = /^[0-9]{6,30}-[a-z0-9]{16,64}\.apps\.googleusercontent\.com$/;
+const GSI_SRC = "https://accounts.google.com/gsi/client";
+let gToken = "";        // Google ID token (owner link only); kept for this tab
+try { const t = sessionStorage.getItem("mc-gid") || ""; if (ID_TOKEN_RE.test(t)) gToken = t; } catch (e) { /* private mode */ }
+let gsi = "";           // "", "loading", "ready", "nobutton" or "failed"
 let st = null;          // last /api/status
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
@@ -18,6 +26,7 @@ let pollTimer = 0, selected = null, titleFor = null;
 // ---------------------------------------------------------------- API
 async function call(method, path, body) {
   const opts = { method, headers: { "X-Key": KEY }, cache: "no-store" };
+  if (gToken) opts.headers["X-Google-Token"] = gToken;
   if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
@@ -88,8 +97,65 @@ function render() {
   $("agentErr").textContent = owner && st.agent_error ? st.agent_error : "";
   if (owner && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
-  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity();
+  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderSignin();
 }
+
+// ---------------------------------------------------------------- owner sign-in
+// The server adds `signin` to its answers only for the owner link. Until its
+// state is "ok" that link is a friend link; signing in with the owner's Google
+// account (checked on the server, every request) unlocks Owner tools.
+const SIGNIN_TEXT = {
+  needed: "Owner link: sign in with the owner's Google account to use Owner tools.",
+  invalid: "Your Google sign-in ran out (it lasts about an hour). Sign in again for Owner tools.",
+  denied: "That Google account isn't an owner of this server. Try another account.",
+  error: "Couldn't check the sign-in with Google just now. Try again in a minute.",
+  off: "Owner tools are off: Google sign-in isn't set up yet (see the README, \"Owner sign-in\").",
+};
+function setToken(t) {
+  gToken = ID_TOKEN_RE.test(t || "") ? t : "";
+  try { if (gToken) sessionStorage.setItem("mc-gid", gToken); else sessionStorage.removeItem("mc-gid"); } catch (e) { /* private mode */ }
+}
+function loadGsi(clientId) {
+  if (gsi || !CLIENT_ID_RE.test(clientId || "")) return;
+  gsi = "loading";
+  const s = document.createElement("script");
+  s.src = GSI_SRC; s.async = true;
+  s.onerror = () => { gsi = "failed"; renderSignin(); };
+  s.onload = () => {
+    try {
+      google.accounts.id.initialize({ client_id: clientId, auto_select: false, ux_mode: "popup",
+        callback: (resp) => { setToken(resp && resp.credential); refresh(); } });
+      google.accounts.id.renderButton($("gbtn"), { type: "standard", theme: "filled_black", size: "large", text: "signin_with", shape: "rectangular" });
+      gsi = "ready";
+      // Google shows nothing if the client ID or this site's address isn't registered with it.
+      setTimeout(() => { const f = $("gbtn").querySelector("iframe"); if (!f || f.offsetHeight < 10) { gsi = "nobutton"; renderSignin(); } }, 6000);
+    } catch (e) { gsi = "failed"; }
+    renderSignin();
+  };
+  document.head.appendChild(s);
+}
+function renderSignin() {
+  const si = st && st.signin, box = $("signinBox");
+  const show = !!si && si.state !== "ok";
+  box.classList.toggle("hide", !show);
+  $("signOutBtn").classList.toggle("hide", !(si && si.state === "ok"));
+  if (!show) return;
+  // A token the server turned down is no use any more.
+  if (gToken && (si.state === "invalid" || si.state === "denied")) setToken("");
+  let text = SIGNIN_TEXT[si.state] || SIGNIN_TEXT.needed;
+  if (si.state !== "off") {
+    loadGsi(si.client_id);
+    if (gsi === "failed") text = "Couldn't load Google sign-in. Check your connection or content blocker, then reload.";
+    if (gsi === "nobutton") text = "Google didn't show its sign-in button. Check that this page's address is an authorised JavaScript origin of the client ID (README, \"Owner sign-in\").";
+  }
+  $("gbtn").classList.toggle("hide", si.state === "off" || (gsi !== "ready" && gsi !== "nobutton"));
+  $("signinNote").textContent = text;
+}
+$("signOutBtn").onclick = () => {
+  setToken("");
+  try { google.accounts.id.disableAutoSelect(); } catch (e) { /* script not loaded */ }
+  closeScreen(); refresh();
+};
 
 // ---------------------------------------------------------------- loading screen
 // Steps come from the server's real state: config saved and picked up by the

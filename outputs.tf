@@ -10,9 +10,15 @@ output "start_link" {
 }
 
 output "owner_link" {
-  description = "For you only: can also stop the server and override the budget lock. `terraform output -raw owner_link`"
+  description = "For you only: after Google sign-in as one of owner_emails it can also stop the server, override the budget lock and manage worlds and players. `terraform output -raw owner_link`"
   value       = "${google_cloudfunctions2_function.page.service_config[0].uri}/#k=${local.owner_token}"
   sensitive   = true
+}
+
+output "owner_signin" {
+  description = "Whether Owner tools can be used at all (they need google_oauth_client_id and owner_emails)."
+  // Only "is the list empty" leaves the sensitive variable, never an address.
+  value = var.google_oauth_client_id != "" && nonsensitive(length(var.owner_emails) > 0) ? "on" : "OFF: set google_oauth_client_id and owner_emails (README \"Owner sign-in\")"
 }
 
 locals {

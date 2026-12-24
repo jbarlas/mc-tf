@@ -46,7 +46,8 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
 - **Loading screen:** after Start (or a world switch) the page follows the real steps: settings
   saved and picked up by the VM, players warned in chat, world saved and stopped, VM waking, world
   generating or loading, then ready.
-- **Owner tools** (owner link only):
+- **Owner tools** (owner link, after signing in with the owner's Google account; see
+  [Owner sign-in](#4-owner-sign-in-google)):
   - **Worlds:** switch, create (name, seed, mode, difficulty, type, hardcore) and delete worlds,
     plus disk use. New worlds use the server's configured type and version (`mc_type`/`mc_version`).
     Switching while people are playing sends a **30-second countdown in chat**, then saves.
@@ -203,15 +204,53 @@ cp backend.hcl.example backend.hcl             # your state bucket name (gitigno
 starts right away. It powers off by itself 30 minutes after the server is up if nobody joins. To
 watch it, run `$(./scripts/tf.sh output -raw logs_cmd)`.
 
-Nothing in this repo contains your project ID, billing account, usernames, tokens or IPs. They
-live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and Secret Manager.
+Nothing in this repo contains your project ID, billing account, usernames, e-mail addresses,
+tokens or IPs. They live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and
+Secret Manager.
+
+### 4. Owner sign-in (Google)
+
+Owner tools need **two things**: the owner link *and* a Google sign-in with an account listed in
+`owner_emails`. The owner link on its own behaves exactly like the friend link, so a leaked or
+forwarded owner link can't stop the server, change worlds or players, or override the budget lock.
+**Until this step is done, Owner tools are off for everyone** (`./scripts/tf.sh output owner_signin`
+says which). Friend links never need a Google account and never load anything from Google.
+
+Google sign-in needs an OAuth client ID, which can only be created in the console (there is no
+Terraform resource for it in a personal project). Do this once, in the same project, signed in to
+the console with your personal account:
+
+1. Get the page's address: `./scripts/tf.sh output -raw start_page`
+   (looks like `https://mc-start-page-xxxxxxxx-uw.a.run.app`).
+2. Open **Google Auth Platform** (console menu › APIs & Services › OAuth consent screen). If it asks
+   you to get started: app name (anything, e.g. "Minecraft start page"), your e-mail as support and
+   contact address, audience **External**. Leave the app in **Testing** and add your own Google
+   account under **Audience › Test users**. No logo, no extra scopes, no verification needed.
+3. **Clients › Create client**: application type **Web application**, any name. Under **Authorized
+   JavaScript origins** add the address from step 1 exactly (`https://…run.app`, no path, no trailing
+   slash). Leave redirect URIs empty. Create it and copy the **Client ID** (it ends in
+   `.apps.googleusercontent.com`). You don't need the client secret; don't download or save it.
+4. In `terraform.tfvars` (gitignored; never commit these):
+   ```hcl
+   owner_emails           = ["you@gmail.com"]
+   google_oauth_client_id = "123456789012-xxxxxxxx.apps.googleusercontent.com"
+   ```
+   then `./scripts/tf.sh apply`.
+5. Open the owner link. Under the menu there is now a **Sign in with Google** button; sign in with
+   the account from `owner_emails` and Owner tools appear. Google can take a few minutes (sometimes
+   longer) to accept a new origin; until then the button doesn't show and the page says so.
+
+A sign-in lasts about an hour (that's how long Google's ID token is valid) and is kept for the
+browser tab only; after that the page asks you to sign in again. **Sign out of Owner tools** is at
+the bottom of Owner tools. To let a second person in, add their address to `owner_emails` (and to
+the test users) and apply.
 
 ## Day-to-day
 
 | Task | How |
 |---|---|
 | **Start** | the start link (or owner link) |
-| **Stop now** | owner link › Stop. Otherwise just leave it: it powers off by itself |
+| **Stop now** | owner link (signed in) › Stop. Otherwise just leave it: it powers off by itself |
 | Current address | the start page, or `$(./scripts/tf.sh output -raw address_cmd)` |
 | **Add a friend** | owner link › Owner tools › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
 | **Make someone an operator** | owner link › Owner tools › Players › **OP** |
@@ -243,7 +282,7 @@ arrive several times a day, so a failed step is retried by the next one.
 - **Raise the budget:** set a higher `budget_amount` and run `./scripts/tf.sh apply`. The apply
   restores the page's public access and the budget goes up, so the next notification (now under
   budget) clears the label too. In the meantime, the label makes the start link refuse to start the
-  VM, but the owner link can start it (and clears the label).
+  VM, but the signed-in owner can start it (and that clears the label).
 - An apply **without** raising the budget also reopens the page, but the next notification (within
   hours) closes it again.
 - From the CLI, `$(./scripts/tf.sh output -raw start_cmd)` always works for you.
@@ -283,21 +322,40 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
 
 ## Security model
 
-- **Two secret links.** The start link can view status and start the server (and switch worlds only
-  if `friends_can_switch_worlds = true`). The owner link can also stop it, start it despite the
+- **Two secret links, and a Google sign-in for the owner.** The start link can view status and
+  start the server (and switch worlds only if `friends_can_switch_worlds = true`). The owner link
+  **plus a Google sign-in by an account in `owner_emails`** can also stop it, start it despite the
   budget-lock label, and manage worlds and players. Every owner-only action and every owner-only
-  field (worlds, seeds, disk, players, budget) is checked against the owner token **on the server**;
-  the start link's status response never contains them. That only applies while the page is
-  reachable: over budget, the page is closed to both links (see Budget lock).
+  field (worlds, seeds, disk, players, budget) is checked **on the server**, in one function
+  (`caller_role` in `functions/main.py`); the start link's status response never contains them.
+  That only applies while the page is reachable: over budget, the page is closed to both links
+  (see Budget lock).
+  - **The owner link alone is a friend link**: same answers, same limits, no owner data. So is the
+    owner link with an expired sign-in, another Google account, or when sign-in isn't configured
+    (`owner_emails` or `google_oauth_client_id` empty): it fails closed, never back to "key only".
+  - The page gets a Google **ID token** from Google Identity Services and sends it with each
+    request. The server verifies it every time: Google's RS256 signature (certificates fetched from
+    Google and cached for an hour), audience = your client ID, issuer = Google, not expired,
+    `email_verified`, and the e-mail in `owner_emails`. The ID token is only looked at when the
+    owner key is also present. The allowlist is never sent to the browser or logged.
+  - The token is an identity proof only (no access to your Google account), is valid for about an
+    hour, and is kept in the tab's `sessionStorage`. There is no server session or cookie.
+  - Google's script is loaded only on the owner link. With sign-in configured, the CSP adds
+    exactly the four sources Google documents (`https://accounts.google.com/gsi/client`,
+    `/gsi/style`, `/gsi/` for requests and its button frame); the page itself then sends its origin
+    (never a path) as referrer so Google can check the site, and allows Google's pop-up to answer.
+    Inline script and style stay blocked, Google's included.
+  - If you lose access to the Google account, change `owner_emails` and apply; gcloud
+    (`start_cmd`/`stop_cmd` outputs) never depends on the page.
   - Both tokens are 32 random characters, generated by Terraform (or supplied by you in tfvars), stored in
     **Secret Manager**, and read by the function at runtime.
   - Terraform shows them only as sensitive outputs.
   - The token sits in the URL **fragment** (`#k=…`), which browsers never send to the server, so it
     doesn't end up in request logs. The page passes it in a header instead.
   - A missing or wrong token gets the same 404 as an unknown path. The page sets `no-referrer`,
-    `no-store` and a strict, same-origin CSP: scripts, styles, fonts, images and requests only from
-    the page itself (plus `data:` images drawn on its own canvas), no inline script or style, no
-    framing. All text from the server is set with `textContent`. Static files (page, scripts,
+    `no-store` and a strict CSP: scripts, styles, fonts, images and requests only from the page
+    itself (plus `data:` images drawn on its own canvas, and the Google sign-in sources above), no
+    inline script or style, no framing. All text from the server is set with `textContent`. Static files (page, scripts,
     textures, font) come from a fixed list read at deploy time; nothing else is served.
   - Request bodies are capped at 4 KB, and every field is checked against a strict pattern (world
     names `a-z0-9-`, usernames `A-Za-z0-9_` 3–16, seeds digits or `A-Za-z0-9_-`).
@@ -382,6 +440,14 @@ If you ever want GitHub Actions to apply, use **Workload Identity Federation**, 
    `service_account`, and `permissions: id-token: write`.
 
 Keep tfvars values in GitHub environment secrets, and protect the environment with required reviewers.
+
+## Upgrading to owner sign-in
+
+Applying this version turns **Owner tools off** until you finish
+[Owner sign-in](#4-owner-sign-in-google): the owner link works as a friend link (start, status,
+address) in the meantime, and `stop_cmd`/`start_cmd` from the CLI work as always. Friend links are
+not affected. Do the console steps first and put both values in tfvars before you apply, and there
+is no gap.
 
 ## Upgrading to the title-screen start page
 

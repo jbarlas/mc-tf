@@ -246,3 +246,13 @@ body:not(.owner) #friendsNote, body:not(.owner) .tabs .btn:not([data-tab="worlds
 .player.act { grid-template-columns: 22px 1fr auto; }
 .player.act .pm { grid-column: 2 / -1; font: 12px/1.4 var(--body); color: var(--light-soft); }
 @media (max-width: 520px) { .tiles { grid-template-columns: 1fr; } }
+
+/* Owner sign-in (owner link only, until signed in) */
+.signin { width: min(92vw, 400px); flex: none; margin: 0; padding: 10px 12px; text-align: center; background: rgba(20, 14, 8, .78); border: 2px solid #1b120a; }
+.signin-note { font: 12px/1.5 var(--body); margin: 0 0 8px; color: #ffe9c0; }
+.gbtn { display: flex; justify-content: center; min-height: 44px; overflow: hidden; }
+/* Google's script draws a placeholder button styled by an inline <style>, which our CSP blocks on
+   purpose. Hide the placeholder; the real button is Google's own frame, which replaces it. */
+.gbtn [role="button"] { display: none; }
+.gbtn iframe { color-scheme: light; }
+.owner-signout { display: block; margin: 10px auto 0; color: #ddd; }

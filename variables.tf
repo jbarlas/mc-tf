@@ -234,6 +234,31 @@ variable "owner_token" {
   }
 }
 
+variable "owner_emails" {
+  description = "Google account e-mail(s) allowed to use Owner tools. The owner link works as owner only after signing in with one of these (README \"Owner sign-in\"). Keep in terraform.tfvars; never commit it."
+  type        = list(string)
+  default     = []
+  sensitive   = true
+
+  validation {
+    condition = length(var.owner_emails) <= 5 && alltrue([
+      for e in var.owner_emails : can(regex("^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\\.[A-Za-z]{2,24}$", e))
+    ])
+    error_message = "Give at most 5 plain e-mail addresses, e.g. [\"you@gmail.com\"]."
+  }
+}
+
+variable "google_oauth_client_id" {
+  description = "OAuth 2.0 Web client ID for Google sign-in on the start page (ends in .apps.googleusercontent.com). Created once in the console: README \"Owner sign-in\". Not a secret, but keep it in terraform.tfvars."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.google_oauth_client_id == "" || can(regex("^[0-9]{6,30}-[a-z0-9]{16,64}\\.apps\\.googleusercontent\\.com$", var.google_oauth_client_id))
+    error_message = "Paste the whole client ID, like 123456789012-abc...xyz.apps.googleusercontent.com (not the client secret)."
+  }
+}
+
 variable "budget_amount" {
   description = "Monthly budget (whole units of budget_currency). Alerts at 50% and 90%; at 100% the VM is force-stopped."
   type        = number

@@ -2,6 +2,7 @@
 Google/GCP dependency stubbed, so tests never touch credentials or the network
 (other than a local fake Minecraft server on 127.0.0.1)."""
 
+import base64
 import copy
 import importlib.util
 import json
@@ -10,6 +11,53 @@ import sys
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+CLIENT_ID = "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com"
+OWNER_EMAIL = "owner@example.com"
+FAKE_CERTS = {"kid-1": "pem"}
+
+
+def _b64(obj):
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+
+def _unb64(part):
+    return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+
+
+def id_token(sig="good", alg="RS256", kid="kid-1", **claims):
+    """A fake Google ID token for the stubbed google.auth.jwt below (signature "good" verifies)."""
+    import time
+    body = {"iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": OWNER_EMAIL,
+            "email_verified": True, "exp": int(time.time()) + 3000, "iat": int(time.time()) - 10, "sub": "1"}
+    body.update(claims)
+    return ".".join((_b64({"alg": alg, "kid": kid}), _b64({k: v for k, v in body.items() if v is not None}), sig))
+
+
+def _fake_jwt():
+    """Stands in for google.auth.jwt: same contract (signature, key id, exp, aud), no crypto."""
+    import time
+    jwt = types.ModuleType("google.auth.jwt")
+    jwt.calls = []
+
+    def decode_header(token):
+        return _unb64(token.split(".")[0])
+
+    def decode(token, certs=None, verify=True, audience=None, clock_skew_in_seconds=0):
+        jwt.calls.append(token)
+        head, body, sig = token.split(".")
+        header, claims = _unb64(head), _unb64(body)
+        if not verify or header.get("kid") not in certs:
+            raise ValueError("Certificate for key id not found (or verify was turned off)")
+        if sig != "good":
+            raise ValueError("Could not verify token signature.")
+        if claims["exp"] + clock_skew_in_seconds < time.time():
+            raise ValueError("Token expired")
+        if audience is not None and claims.get("aud") != audience:
+            raise ValueError("Token has wrong audience")
+        return claims
+    jwt.decode_header, jwt.decode = decode_header, decode
+    return jwt
 
 
 def _stub_modules():
@@ -28,6 +76,8 @@ def _stub_modules():
     treq = types.ModuleType("google.auth.transport.requests")
     treq.AuthorizedSession = object
     google.auth = auth
+    auth.jwt = _fake_jwt()
+    sys.modules["google.auth.jwt"] = auth.jwt
     sys.modules.update({"google": google, "google.auth": auth, "google.auth.transport": transport,
                         "google.auth.transport.requests": treq})
 
@@ -47,7 +97,8 @@ def load_main(**env):
     _stub_modules()
     os.environ.update({"PROJECT": "test-project", "ZONE": "test-zone", "INSTANCE": "mc",
                        "START_TOKEN": "friend-token", "OWNER_TOKEN": "owner-token",
-                       "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1"})
+                       "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1",
+                       "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL})
     os.environ.update(env)
     functions_dir = os.path.join(ROOT, "functions")
     if functions_dir not in sys.path:
@@ -57,6 +108,7 @@ def load_main(**env):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.time.sleep = lambda s: None
+    mod._fetch_google_certs = lambda: dict(FAKE_CERTS)
     return mod
 
 
@@ -129,10 +181,12 @@ class FakeCompute:
 
 
 class FakeRequest:
-    def __init__(self, method, path, key=None, body=None, raw=None, headers=None):
+    def __init__(self, method, path, key=None, body=None, raw=None, headers=None, gtoken=None):
         self.method = method
         self.path = path
         self.headers = {**({"X-Key": key} if key else {}), **(headers or {})}
+        if gtoken:
+            self.headers["X-Google-Token"] = gtoken
         self._raw = raw if raw is not None else (json.dumps(body).encode() if body is not None else b"")
         self.content_length = len(self._raw)
 
