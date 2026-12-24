@@ -405,7 +405,7 @@ function tint(sk, weather) {
 // A small blocky beagle-ish pup: tan head and floppy brown ears, black saddle,
 // white chest/legs/tail tip, red collar. Facing right; origin = feet centre.
 const DOGC = { t: "#c98a45", T: "#a86c32", e: "#6e4420", k: "#1b1410", w: "#f3ede2", W: "#d9d1c3", s: "#2a2420", r: "#c8302c", n: "#2b1b14" };
-function dogRects(mode, frame, wag) {
+function dogRects(mode, frame, wag, tilt) {   // tilt: the sitting dog's head one pixel up (-1) or down (1)
   const R = [];   // [x, y, w, h, colourKey]
   const tail = (bx, by) => { const up = wag ? 1 : 0; R.push([bx - 1, by - 2 - up, 1, 2 + up, "t"], [bx - 2, by - 3 - up, 1, 2, "t"], [bx - 2 - (wag ? 0 : 1), by - 4 - up, 1, 1, "w"]); };
   if (mode === "sleep") {
@@ -418,7 +418,8 @@ function dogRects(mode, frame, wag) {
     R.push([-5, -6, 6, 6, "t"], [-5, -6, 4, 3, "s"], [-4, -1, 5, 1, "W"]);           // haunch
     R.push([0, -9, 5, 6, "w"], [1, -9, 3, 2, "t"]);                                     // chest
     R.push([2, -3, 2, 3, "w"], [4, -3, 1, 3, "W"]);                                     // front legs
-    R.push([1, -15, 6, 6, "t"], [6, -12, 3, 3, "w"], [8, -12, 1, 1, "n"], [5, -14, 1, 1, "k"], [1, -14, 2, 6, "e"], [3, -15, 3, 1, "T"]);   // head + ear
+    const h = tilt || 0, n = h < 0 ? -1 : 0;   // looking up also lifts the nose
+    R.push([1, -15 + h, 6, 6, "t"], [6, -12 + h + n, 3, 3, "w"], [8, -12 + h + n, 1, 1, "n"], [5, -14 + h, 1, 1, "k"], [1, -14 + h, 2, 6, "e"], [3, -15 + h, 3, 1, "T"]);   // head + ear
     R.push([0, -10, 5, 1, "r"], [3, -9, 1, 1, "#f2c94c"]);                              // collar + tag
     tail(-5, -1);
     return R;
@@ -431,10 +432,10 @@ function dogRects(mode, frame, wag) {
   tail(-6, -7);
   return R;
 }
-function drawDog(g, x, y, facing, mode, frame, wag) {
+function drawDog(g, x, y, facing, mode, frame, wag, tilt) {
   g.save(); g.translate(Math.round(x), Math.round(y)); if (facing < 0) g.scale(-1, 1);
   g.fillStyle = "rgba(0,0,0,.25)"; g.fillRect(-6, 0, 13, 1);
-  for (const [rx, ry, w, h, k] of dogRects(mode, frame, wag)) { g.fillStyle = DOGC[k] || k; g.fillRect(rx, ry, w, h); }
+  for (const [rx, ry, w, h, k] of dogRects(mode, frame, wag, tilt)) { g.fillStyle = DOGC[k] || k; g.fillRect(rx, ry, w, h); }
   g.restore();
 }
 // Hearts: sprite, timing and drawing live in hearts.js (shared with the v2 prototype).
@@ -446,7 +447,7 @@ function tod() { return S.tod === "cycle" ? (clock / 120 + 0.08) % 1 : { day: 0,
 function sceneKind() { return S.loc; }  // only the Scene menu changes the scene
 
 // The dog: a fixed spot near the bottom-left, sits, wags, looks around now and then.
-const dog = { x: 0, y: 0, facing: 1, hopT: -9, hopY: 0 };
+const dog = { x: 0, y: 0, facing: 1, tilt: 0, hopT: -9, hopY: 0 };
 function placeDog() {
   // a dry, solid column with air above, about a fifth of the way in (clear of the centred menu)
   const want = Math.floor((camX + Math.max(W * 0.18, 30)) / TS);
@@ -458,8 +459,14 @@ function placeDog() {
 }
 function update(dt) {
   clock += dt;
-  // look around: face the other way for a moment every ~9 s
-  dog.facing = (clock % 9) > 7.6 ? -1 : 1;
+  if (lookingNow()) {   // something to look at (see "the dog looks at the pointer"): face it, head up or down a pixel
+    const lx = look.x - (dog.x - camX), ly = look.y - (dog.y - 12);
+    if (Math.abs(lx) > 4) dog.facing = lx < 0 ? -1 : 1;
+    dog.tilt = ly < -10 ? -1 : ly > 10 ? 1 : 0;
+  } else {
+    // look around: face the other way for a moment every ~9 s
+    dog.facing = (clock % 9) > 7.6 ? -1 : 1; dog.tilt = 0;
+  }
   const t = clock - dog.hopT;   // tap: one happy hop
   dog.hopY = t >= 0 && t < 0.5 ? -Math.round(Math.sin(t / 0.5 * Math.PI) * 10) : 0;
   hearts = stepHearts(hearts, dt);
@@ -484,7 +491,7 @@ function paint(dt) {
   const night = kind === "camp" && sk.d < 0.2;
   const happy = clock - dog.hopT < 3;  // after a tap: awake, fast wag
   const mode = night && S.motion && !happy && (clock % 40) > 12 ? "sleep" : "sit";
-  drawDog(fx, dog.x - camX, dog.y + dog.hopY, dog.facing, mode, 0, S.motion && Math.floor(clock * (happy ? 12 : 4)) % 2 === 1);
+  drawDog(fx, dog.x - camX, dog.y + dog.hopY, dog.facing, mode, 0, S.motion && Math.floor(clock * (happy ? 12 : 4)) % 2 === 1, dog.tilt);
   if (mode === "sleep") { const zt = (clock % 3) / 3; fx.globalAlpha = 1 - zt; fx.fillStyle = "#e6ecff"; const zx = Math.round(dog.x - camX + 6 + zt * 4), zy = Math.round(dog.y - 10 - zt * 10); fx.fillRect(zx, zy, 3, 1); fx.fillRect(zx + 1, zy + 1, 1, 1); fx.fillRect(zx, zy + 2, 3, 1); fx.globalAlpha = 1; }
   drawHearts(fx, hearts, camX);
 }
@@ -544,6 +551,22 @@ function toLow(ev) { const r = fgc.getBoundingClientRect(); return [(ev.clientX 
 function onDog(x, y) { const mx = dog.x - camX, my = dog.y + dog.hopY; return x > mx - 13 && x < mx + 13 && y > my - 17 && y < my + 3; }
 fgc.addEventListener("pointermove", (ev) => { const [x, y] = toLow(ev); fgc.style.cursor = onDog(x, y) ? "pointer" : "default"; });
 fgc.addEventListener("pointerdown", (ev) => { const [x, y] = toLow(ev); if (onDog(x, y)) egg(); });
+// ---------------------------------------------------------------- the dog looks at the pointer
+// While it sits, the dog faces the mouse pointer and lifts or lowers its head a pixel. It lets go
+// 3 s after the pointer last moved, and at once when the pointer leaves the page. On touch it
+// glances at the last tap. With reduced motion (the device's setting, or Motion off) nothing is
+// tracked. This only sets numbers for the next canvas frame: nothing in the document changes.
+const look = { x: 0, y: 0, until: -1 };
+function lookingNow() { return clock < look.until && S.motion && !reduceMQ.matches; }
+function lookAt(ev) {
+  if (!S.motion || reduceMQ.matches || document.body.classList.contains("character")) { look.until = -1; return; }   // the character scene has its own dog
+  const [x, y] = toLow(ev); look.x = x; look.y = y; look.until = clock + 3;
+}
+addEventListener("pointermove", (ev) => { if (ev.pointerType === "mouse") lookAt(ev); });
+addEventListener("pointerdown", (ev) => { if (ev.pointerType !== "mouse") lookAt(ev); });
+function lookAway() { look.until = -1; }
+// (a finger lifting also "leaves": that must not cancel the glance at a tap)
+document.documentElement.addEventListener("pointerleave", (ev) => { if (ev.pointerType === "mouse") lookAway(); }); addEventListener("blur", lookAway);
 function egg() {
   dog.hopT = clock;
   hearts = hearts.concat(heartBurst(dog.x, dog.y - 15, Math.random));

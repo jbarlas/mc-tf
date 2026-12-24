@@ -9,7 +9,7 @@
 // sneak: 0.3 of walking speed and a 1.5-block-tall body, as in the game
 const PHYS = { sneak: 0.3, standH: 29, sneakH: 24, g: 512, drag: 0.98, jump: 150.6, walk: 69, stroll: 44, kGround: 12, kAir: 3, coyote: 0.09, buffer: 0.13 };
 const player = { x: 8 * TS, y: 0, vx: 0, vy: 0, w: 8, h: 29, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, crouch: false, crouchAmt: 0, swing: 0, amount: 0, wet: false, blocked: 0, coyote: 0, jumpBuf: 0, safeX: 8 * TS, safeY: 0, air: 0, movedAt: 0 };
-const dog = { x: 6 * TS, y: 0, vx: 0, vy: 0, w: 12, h: 10, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, turning: false, phase: 0, walkAmp: 0, air: 0, happy: 0, wagHz: 2.2, follow: false, pose: { ...DOG_POSE.stand }, mode: "stand", blocked: 0, wet: false };
+const dog = { x: 6 * TS, y: 0, vx: 0, vy: 0, w: 12, h: 10, onGround: false, facing: 1, yaw: Math.PI / 2, headYaw: Math.PI / 2, headPitch: 0, turning: false, phase: 0, walkAmp: 0, air: 0, happy: 0, wagHz: 2.2, follow: false, pose: { ...DOG_POSE.stand }, mode: "stand", blocked: 0, wet: false };
 
 function hits(e, x, y) {
   const l = Math.floor((x - e.w / 2) / TS), rr = Math.floor((x + e.w / 2 - 0.01) / TS), tp = Math.floor((y - e.h) / TS), bt = Math.floor((y - 0.01) / TS);
@@ -213,11 +213,20 @@ function updateDog(dt) {
   d.mode = !still || idle < 0.5 ? "stand" : WORLD.kind === "camp" && idle > 8 ? "sleep" : "sit";
   // The dog turns the way the player does: about 0.2 s about its upright axis, head first. Walking is
   // side-on; sitting or asleep it rests in a three-quarter view, and a sitting dog looks about a little.
-  { const rest = d.mode !== "stand", want = d.facing * (rest ? 0.87 : Math.PI / 2), big = Math.abs(want - d.yaw) > 1 || d.turning;
+  // A sitting dog that has something to look at (the pointer, or the last tap: see "the dog looks at the
+  // pointer" below) turns its head that way, leaning its body a little after it, and tips its head up or down.
+  { const rest = d.mode !== "stand", home = d.facing * (rest ? 0.87 : Math.PI / 2), seeing = d.mode === "sit" && !d.turning && lookingNow();
+    let aim = 0, tip = 0;
+    if (seeing) { const lx = (look.screen ? look.x + cam.x : look.x) - d.x, ly = look.y - (d.y - 15);
+      aim = clamp(lx / 36, -1, 1) * 1.45; tip = clamp(-ly / 70, -1, 1) * LOOK.tip; }
+    const want = seeing ? home + clamp(aim - home, -LOOK.lean, LOOK.lean) : home, big = Math.abs(want - d.yaw) > 1 || d.turning;
     d.turning = big && Math.abs(want - d.yaw) > 0.001;
-    const look = want + (d.mode === "sit" && !d.turning ? d.facing * 0.4 * Math.sin(clock * 0.8) : 0);
+    const to = seeing ? clamp(aim, want - LOOK.neck, want + LOOK.neck) : want + (d.mode === "sit" && !d.turning ? d.facing * 0.4 * Math.sin(clock * 0.8) : 0);
+    const hs = big ? 24 : seeing ? LOOK.speed : 4;
     d.yaw += clamp(want - d.yaw, -(big ? 15.7 : 3.2) * dt, (big ? 15.7 : 3.2) * dt);
-    d.headYaw += clamp(look - d.headYaw, -(big ? 24 : 4) * dt, (big ? 24 : 4) * dt); }
+    d.headYaw += clamp(to - d.headYaw, -hs * dt, hs * dt);
+    d.headPitch += (tip - d.headPitch) * (1 - Math.exp(-dt * 16));
+    if (Math.abs(d.headPitch) < 0.002 && !tip) d.headPitch = 0; }
   dogPoseStep(d, d.mode, dt);
 }
 
@@ -389,6 +398,26 @@ function release(ev) {
   if (!tap) input.goal = null;   // a hold or drag stops when you let go; a tap keeps walking to the spot
 }
 addEventListener("pointerup", release); addEventListener("pointercancel", release);
+
+// ---------------------------------------------------------------- the dog looks at the pointer
+// While it sits, the dog turns its head towards the mouse pointer and tips it a little up or down.
+// It lets go LOOK.hold seconds after the pointer last moved, and at once when the pointer leaves the
+// page. Touch has no pointer to follow, so there it glances at the last tap for a moment. With
+// reduced motion (the device's setting, or Motion off here) nothing is tracked. All this only sets
+// numbers for the next canvas frame: nothing in the document changes.
+const LOOK = { hold: 3, tap: 3, speed: 11, neck: 1.25, lean: 0.5, tip: 0.32 };
+const look = { x: 0, y: 0, screen: true, until: -1 };   // x: screen (mouse: it stays put when the view moves) or world (a tap is a place)
+function lookingNow() { return clock < look.until && S.motion && !reduceMQ.matches; }
+function lookAt(ev, mouse) {
+  if (!sceneOn() || !S.motion || reduceMQ.matches) { look.until = -1; return; }
+  const [x, y] = toWorld(ev);
+  look.x = mouse ? x - cam.x : x; look.y = y; look.screen = mouse; look.until = clock + (mouse ? LOOK.hold : LOOK.tap);
+}
+addEventListener("pointermove", (ev) => { if (ev.pointerType === "mouse") lookAt(ev, true); });
+addEventListener("pointerdown", (ev) => { if (ev.pointerType !== "mouse") lookAt(ev, false); });
+function lookAway() { look.until = -1; }
+// (a finger lifting also "leaves": that must not cancel the glance at a tap)
+document.documentElement.addEventListener("pointerleave", (ev) => { if (ev.pointerType === "mouse") lookAway(); }); addEventListener("blur", lookAway);
 function egg() {   // a tap on the dog: hearts, a hop and a wag. The scene, time and light stay as they are.
   dog.hop = true; dog.happy = 1; wake();
   hearts = hearts.concat(heartBurst(dog.x, dog.y - 15, Math.random));   // hearts.js is shared with the live page: same sprite, same timing
@@ -406,6 +435,6 @@ function egg() {   // a tap on the dog: hearts, a hop and a wag. The scene, time
 function probe() {
   return { clock, W, VT, K, kind: WORLD.kind,
     px: player.x, py: player.y, pvx: player.vx, pvy: player.vy, ground: player.onGround, wet: player.wet, facing: player.facing, crouch: player.crouch, crouchAmt: player.crouchAmt, yaw: player.yaw, headYaw: player.headYaw, sx: player.x - cam.x,
-    dx: dog.x, dy: dog.y, dsx: dog.x - cam.x, dmode: dog.mode, ddist: Math.hypot(player.x - dog.x, player.y - dog.y), dyaw: dog.yaw, dheadYaw: dog.headYaw,
+    dx: dog.x, dy: dog.y, dsx: dog.x - cam.x, dmode: dog.mode, ddist: Math.hypot(player.x - dog.x, player.y - dog.y), dyaw: dog.yaw, dheadYaw: dog.headYaw, dheadPitch: dog.headPitch,
     lead: cam.lead, goal: input.goal, auto: clock - input.last > AMBIENT_AFTER, stats: { ...stats }, particles: particles.length, hearts: hearts.length };
 }
