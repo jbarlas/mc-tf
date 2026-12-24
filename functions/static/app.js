@@ -20,6 +20,7 @@ const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
 const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
 let st = null;          // last /api/status
+let stAt = 0;           // when it arrived (ms)
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
 let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
@@ -81,7 +82,7 @@ function loadSnap() {
 
 async function refresh() {
   clearTimeout(pollTimer);
-  try { st = await call("GET", "/api/status"); saveSnap(); render(); if (seq) followSeq(); }
+  try { st = await call("GET", "/api/status"); stAt = Date.now(); saveSnap(); render(); if (seq) followSeq(); }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
     say(e.message, true);
@@ -321,9 +322,58 @@ function followSeq() {
   }
   paintSeq();
 }
+// ---- the small print under the bar: which sub-step, how long so far, how long left
+// (progress.js works it out from st.boot: fixed milestone codes and seconds from the VM).
+const STARTUP_STEPS = ["wake", "load", "gen"];
+function usualRemembered() { try { return JSON.parse(localStorage.getItem("mc-boot-usual") || "null"); } catch (e) { return null; } }
+function seqFine() {
+  if (!seq || seq.error || !st || !STARTUP_STEPS.includes(seq.steps[seq.at])) return null;
+  const now = Date.now(), sinceClick = (now - seq.began) / 1000;
+  // Only a report about THIS start. The server already drops reports from before the machine's
+  // last boot; after a world switch the report must also have begun after the button was pressed
+  // (until the VM sends the new one, st.boot still describes the start before it).
+  const boot = st.boot && (seq.kind === "start" || st.boot.elapsed <= sinceClick + 5) ? st.boot : null;
+  if (boot) {
+    seq.sawBoot = true;
+    const usual = Object.keys(boot.typ || {}).length ? JSON.stringify(boot.typ) : "";
+    if (usual && usual !== seq.usualSaved) {   // once per start, not on every repaint
+      seq.usualSaved = usual;
+      try { localStorage.setItem("mc-boot-usual", usual); } catch (e) { /* private mode */ }
+    }
+  }
+  // A VM that reports no progress (an older agent): keep the plain steps.
+  if (!boot && !seq.sawBoot && st.status === "RUNNING" && sinceClick > 150) return null;
+  if (!seq.fineSince) seq.fineSince = now;
+  return bootView({ boot, typ: usualRemembered(), running: st.status === "RUNNING", ready: !!st.ready,
+    sinceClick: (now - seq.fineSince) / 1000, sincePoll: (now - stAt) / 1000,
+    from: seq.steps.includes("wake") ? "wake" : "files", gen: seq.steps.includes("gen") });
+}
+function paintDetail(fine) {
+  const box = $("loadDetail");
+  setCls(box, "hide", !fine);
+  if (!fine) return;
+  setText($("loadNow"), bootLine(fine, (Date.now() - seq.began) / 1000));
+  const key = fine.tasks.map((k) => k.state + k.label + (k.secs == null ? "" : k.secs)).join("|");
+  if (seq.listKey === key) return;
+  seq.listKey = key;
+  const ol = $("loadSteps"); ol.textContent = "";
+  fine.tasks.forEach((k) => {
+    const li = document.createElement("li"); li.className = k.state;
+    li.textContent = k.label + (k.secs == null ? "" : " " + fmtSecs(k.secs));
+    ol.appendChild(li);
+  });
+}
+setInterval(() => { if (seq && !seq.error && $("loadingScreen").classList.contains("on")) paintSeq(); }, 1000);
 function paintSeq() {
   if (!seq) return;
-  const k = seq.steps[seq.at], [t, sub] = STEP_TEXT[k], pct = Math.round((seq.at + 0.5) / seq.steps.length * 100);
+  const k = seq.steps[seq.at], [t, sub] = STEP_TEXT[k], n = seq.steps.length, fine = seqFine();
+  let pct = (seq.at + 0.5) / n * 100;
+  if (fine) {   // the start-up steps share the rest of the bar, filled by real milestones
+    const base = seq.steps.findIndex((x) => STARTUP_STEPS.includes(x)) / n;
+    pct = Math.min(99, (base + fine.frac * (1 - base)) * 100);
+  }
+  pct = seq.pct = Math.round(Math.max(seq.pct || 0, pct));   // never backwards
+  paintDetail(fine);
   $("loadTitle").textContent = t;
   $("loadSub").textContent = (k === "gen" || k === "load") ? sub + " (" + seq.title + ")" : sub;
   $("pfill").style.width = pct + "%";
@@ -345,7 +395,7 @@ $("loadBack").onclick = () => { seq = null; showScreen("titleScreen"); refresh()
 
 async function act(kind, world, generate, path, body, title) {
   beginSeq(kind, world, generate, title);
-  try { st = await call("POST", path, body); render(); followSeq(); }
+  try { st = await call("POST", path, body); stAt = Date.now(); render(); followSeq(); }
   catch (e) { failSeq(e.message); }
   refresh();
 }

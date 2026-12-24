@@ -17,6 +17,7 @@
 <script src="/static/scene.js" defer></script>
 <script src="/static/title.js" defer></script>
 <script src="/static/controls.js" defer></script>
+<script src="/static/progress.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/character.js" defer></script>
 </head>
@@ -77,6 +78,10 @@
     <p class="chatline hide" id="chatLine"></p>
     <div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="pbar"><i id="pfill"></i></div>
     <p class="load-step" id="loadStep">Step 1 of 3</p>
+    <div class="load-detail hide" id="loadDetail" aria-live="off">
+      <p id="loadNow"></p>
+      <ol id="loadSteps"></ol>
+    </div>
     <p class="load-err hide" id="loadErr" role="alert"></p>
     <div class="load-addr hide" id="loadAddr">
       <p>Address is ready: <code id="loadAddrText" class="copyable" role="button" tabindex="0" data-copy-btn="loadCopy"></code></p>

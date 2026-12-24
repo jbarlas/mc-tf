@@ -445,3 +445,14 @@ body.loading canvas#scene { visibility: hidden; }
 .cmds .cmd-desc { font: 12px/1.5 var(--body); margin: 4px 0 0; color: var(--light); }
 .cmds .cmd-ex { font: 11px/1.5 var(--body); margin: 4px 0 0; color: var(--light-soft); }
 .cmds .cmd-ex code { font-size: 11px; color: #e6e0d4; }
+
+/* ---------- starting screen: the small print under the bar ---------- */
+.load-detail { margin: -8px 0 16px; font: 10px/1.5 var(--body); color: #aaa398; }
+/* Room for two lines always, and steps that never wrap: the bar above must not move as the text changes. */
+.load-detail p { margin: 0 0 6px; color: #c9c2b3; min-height: 3em; }
+.load-detail ol { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 14px; text-align: left; }
+.load-detail li { break-inside: avoid; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.load-detail li::before { content: "\00b7"; display: inline-block; width: 14px; text-align: center; }
+.load-detail li.done { color: #9dbb88; } .load-detail li.done::before { content: "\2713"; }
+.load-detail li.now { color: #f2ead8; } .load-detail li.now::before { content: "\25b8"; }
+@media (max-width: 420px) { .load-detail ol { columns: 1; width: fit-content; max-width: 100%; margin: 0 auto; } }
