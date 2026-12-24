@@ -18,8 +18,14 @@ Security properties, in plain sentences:
   allowlisted miss past the floor). Negative results are cached too, so a
   repeated probe sees the same floor-timed answer whichever case it is.
 * Rate limits are applied before the name is even looked at: a per-IP token
-  bucket (429 when exceeded) and a global cap on upstream lookups (a generic
-  miss when exceeded, so the cap reveals nothing).
+  bucket (429 when exceeded). New upstream lookups are limited again, per
+  address and across all callers (a generic miss when exceeded, so the cap
+  reveals nothing). At most MAX_IN_FLIGHT requests are inside at once; more get
+  an immediate 429. What remains: someone who holds the page key AND many
+  addresses can still use up the global lookup cap, and then new names show the
+  default character until it refills. Nothing else on the page is affected.
+* Hits wait out the same floor as misses, so a fast answer does not reveal that
+  a name was looked up recently by someone else.
 * It is not an open proxy. Only three fixed https hosts are ever contacted,
   redirects are off, and image bytes come only from
   ``https://textures.minecraft.net/texture/<hash>``, a URL this module rebuilds
@@ -56,6 +62,8 @@ MAX_JSON_BYTES = 16384
 MAX_PNG_BYTES = 16384
 
 IP_RATE_PER_MIN = 12  # per-IP token bucket: refill per minute, and burst
+IP_LOOKUPS_PER_MIN = 6  # of those, how many may be NEW upstream lookups: one address cannot use up the global cap
+MAX_IN_FLIGHT = 4  # requests inside this module at once; the rest get an immediate 429, so held-back answers cannot fill the server
 IP_TABLE_MAX = 2000
 GLOBAL_LOOKUPS_PER_MIN = 30  # upstream lookups across all callers
 CACHE_MAX = 200
@@ -86,6 +94,8 @@ _MISS_BODY = b"not found\n"
 _lock = threading.Lock()
 _ip_buckets = OrderedDict()  # ip -> [tokens, last_refill]
 _global_bucket = [float(GLOBAL_LOOKUPS_PER_MIN), None]
+_ip_lookups = OrderedDict()  # ip -> [tokens, last_refill], for new upstream lookups
+_in_flight = [0]
 _cache = OrderedDict()  # lowercase name -> (expires, png bytes or _MISS)
 
 
@@ -118,6 +128,8 @@ def _reset_state():
     """Forget all rate-limit and cache state (for tests)."""
     with _lock:
         _ip_buckets.clear()
+        _ip_lookups.clear()
+        _in_flight[0] = 0
         _cache.clear()
         _global_bucket[:] = [float(GLOBAL_LOOKUPS_PER_MIN), None]
 
@@ -374,11 +386,16 @@ def _take(bucket, capacity, t):
     return False
 
 
-def _miss(start, now, sleep):
-    """The one generic miss, returned no sooner than the floor after ``start``."""
+def _floor(start, now, sleep):
+    """Hold any answer back to the common minimum duration, measured from ``start``."""
     wait = MISS_FLOOR_S + random.uniform(0, MISS_JITTER_S) - (now() - start)
     if wait > 0:
         sleep(wait)
+
+
+def _miss(start, now, sleep):
+    """The one generic miss, returned no sooner than the floor after ``start``."""
+    _floor(start, now, sleep)
     return 404, dict(_MISS_HEADERS), _MISS_BODY
 
 
@@ -400,8 +417,27 @@ def handle_skin(name, client_ip, allowlist, *, fetch=None, now=time.monotonic, s
     ``client_ip`` must be an address the caller cannot choose (see main.py).
     A hit is always ``Content-Type: image/png`` exactly; the page checks for that.
     """
-    start = now()
     ip = str(client_ip or "?")[:64]
+    with _lock:
+        busy = _in_flight[0] >= MAX_IN_FLIGHT
+        if not busy:
+            _in_flight[0] += 1
+    if busy:  # answered at once, not held back, so waiting requests cannot pile up
+        return 429, {
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "Retry-After": "1",
+        }, b"slow down\n"
+    try:
+        return _handle(name, ip, allowlist, fetch, now, sleep)
+    finally:
+        with _lock:
+            _in_flight[0] -= 1
+
+
+def _handle(name, ip, allowlist, fetch, now, sleep):
+    start = now()
     with _lock:
         bucket = _ip_buckets.setdefault(ip, [float(IP_RATE_PER_MIN), None])
         _ip_buckets.move_to_end(ip)
@@ -428,7 +464,13 @@ def handle_skin(name, client_ip, allowlist, *, fetch=None, now=time.monotonic, s
         result = cached[1] if cached and cached[0] > start else None
         # Global cap on upstream work; over it we answer the generic miss
         # (uncached, so the name works again once the cap refills).
-        capped = result is None and not _take(_global_bucket, GLOBAL_LOOKUPS_PER_MIN, start)
+        capped = False
+        if result is None:  # a new upstream lookup: this address's share first, then the global cap
+            mine = _ip_lookups.setdefault(ip, [float(IP_LOOKUPS_PER_MIN), None])
+            _ip_lookups.move_to_end(ip)
+            while len(_ip_lookups) > IP_TABLE_MAX:
+                _ip_lookups.popitem(last=False)
+            capped = not _take(mine, IP_LOOKUPS_PER_MIN, start) or not _take(_global_bucket, GLOBAL_LOOKUPS_PER_MIN, start)
     if capped:
         return _miss(start, now, sleep)
     if result is None:
@@ -444,4 +486,9 @@ def handle_skin(name, client_ip, allowlist, *, fetch=None, now=time.monotonic, s
             _cache.move_to_end(key)
             while len(_cache) > CACHE_MAX:
                 _cache.popitem(last=False)
-    return _miss(start, now, sleep) if result is _MISS else _hit(result)
+    if result is _MISS:
+        return _miss(start, now, sleep)
+    # Hits wait out the same floor. Otherwise a quick answer would show that someone
+    # else had looked this name up recently (it was already in memory).
+    _floor(start, now, sleep)
+    return _hit(result)

@@ -1,5 +1,5 @@
 // Short scripted recordings (real time, real input events) for a human to watch.
-//   node tests/demo.mjs <output-dir>      (needs dev_server.py running)
+//   node tests/demo.mjs <output-dir> [name-part]      (needs dev_server.py running)
 import { launch, sleep } from "./cdp.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 const out = process.argv[2] || "."; mkdirSync(out, { recursive: true });
 async function record(name, query, opts, script) {
+  if (process.argv[3] && !name.includes(process.argv[3])) return;   // optional: only clips whose name contains this
   const p = await launch(opts); await p.goto("http://127.0.0.1:8765/?closed=1&" + query); await sleep(500);
   const dir = mkdtempSync(join(tmpdir(), "demo-")), frames = [];
   await p.startCast((f) => { const file = join(dir, String(frames.length).padStart(5, "0") + ".jpg"); writeFileSync(file, Buffer.from(f.data, "base64")); frames.push([file, f.metadata.timestamp]); });
@@ -36,4 +37,5 @@ for (const job of [
   () => record("7-hands-off-stroll-sunset", "loc=meadow&tod=sunset", desk, async (p) => { await sleep(16000); }),
   () => record("8-turning", "loc=field&me=Lefty_Lou", desk, async (p) => { await put(p, 30); await sleep(1800); for (let i = 0; i < 3; i++) { await hold(p, "d", 1100); await hold(p, "a", 1100); } await sleep(1500); await p.tapKey("d", 80); await sleep(1200); await p.tapKey("a", 80); await sleep(1800); }),
   () => record("9-dog-turning", "loc=meadow", desk, async (p) => { await put(p, 40); await sleep(2500); for (let i = 0; i < 3; i++) { await hold(p, "d", 1300); await hold(p, "a", 1300); } await sleep(3500); const d = await dogPoint(p); await p.click(d.x, d.y); await sleep(2500); }),
+  () => record("10-sneaking", "loc=island&me=Lefty_Lou", desk, async (p) => { await put(p, 3); await sleep(1200); await hold(p, "d", 1500); await p.keyDown("Shift"); await sleep(500); await hold(p, "d", 5500); await sleep(800); await hold(p, "a", 1800); await sleep(600); await p.keyUp("Shift"); await sleep(800); await hold(p, "a", 1500); await sleep(1200); }),
 ]) await job();   // one at a time: parallel recorders drop frames

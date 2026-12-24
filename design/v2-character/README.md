@@ -20,8 +20,9 @@ python3 build.py && REAL_SKINS=1 ALLOW=YourName python3 dev_server.py
 Then open http://127.0.0.1:8765/?me=YourName, or press SCENE..., type the name under YOUR
 CHARACTER and press USE. It needs only Python 3; the skin is held in memory, never written to disk.
 
-Controls: `A`/`D` or arrows walk, `Space`/`W`/`Up` jumps. On touch: tap where you want to go,
-hold or drag to keep walking, tap yourself (or flick up, or a second finger) to jump. Tap the dog.
+Controls: `A`/`D` or arrows walk, `Space`/`W`/`Up` jumps, `Shift` (or `S`/`Down`) held sneaks. On touch: tap where you want to go,
+hold or drag to keep walking, tap yourself (or flick up, or a second finger) to jump, swipe down to
+switch sneaking on or off. Tap the dog.
 Scene settings > Your character: type `BlockFan_42`, `pixel_pal`, `RetroRita` or `Lefty_Lou`
 (all made up) to see a skin; any other name stays the explorer.
 
@@ -44,6 +45,8 @@ Scene settings > Your character: type `BlockFan_42`, `pixel_pal`, `RetroRita` or
   Walking is side-on. Turning round is a turn about the upright axis in about 0.2 s, the head
   leading the body, so the front of the character sweeps past; after standing a moment the
   character eases to a three-quarter view. Drawn flat-on with exact affine maps, never smoothed.
+- **Sneaking**, as in the game: the body leans 0.5 rad and drops, the head drops 4.2, the legs sit
+  behind; 0.3 of walking speed, a 1.5-block body, no auto-jump, and you cannot step off an edge.
 - **The dog** is a box model as well, with stand, sit and sleep poses that blend and the same
   0.2 s turn (head first, three-quarter view at rest, a sitting dog looks about); it follows, jumps gaps,
   paddles through water, sits when you stop, answers a tap with a burst of small pixel hearts (`src/hearts.js`, the same file as the live page's
@@ -80,10 +83,15 @@ also say where the game file is on Mac, Windows and Linux, with a button that co
   allowlisted names, which let anyone with the link confirm a guessed name). Given a list
   (`handle_skin(name, ip, [names])`, as the local preview server does), it answers only for those;
 - every miss (bad name, no such player, no skin of their own, a built-in default skin, upstream
-  trouble, bad image) is the same 404, delayed to a common floor;
+  trouble, bad image) is the same 404;
 - rate-limited per address before the name is even looked at (the address is the last
   `X-Forwarded-For` entry, the one Google's front end adds; earlier entries are caller-supplied),
-  plus a global cap on lookups;
+  plus a cap on new lookups per address and across everyone, and at most four requests inside
+  at once (more get an immediate 429). Someone with the page key and many addresses can still
+  use up the global cap; new names then show the explorer until it refills. If the page is ever
+  put behind a load balancer, the trusted `X-Forwarded-For` entry moves one hop left;
+- hits wait out the same minimum time as misses, so a quick answer does not show that a name was
+  looked up recently by someone else;
 - image bytes are fetched only from `https://textures.minecraft.net/texture/<hash>` (the URL is
   rebuilt, never followed as given; no redirects); name and profile lookups go only to
   `api.mojang.com` and `sessionserver.mojang.com`, with the standard library and nothing else;

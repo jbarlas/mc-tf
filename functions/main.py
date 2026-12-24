@@ -1257,7 +1257,10 @@ ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("POST", "/api/start"),
 
 def client_ip(request):
     """The caller's address, for rate limiting. Google's front end appends the address it saw to
-    X-Forwarded-For, so only the LAST entry can be trusted; everything before it is caller-supplied."""
+    X-Forwarded-For, so only the LAST entry can be trusted; everything before it is caller-supplied.
+
+    This holds for the direct run.app address. If the page is ever put behind an external load
+    balancer, the last entry becomes the balancer's address and this must count back one more hop."""
     last = (request.headers.get("X-Forwarded-For") or "").rsplit(",", 1)[-1].strip()
     return last or getattr(request, "remote_addr", None) or "?"
 
