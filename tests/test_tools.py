@@ -139,5 +139,63 @@ class WorldsList(unittest.TestCase):
         self.assertIn('setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);', app)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Confirmations(unittest.TestCase):
+    """#6: stopping with people online, removing a player, making an operator and creating a
+    world over a running one all ask first."""
+
+    def test_the_questions(self):
+        got = js('[stopWarning(2), stopWarning(1), switchWarning(2, "World"), removeWarning("RetroRita"), opWarning("BlockFan_42")]')
+        self.assertEqual(got, [
+            "2 players are online. Stopping saves the world and disconnects them.",
+            "1 player is online. Stopping saves the world and disconnects them.",
+            "2 players are online on World. They get a 30-second warning in chat, then the world is saved and they're disconnected.",
+            "Remove RetroRita? They won't be able to join until someone adds them again.",
+            "Make BlockFan_42 an operator? Operators can do anything in the game, including stopping the server."])
+
+    def test_stop_asks_only_when_someone_is_playing(self):
+        app, html = read("app.js"), read("index.html")
+        stop = section(app, '$("stopBtn").onclick = () => {', "\n};\n")
+        self.assertIn("if (!n) { doStop(); return; }", stop)               # nobody online: as before, at once
+        self.assertIn('openScreen("confirmScreen"); $("confirmNo").focus(', stop)
+        self.assertNotIn('call("POST"', stop)                              # the press itself sends nothing
+        self.assertIn('$("confirmYes").onclick = () => { closeScreen(); doStop(); };', app)
+        self.assertIn('const onlineNow = () => (st && st.status === "RUNNING" && st.ready ? (st.online || 0) : 0);', app)
+        box = section(html, 'id="confirmScreen"', "</section>")
+        self.assertIn('role="alertdialog" aria-modal="true"', html[html.index('id="confirmScreen"') - 80:html.index('id="confirmScreen"') + 120])
+        self.assertIn(">STOP ANYWAY</button>", box)
+        self.assertIn(">CANCEL</button>", box)
+        # the title screen's own markup is untouched: the question is a screen of its own
+        title = section(html, 'id="titleScreen"', "</main>")
+        self.assertNotIn("confirm", title)
+
+    def test_remove_and_make_operator_ask_in_the_row(self):
+        app = read("app.js")
+        fn = section(app, "function renderPlayers()", "\n}\n")
+        self.assertIn('x.onclick = () => askPlayer(li, x, removeWarning(p.name), "REMOVE", "stop", () => playerAction("remove", p.name));', fn)
+        self.assertIn('askPlayer(li, op, opWarning(p.name), "MAKE OPERATOR", "warn", () => playerAction("op", p.name))', fn)
+        self.assertIn('p.op ? playerAction("deop", p.name) :', fn)        # taking rights away needs no question
+        self.assertEqual(len(re.findall(r"playerAction\(\"(?:remove|op)\"", fn)), 2)   # and only inside the confirmed callbacks
+        ask = section(app, "function askPlayer(", "\n}\n")
+        self.assertIn("ok.onclick = () => { closeAsk(); run(); };", ask)
+        self.assertIn("no.focus();", ask)
+        self.assertNotIn("innerHTML", ask)
+
+    def test_create_over_a_running_server_asks(self):
+        app, html = read("app.js"), read("index.html")
+        fn = section(app, "function submitCreate(confirmed) {", "\n}\n")
+        self.assertIn("if (onlineNow() > 0 && !confirmed) {", fn)
+        self.assertLess(fn.index("if (onlineNow() > 0 && !confirmed) {"), fn.index('act("create"'))
+        self.assertIn('$("createConfirm").onclick = () => submitCreate(true);', app)
+        self.assertIn('$("createForm").onsubmit = (e) => { e.preventDefault(); submitCreate(false); };', app)
+        self.assertIn(">CREATE ANYWAY</button>", section(html, 'id="createWarn"', 'id="createBtn"'))
+
+    def test_touch_targets(self):
+        css = read("app.css")
+        rule = section(css, "@media (pointer: coarse), (max-width: 520px) {\n  .player .btn", "\n}\n")
+        self.assertIn(".player .btn { min-width: 40px; min-height: 40px; }", rule)
+        self.assertIn(".warnbox .btn, .confirm-screen .btn { min-height: 40px; }", rule)
+
+
 if __name__ == "__main__":
     unittest.main()

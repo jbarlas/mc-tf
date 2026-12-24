@@ -492,11 +492,22 @@ $("startBtn").onclick = async () => {
   else render();
   refresh();
 };
-$("stopBtn").onclick = async () => {
+async function doStop() {
   $("stopBtn").disabled = true;
   try { st = await call("POST", "/api/stop"); render(); say(st.message || "Stopping."); } catch (e) { say(errText(e), true); }
   refresh();
+}
+// How many people a stop, a switch or a new world would disconnect right now.
+const onlineNow = () => (st && st.status === "RUNNING" && st.ready ? (st.online || 0) : 0);
+// Stop asks first when someone is playing (its own small screen, so the title screen's layout is untouched).
+$("stopBtn").onclick = () => {
+  const n = onlineNow();
+  if (!n) { doStop(); return; }
+  setText($("confirmText"), stopWarning(n));
+  openScreen("confirmScreen"); $("confirmNo").focus({ preventScroll: true });   // the safe answer has the focus
 };
+$("confirmYes").onclick = () => { closeScreen(); doStop(); };
+$("confirmNo").onclick = () => closeScreen();
 
 // ---------------------------------------------------------------- copy
 function fallbackCopy(text) {
@@ -689,9 +700,8 @@ function doSwitch() {
 }
 $("switchBtn").onclick = () => {
   wSay("");
-  if (selected !== st.world && st.status === "RUNNING" && st.ready && (st.online || 0) > 0) {
-    $("switchWarnText").textContent = st.online + (st.online === 1 ? " player is" : " players are") + " online on " + worldTitle(st, st.world) +
-      ". They get a 30-second warning in chat, then the world is saved and they're disconnected.";
+  if (selected !== st.world && onlineNow() > 0) {
+    $("switchWarnText").textContent = switchWarning(onlineNow(), worldTitle(st, st.running_world || st.world));
     $("switchWarn").classList.add("on"); return;
   }
   doSwitch();
@@ -737,8 +747,13 @@ function titleProblem(t) {
 }
 $("wName").addEventListener("input", () => { $("wTitle").placeholder = defaultTitle($("wName").value.trim()) || "e.g. Spring 2027"; });
 $("wHard").onchange = () => { $("wDiff").disabled = $("wHard").checked; if ($("wHard").checked) $("wDiff").value = "hard"; };
-$("createForm").onsubmit = (e) => {
-  e.preventDefault();
+// CREATE & START restarts a running server, so with people online it asks first, like a switch.
+const hideCreateWarn = () => $("createWarn").classList.remove("on");
+$("createForm").addEventListener("input", hideCreateWarn);
+$("createCancel").onclick = () => { hideCreateWarn(); $("createBtn").focus({ preventScroll: true }); };
+$("createConfirm").onclick = () => submitCreate(true);
+$("createForm").onsubmit = (e) => { e.preventDefault(); submitCreate(false); };
+function submitCreate(confirmed) {
   const name = $("wName").value.trim(), seed = $("wSeed").value.trim();
   let ok = true;
   const title = $("wTitle").value, titleErr = titleProblem(title);
@@ -747,12 +762,18 @@ $("createForm").onsubmit = (e) => {
   if (!NAME_RE.test(name)) { $("wNameErr").textContent = "2-32 characters: lowercase letters, digits and dashes; start with a letter or digit."; ok = false; }
   else if (st && st.worlds && st.worlds.some((w) => w.name === name)) { $("wNameErr").textContent = "A world with that name already exists."; ok = false; }
   if (seed && !SEED_RE.test(seed)) { $("wSeedErr").textContent = "A number, or up to 32 letters, digits, - and _."; ok = false; }
-  if (!ok) return;
+  if (!ok) { hideCreateWarn(); return; }
+  if (onlineNow() > 0 && !confirmed) {
+    setText($("createWarnText"), switchWarning(onlineNow(), worldTitle(st, st.running_world || st.world)));
+    $("createWarn").classList.add("on"); $("createCancel").focus();
+    return;
+  }
+  hideCreateWarn();
   const body = { name, title: title.trim(), seed, mode: $("wMode").value, difficulty: $("wHard").checked ? "hard" : $("wDiff").value, level_type: $("wType").value, hardcore: $("wHard").checked };
   $("createForm").reset(); $("wDiff").disabled = false; $("wTitle").placeholder = "e.g. Spring 2027";
   document.querySelector('.tabs .btn[data-tab="worlds"]').click();
   closeScreen(); act("create", name, true, "/api/world/create", body, title.trim().replace(/\s+/g, " ") || defaultTitle(name));
-};
+}
 
 // ---------------------------------------------------------------- players (owner)
 // Heads show the player's own skin (face plus hat layer) from the same-origin
@@ -881,21 +902,40 @@ async function playerAction(action, name, extra) {
   try { st = await call("POST", "/api/players", { action, name, ...(extra || {}) }); render(); toast(st.message || "Saved."); return true; }
   catch (e) { toast(e.message, true); $("pErr").textContent = e.message; return false; }
 }
+// A question about one player, asked in a row right under that player: REMOVE and MAKE
+// OPERATOR don't happen on one press. One question at a time; CANCEL has the focus.
+let askBox = null;
+function closeAsk() { if (askBox) { askBox.remove(); askBox = null; } }
+function askPlayer(li, from, text, yes, cls, run) {
+  closeAsk();
+  const box = document.createElement("li"); box.className = "warnbox on ask"; box.setAttribute("role", "group");
+  const p = document.createElement("p"); p.textContent = text; box.setAttribute("aria-label", text);
+  const row = document.createElement("div"); row.className = "row-actions";
+  const ok = document.createElement("button"); ok.type = "button"; ok.className = "btn " + cls; ok.textContent = yes;
+  const no = document.createElement("button"); no.type = "button"; no.className = "btn"; no.textContent = "CANCEL";
+  ok.onclick = () => { closeAsk(); run(); };
+  no.onclick = () => { closeAsk(); from.focus({ preventScroll: true }); };
+  box.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); no.click(); } };   // closes the question, not the whole screen
+  row.append(ok, no); box.append(p, row); li.after(box); askBox = box;
+  no.focus();
+}
 function renderPlayers() {
   const players = (st && st.players) || [];
   if (!changed("players", [players, can("players.ops")])) return;
-  const ul = $("playerList"); ul.textContent = "";
+  const ul = $("playerList"); ul.textContent = ""; askBox = null;
   players.forEach((p) => {
     const li = document.createElement("li"); li.className = "player";
     const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;
     const op = document.createElement("button"); op.className = "btn"; op.type = "button";
     op.textContent = "OP"; op.setAttribute("aria-pressed", p.op ? "true" : "false"); op.title = "Operator";
-    op.onclick = () => playerAction(p.op ? "deop" : "op", p.name);
+    op.setAttribute("aria-label", "Operator: " + p.name);
+    // Taking the rights away is harmless and immediate; handing them out asks first.
+    op.onclick = () => (p.op ? playerAction("deop", p.name) : askPlayer(li, op, opWarning(p.name), "MAKE OPERATOR", "warn", () => playerAction("op", p.name)));
     // Operators are the owner's to hand out; without that the button only shows who is one.
     if (!can("players.ops")) { op.disabled = true; op.title = p.op ? "Operator (only the owner can change this)" : "Only the owner can make operators"; }
     const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
     x.setAttribute("aria-label", "Remove " + p.name);
-    x.onclick = () => playerAction("remove", p.name);
+    x.onclick = () => askPlayer(li, x, removeWarning(p.name), "REMOVE", "stop", () => playerAction("remove", p.name));
     if (p.protected) { x.disabled = true; x.title = "Only the owner can remove this player"; }
     li.append(headFor(p.name), n, op, x); ul.appendChild(li);
   });

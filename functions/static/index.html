@@ -228,6 +228,10 @@
           <label class="field"><span>MODS (MODRINTH / CURSEFORGE IDS)</span><input class="inp" placeholder="e.g. fabric-api, lithium"></label>
           <p class="small" id="profileNote">New worlds use the server's configured type and version.</p>
         </fieldset>
+        <div class="warnbox" id="createWarn">
+          <p id="createWarnText"></p>
+          <div class="row-actions"><button class="btn warn" id="createConfirm" type="button">CREATE ANYWAY</button><button class="btn" id="createCancel" type="button">CANCEL</button></div>
+        </div>
         <button class="btn wide go" id="createBtn" type="submit">CREATE &amp; START</button>
         <p class="small">One tap: saves the settings, starts the server (or restarts it), generates the world, then lands on READY with the address.</p>
       </form>
@@ -324,6 +328,15 @@
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
   <button class="linkbtn owner-signout" id="signOutBtn" type="button">SIGN OUT</button>
+</section>
+
+<!-- A question before something that affects people playing right now (STOP SERVER with players online). -->
+<section class="screen menu-screen confirm-screen" id="confirmScreen" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+  <h2 class="screen-title" id="confirmTitle">STOP THE SERVER?</h2>
+  <div class="menu-panel narrow">
+    <p id="confirmText"></p>
+    <div class="row-actions"><button class="btn stop" id="confirmYes" type="button">STOP ANYWAY</button><button class="btn" id="confirmNo" type="button">CANCEL</button></div>
+  </div>
 </section>
 
 <div class="egg" id="egg" hidden></div>

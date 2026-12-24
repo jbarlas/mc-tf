@@ -44,3 +44,13 @@ function diskText(disk) {
 function playButton(title, isCurrent, isRunning) {
   return isCurrent && isRunning ? { text: title + " IS RUNNING", off: true } : { text: "PLAY " + title, off: false };
 }
+
+// ---- questions asked before something that disconnects people or can't be taken back lightly
+const peopleOnline = (n) => n + (n === 1 ? " player is" : " players are") + " online";
+function stopWarning(n) { return peopleOnline(n) + ". Stopping saves the world and disconnects them."; }
+// Switching worlds, and creating one while the server runs (both restart Minecraft).
+function switchWarning(n, title) {
+  return peopleOnline(n) + " on " + title + ". They get a 30-second warning in chat, then the world is saved and they're disconnected.";
+}
+function removeWarning(name) { return "Remove " + name + "? They won't be able to join until someone adds them again."; }
+function opWarning(name) { return "Make " + name + " an operator? Operators can do anything in the game, including stopping the server."; }
