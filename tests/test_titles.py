@@ -206,10 +206,9 @@ class Server(unittest.TestCase):
                            ({"name": "nope", "title": "x"}, 404)):
             code, st = self.call("POST", "/api/world/rename", body)
             self.assertEqual(code, want, body)
-        for role in ("moderator", "friend"):
-            code, st = self.call("POST", "/api/world/rename", {"name": "world", "title": "Mine now"}, role=role)
-            self.assertEqual(code, 403, role)
-            self.assertIn("Only the owner can rename worlds.", st["error"])
+        code, st = self.call("POST", "/api/world/rename", {"name": "world", "title": "Mine now"}, role="friend")
+        self.assertEqual(code, 403)
+        self.assertIn("Only the owner or a moderator can rename worlds.", st["error"])
         self.assertEqual(self.writes(), [])
 
     def test_rename_of_a_world_being_deleted_is_refused(self):

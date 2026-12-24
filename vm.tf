@@ -224,7 +224,8 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // mc-config holds the owner's world/player settings, written by the start
     // page: an apply must never reset them.
     // mc-export is the page's request for a world .zip (see backup.tf).
-    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"]]
+    // mc-roles holds the moderators the owner added on the page (Server settings > Roles).
+    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"]]
   }
 
   depends_on = [google_project_service.apis]

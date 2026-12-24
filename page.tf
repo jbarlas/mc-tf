@@ -57,7 +57,8 @@ resource "google_service_account" "page" {
 //   so this service account can effectively run code as root on the VM. The VM
 //   has no service account (no Google API access), and the page only ever
 //   rewrites mc-config, but treat the page identity as VM-admin. See README.
-//   The same key space carries mc-export: the request for a world .zip.
+//   The same key space carries mc-export (the request for a world .zip) and
+//   mc-roles (moderators the owner added on the page; the VM ignores it).
 // getGuestAttributes: read mc-agent's progress report (mc/state).
 resource "google_project_iam_custom_role" "instance_control" {
   role_id     = "minecraftInstanceControl"

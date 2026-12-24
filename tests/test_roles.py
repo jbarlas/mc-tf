@@ -194,9 +194,9 @@ MATRIX = [
     ("switch world",                "N", "Y", "Y"),
     ("switch past the budget lock", "N", "N", "Y"),
     ("switch to a folder on disk",  "N", "N", "Y"),
-    ("create world",                "N", "N", "Y"),
+    ("create world",                "N", "Y", "Y"),
     ("delete world",                "N", "N", "Y"),
-    ("rename world",                "N", "N", "Y"),
+    ("rename world",                "N", "Y", "Y"),
     ("add player",                  "N", "Y", "Y"),
     ("remove player",               "N", "Y", "Y"),
     ("remove an operator",          "N", "N", "Y"),
@@ -207,8 +207,10 @@ MATRIX = [
     ("list backups",                "N", "Y", "Y"),
     ("back up now",                 "N", "Y", "Y"),
     ("restore a backup",            "N", "N", "Y"),
-    ("zip a world for download",    "N", "N", "Y"),
-    ("get the download link",       "N", "N", "Y"),
+    ("zip a world for download",    "N", "Y", "Y"),
+    ("get the download link",       "N", "Y", "Y"),
+    ("add a moderator",             "N", "N", "Y"),
+    ("remove a moderator",          "N", "N", "Y"),
 ]
 ROLES = ("friend", "moderator", "owner")
 SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
@@ -233,6 +235,12 @@ class Matrix(Base):
         self.api = FakeCompute(self.main, status=status, labels=labels, guest=guest)
         self.api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(SECOND)})
         self.main._api = self.api
+
+    def running_with_report(self, worlds=(), others=()):
+        self.fresh(status="RUNNING", guest={"at": int(time.time()), "rev": 3, "world": "world", "phase": "idle",
+                                            "worlds": [{"name": n, "mb": 1, "played": 1} for n in worlds],
+                                            "others": list(others)})
+        self.api.inst["lastStartTimestamp"] = "2020-01-01T00:00:00+00:00"
 
     def did(self, *tails):
         return any(c[0] == "POST" and c[1] in tails for c in self.api.calls)
@@ -266,7 +274,8 @@ class Matrix(Base):
                                                 "worlds": [{"name": "found-it", "mb": 1, "played": 1}]})
             code = self.as_role(role, "POST", "/api/world/switch", {"name": "found-it"})[0]
             return (403 if code == 404 else code), self.did("/setMetadata")  # "no such world" is the refusal here
-        if action == "create world":
+        if action == "create world":   # with the server up and a current report (see Create below for when it's off)
+            self.running_with_report()
             code = self.as_role(role, "POST", "/api/world/create", {"name": "brand-new", **WORLD})[0]
             return code, self.did("/setMetadata")
         if action == "delete world":
@@ -292,6 +301,14 @@ class Matrix(Base):
             name = self.main.backups.snap_name("manual", int(time.time()) - 3600)
             code = self.as_role(role, "POST", "/api/backups/restore", {"name": name, "confirm": "world"})[0]
             return code, self.asked == ["restore"] and self.did("/setLabels")
+        if action == "add a moderator":
+            code = self.as_role(role, "POST", "/api/roles", {"action": "add", "email": "helper@example.org"})[0]
+            return code, self.did("/setMetadata")
+        if action == "remove a moderator":
+            self.api.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps(
+                {"v": 1, "moderators": ["helper@example.org"], "history": []})})
+            code = self.as_role(role, "POST", "/api/roles", {"action": "remove", "email": "helper@example.org"})[0]
+            return code, self.did("/setMetadata")
         if action == "zip a world for download":
             now = int(time.time())
             self.fresh(status="RUNNING", guest={"at": now, "rev": 3, "world": "world", "phase": "idle", "worlds": []})
@@ -318,10 +335,64 @@ class Matrix(Base):
                                          "refused, but something was changed")
                         self.assertEqual(self.asked, [], "refused, but the backup function was asked")
 
+    def test_a_moderator_at_the_world_limit_is_told_to_ask_the_owner(self):
+        for role, want in (("moderator", "Ask the owner to delete one first."), ("owner", "Delete one first.")):
+            self.running_with_report()
+            self.main.MAX_WORLDS = 2   # "world" and "second" already exist
+            code, out = self.as_role(role, "POST", "/api/world/create", {"name": "brand-new", **WORLD})
+            self.assertEqual(code, 409, role)
+            self.assertTrue(out["error"].endswith(" " + want), out["error"])
+            self.assertFalse(self.did("/setMetadata"))
+
+    def test_a_moderator_cant_adopt_a_folder_by_creating_a_world(self):
+        # Server off: the disk can't be checked, so a moderator can't create (the name might be a
+        # folder copied in by hand, and creating would adopt it). The owner can: adopting is theirs.
+        self.fresh()
+        code, out = self.as_role("moderator", "POST", "/api/world/create", {"name": "copied-in", **WORLD})
+        self.assertEqual(code, 409)
+        self.assertIn("Start the server first", out["error"])
+        self.assertFalse(self.did("/setMetadata"))
+        self.fresh()
+        self.assertEqual(self.as_role("owner", "POST", "/api/world/create", {"name": "copied-in", **WORLD})[0], 200)
+        # Server on with a current report: a name that is a folder there is refused either way.
+        for kw in ({"worlds": ["copied-in"]}, {"others": ["copied-in"]}):
+            self.running_with_report(**kw)
+            code, out = self.as_role("moderator", "POST", "/api/world/create", {"name": "copied-in", **WORLD})
+            self.assertEqual(code, 409, kw)
+            self.assertIn("already", out["error"])   # refused for the folder, not for a missing report
+            self.assertFalse(self.did("/setMetadata"))
+        # A report from before this boot proves nothing.
+        self.running_with_report()
+        self.api.inst["lastStartTimestamp"] = "2999-01-01T00:00:00+00:00"
+        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create", {"name": "brand-new", **WORLD})[0], 409)
+
+    def test_a_few_downloads_an_hour_for_each_account(self):
+        self.running_with_report()
+        self.api.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps(
+            {"v": 1, "moderators": ["mod2@example.org"], "history": []})})
+        for i in range(self.main.EXPORTS_PER_HOUR):
+            self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200, i)
+        code, out = self.as_role("moderator", "POST", "/api/backups/export", {})
+        self.assertEqual(code, 429)
+        self.assertRegex(out["error"], r"^That's 3 downloads in the last hour\. Try again after \d\d:\d\d UTC\.$")
+        # Each account has its own allowance.
+        self.assertEqual(self.call("POST", "/api/backups/export", KEY, "mod2@example.org", {})[0], 200)
+        self.assertEqual(self.as_role("owner", "POST", "/api/backups/export", {})[0], 200)
+        # An hour on, the first account may again.
+        self.main._export_starts[self.main.email_key(MOD_EMAIL)] = [t - 3601 for t in self.main._export_starts[self.main.email_key(MOD_EMAIL)]]
+        self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200)
+
+    def test_a_refused_download_doesnt_count(self):
+        self.fresh()   # server off: refused before anything is zipped
+        for _ in range(self.main.EXPORTS_PER_HOUR + 1):
+            self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 409)
+        self.running_with_report()
+        self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200)
+
     def test_matrix_covers_every_route(self):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
-                   "/api/backups/restore", "/api/backups/export", "/api/backups/download",
+                   "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout"}  # any valid key; see test_signin.Redirect
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
@@ -354,7 +425,7 @@ FIELDS = [
     ("budget",        "N", "N", "Y"),
     ("moderators",    "N", "N", "Y"),
     ("backups",       "N", "Y", "Y"),   # is the backups feature on
-    ("export",        "N", "N", "Y"),   # progress of a world download
+    ("export",        "N", "Y", "Y"),   # progress of a world download
 ]
 
 
@@ -375,7 +446,7 @@ class Fields(Base):
 
     def test_owner_sees_moderators_but_owner_addresses_are_never_sent(self):
         st = self.as_role("owner", "GET", "/api/status")[1]
-        self.assertEqual(st["moderators"], [MOD_EMAIL])
+        self.assertEqual(st["moderators"], [{"email": MOD_EMAIL, "tfvars": True}])
         self.assertNotIn(OWNER_EMAIL, json.dumps(st))
         for role in ("friend", "moderator"):
             self.assertNotIn("example.com", json.dumps(self.as_role(role, "GET", "/api/status")[1]))
@@ -413,13 +484,14 @@ class Fields(Base):
         can = {r: set(self.as_role(r, "GET", "/api/status")[1]["can"]) for r in ROLES}
         self.assertEqual(can["friend"], {"start"})
         self.assertEqual(can["moderator"], {"start", "start.unlimited", "stop", "world.switch", "players",
-                                            "online.names", "logs", "activity", "backup.list", "backup.now"})
+                                            "online.names", "logs", "activity", "backup.list", "backup.now",
+                                            "world.create", "world.rename", "backup.export"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
         self.assertLess(can["moderator"], can["owner"])
         # What the brief says a moderator must never have.
-        for perm in ("world.delete", "world.create", "backup.restore", "backup.export", "budget.override",
-                     "budget.view", "roles.view", "world.adopt", "world.rename", "worlds.detail", "players.ops"):
+        for perm in ("world.delete", "backup.restore", "budget.override", "budget.view", "roles.view",
+                     "world.adopt", "worlds.detail", "players.ops", "errors.detail"):
             self.assertEqual([r for r in ROLES if self.main.may(r, perm)], ["owner"], perm)
 
     def test_unknown_permission_or_role_is_refused(self):

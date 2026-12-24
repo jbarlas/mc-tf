@@ -551,7 +551,7 @@ class Activity(unittest.TestCase):
 class Logs(unittest.TestCase):
     def test_viewer_is_read_only_plain_text(self):
         html, js = read("index.html").decode(), read("app.js").decode()
-        pane = html[html.index('id="pane-logs"'):html.index("</section>", html.index('id="pane-logs"'))]
+        pane = html[html.index('id="pane-logs"'):html.index('id="pane-roles"')]   # the logs pane alone (Roles, after it, has a form)
         self.assertEqual(re.findall(r"<(?:input|textarea|select|form)\b[^>]*>", pane),
                          [m for m in re.findall(r"<input\b[^>]*>", pane) if 'id="logSearch"' in m])  # search only
         self.assertEqual(len(re.findall(r"<input\b", pane)), 1)
