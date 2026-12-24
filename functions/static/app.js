@@ -604,7 +604,7 @@ function openScreen(id) {
 function closeScreen() { showScreen("titleScreen"); if (returnFocus && returnFocus.focus) returnFocus.focus({ preventScroll: true }); }
 document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = closeScreen));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.querySelector(".menu-screen.on")) closeScreen(); });
-$("helpBtn").onclick = () => { $("opsBox").open = staff(); openScreen("helpScreen"); };
+$("helpBtn").onclick = () => { $("opsBox").open = false; openScreen("helpScreen"); };   // closed for everyone: 14 COPY buttons otherwise sit between the text and DONE
 $("sceneBtn").onclick = () => { syncScene(); openScreen("sceneScreen"); };
 $("ownerBtn").onclick = () => openScreen("ownerScreen");
 $("worldsBtn").onclick = () => { document.querySelector('.tabs .btn[data-tab="worlds"]').click(); openScreen("ownerScreen"); };

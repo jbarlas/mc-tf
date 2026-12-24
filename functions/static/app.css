@@ -410,6 +410,7 @@ select.tsel-native { display: none; }
 .menu-panel summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .name-only { display: none; } body.has-name .name-only { display: block; } body.has-name li.name-only { display: list-item; }
 body.has-name .ip-only { display: none; }
+body.has-name .name-only.inline { display: inline; }
 /* Raw-IP fallback under the fixed name. Same height whether filled or not (no jump). */
 .ipfb { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 44px; margin: 4px 0 0; font: 11px/1.4 var(--body); }
 .ipfb[hidden] { display: none; }

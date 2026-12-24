@@ -440,5 +440,24 @@ class YourCharacter(unittest.TestCase):
             self.assertNotIn(old, scene)
 
 
+class HowToJoinFirstTimers(unittest.TestCase):
+    """#19: the two most common first-time failures are answered in both variants."""
+
+    def test_both_variants_cover_them(self):
+        help_ = section(read("index.html"), 'id="helpScreen"', "</section>")
+        for cls in ("ip-only", "name-only"):
+            steps = re.findall(r"<li>(.*?)</li>", section(help_, '<ol class="%s">' % cls, "</ol>"))
+            self.assertEqual(steps[0], "You need <b>Minecraft: Java Edition</b> on a computer, with your own account.", cls)
+            self.assertIn("press <b>Start server</b>", steps[1])
+        tip = re.search(r'<p class="tipbox"><b>Can\'t connect.*?</p>', help_).group(0)   # no variant class: everyone sees it
+        self.assertIn("The server sleeps when nobody is playing. Come back to this page, press <b>Start server</b> and wait for <b>READY</b>.", tip)
+        self.assertIn("body.has-name .name-only.inline { display: inline; }", read("app.css"))
+
+    def test_operator_commands_start_closed_for_everyone(self):
+        app = read("app.js")
+        self.assertIn('$("helpBtn").onclick = () => { $("opsBox").open = false; openScreen("helpScreen"); };', app)
+        self.assertNotIn('$("opsBox").open = staff()', app)
+
+
 if __name__ == "__main__":
     unittest.main()
