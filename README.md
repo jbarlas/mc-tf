@@ -42,8 +42,10 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
 - **Title screen:** status plaque (ASLEEP, WAKING UP, LOADING WORLD, READY!, SAVING, RESTING),
   the address, **Copy address**, **How to join** and **Scene…**. READY! means the Minecraft server
   itself answered a status ping, not just that the VM is up.
-  While people are playing, their heads show on the plaque (generated patterns for now; hover or
-  long-press for the name).
+  While people are playing, their heads show on the plaque: each player's own skin face, from the
+  page's skin proxy, or a generated pattern if they have no skin of their own (hover or long-press
+  for the name). Skins the page has fetched are kept in the browser tab until it closes (player
+  name and skin image, both public), so a reload doesn't fetch them again.
 - **Controls:** dropdowns, checkboxes, text fields and scrollbars are all in the page's own style.
   A browser's dropdown menu can't be styled, so `controls.js` shows its own list in front of the
   real `<select>` (which stays as the source of truth). It works with the keyboard (arrows, Home/End,
@@ -58,8 +60,8 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
     plus disk use. New worlds use the server's configured type and version (`mc_type`/`mc_version`).
     Switching while people are playing sends a **30-second countdown in chat**, then saves.
   - **Players:** the allowlist and operators, applied live while the server runs (and at every
-    start). Adding a name can check with Mojang that the account exists. Heads are generated
-    patterns, not skins.
+    start). Adding a name can check with Mojang that the account exists. Heads are the players' skin faces
+    (a generated pattern when there is no skin).
   - **Backups:** the list of world-disk backups (when, why, size), **Back up now**, **Restore…**
     and **Download world (.zip)**. See [Backups](#backups).
   - **Budget:** this month's spend against `budget_amount`, from the budget notifications, and

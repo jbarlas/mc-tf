@@ -296,5 +296,49 @@ console.log(JSON.stringify({
             self.assertEqual(have, want, case)
 
 
+class SkinHeads(unittest.TestCase):
+    def test_heads_use_the_same_origin_skin_proxy_only(self):
+        js = read("app.js").decode()
+        block = js[js.index("const SKIN_PER_MIN"):js.index("function toast(")]
+        self.assertIn('fetch("/api/skin", { method: "POST"', block)
+        self.assertIn("body: JSON.stringify({ name })", block)           # the name is never in the URL
+        self.assertIn('r.headers.get("Content-Type") !== "image/png"', block)
+        self.assertIn("USER_RE.test(name)", block)
+        for banned in ("http:", "https:", "createObjectURL", "blob:", "innerHTML", "new Image", ".src"):
+            self.assertNotIn(banned, block)
+        # Paced inside the proxy's per-address cap on new lookups (it answers "no skin" past the cap),
+        # and a miss is retried later rather than remembered as "no skin" straight away.
+        per_minute = int(re.search(r"SKIN_PER_MIN = (\d+)", block).group(1))
+        self.assertLess(per_minute, getattr(load_main().skin, "IP_LOOKUPS_PER_MIN", 6))
+        self.assertRegex(block, r"SKIN_RETRIES = \[\d+, \d+\]")
+        self.assertIn("SKINS.delete(key); skinQueue.push(name)", block)
+        self.assertNotIn("name", re.search(r"localStorage\.setItem\(([^;]*);", block).group(1))  # times only
+        self.assertNotIn("localStorage.setItem(\"mc-skin:", block)  # skins are kept per tab only (sessionStorage)
+        self.assertIn("SKIN_KEEP", block)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_lookups_never_exceed_the_pace(self):
+        js = read("app.js").decode()
+        fn = js[js.index("function skinWait("):js.index("function paintFace(")]
+        script = "const SKIN_PER_MIN = 5;" + fn + """
+let times = [], now = 1e6, started = [];
+for (let step = 0; step < 4000; step++) {            // a queue that is never empty, polled every 100 ms
+  const w = skinWait(times, now);
+  if (w === 0) { times.push(now); started.push(now); }
+  now += 100;
+}
+let worst = 0;
+for (const t of started) worst = Math.max(worst, started.filter((u) => u >= t && u < t + 60000).length);
+console.log(JSON.stringify([started.length, worst, skinWait([now - 61000, now - 100], now), skinWait([now-5,now-4,now-3,now-2,now-1], now) > 59000]));
+"""
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
+        total, worst, free, blocked = json.loads(out)
+        self.assertEqual((worst, free, blocked), (5, 0, True))  # never more than 5 in any minute
+        self.assertGreaterEqual(total, 30)                       # and it does keep going (400 s -> 5 a minute)
+        csp = load_main().CSP
+        self.assertIn("connect-src 'self'", csp)
+        self.assertNotIn("blob:", csp)
+
+
 if __name__ == "__main__":
     unittest.main()

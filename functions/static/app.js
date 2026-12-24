@@ -456,11 +456,110 @@ $("createForm").onsubmit = (e) => {
 };
 
 // ---------------------------------------------------------------- players (owner)
+// Heads show the player's own skin (face plus hat layer) from the same-origin
+// skin proxy, POST /api/skin. Until it answers, or if it has no skin to give,
+// the head is a pattern made from the name.
+//
+// Pacing. The proxy lets one address start 6 NEW lookups a minute, and when
+// that is used up it answers exactly like "no skin" (on purpose, so the limit
+// reveals nothing). The page can't see the limit, so it stays inside it: at
+// most SKIN_PER_MIN lookups in any 60 seconds (one fewer than the limit, left
+// for the page's character). The times of recent lookups are kept in
+// localStorage (times only, no names), so a reload or a second tab carries on
+// at the same pace instead of starting a fresh burst.
+// A miss is therefore almost always a real "no skin", but it still might be
+// the limit (another device behind the same address, say). So a miss is never
+// final at once: the name is asked again later, SKIN_RETRIES more times with
+// longer waits, behind everything else in the queue. The pattern head shows
+// meanwhile.
+const SKIN_PER_MIN = 5, SKIN_RETRIES = [180000, 600000];
+const SKINS = new Map();            // lowercase name -> ImageBitmap, or null for "no skin (so far)"
+const skinQueue = [], skinAsked = new Map();   // waiting for a lookup / lowercase name -> times asked
+let skinBusy = false, skinPauseUntil = 0, skinTimer = 0;
+function skinTimes() {
+  try {
+    const v = JSON.parse(localStorage.getItem("mc-skin-times") || "[]"), now = Date.now();
+    return Array.isArray(v) ? v.filter((t) => typeof t === "number" && t <= now && now - t < 60000).slice(-SKIN_PER_MIN * 2) : [];
+  } catch (e) { return []; }
+}
+// 0 if a lookup may start now (and notes it); otherwise how many ms to wait.
+function skinWait(times, now) {
+  const recent = times.filter((t) => now - t < 60000);
+  return recent.length < SKIN_PER_MIN ? 0 : recent[recent.length - SKIN_PER_MIN] + 60000 - now + 50;
+}
+function paintFace(c, img) {
+  const g = c.getContext("2d"); g.imageSmoothingEnabled = false; g.clearRect(0, 0, 8, 8);
+  g.drawImage(img, 8, 8, 8, 8, 0, 0, 8, 8); g.drawImage(img, 40, 8, 8, 8, 0, 0, 8, 8);
+}
+// Skins already fetched are kept for this tab (sessionStorage, at most SKIN_KEEP
+// of them), so a reload shows them at once and spends no lookups on them.
+// What is stored: the skin image under a key that contains the player's name
+// (lowercase), plus the list of those names. Names and skins are public, and
+// the page shows both anyway; they stay in this tab and go when it closes.
+// (localStorage, which outlives the tab, gets lookup times only: see above.)
+const SKIN_KEEP = 40;
+async function skinImage(blob) {
+  const img = await createImageBitmap(blob);
+  return img.width === 64 && (img.height === 64 || img.height === 32) ? img : null;
+}
+function keepSkin(key, bytes) {
+  try {
+    if (bytes.length > 16384) return;
+    let b = ""; for (const x of bytes) b += String.fromCharCode(x);
+    const names = JSON.parse(sessionStorage.getItem("mc-skins") || "[]").filter((n) => n !== key);
+    names.push(key);
+    while (names.length > SKIN_KEEP) sessionStorage.removeItem("mc-skin:" + names.shift());
+    sessionStorage.setItem("mc-skin:" + key, btoa(b)); sessionStorage.setItem("mc-skins", JSON.stringify(names));
+  } catch (e) { /* storage full or unavailable: just not kept */ }
+}
+async function keptSkin(key) {
+  try {
+    const b = sessionStorage.getItem("mc-skin:" + key);
+    if (!b || b.length > 24000) return null;
+    return await skinImage(new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))], { type: "image/png" }));
+  } catch (e) { return null; }
+}
+async function fetchSkin(name) {
+  const kept = await keptSkin(name.toLowerCase());
+  if (kept) return { img: kept, lookedUp: false };
+  const r = await fetch("/api/skin", { method: "POST", headers: { "X-Key": KEY, "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+  if (r.status === 429) return { img: undefined, lookedUp: true };       // slow down, ask again later
+  if (!r.ok || r.headers.get("Content-Type") !== "image/png") return { img: null, lookedUp: true };
+  const bytes = new Uint8Array(await r.arrayBuffer()), img = await skinImage(new Blob([bytes], { type: "image/png" }));
+  if (img) keepSkin(name.toLowerCase(), bytes);
+  return { img, lookedUp: true };
+}
+async function pumpSkins() {
+  if (skinBusy || !skinQueue.length || document.hidden) return;
+  const name = skinQueue[0], key = name.toLowerCase(), asked = skinAsked.get(key) || 1;
+  let kept = false; try { kept = !!sessionStorage.getItem("mc-skin:" + key); } catch (e) { kept = false; }
+  if (!kept) {   // a real lookup: only at the allowed pace
+    const now = Date.now(), times = skinTimes();
+    const wait = Math.max(skinWait(times, now), skinPauseUntil - now);
+    if (wait > 0) { clearTimeout(skinTimer); skinTimer = setTimeout(pumpSkins, wait); return; }
+    try { localStorage.setItem("mc-skin-times", JSON.stringify(times.concat(now))); } catch (e) { /* private mode: this tab still paces itself below */ }
+  }
+  skinBusy = true; skinQueue.shift();
+  let img = null, lookedUp = !kept;
+  try { ({ img, lookedUp } = await fetchSkin(name)); } catch (e) { img = null; }
+  if (img === undefined) { skinQueue.unshift(name); skinPauseUntil = Date.now() + 30000; }
+  else {
+    SKINS.set(key, img);
+    if (img) document.querySelectorAll("canvas.head").forEach((c) => { if (c.dataset.who === key) paintFace(c, img); });
+    else if (asked <= SKIN_RETRIES.length) {
+      // Not final yet: it may have been the lookup limit. Ask again later.
+      skinAsked.set(key, asked + 1);
+      setTimeout(() => { SKINS.delete(key); skinQueue.push(name); pumpSkins(); }, SKIN_RETRIES[asked - 1]);
+    }
+  }
+  skinBusy = false;
+  // Without localStorage the times above aren't kept, so space real lookups out here as well.
+  clearTimeout(skinTimer); skinTimer = setTimeout(pumpSkins, !lookedUp || skinTimes().length ? 0 : 60000 / SKIN_PER_MIN);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pumpSkins(); });
 function headFor(name) {
-  // An identicon face from the name. This is the one place heads are made:
-  // when the skin proxy (/api/skin) is live, draw the skin's face here instead.
   const c = document.createElement("canvas"); c.width = 8; c.height = 8; c.className = "head";
-  const g = c.getContext("2d");
+  const g = c.getContext("2d"), key = name.toLowerCase();
   let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const hue = h % 360;
   g.fillStyle = "hsl(" + hue + ",45%,55%)"; g.fillRect(0, 0, 8, 8);
@@ -468,6 +567,11 @@ function headFor(name) {
   g.fillStyle = "#fff"; g.fillRect(1, 3, 2, 2); g.fillRect(5, 3, 2, 2);
   g.fillStyle = "#222"; g.fillRect(2 - ((h >> 4) & 1), 4, 1, 1); g.fillRect(6 - ((h >> 4) & 1), 4, 1, 1);
   g.fillStyle = "hsl(" + hue + ",45%,30%)"; g.fillRect(3, 6, 2, 1);
+  c.dataset.who = key;
+  if (!USER_RE.test(name)) return c;
+  const skin = SKINS.get(key);
+  if (skin) paintFace(c, skin);
+  else if (!SKINS.has(key) && !skinAsked.has(key) && skinAsked.size < 300) { skinAsked.set(key, 1); skinQueue.push(name); pumpSkins(); }
   return c;
 }
 function toast(msg, isErr) {
