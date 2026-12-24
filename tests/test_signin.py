@@ -1,4 +1,4 @@
-"""Owner sign-in: the owner key alone is a friend; owner needs a valid Google ID token too.
+"""Sign-in: the page key alone is a friend; the owner is whoever holds a valid Google ID token for an owner account.
 
 google.auth.jwt is stubbed (helpers._fake_jwt): it keeps the library's contract
 (signature, key id, expiry, audience) without any crypto or network.
@@ -13,7 +13,7 @@ import unittest
 
 from helpers import CLIENT_ID, FAKE_CERTS, FakeCompute, FakeRequest, ROOT, id_token, load_main
 
-OWNER, FRIEND = "owner-token", "friend-token"
+KEY = "friend-token"   # the one page key; who is who is the Google account
 OWNER_POSTS = (("/api/stop", {}), ("/api/world/create", {"name": "new-one", "mode": "survival",
                                                          "difficulty": "normal", "level_type": "normal"}),
                ("/api/world/delete", {"name": "world", "confirm": "world"}),
@@ -44,57 +44,56 @@ class Base(unittest.TestCase):
         return call(self.main, "GET", "/api/status", key, gtoken=gtoken)[1]
 
     def signin(self, token):
-        """The sign-in state the owner link is told for this token."""
-        return self.status(OWNER, token)["signin"]["state"]
+        """The sign-in state the page is told for this token."""
+        return self.status(KEY, token)["signin"]["state"]
 
 
-class OwnerNeedsBoth(Base):
-    def test_owner_key_and_sign_in_is_owner(self):
-        st = self.status(OWNER, id_token())
-        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok", "prompt": True}))
+class OwnerIsTheGoogleAccount(Base):
+    def test_the_key_and_an_owner_sign_in_is_the_owner(self):
+        st = self.status(KEY, id_token())
+        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok"}))
         self.assertIn("players", st)
 
-    def test_owner_key_alone_is_exactly_a_friend(self):
-        owner_link, friend = self.status(OWNER), self.status(FRIEND)
-        self.assertEqual(owner_link.pop("signin"), {"state": "needed", "prompt": True})
-        self.assertEqual(owner_link, friend)  # same role, same fields, no owner data
-        self.assertEqual(friend["role"], "friend")
+    def test_the_key_alone_is_a_friend(self):
+        st = self.status(KEY)
+        self.assertEqual((st["role"], st["can"], st["signin"]), ("friend", ["start"], {"state": "needed"}))
+        for gone in ("players", "worlds", "budget", "activity", "moderators"):
+            self.assertNotIn(gone, st)
         for path, body in OWNER_POSTS:
-            code, out, _ = call(self.main, "POST", path, OWNER, body)
+            code, out, _ = call(self.main, "POST", path, KEY, body)
             self.assertEqual(code, 403, path)
             self.assertEqual(out["signin"]["state"], "needed")
         self.assertFalse(any(c[1] in ("/setMetadata", "/stop", "/start") for c in self.api.calls))
 
-    def test_owner_key_alone_gets_no_budget_override_and_the_friend_limits(self):
+    def test_the_key_alone_gets_no_budget_override_and_the_friend_limits(self):
         self.api.inst["labels"] = {"mc-budget-lock": "true"}
-        self.assertEqual(call(self.main, "POST", "/api/start", OWNER)[0], 403)
-        self.assertEqual(call(self.main, "POST", "/api/start", OWNER, gtoken=id_token())[0], 200)
+        self.assertEqual(call(self.main, "POST", "/api/start", KEY)[0], 403)
+        self.assertEqual(call(self.main, "POST", "/api/start", KEY, gtoken=id_token(email="someone@example.com"))[0], 403)
+        self.assertEqual(call(self.main, "POST", "/api/start", KEY, gtoken=id_token())[0], 200)
         self.api.inst.update(status="TERMINATED", labels={},
                              lastStartTimestamp=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()))
-        self.assertEqual(call(self.main, "POST", "/api/start", OWNER)[0], 429)  # cooldown, like any friend
+        self.assertEqual(call(self.main, "POST", "/api/start", KEY)[0], 429)  # cooldown, like any friend
 
-    def test_sign_in_without_the_owner_key_is_nothing(self):
-        st = self.status(FRIEND, id_token())
-        self.assertEqual(st["role"], "friend")
-        self.assertNotIn("signin", st)
-        self.assertNotIn("players", st)
-        self.assertEqual(call(self.main, "POST", "/api/stop", FRIEND, {}, id_token())[0], 403)
-        self.assertEqual(call(self.main, "GET", "/api/status", None, gtoken=id_token())[0], 404)
-        self.assertEqual(call(self.main, "GET", "/api/status", "wrong", gtoken=id_token())[0], 404)
-        self.assertEqual(self.jwt.calls, [])  # tokens from non-owner links are never even parsed
+    def test_a_sign_in_without_the_key_is_nothing(self):
+        for key in (None, "wrong", "owner-token"):   # "owner-token": what the retired owner link carried
+            self.assertEqual(call(self.main, "GET", "/api/status", key, gtoken=id_token())[0], 404)
+            self.assertEqual(call(self.main, "POST", "/api/stop", key, {}, id_token())[0], 404)
+        self.assertEqual(self.jwt.calls, [])  # without the key a token is never even parsed
 
-    def test_friend_link_is_unchanged_and_never_told_about_sign_in(self):
-        st = self.status(FRIEND)
-        self.assertNotIn("signin", st)
-        self.assertNotIn(CLIENT_ID, json.dumps(st))
-        code, out, _ = call(self.main, "POST", "/api/start", FRIEND)
-        self.assertEqual(code, 200)
-        self.assertNotIn("signin", out)
+    def test_any_other_google_account_is_a_friend(self):
+        st = self.status(KEY, id_token(email="someone@example.com"))
+        self.assertEqual((st["role"], st["can"], st["signin"]), ("friend", ["start"], {"state": "denied"}))
+        self.assertEqual(call(self.main, "POST", "/api/stop", KEY, {}, id_token(email="someone@example.com"))[0], 403)
+        self.assertEqual(call(self.main, "POST", "/api/start", KEY, gtoken=id_token(email="someone@example.com"))[0], 200)
+
+    def test_the_page_is_told_a_state_and_nothing_else(self):
+        self.assertNotIn(CLIENT_ID, json.dumps(self.status(KEY)))
+        code, out, _ = call(self.main, "POST", "/api/start", KEY)
+        self.assertEqual((code, out["signin"]), (200, {"state": "needed"}))
 
     def test_owner_emails_never_leave_the_server(self):
         for tok in (None, id_token(), id_token(email="someone@example.com"), "junk"):
-            for key in (OWNER, FRIEND):
-                self.assertNotIn("owner@example.com", json.dumps(self.status(key, tok)))
+            self.assertNotIn("owner@example.com", json.dumps(self.status(KEY, tok)))
 
 
 class SkinRoute(Base):
@@ -112,13 +111,13 @@ class SkinRoute(Base):
         return self.main.page(FakeRequest("POST", "/api/skin", key, {"name": "Someone"}, gtoken=gtoken))
 
     def test_any_valid_key_with_or_without_sign_in(self):
-        for key, tok in ((FRIEND, None), (OWNER, None), (OWNER, id_token()), (OWNER, "junk")):
-            body, code, headers = self.skin(key, tok)
-            self.assertEqual((code, body, headers["Content-Type"]), (200, b"PNG", "image/png"), (key, tok))
+        for tok in (None, id_token(), id_token(email="someone@example.com"), "junk"):
+            body, code, headers = self.skin(KEY, tok)
+            self.assertEqual((code, body, headers["Content-Type"]), (200, b"PNG", "image/png"), tok)
         self.assertEqual(len(self.asked), 4)
 
     def test_no_or_wrong_key_is_the_usual_404(self):
-        for key in (None, "wrong"):
+        for key in (None, "wrong", "owner-token"):
             body, code, _ = self.skin(key, id_token())
             self.assertEqual((code, json.loads(body)), (404, {"error": "Not found."}))
         self.assertEqual(self.asked, [])
@@ -126,20 +125,20 @@ class SkinRoute(Base):
     def test_the_key_check_has_exactly_one_caller(self):
         with open(os.path.join(ROOT, "functions", "main.py")) as f:
             src = f.read()
-        self.assertEqual(src.count("_key_role("), 2)  # its definition, and caller_role()
+        self.assertEqual(src.count("key_ok("), 2)  # its definition, and caller_role()
         self.assertNotIn("role_for", src)
         self.assertEqual(src.count("caller_role(request)\n"), 1)  # page(): one decision per request
 
 
 class TokenChecks(Base):
     def state(self, token):
-        return self.status(OWNER, token)["signin"]["state"]
+        return self.status(KEY, token)["signin"]["state"]
 
     def assert_friend(self, token, state):
-        st = self.status(OWNER, token)
+        st = self.status(KEY, token)
         self.assertEqual((st["role"], st["signin"]["state"]), ("friend", state))
         self.assertNotIn("players", st)
-        self.assertEqual(call(self.main, "POST", "/api/stop", OWNER, {}, token)[0], 403)
+        self.assertEqual(call(self.main, "POST", "/api/stop", KEY, {}, token)[0], 403)
 
     def test_rejected_tokens(self):
         now = int(time.time())
@@ -231,7 +230,7 @@ class Certs(Base):
         def down():
             raise ValueError("HTTP 503")
         self.main._fetch_google_certs = down
-        st = call(self.main, "GET", "/api/status", OWNER, gtoken=id_token())[1]
+        st = call(self.main, "GET", "/api/status", KEY, gtoken=id_token())[1]
         self.assertEqual((st["role"], st["signin"]["state"]), ("friend", "error"))
 
     def test_certificate_list_is_validated(self):
@@ -273,9 +272,10 @@ class NotConfigured(Base):
     env = {"GOOGLE_CLIENT_ID": "", "OWNER_EMAILS": ""}
 
     def test_nobody_is_owner_and_page_keeps_the_same_origin_csp(self):
-        st = self.status(OWNER, id_token())
-        self.assertEqual((st["role"], st["signin"]), ("friend", {"state": "off", "prompt": True}))
-        self.assertEqual(call(self.main, "POST", "/api/stop", OWNER, {}, id_token())[0], 403)
+        st = self.status(KEY, id_token())
+        self.assertEqual(st["role"], "friend")
+        self.assertNotIn("signin", st)   # nobody is offered sign-in
+        self.assertEqual(call(self.main, "POST", "/api/stop", KEY, {}, id_token())[0], 403)
         self.assertEqual(self.jwt.calls, [])
         _, code, h = self.main.page(FakeRequest("GET", "/"))
         self.assertNotIn("google", h["Content-Security-Policy"])
@@ -291,8 +291,8 @@ class HalfConfigured(Base):
             main = load_main(**env)
             main._api = FakeCompute(main)
             main.ping_cached = lambda host, port: None
-            st = call(main, "GET", "/api/status", OWNER, gtoken=id_token())[1]
-            self.assertEqual((st["role"], st["signin"]["state"]), ("friend", "off"), env)
+            st = call(main, "GET", "/api/status", KEY, gtoken=id_token())[1]
+            self.assertEqual((st["role"], st.get("signin")), ("friend", None), env)
             self.assertNotIn("google", main.CSP)
             for k in env:
                 os.environ.pop(k, None)
@@ -310,7 +310,7 @@ class Headers(Base):
         self.assertNotIn("google", h["Content-Security-Policy"])
         self.assertEqual(h["Referrer-Policy"], "no-referrer")   # Google learns nothing about the page it came from
         self.assertEqual(h["Cross-Origin-Opener-Policy"], "same-origin")   # no pop-up to talk to any more
-        _, _, h = self.main.page(FakeRequest("GET", "/api/status", OWNER, gtoken=id_token()))
+        _, _, h = self.main.page(FakeRequest("GET", "/api/status", KEY, gtoken=id_token()))
         self.assertEqual(h["Referrer-Policy"], "no-referrer")
 
 
@@ -331,11 +331,11 @@ class Redirect(Base):
     env = {"MODERATOR_EMAILS": "mod@example.com"}
     FLOW, SESSION = "__Host-mc-signin", "__Host-mc-g"
 
-    def start(self, key=OWNER, **kw):
+    def start(self, key=KEY, **kw):
         out, code, headers = self.main.page(FakeRequest("POST", "/api/signin/start", key, {}, **kw))
         return code, json.loads(out), headers
 
-    def begin(self, key=OWNER):
+    def begin(self, key=KEY):
         """Start a sign-in. Returns (the attempt cookie's value, Google's query parameters)."""
         code, out, headers = self.start(key)
         self.assertEqual(code, 200)
@@ -358,7 +358,7 @@ class Redirect(Base):
                          {"client_id": CLIENT_ID, "response_type": "id_token", "response_mode": "form_post",
                           "scope": "openid email", "redirect_uri": "https://page.example/signin", "prompt": "select_account"})
         self.assertEqual(set(q), {"client_id", "response_type", "response_mode", "scope", "redirect_uri", "prompt", "state", "nonce"})
-        for secret in (OWNER, FRIEND, flow, "owner@example.com"):
+        for secret in (KEY, KEY, flow, "owner@example.com"):
             self.assertNotIn(secret, out["url"])
         self.assertRegex(q["state"], r"^[0-9a-f]{64}$")
         self.assertRegex(q["nonce"], r"^[0-9a-f]{64}$")
@@ -369,14 +369,17 @@ class Redirect(Base):
         self.assertEqual(attrs, {"Path=/", "Max-Age=600", "Secure", "HttpOnly", "SameSite=None"})
         self.assertNotEqual(self.begin()[0], self.begin()[0])   # fresh every time
 
-    def test_start_needs_a_key_and_a_link_that_is_offered_sign_in(self):
+    def test_start_needs_the_key_and_sign_in_set_up(self):
         self.assertEqual(self.start(None)[0], 404)
         self.assertEqual(self.start("wrong")[0], 404)
-        self.assertEqual(self.start(FRIEND)[0], 200)            # moderators sign in from the friend link
-        main = load_main()                                       # no moderators: the friend link has no sign-in
-        out, code, headers = main.page(FakeRequest("POST", "/api/signin/start", FRIEND, {}))
+        self.assertEqual(self.start("owner-token")[0], 404)
+        self.assertEqual(self.start(KEY)[0], 200)               # the one link, whoever it is
+        main = load_main(GOOGLE_CLIENT_ID="", OWNER_EMAILS="")   # not set up: nothing to start
+        out, code, headers = main.page(FakeRequest("POST", "/api/signin/start", KEY, {}))
         self.assertEqual(code, 409)
         self.assertNotIn("Set-Cookie", headers)
+        for k in ("GOOGLE_CLIENT_ID", "OWNER_EMAILS"):
+            os.environ.pop(k, None)
         self.main = load_main(**self.env)
         for host in ("evil.example/x", "a b", "", "x" * 300, "page.example@evil.example"):
             self.assertEqual(self.start(host=host)[0], 409, host)
@@ -394,12 +397,11 @@ class Redirect(Base):
         for k, v in headers:
             if k != "Set-Cookie":
                 self.assertNotIn(token, v)                       # never in an address
-        code, st, _ = call(self.main, "GET", "/api/status", OWNER, gtoken=cookies[self.SESSION][0])
-        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok", "prompt": True}))
-        # the cookie without the key is nothing, and with the friend key the owner's account is a moderator
+        code, st, _ = call(self.main, "GET", "/api/status", KEY, gtoken=cookies[self.SESSION][0])
+        self.assertEqual((st["role"], st["signin"]), ("owner", {"state": "ok"}))
+        # the cookie without the key is nothing
         out, code, _ = self.main.page(FakeRequest("GET", "/api/status", None, gtoken=token))
         self.assertEqual(code, 404)
-        self.assertEqual(call(self.main, "GET", "/api/status", FRIEND, gtoken=token)[1]["role"], "moderator")
 
     def test_only_the_browser_that_started_it_and_only_this_attempt(self):
         flow, q = self.begin()
@@ -448,7 +450,7 @@ class Redirect(Base):
                              (id_token(email_verified=False, nonce=q["nonce"]), "denied")):
             code, headers, cookies = self.finish(flow, {"id_token": token, "state": q["state"]})
             self.assertEqual(code, 303)
-            st = call(self.main, "GET", "/api/status", OWNER, gtoken=cookies[self.SESSION][0])[1]
+            st = call(self.main, "GET", "/api/status", KEY, gtoken=cookies[self.SESSION][0])[1]
             self.assertEqual((st["role"], st["signin"]["state"]), ("friend", state))
 
     def test_made_up_answers_never_reach_the_owners_log(self):
@@ -466,7 +468,7 @@ class Redirect(Base):
             del self.main.print
         self.assertEqual(list(self.main._events), before)   # nothing added, nothing pushed out
         self.assertLessEqual(len(printed), 1)                # and at most one line a minute in Cloud Logging
-        self.assertEqual(call(self.main, "GET", "/api/logs", OWNER, gtoken=id_token())[1]["lines"][-1][2][-14:], "a real problem")
+        self.assertEqual(call(self.main, "GET", "/api/logs", KEY, gtoken=id_token())[1]["lines"][-1][2][-14:], "a real problem")
 
     def test_unknown_addresses_get_one_plain_page(self):
         pages = [self.main.page(FakeRequest(m, p, cookies={self.FLOW: "A" * 43}))
@@ -490,18 +492,18 @@ class Redirect(Base):
         out, code, headers = main.page(FakeRequest("POST", "/signin", raw=urlencode(form).encode(), cookies={self.FLOW: flow}))
         self.assertEqual((code, out), (404, main.NOT_FOUND_PAGE))
         self.assertNotIn("Set-Cookie", headers)
-        self.assertEqual(main.page(FakeRequest("POST", "/api/signin/start", OWNER, {}))[1], 409)
+        self.assertEqual(main.page(FakeRequest("POST", "/api/signin/start", KEY, {}))[1], 409)
 
     def test_sign_out_removes_the_cookie(self):
-        out, code, headers = self.main.page(FakeRequest("POST", "/api/signout", OWNER, {}, gtoken=id_token()))
+        out, code, headers = self.main.page(FakeRequest("POST", "/api/signout", KEY, {}, gtoken=id_token()))
         self.assertEqual(code, 200)
         self.assertEqual(cookies_of(headers)[self.SESSION], ("", {"Path=/", "Max-Age=0", "Secure", "HttpOnly", "SameSite=Lax"}))
         self.assertEqual(self.main.page(FakeRequest("POST", "/api/signout", None, {}))[1], 404)
 
     def test_the_token_is_read_from_the_cookie_only(self):
-        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, headers={"X-Google-Token": id_token()}))
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, headers={"X-Google-Token": id_token()}))
         self.assertEqual(json.loads(out)["role"], "friend")
-        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", OWNER, cookies={"mc-g": id_token(), "__Secure-mc-g": id_token()}))
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, cookies={"mc-g": id_token(), "__Secure-mc-g": id_token()}))
         self.assertEqual(json.loads(out)["role"], "friend")
 
     def test_requests_from_another_site_are_refused_even_with_everything_else(self):
@@ -512,7 +514,7 @@ class Redirect(Base):
             for method, path, body in (("POST", "/api/stop", {}), ("GET", "/api/status", None), ("POST", "/api/signout", {}),
                                        ("POST", "/api/signin/start", {})):
                 self.fresh() if hasattr(self, "fresh") else None
-                got = self.main.page(FakeRequest(method, path, OWNER, body, headers=headers, gtoken=token))[1]
+                got = self.main.page(FakeRequest(method, path, KEY, body, headers=headers, gtoken=token))[1]
                 self.assertEqual(got == 404, code == 404, (origin, path, got))
 
 
@@ -564,9 +566,8 @@ class PageSource(unittest.TestCase):
         for banned in (b"<script", b"href", b"<style", b"<image", b"onload"):
             self.assertNotIn(banned, svg)
         mark = '<span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span>'
-        self.assertIn(f'<button class="btn wide gsign" id="gSignBtn" type="button">{mark}<span>SIGN IN WITH GOOGLE</span></button>', self.html)
-        self.assertIn(f'<button class="btn wide gsign hide" id="modSignBtn" type="button">{mark}<span>MODERATOR SIGN-IN</span></button>', self.html)
-        self.assertEqual(self.html.count("google-g.svg"), 2)
+        self.assertIn(f'<button class="btn gsign small hide" id="gSignBtn" type="button">{mark}<span>SIGN IN WITH GOOGLE</span></button>', self.html)
+        self.assertEqual(self.html.count("google-g.svg"), 1)
         main = load_main()
         body, code, h = main.page(FakeRequest("GET", "/static/google-g.svg"))
         self.assertEqual((code, h["Content-Type"], body), (200, "image/svg+xml", svg))

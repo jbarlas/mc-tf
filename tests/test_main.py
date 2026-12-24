@@ -6,14 +6,14 @@ import unittest
 
 from helpers import FakeCompute, FakeRequest, id_token, load_agent, load_main
 
-OWNER, FRIEND = "owner-token", "friend-token"
+from helpers import FRIEND, OWNER  # the same key; OWNER is also signed in as the owner (helpers.Caller)
 SIGNED_IN = object()
 
 
 def call(main, method, path, key=None, body=None, raw=None, gtoken=SIGNED_IN):
-    """One request. The owner key comes with a valid Google sign-in unless `gtoken` says otherwise."""
+    """One request. OWNER comes with a valid owner Google sign-in unless `gtoken` says otherwise."""
     if gtoken is SIGNED_IN:
-        gtoken = id_token() if key == OWNER else None
+        gtoken = id_token() if key is OWNER else None
     out, code, headers = main.page(FakeRequest(method, path, key, body, raw, gtoken=gtoken))
     return code, (json.loads(out) if headers.get("Content-Type") == "application/json" else out), headers
 

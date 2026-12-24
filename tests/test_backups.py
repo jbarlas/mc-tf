@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from helpers import FakeCompute, FakeRequest, id_token, load_agent, load_main
 
-OWNER, FRIEND = "owner-token", "friend-token"
+from helpers import FRIEND, OWNER  # the same key; OWNER is also signed in as the owner (helpers.Caller)
 DISK = "https://compute.googleapis.com/compute/v1/projects/test-project/zones/test-zone/disks/minecraft-world"
 SNAPS = "https://compute.googleapis.com/compute/v1/projects/test-project/global/snapshots"
 NOW = 1_800_000_000  # a fixed "now" for the rules
@@ -25,8 +25,8 @@ def iso(ts):
 
 
 def call(main, method, path, key=None, body=None, signed_in=True):
-    """One request. The owner key comes with a valid Google sign-in unless signed_in is False."""
-    gtoken = id_token() if key == OWNER and signed_in else None
+    """One request. OWNER comes with a valid owner Google sign-in unless signed_in is False."""
+    gtoken = id_token() if key is OWNER and signed_in else None
     out, code, headers = main.page(FakeRequest(method, path, key, body, gtoken=gtoken))
     out = json.loads(out)
     if isinstance(out, dict):
@@ -224,7 +224,7 @@ class PageBackups(PageBase):
     def test_a_key_alone_gets_nothing(self):
         for method, path in (("GET", "/api/backups"), ("POST", "/api/backups/now"), ("POST", "/api/backups/restore"),
                              ("POST", "/api/backups/export"), ("POST", "/api/backups/download")):
-            for key in (FRIEND, OWNER):   # the owner key alone, without the Google sign-in, is a friend
+            for key in (FRIEND, OWNER):   # without the Google sign-in, the owner is a friend too
                 code, body = call(self.main, method, path, key, {} if method == "POST" else None, signed_in=False)
                 self.assertEqual(code, 403, path)
                 self.assertRegex(body["error"], r"^Only the owner( or a moderator)? can ")

@@ -4,14 +4,8 @@ output "start_page" {
 }
 
 output "start_link" {
-  description = "Share with friends: shows status/address and can start the server. `terraform output -raw start_link`"
+  description = "The one link, for you and your friends: shows status/address and can start the server. Owners and moderators sign in with Google on it (README \"Owner sign-in\"). `terraform output -raw start_link`"
   value       = "${google_cloudfunctions2_function.page.service_config[0].uri}/#k=${local.start_token}"
-  sensitive   = true
-}
-
-output "owner_link" {
-  description = "For you only: after Google sign-in as one of owner_emails it can also stop the server, override the budget lock and manage worlds and players. `terraform output -raw owner_link`"
-  value       = "${google_cloudfunctions2_function.page.service_config[0].uri}/#k=${local.owner_token}"
   sensitive   = true
 }
 
