@@ -91,6 +91,10 @@
     <div class="grp"><span>MOTION</span><div class="opts" data-key="motion">
       <button class="btn" data-v="animate">ANIMATE</button><button class="btn" data-v="reduced">REDUCED</button></div>
       <p class="note" id="motionNote"></p></div>
+    <div class="grp" id="packGrp"><span>TEXTURES</span>
+      <div class="addrow"><button class="btn" id="packBtn" type="button">USE MY MINECRAFT TEXTURES...</button><button class="btn warn hide" id="packReset" type="button">RESET</button></div>
+      <input type="file" id="packFile" accept=".jar,.zip,application/zip,application/java-archive" hidden>
+      <p class="note" id="packNote">Loads textures from your own copy of Minecraft. Stays on this device.</p></div>
     <div class="grp" id="meGrp"><span>YOUR CHARACTER</span>
       <form class="addrow" id="meForm" novalidate>
         <input class="inp" id="meName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your Minecraft username" aria-label="Your Minecraft username">

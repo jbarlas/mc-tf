@@ -39,6 +39,17 @@ Scene settings > Your character: type `BlockFan_42`, `pixel_pal`, `RetroRita` or
 - **Battery.** Hidden tab: paused. Reduced motion: one still frame. After 5 minutes without
   input the stroll stops and the scene redraws about 10 times a second.
 
+## Use my Minecraft textures (Scene settings > Textures)
+
+The viewer can pick their own game `.jar` or a resource-pack `.zip`. `src/pack.js` reads it in the
+browser, takes only the block textures this page draws (`assets/minecraft/textures/block/<name>.png`
+for the names in `TEXTURE_MAP`), and keeps them in that browser's IndexedDB. Nothing is uploaded or
+sent anywhere, nothing of the game's is stored in this repo or served by us, and without it the
+page shows Pixel Perfection. The file is treated as untrusted: size and entry-count limits, exact
+paths only, output capped while inflating (no zip bombs), 16 px wide PNGs only, decoded as images
+and nothing else. Grey textures (leaves, grass, water) are coloured when drawn. `tests/pack.mjs`
+checks all of this with a synthetic pack of flat colours built by the test itself.
+
 ## /api/skin (functions/skin.py)
 
 `handle_skin(name, client_ip, allowlist)` returns `(status, headers, body)`:
@@ -74,6 +85,8 @@ WebSocket. Start `MOCK_FAST=1 python3 dev_server.py` first.
   3 blocks and on screen; every 0.4 s it renders the player and the dog alone and checks each
   is one connected shape (no loose limbs); at the end, frame pacing and console errors.
 - `tests/soak-all.sh <dir>`: the 3-minute matrix: 4 locations x keyboard, touch and hands-off.
+- `node tests/pack.mjs`: the own-textures feature, with a synthetic pack.
+- `node tests/demo.mjs <dir>`: short scripted recordings to watch.
 - `node tests/sheet.mjs <out.png> <walk|turn|jump|dog|sit|nap> [query]`: frame-by-frame contact
   sheets, stepped by hand so nothing is skipped.
 

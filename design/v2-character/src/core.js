@@ -139,7 +139,7 @@ const TEXTURE_MAP = {
   log:       { file: "oak_log" },
   leaf:      { file: "oak_leaves", tint: "#5fa83a" },         // grey in the pack; tinted at runtime like a biome colour
   snowLeaf:  { file: "oak_leaves", tint: "#7fa878", snow: true },
-  water:     { file: "water_still", frames: 16 },            // 16x256 strip = 16 animation frames
+  water:     { file: "water_still", frames: 32, tint: "#3f76e4" },   // a strip of frames; grey water gets the plains water colour
   sand:      { file: "sand" },
   farm:      { file: "farmland" },
   tuft:      { file: "grass", tint: "#6fb043" },
@@ -150,12 +150,21 @@ const TEXTURE_MAP = {
 };
 const TEXTURE_BASE = "textures/";
 function loadImg(name) {
+  if (typeof userTextures !== "undefined" && userTextures && userTextures[name]) return Promise.resolve(userTextures[name]);   // the viewer's own pack
   return new Promise((ok, fail) => {
     const src = (typeof TEXTURE_FILES !== "undefined" && TEXTURE_FILES[name]) || TEXTURE_BASE + name + ".png";
     const im = new Image(); im.onload = () => ok(im); im.onerror = fail; im.src = src;
   });
 }
+function isGrey(im, y) {   // packs ship leaves, grass and sometimes water in grey, to be coloured when drawn
+  const c = document.createElement("canvas"); c.width = c.height = TS; const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(im, 0, y, TS, TS, 0, 0, TS, TS); const d = g.getImageData(0, 0, TS, TS).data;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 8 && (Math.abs(d[i] - d[i + 1]) > 10 || Math.abs(d[i + 1] - d[i + 2]) > 10)) return false;
+  return true;
+}
 function cut(im, y, tint, snow) {
+  // built-in pack: tint as the map says. The viewer's own textures: tint only what is actually grey.
+  if (tint && im instanceof ImageBitmap && !isGrey(im, y)) tint = null;
   const c = document.createElement("canvas"); c.width = c.height = TS; const g = c.getContext("2d");
   g.imageSmoothingEnabled = false; g.drawImage(im, 0, y, TS, TS, 0, 0, TS, TS);
   if (tint) {   // multiply tint, then restore the original alpha (holes stay holes)
@@ -166,6 +175,7 @@ function cut(im, y, tint, snow) {
   if (snow) { const r = rng(7); g.globalCompositeOperation = "source-atop"; g.fillStyle = "#eef3fa"; for (let x = 0; x < TS; x++) g.fillRect(x, 0, 1, 1 + Math.floor(r() * 3)); g.globalCompositeOperation = "source-over"; }
   return c;
 }
+function cssUrl(im) { if (im.src) return "url(" + im.src + ")"; const c = document.createElement("canvas"); c.width = im.width; c.height = TS; c.getContext("2d").drawImage(im, 0, 0); return "url(" + c.toDataURL() + ")"; }
 let packLoaded = false;
 async function loadTexturePack() {
   const results = await Promise.all(Object.entries(TEXTURE_MAP).map(async ([key, m]) => {
@@ -173,8 +183,8 @@ async function loadTexturePack() {
       const names = m.files || [m.file];
       const imgs = await Promise.all(names.map(loadImg));
       if (imgs.some((im) => im.width !== TS || im.height % TS)) throw new Error("not 16px");
-      if (m.css) { document.documentElement.style.setProperty(m.css, "url(" + imgs[0].src + ")"); return true; }
-      TEX[key] = m.frames ? Array.from({ length: Math.min(m.frames, imgs[0].height / TS) }, (_, i) => cut(imgs[0], i * TS))
+      if (m.css) { document.documentElement.style.setProperty(m.css, cssUrl(imgs[0])); return true; }
+      TEX[key] = m.frames ? Array.from({ length: Math.min(m.frames, imgs[0].height / TS) }, (_, i) => cut(imgs[0], i * TS, imgs[0] instanceof ImageBitmap ? m.tint : null))
                           : imgs.map((im) => cut(im, 0, m.tint, m.snow));
       return true;
     } catch (e) { return false; }   // keep procedural fallback for this key

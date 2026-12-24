@@ -23,7 +23,7 @@ MOCK_CSS = """
 .mock button[aria-pressed="true"] { background: #3d7a2a; border-color: #6c6; }
 .mock .notes { font-size: 11px; opacity: .85; margin: 0; padding-left: 16px; }
 """
-js = "\n".join(read("src/" + f) for f in ["ui.js", "core.js", "actors.js", "game.js", "title.js"])
+js = "\n".join(read("src/" + f) for f in ["ui.js", "core.js", "pack.js", "actors.js", "game.js", "title.js"])
 html = f"""<!doctype html>
 <html lang="en">
 <head>

@@ -210,6 +210,24 @@ $("meForm").onsubmit = (e) => {
   if (!animating()) paint(0);
 };
 
+// ---------------------------------------------------------------- your own textures (everyone)
+// Pick your own game .jar or a resource-pack .zip; it is read in this browser and never uploaded.
+const PACK_HINT = "Loads textures from your own copy of Minecraft. Stays on this device.";
+function syncPack(msg) {
+  const on = !!userPackInfo;
+  $("packReset").classList.toggle("hide", !on);
+  $("packBtn").textContent = on ? "CHOOSE ANOTHER FILE..." : "USE MY MINECRAFT TEXTURES...";
+  $("packNote").textContent = msg || (on ? "Using your own textures \u00b7 " + userPackInfo.count + " from " + userPackInfo.source + ". Stays on this device." + (userPackInfo.unsaved ? " (Not saved: this browser blocks storage.)" : "") : PACK_HINT);
+}
+$("packBtn").onclick = () => $("packFile").click();
+$("packFile").onchange = async () => {
+  const f = $("packFile").files[0]; $("packFile").value = "";
+  if (!f) return;
+  syncPack("Reading " + String(f.name).slice(0, 60) + "...");
+  try { await useOwnTextures(f); syncPack(); } catch (e) { syncPack((e && e.message ? e.message : "Could not read that file.") + " " + PACK_HINT); }
+};
+$("packReset").onclick = async () => { await resetOwnTextures(); syncPack(); };
+
 // ---------------------------------------------------------------- tabs
 document.querySelectorAll(".tabs .btn").forEach((t) => t.addEventListener("click", () => {
   document.querySelectorAll(".tabs .btn").forEach((x) => x.setAttribute("aria-pressed", x === t ? "true" : "false"));
@@ -404,5 +422,6 @@ function init() {
   loadScene(); buildTextures(); buildWorld(S.loc, S.weather === "snow"); resizeCanvas();
   render(); syncScene(); applyScene(); applyQuery();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (!animating()) paint(0); });
-  loadTexturePack();   // swaps in textures/ when available; procedural stays as the fallback
+  // textures: the viewer's own pack if they chose one before, else textures/; procedural stays as the fallback
+  loadSavedPack().then(() => { syncPack(); loadTexturePack(); });
 }
