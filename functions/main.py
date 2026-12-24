@@ -1166,8 +1166,8 @@ def client_ip(request):
 def skin_response(request):
     """POST /api/skin {"name": ...}: that player's skin as a PNG, for the page's character.
 
-    Reached only with a valid page key (friend or owner), as decided by caller_role() in page(). The name travels in the body, never in
-    the URL, so it stays out of request logs. It answers for any real account, not just players on
+    Reached only with a valid page key (friend or owner), as decided by caller_role() in page().
+    The name travels in the body, never in the URL, so it stays out of request logs. It answers for any real account, not just players on
     the allowlist, so an answer says nothing about who is on the list. skin.py does the rest:
     rate limits, fixed upstream hosts, strict image checks, one identical response for every miss.
     """

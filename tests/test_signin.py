@@ -93,6 +93,40 @@ class OwnerNeedsBoth(Base):
                 self.assertNotIn("owner@example.com", json.dumps(self.status(key, tok)))
 
 
+class SkinRoute(Base):
+    """/api/skin (any valid key) sits behind the same caller_role() check as everything else."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        real = self.main.skin.handle_skin  # the skin module is shared between tests: put it back
+        self.addCleanup(setattr, self.main.skin, "handle_skin", real)
+        self.main.skin.handle_skin = lambda name, ip, allow: (
+            self.asked.append(name) or (200, {"Content-Type": "image/png"}, b"PNG"))
+
+    def skin(self, key, gtoken=None):
+        return self.main.page(FakeRequest("POST", "/api/skin", key, {"name": "Someone"}, gtoken=gtoken))
+
+    def test_any_valid_key_with_or_without_sign_in(self):
+        for key, tok in ((FRIEND, None), (OWNER, None), (OWNER, id_token()), (OWNER, "junk")):
+            body, code, headers = self.skin(key, tok)
+            self.assertEqual((code, body, headers["Content-Type"]), (200, b"PNG", "image/png"), (key, tok))
+        self.assertEqual(len(self.asked), 4)
+
+    def test_no_or_wrong_key_is_the_usual_404(self):
+        for key in (None, "wrong"):
+            body, code, _ = self.skin(key, id_token())
+            self.assertEqual((code, json.loads(body)), (404, {"error": "Not found."}))
+        self.assertEqual(self.asked, [])
+
+    def test_the_key_check_has_exactly_one_caller(self):
+        with open(os.path.join(ROOT, "functions", "main.py")) as f:
+            src = f.read()
+        self.assertEqual(src.count("_key_role("), 2)  # its definition, and caller_role()
+        self.assertNotIn("role_for", src)
+        self.assertEqual(src.count("caller_role(request)\n"), 1)  # page(): one decision per request
+
+
 class TokenChecks(Base):
     def state(self, token):
         return self.status(OWNER, token)["signin"]["state"]
