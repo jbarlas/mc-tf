@@ -20,6 +20,10 @@ DIRTY = [
     ("Disconnecting /2001:db8:0:0:0:0:0:1:5555: Timed out", "Disconnecting /[ip]: Timed out"),
     ("GameProfile[id=x,name=Steve] (/198.51.100.4:4000) lost connection", "GameProfile[id=x,name=Steve] (/[ip]) lost connection"),
     ("rcon from 10.1.2.3 and fe80::1 and ::1 and 2001:db8:1:2:3:4:5:6", "rcon from [ip] and [ip] and [ip] and [ip]"),
+    ("mapped ::ffff:203.0.113.9 and [::ffff:198.51.100.4]:25565 and 64:ff9b::192.0.2.33 and 0:0:0:0:0:ffff:203.0.113.9 end",
+     "mapped [ip] and [[ip]]:25565 and [ip] and [ip] end"),
+    ("::ffff:cb00:7109 ::203.0.113.9 x", "[ip] [ip] x"),
+    ("two hosts 203.0.113.9 198.51.100.4, 203.0.113.9,198.51.100.4", "two hosts [ip] [ip], [ip],[ip]"),
     (V + "Starting minecraft server version 1.20.1", V + "Starting minecraft server version 1.20.1"),
     ("at /data/libraries/net/minecraft/server/1.20.1/server-1.20.1.jar:12", "at /data/libraries/net/minecraft/server/1.20.1/server-1.20.1.jar:12"),
     ("abc\u202edcba\u2066x\u200b\ufeff", "abcdcbax"),
@@ -31,7 +35,7 @@ DIRTY = [
 class CleanText(unittest.TestCase):
     def test_agent_and_page_clean_identically(self):
         a, main = load_agent(), load_main()
-        for name in ("ANSI_RE", "CTRL_RE", "IP_PEER_RE", "IP4_RE", "IP6_RE"):
+        for name in ("ANSI_RE", "CTRL_RE", "IP_PEER_RE", "IP4_RE", "IP6_RE", "IP_RUN_RE"):
             self.assertEqual(getattr(a, name).pattern, getattr(main, name).pattern, name)
         self.assertEqual((a.MAX_LOG_TEXT, a.LOG_LEVELS), (main.MAX_LOG_TEXT, main.LOG_LEVELS))
         self.assertLess(a.MAX_LOG_DOC, main.MAX_GUEST_LOG)
@@ -40,6 +44,19 @@ class CleanText(unittest.TestCase):
             self.assertEqual(a.clean_text(dirty), clean, dirty[:40])
             self.assertEqual(main.clean_text(dirty), clean, dirty[:40])
             self.assertEqual(main.clean_text(clean), clean)
+
+    def test_no_part_of_any_address_survives(self):
+        main, a = load_main(), load_agent()
+        octets = ("203", "113", "198", "51", "100")
+        for text in ("::ffff:203.0.113.9", "[::ffff:203.0.113.9]", "/::ffff:203.0.113.9:51234", "::203.0.113.9",
+                     "64:ff9b::203.0.113.9", "2001:db8::203.0.113.9", "0:0:0:0:0:ffff:203.0.113.9",
+                     "Steve[/[::ffff:198.51.100.4]:51234] logged in", "from ::ffff:198.51.100.4.", "203.0.113.9:25565",
+                     "x=203.0.113.9;y=198.51.100.4"):
+            for fn in (main.clean_text, a.clean_text):
+                out = fn(text)
+                self.assertIn("[ip]", out, text)
+                for o in octets:
+                    self.assertNotIn(o, out, text)
 
     def test_no_control_characters_survive(self):
         main = load_main()
@@ -225,7 +242,7 @@ class Endpoint(unittest.TestCase):
         self.assertEqual(self.reads(), ["/getGuestAttributes?queryPath=mc%2F"])
         self.main._guest_cache[0] = 0                  # the next window: one read brings state, stats and logs
         self.get("/api/status", FRIEND)
-        self.assertEqual(self.reads()[1:], ["/getGuestAttributes"])
+        self.assertEqual(self.reads()[1:], ["/getGuestAttributes?queryPath="])
         self.assertEqual(len(self.get("/api/logs", OWNER)[1]["lines"]), 3)
         self.main._guest_cache[0] = 0
         self.main._logs_cache[0] -= 120                # the owner closed the viewer a while ago
@@ -253,6 +270,29 @@ class Endpoint(unittest.TestCase):
         body = self.get("/api/logs", OWNER)[1]
         self.assertEqual(body["lines"], [["mc", "info", "<script>alert(1)</script> from [ip]"]])
 
+    def test_adding_a_player_while_mojang_is_down_still_works(self):
+        # The log helper must not be shadowed by a local variable (it once was, as note()).
+        def down(*a, **k):
+            raise self.main.requests.RequestException("mojang unreachable")
+        self.main.requests.get = down
+        out, code, _ = self.main.page(FakeRequest("POST", "/api/players", OWNER,
+                                                  body={"action": "add", "name": "NewFriend", "verify": True}))
+        self.assertEqual(code, 200, out)
+        self.assertIn("Couldn't reach Mojang", json.loads(out)["message"])
+        self.assertIn("NewFriend", [p["name"] for p in self.api.config()["players"]])
+        page = [r for r in self.get("/api/logs", OWNER)[1]["lines"] if r[0] == "page"]
+        self.assertEqual((page[-1][1], page[-1][2].split("] ", 1)[1]), ("warn", "mojang lookup: mojang unreachable"))
+
+    def test_no_local_variable_hides_the_log_helper(self):
+        import ast
+        with open(self.main.__file__) as f:
+            tree = ast.parse(f.read())
+        for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+            names = {t.id for n in ast.walk(fn) if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+                     for tgt in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                     for t in ast.walk(tgt) if isinstance(t, ast.Name)} | {a.arg for a in fn.args.args}
+            self.assertFalse(names & {"log_event", "clean_text", "guest_state"}, fn.name)
+
     def test_page_problems_are_listed_and_cleaned(self):
         def broken(method, url, timeout=15, **kw):
             raise self.main.ComputeError("POST start: HTTP 500: backend 203.0.113.9 said \x1b[31mno\x07")
@@ -260,8 +300,8 @@ class Endpoint(unittest.TestCase):
         self.assertEqual(self.get("/api/status", OWNER)[0], 502)
         self.main._api = self.api
         for _ in range(100):
-            self.main.note("warn", "again")
-        self.main.note("bogus-level", "last")
+            self.main.log_event("warn", "again")
+        self.main.log_event("bogus-level", "last")
         body = self.get("/api/logs", OWNER)[1]
         page = [r for r in body["lines"] if r[0] == "page"]
         self.assertEqual(len(page), self.main.PAGE_EVENTS)

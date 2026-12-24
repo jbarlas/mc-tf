@@ -171,9 +171,10 @@ class FakeCompute:
         if method == "GET" and tail == "":
             return copy.deepcopy(self.inst)
         if tail.startswith("/getGuestAttributes"):
-            assert tail in ("/getGuestAttributes?queryPath=mc%2F", "/getGuestAttributes"), tail
+            # Explicit queryPath always: the real API returns no items when the parameter is left out.
+            assert tail in ("/getGuestAttributes?queryPath=mc%2F", "/getGuestAttributes?queryPath="), tail
             vals = {("mc", "state"): self.guest, ("mc", "stats"): self.stats, ("other", "x"): "y"}
-            if "?" not in tail:
+            if tail.endswith("queryPath="):
                 vals["mclog", "tail"] = self.logs
             if all(v is None for k, v in vals.items() if k[0] != "other"):
                 raise self.main.NotFound("none")

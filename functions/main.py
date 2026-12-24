@@ -439,15 +439,17 @@ def _guest_json(items, key, clean, limit=MAX_GUEST_VALUE):
 def _read_guest(with_logs=False):
     """(state, stats, logs) from one API call; Nones if the VM hasn't reported.
 
-    Without a queryPath the API returns every namespace, so the log tail
+    With an empty queryPath the API returns every namespace, so the log tail
     (mclog/) rides along with the same call while the owner's viewer is open.
+    (The parameter must be present: checked against the live API, a request
+    with no queryPath at all returns no items.)
     """
     try:
-        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes" + ("" if with_logs else "?queryPath=mc%2F"), timeout=8)
+        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?queryPath=" + ("" if with_logs else "mc%2F"), timeout=8)
     except NotFound:
         return None, None, None
     except ComputeError as exc:
-        note("warn", f"guest attributes: {exc}")
+        log_event("warn", f"guest attributes: {exc}")
         return None, None, None
     found = (r.get("queryValue") or {}).get("items") if isinstance(r, dict) else None
     items = {(i.get("namespace"), i.get("key")): i.get("value") for i in (found if isinstance(found, list) else [])
@@ -493,6 +495,7 @@ IP_PEER_RE = re.compile(r"/\[[0-9A-Fa-f:.%]{2,60}\](?::[0-9]{1,5})?|/(?=[0-9A-Fa
 IP4_RE = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])")
 IP6_RE = re.compile(r"(?<![0-9A-Za-z:])(?:(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}"
                     r"|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)")
+IP_RUN_RE = re.compile(r"\[ip\](?:[:.]{0,2}\[ip\])+")  # the two halves of one mapped address
 LOG_LEVELS = ("info", "warn", "error")
 LOG_SOURCES = ("mc", "agent")
 MAX_LOG_TEXT = 300
@@ -514,11 +517,13 @@ def clean_text(s):
     """Plain, single-line text: no escape sequences or control characters, IPs redacted, capped."""
     s = ANSI_RE.sub("", s.replace("\t", " "))
     s = CTRL_RE.sub("", s)[:MAX_LOG_TEXT * 4]
-    s = IP4_RE.sub("[ip]", IP6_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", s)))
+    # IPv4 before IPv6, so an IPv4-mapped address (::ffff:203.0.113.9) is caught whole.
+    s = IP6_RE.sub("[ip]", IP4_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", s)))
+    s = IP_RUN_RE.sub("[ip]", s)
     return s if len(s) <= MAX_LOG_TEXT else s[:MAX_LOG_TEXT - 1] + "\u2026"
 
 
-def note(level, msg):
+def log_event(level, msg):
     """Log a problem (Cloud Logging, as before) and keep it for the owner's log viewer."""
     print(msg)
     _events.append(["page", level if level in LOG_LEVELS else "error",
@@ -942,7 +947,7 @@ def do_start(inst, role):
         labels.pop(LOCK_LABEL, None)
         set_labels(inst, labels)
 
-    note = ""
+    extra = ""
     current_spot = (inst.get("scheduling") or {}).get("provisioningModel") == "SPOT"
     if current_spot != WANT_SPOT:
         raise_on_error(
@@ -955,9 +960,9 @@ def do_start(inst, role):
         # The next start switches back to Spot.
         raise_on_error(run_op("POST", "setScheduling", STANDARD_SCHEDULING), "setScheduling")
         op = run_op("POST", "start", timeout=START_OP)
-        note = " Spot capacity was unavailable, so this session runs as a standard VM (costs more per hour)."
+        extra = " Spot capacity was unavailable, so this session runs as a standard VM (costs more per hour)."
     raise_on_error(op, "start")
-    return note
+    return extra
 
 
 def start_vm(role):
@@ -1124,13 +1129,13 @@ def players_change(role, body):
         return _bad("Unknown action.")
     if not isinstance(name, str) or not USER_RE.fullmatch(name):
         return _bad("Usernames are 3-16 letters, digits or _.")
-    note = ""
+    unchecked = ""
     if action == "add" and body.get("verify") is True:
         try:
             canonical = mojang_lookup(name)
         except (requests.RequestException, ValueError) as exc:
-            note("warn", f"mojang lookup: {exc}")
-            canonical, note = name, " (Couldn't reach Mojang to check the name.)"
+            log_event("warn", f"mojang lookup: {exc}")
+            canonical, unchecked = name, " (Couldn't reach Mojang to check the name.)"
         if canonical is None:
             return _bad("Mojang has no account with that name.", 404)
         name = canonical
@@ -1156,7 +1161,7 @@ def players_change(role, body):
             msg = f"Made {match['name']} an operator." if match["op"] else f"Removed operator from {match['name']}."
         cfg = save_config(inst, dict(cfg, players=players))
         live = " Applied live." if inst.get("status") == "RUNNING" else " Applies at the next start."
-        return 200, {"message": msg + live + note, **describe(get_instance(), role, cfg=cfg)}
+        return 200, {"message": msg + live + unchecked, **describe(get_instance(), role, cfg=cfg)}
 
 
 # ---- HTTP plumbing -----------------------------------------------------------
@@ -1317,10 +1322,10 @@ def _dispatch(request, path, role):
             return 400, {"error": "Bad request."}
         return ACTIONS[path](role, body)
     except OpTimeout as exc:
-        note("error", f"operation timeout: {exc}")
+        log_event("error", f"operation timeout: {exc}")
         return 504, {"error": "Google Cloud is still working on it. Refresh in a minute."}
     except ComputeError as exc:
-        note("error", f"compute error: {exc}")
+        log_event("error", f"compute error: {exc}")
         return 502, {"error": "Google Cloud refused the request; check the function logs."}
 
 

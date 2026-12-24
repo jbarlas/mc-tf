@@ -426,7 +426,7 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     (`mclog/tail`; a value may hold up to 256 KiB, the agent keeps it under 200 kB), and the page
     reads it with the permission it already has (`compute.instances.getGuestAttributes` on this one
     VM). No new IAM. While the owner has the viewer open, the page's one guest read per 10 s fetches
-    all namespaces instead of just `mc/`, so the read rate doesn't go up. Lines are cleaned on the VM
+    all namespaces (`queryPath=`, checked against the live API) instead of just `mc/`, so the read rate doesn't go up. Lines are cleaned on the VM
     and again on the page: escape sequences and control characters (including text-direction
     marks) removed, IP addresses replaced with `[ip]`, 300 characters a line, 700 lines and 200 kB
     at most; rows with an unknown source or level are dropped. The page shows them with

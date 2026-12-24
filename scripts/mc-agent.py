@@ -697,6 +697,7 @@ IP_PEER_RE = re.compile(r"/\[[0-9A-Fa-f:.%]{2,60}\](?::[0-9]{1,5})?|/(?=[0-9A-Fa
 IP4_RE = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])")
 IP6_RE = re.compile(r"(?<![0-9A-Za-z:])(?:(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}"
                     r"|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)")
+IP_RUN_RE = re.compile(r"\[ip\](?:[:.]{0,2}\[ip\])+")  # the two halves of one mapped address
 LEVEL_RE = re.compile(r"[/ ](INFO|WARN|ERROR|FATAL)\]")
 LOG_LEVELS = ("info", "warn", "error")
 LOG_TAIL_LINES = 500
@@ -711,7 +712,9 @@ def clean_text(s):
     """Plain, single-line text: no escape sequences or control characters, IPs redacted, capped."""
     s = ANSI_RE.sub("", s.replace("\t", " "))
     s = CTRL_RE.sub("", s)[:MAX_LOG_TEXT * 4]
-    s = IP4_RE.sub("[ip]", IP6_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", s)))
+    # IPv4 before IPv6, so an IPv4-mapped address (::ffff:203.0.113.9) is caught whole.
+    s = IP6_RE.sub("[ip]", IP4_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", s)))
+    s = IP_RUN_RE.sub("[ip]", s)
     return s if len(s) <= MAX_LOG_TEXT else s[:MAX_LOG_TEXT - 1] + "\u2026"
 
 
