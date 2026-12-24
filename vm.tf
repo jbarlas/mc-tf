@@ -118,12 +118,19 @@ resource "google_compute_disk" "world" {
     // Deleting this disk deletes the world. Remove this line deliberately if you
     // really want `terraform destroy` to take it (snapshot first).
     prevent_destroy = true
+    // The backup function owns these: it records the agent's change marker as
+    // a label, and a restore recreates this disk (same name, type and size)
+    // from a snapshot. See backup.tf.
+    ignore_changes = [labels, snapshot]
   }
 
   depends_on = [google_project_service.apis]
 }
 
-// Daily snapshots of the world disk, kept for var.snapshot_retention_days.
+// Optional (off by default): a plain daily snapshot schedule, kept for
+// var.snapshot_retention_days. backup.tf replaces it with backups that are only
+// taken when the world changed. If you turn this on, re-apply after a restore
+// (the restored disk comes back without the schedule attached).
 resource "google_compute_resource_policy" "world_snapshots" {
   count  = var.enable_snapshots ? 1 : 0
   name   = "minecraft-world-daily"
@@ -216,7 +223,8 @@ resource "google_compute_instance" "minecraft_server_instance" {
   lifecycle {
     // mc-config holds the owner's world/player settings, written by the start
     // page: an apply must never reset them.
-    ignore_changes = [scheduling, metadata["mc-config"]]
+    // mc-export is the page's request for a world .zip (see backup.tf).
+    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"]]
   }
 
   depends_on = [google_project_service.apis]

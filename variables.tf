@@ -84,13 +84,13 @@ variable "world_disk_gb" {
 }
 
 variable "enable_snapshots" {
-  description = "Take daily snapshots of the world disk."
+  description = "Also keep the old fixed daily snapshot schedule (taken whether or not the world changed). Off by default: backup.tf's change-only backups replace it."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "snapshot_retention_days" {
-  description = "How many days of daily world snapshots to keep."
+  description = "With enable_snapshots: how many days of the fixed daily snapshots to keep."
   type        = number
   default     = 3
 }
@@ -281,4 +281,50 @@ variable "extra_env" {
   description = "Extra environment variables for the server container (see the itzg docs). The keys the start page manages (LEVEL, MODE, DIFFICULTY, HARDCORE, LEVEL_TYPE, SEED, WHITELIST, OPS) are ignored here."
   type        = map(string)
   default     = {}
+}
+
+variable "backup_check_schedule" {
+  description = "How often Cloud Scheduler has the backup function look (cron, UTC). A look is not a backup: it reads the VM's change marker, takes a backup only if one is due, and prunes old ones."
+  type        = string
+  default     = "*/5 * * * *"
+}
+
+variable "backup_interval_minutes" {
+  description = "While the server runs, back the world up at most this often, and only if it changed."
+  type        = number
+  default     = 60
+
+  validation {
+    condition     = var.backup_interval_minutes >= 10
+    error_message = "Use at least 10 minutes."
+  }
+}
+
+variable "backup_keep_hours" {
+  description = "Keep every backup for this many hours."
+  type        = number
+  default     = 48
+}
+
+variable "backup_keep_days" {
+  description = "Keep the last backup of each day for this many days."
+  type        = number
+  default     = 14
+}
+
+variable "backup_keep_weeks" {
+  description = "Keep the last backup of each week for this many weeks. (The two newest backups are always kept, whatever their age.)"
+  type        = number
+  default     = 8
+}
+
+variable "export_max_gb" {
+  description = "Largest world .zip the owner can download from the page."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.export_max_gb >= 1 && var.export_max_gb <= 500 && floor(var.export_max_gb) == var.export_max_gb
+    error_message = "Use a whole number of GB between 1 and 500."
+  }
 }

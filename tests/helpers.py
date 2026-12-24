@@ -11,6 +11,7 @@ import sys
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FUNCTIONS = os.path.join(ROOT, "functions")
 
 CLIENT_ID = "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com"
 OWNER_EMAIL = "owner@example.com"
@@ -109,6 +110,7 @@ def _stub_modules(real_jwt=None):
         raise AssertionError("tests must not make HTTP requests")
     req.RequestException = RequestException
     req.get = no_net
+    req.post = no_net
     sys.modules["requests"] = req
 
 
@@ -119,10 +121,11 @@ def load_main(real_jwt=None, **env):
                        "START_TOKEN": "friend-token", "OWNER_TOKEN": "owner-token",
                        "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1",
                        "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL})
+    for k in ("BACKUP_URL", "EXPORT_BUCKET", "PAGE_SA", "DISK"):
+        os.environ.pop(k, None)
     os.environ.update(env)
-    functions_dir = os.path.join(ROOT, "functions")
-    if functions_dir not in sys.path:
-        sys.path.insert(0, functions_dir)  # main.py imports skin.py from beside it
+    if FUNCTIONS not in sys.path:
+        sys.path.insert(0, FUNCTIONS)  # main.py imports its siblings (skin.py, backups.py)
     sys.modules.pop("main", None)
     spec = importlib.util.spec_from_file_location("main", os.path.join(ROOT, "functions", "main.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -156,6 +159,7 @@ class FakeCompute:
             "lastStartTimestamp": "2020-01-01T00:00:00+00:00",
             "scheduling": {"provisioningModel": "SPOT"},
             "networkInterfaces": [{"accessConfigs": [{"natIP": "203.0.113.7"}]}],
+            "disks": [{"deviceName": "persistent-disk-0", "boot": True}, {"deviceName": "world"}],
             "metadata": {"fingerprint": "f0", "items": items if items is not None else [
                 {"key": "startup-script", "value": "#!/bin/bash\necho hi"},
                 {"key": "mc-defaults", "value": json.dumps(

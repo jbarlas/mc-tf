@@ -24,6 +24,7 @@ let gsi = "";           // "", "loading", "ready", "nobutton" or "failed"
 let st = null;          // last /api/status
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
+let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
 
 // ---------------------------------------------------------------- API
 async function call(method, path, body) {
@@ -41,7 +42,7 @@ async function refresh() {
   clearTimeout(pollTimer);
   try { st = await call("GET", "/api/status"); render(); if (seq) followSeq(); }
   catch (e) { say(e.message, true); }
-  pollTimer = setTimeout(refresh, seq || (st && transitional()) ? 3000 : 10000);
+  pollTimer = setTimeout(refresh, seq || zipId || (st && transitional()) ? 3000 : 10000);
 }
 function transitional() {
   return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
@@ -99,7 +100,8 @@ function render() {
   $("agentErr").textContent = owner && st.agent_error ? st.agent_error : "";
   if (owner && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
-  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderSignin();
+  $("backupsTab").classList.toggle("hide", !(owner && st.backups));
+  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderSignin(); followZip();
 }
 
 // ---------------------------------------------------------------- owner sign-in
@@ -463,6 +465,98 @@ $("addForm").onsubmit = async (e) => {
   if (!USER_RE.test(name)) { $("pErr").textContent = "Usernames are 3-16 letters, digits or _."; return; }
   if (await playerAction("add", name, { verify: $("pVerify").checked })) $("pName").value = "";
 };
+
+// ---------------------------------------------------------------- backups (owner)
+const REASON_TEXT = { hourly: "HOURLY", shutdown: "SHUTDOWN", manual: "MANUAL", chat: "CHAT",
+  "pre-switch": "PRE-SWITCH", "pre-delete": "PRE-DELETE", "pre-restore": "PRE-RESTORE" };
+const ZIP_TEXT = {
+  failed: "Zipping the world failed. Details: journalctl -u mc-agent on the VM.",
+  no_space: "Not enough free space on the world disk to zip the world.",
+  too_big: "The world is larger than the download limit (export_max_gb).",
+};
+function bToast(msg, isErr) {
+  const t = $("bToast"); t.textContent = msg; t.classList.toggle("err", !!isErr);
+  setTimeout(() => { if (t.textContent === msg) t.textContent = ""; }, 8000);
+}
+const backupsOpen = () => $("ownerScreen").classList.contains("on") && $("pane-backups").classList.contains("on");
+async function loadBackups() {
+  clearTimeout(bkTimer);
+  if (!(st && st.role === "owner" && st.backups)) return;
+  try { bk = await call("GET", "/api/backups"); renderBackups(); }
+  catch (e) { bToast(e.message, true); }
+  if (backupsOpen()) bkTimer = setTimeout(loadBackups, bk && bk.restore && bk.restore.state === "pending" ? 5000 : 30000);
+}
+function renderBackups() {
+  const ul = $("backupList"); ul.textContent = "";
+  const list = (bk && bk.backups) || [];
+  if (!list.some((b) => b.name === bkSel)) { bkSel = null; $("bRestoreBox").classList.remove("on"); }
+  if (!list.length) { const li = document.createElement("li"); li.className = "small"; li.textContent = "No backups yet. The first one is taken after someone plays."; ul.appendChild(li); }
+  list.forEach((b) => {
+    const li = document.createElement("li");
+    li.className = "world"; li.tabIndex = 0;
+    li.setAttribute("aria-selected", b.name === bkSel ? "true" : "false");
+    const n = document.createElement("span"); n.className = "wn"; n.textContent = new Date(b.at * 1000).toLocaleString();
+    const r = document.createElement("span"); r.className = "badge reason"; r.textContent = REASON_TEXT[b.reason] || "BACKUP";
+    const m = document.createElement("span"); m.className = "wm";
+    m.textContent = [b.world ? "world " + b.world : "", b.mb == null ? "" : fmtSize(b.mb) + " stored",
+      b.live ? "taken while running" : "taken while off (exact)", b.ready ? "" : "still saving..."].filter(Boolean).join(" \u00b7 ");
+    li.append(n, r, m);
+    const choose = () => { bkSel = b.name; $("bRestoreBox").classList.remove("on"); renderBackups(); };
+    li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
+    ul.appendChild(li);
+  });
+  const rs = bk && bk.restore, line = $("bRestoreLine");
+  const pending = !!(rs && rs.state === "pending");
+  line.classList.toggle("hide", !(rs && rs.state !== "done"));
+  if (rs) line.textContent = pending
+    ? "Restoring a backup: the server is stopped while the world disk is replaced. This takes a few minutes."
+    : "The last restore didn't start and was dropped. The world disk is unchanged.";
+  const sel = list.find((b) => b.name === bkSel);
+  $("bRestoreBtn").disabled = !sel || !sel.ready || pending;
+  $("bNow").disabled = pending;
+}
+$("backupsTab").addEventListener("click", loadBackups);
+$("bNow").onclick = async () => {
+  $("bNow").disabled = true;
+  try { const r = await call("POST", "/api/backups/now", {}); bToast(r.message || "Backup started."); }
+  catch (e) { bToast(e.message, true); }
+  $("bNow").disabled = false; setTimeout(loadBackups, 1500);
+};
+$("bRestoreBtn").onclick = () => {
+  const sel = bk && bk.backups.find((b) => b.name === bkSel); if (!sel) return;
+  $("bRestoreName").textContent = new Date(sel.at * 1000).toLocaleString();
+  $("bWorldName").textContent = st.world; $("bRestoreInput").value = ""; $("bRestoreConfirm").disabled = true;
+  $("bRestoreBox").classList.add("on"); $("bRestoreInput").focus();
+};
+$("bRestoreInput").oninput = () => { $("bRestoreConfirm").disabled = $("bRestoreInput").value !== st.world; };
+$("bRestoreCancel").onclick = () => $("bRestoreBox").classList.remove("on");
+$("bRestoreConfirm").onclick = async () => {
+  $("bRestoreConfirm").disabled = true;
+  try {
+    const r = await call("POST", "/api/backups/restore", { name: bkSel, confirm: $("bRestoreInput").value });
+    $("bRestoreBox").classList.remove("on"); bToast(r.message || "Restoring.");
+  } catch (e) { bToast(e.message, true); }
+  loadBackups(); refresh();
+};
+$("bZip").onclick = async () => {
+  $("bZip").disabled = true;
+  try { const r = await call("POST", "/api/backups/export", {}); zipId = r.export.id; bToast(r.message || "Zipping the world..."); refresh(); }
+  catch (e) { bToast(e.message, true); $("bZip").disabled = false; }
+};
+// The VM reports the .zip's progress in the status; when it's uploaded, fetch a short-lived link.
+async function followZip() {
+  const ex = st && st.export;
+  if (!zipId || !ex || ex.id !== zipId || ex.state === "zipping" || ex.state === "uploading") return;
+  const id = zipId; zipId = null; $("bZip").disabled = false;
+  if (ex.state !== "done") { bToast(ZIP_TEXT[ex.state] || ZIP_TEXT.failed, true); return; }
+  try {
+    const r = await call("POST", "/api/backups/download", { id });
+    if (typeof r.url !== "string" || !r.url.startsWith("https://storage.googleapis.com/")) throw new Error("Bad download link.");
+    const a = document.createElement("a"); a.href = r.url; a.rel = "noreferrer noopener"; a.download = r.name || "world.zip";
+    document.body.appendChild(a); a.click(); a.remove();
+    bToast("Download started (" + (r.name || "world.zip") + "). The link works for " + (r.minutes || 10) + " minutes.");
+  } catch (e) { bToast(e.message, true); }
+}
 
 // ---------------------------------------------------------------- budget (owner)
 function budgetView(b) {

@@ -8,9 +8,10 @@ itself off about 15 minutes after the last player leaves. At ~40 hours of play a
 ```
 friend ──start link──▶ Cloud Run start page ──start/get──▶ GCE Spot VM (Debian 12, ephemeral IP)
                        (status + current address)            └─ Docker: itzg/minecraft-server  (autostop)
-players ──TCP 25565──▶ firewall ─────────────────────────────▶   └─ /data ─▶ PD "minecraft-world" (snapshots, 3 days)
+players ──TCP 25565──▶ firewall ─────────────────────────────▶   └─ /data ─▶ PD "minecraft-world" (backed up when it changed)
                                                               mc-autooff: container stopped ─▶ VM powers off
 billing budget ─100%─▶ Pub/Sub ─▶ budget-stop function ─▶ force-stop + lock the VM
+Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if it changed, prune, restore
 ```
 
 ## How it works for players
@@ -54,6 +55,8 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
   - **Players:** the allowlist and operators, applied live while the server runs (and at every
     start). Adding a name can check with Mojang that the account exists. Heads are generated
     patterns, not skins.
+  - **Backups:** the list of world-disk backups (when, why, size), **Back up now**, **Restore…**
+    and **Download world (.zip)**. See [Backups](#backups).
   - **Budget:** this month's spend against `budget_amount`, from the budget notifications, and
     whether the budget lock is on.
   - **Activity:** per player: online now, last seen, play time this week (the last 7 days) and all
@@ -86,7 +89,9 @@ buttons, dog, scene, and the grass-block tab icon drawn by `scripts/make-favicon
 |---|---|---|
 | `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP, no service account |
 | | `google_compute_disk.world` | **The world.** 20 GB pd-balanced, `prevent_destroy` |
-| | `google_compute_resource_policy.world_snapshots` | Daily snapshots, kept 3 days |
+| | `google_compute_resource_policy.world_snapshots` | Off by default (`enable_snapshots`): the old fixed daily snapshot schedule |
+| `backup.tf` | `google_cloudfunctions2_function.backup`, `google_cloud_scheduler_job.backup`, two service accounts, custom roles | Backups of the world disk when it changed, retention, restore |
+| | `google_storage_bucket.world_exports` | Private bucket for world .zip downloads; objects deleted after a day |
 | | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
 | | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
 | `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
@@ -177,6 +182,7 @@ gcloud config set project YOUR_PROJECT_ID
 
 gcloud services enable compute.googleapis.com run.googleapis.com secretmanager.googleapis.com \
   cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
+  cloudscheduler.googleapis.com iamcredentials.googleapis.com \
   eventarc.googleapis.com pubsub.googleapis.com billingbudgets.googleapis.com iap.googleapis.com \
   monitoring.googleapis.com cloudresourcemanager.googleapis.com storage.googleapis.com \
   iam.googleapis.com
@@ -261,14 +267,15 @@ the test users) and apply.
 | Current address | the start page, or `$(./scripts/tf.sh output -raw address_cmd)` |
 | **Add a friend** | owner link › Owner tools › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
 | **Make someone an operator** | owner link › Owner tools › Players › **OP** |
-| **New world / switch / delete** | owner link › Owner tools › Worlds or New world. Deleting needs the name typed again; daily snapshots can still bring a world back |
+| **New world / switch / delete** | owner link › Owner tools › Worlds or New world. Deleting needs the name typed again; the disk is backed up first, so a restore can bring a world back |
+| **Back up now / restore / download the world** | owner link › Owner tools › Backups. In game, an operator can type `!backup` in chat |
 | **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
 | Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
 | Server console (`/say`, `/time`, …) | on the VM: `sudo docker exec -it mc rcon-cli`. Use the start page for the allowlist and ops: it is what the server reloads at each start |
 | Settings agent log | on the VM: `journalctl -u mc-agent` (world switches, player changes, deletions) |
 | Change version, memory or settings | edit `terraform.tfvars`, run `./scripts/tf.sh apply`, then start the VM again (the startup script reruns on boot) |
 | Upgrade the server image | pick a newer dated tag (e.g. `2027.1.0-java17`) and its digest from Docker Hub, set `mc_image = "itzg/minecraft-server:TAG@sha256:DIGEST"`, then apply and start. Snapshot first |
-| Snapshot now | `gcloud compute disks snapshot minecraft-world --zone us-west1-a --configuration personal` |
+| Snapshot from the CLI | `gcloud compute disks snapshot minecraft-world --zone us-west1-a --configuration personal` (not listed on the page and never pruned: only `mc-world-*` snapshots labelled `mc-backup=world` are) |
 | Rotate the start link | `./scripts/tf.sh apply -replace=random_password.start_token`, then share the new link. The page rolls out a new revision with the new secret version, and the old link stops working |
 | Always use standard VMs | `spot = false` in tfvars, then apply. The page applies it on the next start |
 | Remove the VM, keep the world | `./scripts/tf.sh destroy -target=google_compute_instance.minecraft_server_instance` |
@@ -294,6 +301,89 @@ arrive several times a day, so a failed step is retried by the next one.
   hours) closes it again.
 - From the CLI, `$(./scripts/tf.sh output -raw start_cmd)` always works for you.
 
+## Backups
+
+Backups are **snapshots of the whole world disk** (every world, the allowlist files, mods' data),
+taken **only when the world changed**.
+
+**How "changed" is known.** The VM agent keeps a *change marker*: the time it last saw a player
+online (checked every minute), a player join in the server log, or a world it switched, created or
+deleted. It's stored on the world disk (`/mnt/world/.mc-backup-marker`) and reported in the guest
+attribute `mc/backup`. A server that ran with nobody on it hasn't changed. (The server rewrites
+`level.dat` at every autosave whether or not anyone is on, so its timestamp isn't used.)
+
+**When a backup is taken** (each shows its reason in the list):
+
+| Reason | When |
+|---|---|
+| `hourly` | The server is running, the marker moved since the last backup, and the last backup is at least `backup_interval_minutes` (60) old |
+| `shutdown` | The VM is off and the marker moved since the last backup taken while off. Exact: the server saved and stopped first |
+| `pre-switch`, `pre-delete` | Before a world switch or create, and before a world delete, unless nothing changed since the last backup. A delete is refused if this backup can't be taken; a switch goes ahead and says so |
+| `manual` | **Back up now** (at most one a minute) |
+| `chat` | An operator typed exactly `!backup` in game chat: at most one per 10 minutes. The server answers in chat with a fixed message and the snapshot follows within 5 minutes |
+| `pre-restore` | The current disk, just before a restore replaces it |
+
+Backups taken while the server runs are crash-consistent and at most one autosave (5 minutes)
+behind; `!backup` and the .zip flush the world to disk first. `shutdown` and `pre-restore` ones are exact.
+
+**How it runs.** Cloud Scheduler calls the `mc-backup` function every 5 minutes
+(`backup_check_schedule`). That is a *check*, not a backup: it reads the VM's status and marker,
+takes a backup only if one of the rules above says so, and prunes. The check is frequent because
+the VM has no service account and can't call anything itself: the function has to come and look,
+both to catch the last marker before a shutdown wipes the guest attributes (it keeps it as the
+label `mc-seen-chg` on the disk) and to answer `!backup` promptly. The owner's Stop also has it
+look first. One gap remains: if the VM is preempted within 5 minutes of the first change of a
+session, that session's shutdown backup is skipped (the next session's backups cover it).
+
+**Retention** (variables; pruned by the same function, at most 20 deletions a run):
+every backup for `backup_keep_hours` (48); the last backup of each UTC day for `backup_keep_days`
+(14); the last of each ISO week for `backup_keep_weeks` (8). The two newest backups are always
+kept, however old, so an idle server never ends up with none. Only snapshots named `mc-world-*`,
+labelled `mc-backup=world` and made from this disk are ever listed, restored or deleted.
+
+**Restore** (Owner tools › Backups › pick one › Restore…, then type the current world's name).
+It replaces the **whole disk**, so every world goes back to that moment:
+
+1. The request is recorded on the chosen snapshot and the VM is asked to stop (the world is saved).
+2. Once the VM is off, the current disk is snapshotted (`pre-restore`).
+3. Only when that snapshot is READY: the disk is detached, deleted, recreated under the same name
+   from the chosen snapshot, and attached again.
+
+Each step checks what is really there, so a timeout or crash resumes at the next check; a restore
+that hasn't started within 2 hours is dropped with the disk untouched. The page refuses to start
+the server while the disk is detached. It takes a few minutes; then press Start. To undo a
+restore, restore the `pre-restore` backup. Pending world deletions are cancelled by a restore (or
+they'd delete the restored world again); a world that's back on disk but no longer in the list
+shows up under Worlds and can be switched to. Don't run `terraform apply` while a restore is running.
+
+**Download world (.zip).** Works while the server is running: the page signs a one-hour upload URL
+for one object in the private exports bucket and puts it in the VM's `mc-export` metadata. The
+agent turns autosave off, flushes, zips the current world (and its `_nether`/`_the_end` folders)
+onto the world disk, turns autosave back on, and uploads to that URL. The page then gives the owner
+a download link that works for 10 minutes. The .zip is deleted from the bucket after a day. It
+needs free disk space about the size of the world, and is capped at `export_max_gb` (20).
+
+**What is granted** (`backup.tf`; the VM still has no service account):
+
+| Identity | Permission | Scope |
+|---|---|---|
+| `mc-backup` (the function) | get, getGuestAttributes, stop, detachDisk, attachDisk | the one VM (instance-level IAM) |
+| | disks: get, createSnapshot, setLabels, use, delete | the world disk only, by name (IAM condition; a policy on the disk itself would be lost when a restore recreates it) |
+| | snapshots: get, setLabels, delete, useReadOnly | snapshots named `mc-world-*` only (IAM condition) |
+| | snapshots.list, snapshots.create, disks.create, zoneOperations.get | project. Compute checks listing and creation on the project, so these can't be narrowed; they can't read, change or delete anything that exists |
+| `mc-backup-scheduler` | invoke the backup function | that one Cloud Run service |
+| `mc-start-page` (new) | invoke the backup function | that one Cloud Run service |
+| | objects: create, get | the `exports/` prefix of the exports bucket (IAM condition); no list, delete or overwrite |
+| | signBlob | its own service account only (to sign the two URLs; no key file exists) |
+
+The page itself has no snapshot or disk permission. It can only ask the function, which validates
+every request and always backs the current disk up before replacing it.
+
+**After the first apply, check once:** press **Back up now** and see the backup appear; then look
+at the `mc-backup` function's logs after a day for a failed prune. The two name-scoped grants are
+IAM conditions that these tests can't exercise; if Google rejects one, the log says which call got
+a 403.
+
 ## Cost
 
 Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](https://cloud.google.com/products/calculator).
@@ -304,9 +394,10 @@ Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](htt
 | Ephemeral IP while running (Spot: $0.0025/h) | ~$0.10 | $0 |
 | 10 GB pd-standard boot disk | ~$0.40 | ~$0.40 |
 | 20 GB pd-balanced world disk | ~$2.00 | ~$2.00 |
-| Snapshots (3 days, incremental) | ~$0.10–0.30 | ~$0.10 |
+| Backups (incremental snapshots: 48 h + 14 daily + 8 weekly) | ~$0.15–0.40 | ~$0.10–0.30 |
 | Egress (a few players) | ~$0.10–0.50 | $0 |
-| Start page, budget function, Secret Manager, Pub/Sub | $0 (free tier) | $0 |
+| Start page, budget and backup functions, Cloud Scheduler (1 job), Secret Manager, Pub/Sub | $0 (free tier) | $0 |
+| World .zip downloads (stored ≤ 1 day; egress ~$0.12/GB) | ~$0.25 per 2 GB download | $0 |
 | **Total** | **~$3–4** | **~$2.50** |
 
 **Worst case for the public page.** Only people with the link know its URL. Still, someone who has it
@@ -380,6 +471,21 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   hour, but it lives in memory (one function instance), so it resets whenever the function scales
   to zero. Treat it as a soft limit. Starting a running server is a no-op. Worst case, someone
   with the link keeps the server running until the budget stops it.
+- **Backups.**
+  - The backup function has no public invoker: only Cloud Scheduler's and the page's service
+    accounts can call it, and it accepts four fixed actions with strictly matched arguments.
+  - Backup actions on the page (list, back up now, restore, download) are owner-only, through the
+    same single owner check as every other owner action (`is_owner` / `owner_only` in `functions/main.py`).
+  - What the function returns is re-validated by the page, and errors reach the browser only as
+    fixed text. The agent reports .zip progress as fixed codes.
+  - `!backup` must be the whole chat message, on a line the server itself wrote for that sender,
+    and the sender must be an operator in the page's list. Replies are two fixed sentences.
+  - The agent uploads only to an `https://storage.googleapis.com/<bucket>/exports/….zip` signed URL
+    that carries the request's ID; anything else in `mc-export` is ignored. The upload link never
+    reaches a browser, and the size is capped by a signed header. It can write that one object
+    and nothing else; the server process on the VM can read VM metadata too, so treat that link
+    as visible to mods for its one hour.
+  - The agent's new commands are fixed too: `save-off`, `save-all flush`, `save-on`.
 - **Least privilege.**
   - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
     setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (world and player
@@ -477,6 +583,17 @@ Applying this version turns **Owner tools off** until you finish
 address) in the meantime, and `stop_cmd`/`start_cmd` from the CLI work as always. Friend links are
 not affected. Do the console steps first and put both values in tfvars before you apply, and there
 is no gap.
+## Upgrading to backups
+
+1. Enable the two new APIs once:
+   `gcloud services enable cloudscheduler.googleapis.com iamcredentials.googleapis.com --configuration personal`
+2. `./scripts/tf.sh apply`. It adds the backup function, the scheduler job, the exports bucket and
+   the grants in the table under [Backups](#backups).
+3. `enable_snapshots` now defaults to **false**, so the apply removes the old daily schedule. The
+   snapshots it already made stay (and are no longer cleaned up): delete them by hand when you no
+   longer want them, or set `enable_snapshots = true` to keep the schedule as well.
+4. Stop and start the server once so the VM gets the new agent. Until then there's no change
+   marker, so only **Back up now** and the backups before a switch or delete are taken.
 
 ## Upgrading to the title-screen start page
 

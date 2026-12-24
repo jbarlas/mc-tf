@@ -129,6 +129,7 @@
       <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="create">NEW WORLD</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="players">PLAYERS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="backups" id="backupsTab">BACKUPS</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="budget">BUDGET</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="activity">ACTIVITY</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="logs">LOGS</button>
@@ -145,7 +146,7 @@
         <button class="btn stop" id="delBtn" type="button">DELETE...</button>
       </div>
       <div class="warnbox" id="delBox">
-        <p>Delete <b id="delName"></b> for good? Type its name to confirm. (Daily snapshots, kept 3 days, can still bring it back.)</p>
+        <p>Delete <b id="delName"></b> for good? Type its name to confirm. (The world disk is backed up first; see Backups.)</p>
         <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
       </div>
@@ -195,6 +196,24 @@
       <p class="err" id="pErr"></p>
       <p class="toast" id="pToast"></p>
       <p class="small">Changes apply right away while the server is running, and at every start.</p>
+    </div>
+
+    <div class="pane" id="pane-backups">
+      <p class="muted lead">Snapshots of the whole world disk, taken only when the world changed.</p>
+      <p class="load-err hide" id="bRestoreLine" role="status"></p>
+      <ul class="worlds backups" id="backupList"></ul>
+      <div class="row-actions gap-below">
+        <button class="btn go" id="bNow" type="button">BACK UP NOW</button>
+        <button class="btn warn" id="bRestoreBtn" type="button" disabled>RESTORE...</button>
+        <button class="btn" id="bZip" type="button">DOWNLOAD WORLD (.ZIP)</button>
+      </div>
+      <div class="warnbox" id="bRestoreBox">
+        <p>Replace the <b>whole world disk</b> (every world) with the backup from <b id="bRestoreName"></b>? The server is stopped and the current disk is backed up first. Type the current world's name (<b id="bWorldName"></b>) to confirm.</p>
+        <input class="inp" id="bRestoreInput" autocomplete="off" spellcheck="false" aria-label="Type the current world's name to confirm">
+        <div class="row-actions gap-above"><button class="btn stop" id="bRestoreConfirm" type="button" disabled>RESTORE</button><button class="btn" id="bRestoreCancel" type="button">CANCEL</button></div>
+      </div>
+      <p class="toast" id="bToast" role="status"></p>
+      <p class="small">Automatic: at most hourly while people play, once more at shutdown, and before a world switch or delete. Operators can type <code>!backup</code> in chat. The .zip is the current world only, made while the server runs; its link lasts 10 minutes and the file is deleted after a day.</p>
     </div>
 
     <div class="pane" id="pane-budget">

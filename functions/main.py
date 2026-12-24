@@ -28,9 +28,14 @@ This function validates every change before writing it. The VM agent
 allowlist and ops live through a fixed set of rcon-cli commands, and deletes
 worlds. It reports progress back through guest attributes (``mc/state``).
 
-Both functions talk to the Compute Engine REST API with their own service
-accounts, which hold only instance-level permissions on this one VM (see
-page.tf / budget.tf).
+* ``backup``: HTTP, IAM-authenticated (only Cloud Scheduler's and the page's
+  service accounts may invoke it). Snapshots the world disk when the world
+  changed, prunes old snapshots, and restores the disk from one. See
+  "Backups" below and backup.tf.
+
+The functions talk to the Compute Engine REST API with their own service
+accounts, which hold narrow permissions on this one VM and its world disk
+(see page.tf / budget.tf / backup.tf).
 """
 
 import base64
@@ -39,11 +44,13 @@ import hmac
 import json
 import os
 import re
+import secrets
 import socket
 import struct
 import threading
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 import functions_framework
 import google.auth
@@ -52,6 +59,7 @@ from google.auth import jwt as google_jwt
 from google.auth.transport.requests import AuthorizedSession
 
 import skin
+import backups
 
 PROJECT = os.environ["PROJECT"]
 ZONE = os.environ["ZONE"]
@@ -126,10 +134,11 @@ def _op_errors(op):
 
 
 # Per-operation wait budgets (seconds). The longest chain is a world switch or
-# create on a stopped VM: setMetadata + setLabels + setScheduling + start +
-# setScheduling + start = 45+45+45+75+45+75 = 330 s of waiting, plus at most
-# 10 s of HTTP overshoot per wait and 15 s per request (4 gets + 6 posts)
-# = 330 + 60 + 150 = 540 s worst case, page.tf's request timeout. In practice
+# create on a stopped VM: the backup first (PRE_BACKUP_TIMEOUT, 60 s), then
+# setMetadata + setLabels + setScheduling + start + setScheduling + start
+# = 45+45+45+75+45+75 = 330 s of waiting, plus at most 10 s of HTTP overshoot
+# per wait and 15 s per request (4 gets + 6 posts)
+# = 60 + 330 + 60 + 150 = 600 s worst case, page.tf's request timeout. In practice
 # each step takes a few seconds. A wait that runs out raises OpTimeout; nothing
 # carries on with a step still pending.
 QUICK_OP = 45
@@ -201,6 +210,7 @@ MAX_PLAYERS = 100
 MAX_DELETE = 20
 CONFIG_KEY = "mc-config"
 DEFAULTS_KEY = "mc-defaults"
+EXPORT_KEY = "mc-export"  # a request for the agent to zip the current world (see "Backups")
 
 
 def valid_world_name(name):
@@ -308,13 +318,18 @@ def save_config(inst, cfg):
     anything else changed the metadata since `inst` was read.
     """
     cfg = dict(cfg, rev=cfg["rev"] + 1)
-    value = json.dumps(cfg, separators=(",", ":"), sort_keys=True)
+    set_metadata_key(inst, CONFIG_KEY, json.dumps(cfg, separators=(",", ":"), sort_keys=True))
+    return cfg
+
+
+def set_metadata_key(inst, key, value):
+    """Write one of the page's own metadata keys; every other item stays as it is."""
+    assert key in (CONFIG_KEY, EXPORT_KEY)
     meta = inst.get("metadata") or {}
-    items = [i for i in meta.get("items") or [] if i.get("key") != CONFIG_KEY]
-    items.append({"key": CONFIG_KEY, "value": value})
+    items = [i for i in meta.get("items") or [] if i.get("key") != key]
+    items.append({"key": key, "value": value})
     raise_on_error(run_op("POST", "setMetadata", {"fingerprint": meta.get("fingerprint"), "items": items}),
                    "setMetadata")
-    return cfg
 
 
 # --------------------------------------------------------------------------
@@ -331,6 +346,8 @@ AGENT_ERRORS = {
     "apply_failed": "The server couldn't apply the last change. Details: journalctl -u mc-agent on the VM.",
 }
 STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
+# The agent's progress on a world .zip (mc-export). Fixed codes, like AGENT_ERRORS.
+EXPORT_STATES = ("zipping", "uploading", "done", "failed", "no_space", "too_big")
 
 
 def _int(v, lo=0, hi=2**53):
@@ -349,7 +366,11 @@ def clean_state(v):
     disk = v.get("disk") if isinstance(v.get("disk"), dict) else {}
     world = v.get("world")
     error = v.get("error") if v.get("error") in AGENT_ERRORS else ""
+    exp = v.get("export") if isinstance(v.get("export"), dict) else {}
     return {
+        "export": {"id": exp["id"], "state": exp["state"]}
+        if isinstance(exp.get("id"), str) and backups.EXPORT_ID_RE.fullmatch(exp["id"])
+        and exp.get("state") in EXPORT_STATES else None,
         # Folders on the world disk that aren't worlds (a new world can't take their name).
         "others": others,
         # One of AGENT_ERRORS' codes (or ""); mapped to fixed text in describe().
@@ -456,6 +477,19 @@ def _read_guest(with_logs=False):
              if isinstance(i, dict)}
     return (_guest_json(items, ("mc", "state"), clean_state), _guest_json(items, ("mc", "stats"), clean_stats),
             _guest_json(items, ("mclog", "tail"), clean_logs, MAX_GUEST_LOG) if with_logs else None)
+
+
+def read_guest_key(key, clean):
+    """One guest attribute (mc/<key>), cleaned; None if it isn't there or isn't valid."""
+    try:
+        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?variableKey=mc%2F{key}", timeout=8)
+        raw = r.get("variableValue")
+        return clean(json.loads(raw)) if isinstance(raw, str) and len(raw) <= MAX_GUEST_VALUE else None
+    except (NotFound, ValueError, RecursionError):
+        return None
+    except ComputeError as exc:
+        print(f"guest attributes: {exc}")
+        return None
 
 
 def guest_state():
@@ -811,6 +845,21 @@ def caller_role(request):
     return ("owner" if state == "ok" else "friend"), state
 
 
+def is_owner(role):
+    """Is this caller the owner? The ONE place that decides it: every owner-only action goes
+    through owner_only() below, and every owner-only field or exemption asks this. A further
+    check (e.g. a sign-in on top of the owner key) belongs where `role` is worked out, in
+    caller_role() above (which already requires the Google sign-in), never at the call sites."""
+    return role == "owner"
+
+
+def owner_only(role, what):
+    """The owner gate for actions and views. None if `role` may do it, else the (code, body) to answer with."""
+    if not is_owner(role):
+        return 403, {"error": f"Only the owner can {what}."}
+    return None
+
+
 def _parse_ts(ts):
     try:
         return datetime.fromisoformat(ts).timestamp()
@@ -882,9 +931,9 @@ def describe(inst, role, gs=None, cfg=None):
     # get them only if SHOW_ONLINE_NAMES is on; otherwise they see just the count.
     allowed = {p["name"].lower() for p in cfg["players"]}
     names = [n for n in stats["online"] if n.lower() in allowed] if live and ping and ping["online"] else []
-    out["online_players"] = names if role == "owner" or SHOW_ONLINE_NAMES else []
+    out["online_players"] = names if is_owner(role) or SHOW_ONLINE_NAMES else []
     on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
-    if role == "owner":
+    if is_owner(role):
         worlds = []
         for name, w in cfg["worlds"].items():
             d = on_disk.get(name, {})
@@ -901,6 +950,8 @@ def describe(inst, role, gs=None, cfg=None):
             "disk": gs["disk"] if gs else None,
             "players": cfg["players"],
             "agent_error": AGENT_ERRORS[gs["error"]].format(world=cfg["world"]) if fresh and gs["error"] else None,
+            "export": gs["export"] if fresh else None,
+            "backups": bool(BACKUP_URL),
             "budget": {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
                        "spent_cents": spent if spent_at else None, "at": spent_at,
                        "locked": out["budget_locked"]},
@@ -912,6 +963,10 @@ def describe(inst, role, gs=None, cfg=None):
     elif FRIENDS_CAN_SWITCH:
         out["worlds"] = [{"name": n, "played": on_disk.get(n, {}).get("played")} for n in cfg["worlds"]]
     return out
+
+
+def world_disk_attached(inst):
+    return any(d.get("deviceName") == WORLD_DEVICE for d in inst.get("disks") or [])
 
 
 def check_rate_limit(inst):
@@ -930,10 +985,12 @@ def check_rate_limit(inst):
 
 def start_checks(inst, role):
     """May `role` start the stopped VM now? Returns an error (code, body) or None."""
+    if not world_disk_attached(inst):
+        return 409, {"error": "A backup is being restored (the world disk is detached). Try again in a few minutes."}
     locked = (inst.get("labels") or {}).get(LOCK_LABEL) == "true"
-    if locked and role != "owner":
+    if locked and not is_owner(role):
         return 403, {"error": "Monthly budget reached; the owner has to start it."}
-    if role != "owner":
+    if not is_owner(role):
         limited = check_rate_limit(inst)
         if limited:
             return 429, {"error": limited}
@@ -986,6 +1043,7 @@ def stop_vm(role):
         inst = get_instance()
         if inst.get("status") in ("TERMINATED", "STOPPING"):
             return 200, {"message": "Already stopped.", **describe(inst, role)}
+        kick_backup()  # let the backup function note the latest change marker before it's gone
         # Don't wait: a graceful stop (world save) takes up to ~90 s.
         _api("POST", f"{INSTANCE_URL}/stop")
         return 200, {"message": "Stopping (the world is saved first).", **describe(get_instance(), role)}
@@ -1018,11 +1076,12 @@ def apply_world_change(inst, role, cfg, message):
         err = start_checks(inst, role)
         if err:
             return err
-    elif role != "owner":
+    elif not is_owner(role):
         # A switch restarts the server for everyone: friends share the start limit.
         limited = check_rate_limit(inst)
         if limited:
             return _bad(limited, 429)
+    message += pre_backup("pre-switch")  # never blocks a switch: it destroys nothing
     cfg = save_config(inst, cfg)
     if stopped:
         message += " Starting the server." + do_start(get_instance(), role)
@@ -1031,15 +1090,17 @@ def apply_world_change(inst, role, cfg, message):
 
 def world_switch(role, body):
     name = body.get("name")
-    if role != "owner" and not FRIENDS_CAN_SWITCH:
-        return _bad("Only the owner can switch worlds.", 403)
+    if not FRIENDS_CAN_SWITCH:
+        denied = owner_only(role, "switch worlds")
+        if denied:
+            return denied
     if not valid_world_name(name):
         return _bad("That's not a valid world name.")
     with _action_lock:
         inst = get_instance()
         cfg, defaults = load_config(inst)
         gs = guest_state() if inst.get("status") == "RUNNING" else None
-        if name not in _known_worlds(cfg, gs) or (role != "owner" and name not in cfg["worlds"]):
+        if name not in _known_worlds(cfg, gs) or (not is_owner(role) and name not in cfg["worlds"]):
             return _bad("There's no world with that name.", 404)
         if name == cfg["world"]:
             if inst.get("status") in RUNNING_STATES:
@@ -1060,8 +1121,9 @@ def world_switch(role, body):
 
 
 def world_create(role, body):
-    if role != "owner":
-        return _bad("Only the owner can create worlds.", 403)
+    denied = owner_only(role, "create worlds")
+    if denied:
+        return denied
     name = body.get("name")
     if not valid_world_name(name):
         return _bad("World names are 2-32 lowercase letters, digits and dashes, and can't be a reserved folder name.")
@@ -1087,8 +1149,9 @@ def world_create(role, body):
 
 
 def world_delete(role, body):
-    if role != "owner":
-        return _bad("Only the owner can delete worlds.", 403)
+    denied = owner_only(role, "delete worlds")
+    if denied:
+        return denied
     name = body.get("name")
     if not valid_world_name(name) or body.get("confirm") != name:
         return _bad("Type the world's name exactly to confirm.")
@@ -1103,10 +1166,15 @@ def world_delete(role, body):
         cfg = _prune_deletes(cfg, gs)
         if len(cfg["delete"]) >= MAX_DELETE:
             return _bad("Too many deletions are still pending. Start the server so they finish, then try again.", 409)
+        try:
+            note = pre_backup("pre-delete", strict=True)
+        except BackupError as exc:
+            print(f"backup before delete: {exc}")
+            return _bad("Couldn't back the world disk up first, so nothing was deleted. Try again in a minute.", 502)
         worlds = {k: v for k, v in cfg["worlds"].items() if k != name}
         cfg = save_config(inst, dict(cfg, worlds=worlds, delete=cfg["delete"] + [name]))
         when = "now" if inst.get("status") == "RUNNING" else "the next time the server starts"
-        return 200, {"message": f"Deleted {name}. Its files are removed {when}.",
+        return 200, {"message": f"Deleted {name}. Its files are removed {when}." + note,
                      **describe(get_instance(), role, gs=gs, cfg=cfg)}
 
 
@@ -1122,8 +1190,9 @@ def mojang_lookup(name):
 
 
 def players_change(role, body):
-    if role != "owner":
-        return _bad("Only the owner can change the player list.", 403)
+    denied = owner_only(role, "change the player list")
+    if denied:
+        return denied
     action, name = body.get("action"), body.get("name")
     if action not in ("add", "remove", "op", "deop"):
         return _bad("Unknown action.")
@@ -1162,6 +1231,264 @@ def players_change(role, body):
         cfg = save_config(inst, dict(cfg, players=players))
         live = " Applied live." if inst.get("status") == "RUNNING" else " Applies at the next start."
         return 200, {"message": msg + live + unchecked, **describe(get_instance(), role, cfg=cfg)}
+
+
+# --------------------------------------------------------------------------
+# Backups (page side)
+# --------------------------------------------------------------------------
+# The page holds no snapshot or disk permissions. It asks the backup function
+# (below; its own service account) over an IAM-authenticated call, and shows
+# only fixed text for whatever comes back. The world .zip is different: the
+# agent on the VM zips the running world and uploads it with a signed URL the
+# page makes for one object in the private exports bucket.
+
+BACKUP_URL = os.environ.get("BACKUP_URL", "")        # empty: backups are off (the tests' default)
+EXPORT_BUCKET = os.environ.get("EXPORT_BUCKET", "")
+PAGE_SA = os.environ.get("PAGE_SA", "")
+EXPORT_MAX_BYTES = int(os.environ.get("EXPORT_MAX_GB", "20")) * 1_000_000_000
+EXPORT_PUT_SECONDS = 3600   # the agent's upload link
+EXPORT_GET_SECONDS = 600    # the owner's download link
+PRE_BACKUP_TIMEOUT = 60
+WORLD_DEVICE = "world"      # device name of the world disk on the VM (vm.tf)
+METADATA_IDENTITY = ("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/"
+                     "identity")
+# What the backup function may answer, and what the owner is told.
+BACKUP_ERRORS = {
+    "busy": "The backup service is busy (a restore or another backup is running). Try again in a minute.",
+    "too_soon": "A backup was taken less than a minute ago.",
+    "too_many": "There are too many backups. Old ones are removed automatically; try again later.",
+    "restore_running": "A restore is still running. Wait for it to finish.",
+    "no_such_backup": "That backup no longer exists.",
+    "not_ready": "That backup isn't finished yet. Try again in a minute.",
+    "no_disk": "The world disk is missing (a restore may be running).",
+    "failed": "The backup service couldn't do that; check the mc-backup function's logs.",
+}
+EXPORT_TEXT = {
+    "failed": "Zipping the world failed. Details: journalctl -u mc-agent on the VM.",
+    "no_space": "Not enough free space on the world disk to zip the world. Grow world_disk_gb.",
+    "too_big": "The world is larger than the download limit (export_max_gb).",
+}
+
+
+class BackupError(ComputeError):
+    """The backup function couldn't be reached or refused. `.code` is one of BACKUP_ERRORS."""
+
+    def __init__(self, msg, code="failed"):
+        super().__init__(msg)
+        self.code = code if code in BACKUP_ERRORS else "failed"
+
+
+_id_token = [0.0, ""]
+_id_token_lock = threading.Lock()
+
+
+def backup_id_token():
+    """An ID token for this function's own service account, for the backup function only."""
+    with _id_token_lock:
+        if time.time() - _id_token[0] > 1800:
+            r = requests.get(METADATA_IDENTITY, params={"audience": BACKUP_URL},
+                             headers={"Metadata-Flavor": "Google"}, timeout=5)
+            r.raise_for_status()
+            _id_token[:] = [time.time(), r.text.strip()]
+        return _id_token[1]
+
+
+def call_backup(action, timeout=30, **args):
+    """Ask the backup function. Returns its answer (a dict with ok true) or raises BackupError."""
+    if not BACKUP_URL:
+        raise BackupError("backups are not configured")
+    try:
+        r = requests.post(BACKUP_URL, json={"action": action, **args}, timeout=(5, timeout),
+                          headers={"Authorization": f"Bearer {backup_id_token()}"})
+        data = r.json() if r.status_code == 200 else None
+    except (requests.RequestException, ValueError) as exc:
+        raise BackupError(f"backup {action}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise BackupError(f"backup {action}: HTTP {r.status_code}")
+    if data.get("ok") is not True:
+        raise BackupError(f"backup {action}: {str(data.get('error'))[:40]}", data.get("error"))
+    return data
+
+
+def kick_backup():
+    """Best effort: have the backup function run its checks now, without waiting for the answer.
+    (Cloud Scheduler runs the same checks every few minutes anyway.)"""
+    if not BACKUP_URL:
+        return
+    try:
+        call_backup("tick", timeout=1.5)
+    except BackupError:
+        pass
+
+
+def pre_backup(reason, strict=False):
+    """The automatic backup before a world switch or delete. Returns a note for the owner.
+
+    The backup function skips it if nothing changed since the last backup. With
+    strict, a failure raises BackupError (so nothing is deleted without one).
+    """
+    if not BACKUP_URL:
+        return ""
+    try:
+        res = call_backup("snapshot", timeout=PRE_BACKUP_TIMEOUT, reason=reason)
+    except BackupError as exc:
+        if strict:
+            raise
+        print(f"backup ({reason}): {exc}")
+        return " (The backup before it failed; see the mc-backup logs.)"
+    _backup_cache[0] = 0.0
+    return "" if res.get("skipped") is True else " A backup was taken first."
+
+
+def _clean_backup_list(data):
+    """Re-validate the backup function's list before any of it reaches the browser."""
+    out = []
+    items = data.get("backups") if isinstance(data.get("backups"), list) else []
+    for b in items[:backups.MAX_BACKUPS + 100]:
+        if not (isinstance(b, dict) and isinstance(b.get("name"), str) and backups.SNAP_RE.fullmatch(b["name"])
+                and b.get("reason") in backups.REASONS):
+            continue
+        w = b.get("world")
+        out.append({"name": b["name"], "at": _int(b.get("at")) or 0, "reason": b["reason"],
+                    "world": w if isinstance(w, str) and NAME_RE.fullmatch(w) else None,
+                    "mb": _int(b.get("mb")), "live": b.get("live") is True, "ready": b.get("ready") is True})
+    r = data.get("restore") if isinstance(data.get("restore"), dict) else {}
+    restore = None
+    if r.get("state") in backups.RESTORE_STATES and isinstance(r.get("from"), str) \
+            and backups.SNAP_RE.fullmatch(r["from"]):
+        restore = {"state": r["state"], "from": r["from"], "at": _int(r.get("at")) or 0}
+    return {"backups": sorted(out, key=lambda b: b["at"], reverse=True), "restore": restore}
+
+
+BACKUP_CACHE_SECONDS = 15
+_backup_cache = [0.0, None]
+_backup_cache_lock = threading.Lock()
+
+
+def _backup_fail(exc):
+    print(f"backup: {exc}")
+    return (409 if exc.code != "failed" else 502), {"error": BACKUP_ERRORS[exc.code]}
+
+
+def backups_list(role):
+    denied = owner_only(role, "see the backups")
+    if denied:
+        return denied
+    with _backup_cache_lock:
+        if _backup_cache[1] is None or time.time() - _backup_cache[0] >= BACKUP_CACHE_SECONDS:
+            try:
+                _backup_cache[:] = [time.time(), _clean_backup_list(call_backup("list", timeout=20))]
+            except BackupError as exc:
+                return _backup_fail(exc)
+        return 200, dict(_backup_cache[1])  # a copy: page() adds to what it sends
+
+
+def backup_now(role, body):
+    denied = owner_only(role, "take a backup")
+    if denied:
+        return denied
+    try:
+        res = call_backup("snapshot", reason="manual")
+    except BackupError as exc:
+        return _backup_fail(exc)
+    _backup_cache[0] = 0.0
+    name = res.get("name")
+    ok = isinstance(name, str) and backups.SNAP_RE.fullmatch(name)
+    return 200, {"message": "Backup started" + (f": {name}." if ok else ".") + " It appears in the list in a moment."}
+
+
+def backup_restore(role, body):
+    denied = owner_only(role, "restore a backup")
+    if denied:
+        return denied
+    name = body.get("name")
+    if not isinstance(name, str) or not backups.SNAP_RE.fullmatch(name):
+        return _bad("Pick a backup from the list.")
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        if body.get("confirm") != cfg["world"]:
+            return _bad("Type the current world's name exactly to confirm.")
+        try:
+            if cfg["delete"]:
+                # Pending deletions would remove those worlds again from the restored disk.
+                save_config(inst, dict(cfg, delete=[]))
+            call_backup("restore", name=name)
+        except BackupError as exc:
+            return _backup_fail(exc)
+    _backup_cache[0] = 0.0
+    kick_backup()
+    return 200, {"message": "Restoring. The server is stopped, the current disk is backed up first, then the "
+                            "world disk is replaced. This takes a few minutes; then press Start."}
+
+
+def sign_blob(payload):
+    """RSA-SHA256 signature by this function's own service account (IAM signBlob; no key file anywhere)."""
+    r = _api("POST", f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{PAGE_SA}:signBlob",
+             json={"payload": base64.b64encode(payload).decode()})
+    return base64.b64decode(r["signedBlob"])
+
+
+def parse_export(raw):
+    """The page's own record of the last .zip request (metadata mc-export), re-validated."""
+    try:
+        e = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(e, dict) or e.get("v") != 1:
+        return None
+    if not (isinstance(e.get("id"), str) and backups.EXPORT_ID_RE.fullmatch(e["id"])
+            and isinstance(e.get("object"), str) and backups.OBJECT_RE.fullmatch(e["object"])
+            and valid_world_name(e.get("world")) and _int(e.get("at")) is not None):
+        return None
+    return {"id": e["id"], "object": e["object"], "world": e["world"], "at": e["at"]}
+
+
+def export_start(role, body):
+    denied = owner_only(role, "download the world")
+    if denied:
+        return denied
+    if not (EXPORT_BUCKET and PAGE_SA):
+        return _bad("World downloads aren't set up.", 409)
+    with _action_lock:
+        inst = get_instance()
+        gs = guest_state() if inst.get("status") == "RUNNING" else None
+        fresh = bool(gs and time.time() - gs["at"] < STATE_FRESH
+                     and gs["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
+        if not fresh or not gs["world"]:
+            return _bad("Start the server first (and wait until it's ready): the world is zipped on the server.", 409)
+        last = parse_export(metadata_items(inst).get(EXPORT_KEY))
+        if last and gs["export"] and gs["export"]["id"] == last["id"] and gs["export"]["state"] in ("zipping", "uploading"):
+            return _bad("A download is already being prepared.", 409)
+        now = int(time.time())
+        export_id = secrets.token_hex(8)
+        obj = backups.export_object(gs["world"], export_id, now)
+        limit = f"0,{EXPORT_MAX_BYTES}"
+        url = backups.signed_url(sign_blob, PAGE_SA, EXPORT_BUCKET, obj, "PUT", EXPORT_PUT_SECONDS, now,
+                                 headers={"x-goog-content-length-range": limit})
+        set_metadata_key(inst, EXPORT_KEY, json.dumps(
+            {"v": 1, "id": export_id, "world": gs["world"], "object": obj, "at": now, "url": url,
+             "max_bytes": EXPORT_MAX_BYTES}, separators=(",", ":"), sort_keys=True))
+    return 200, {"message": f"Zipping {gs['world']} on the server. The download starts when it's ready.",
+                 "export": {"id": export_id, "state": "zipping"}}
+
+
+def export_download(role, body):
+    denied = owner_only(role, "download the world")
+    if denied:
+        return denied
+    exp = parse_export(metadata_items(get_instance()).get(EXPORT_KEY))
+    if not exp or body.get("id") != exp["id"]:
+        return _bad("That download has expired. Start a new one.", 404)
+    try:  # is the .zip there yet? (also: zips are deleted after 24 hours)
+        _api("GET", f"https://storage.googleapis.com/storage/v1/b/{EXPORT_BUCKET}/o/"
+                    + quote(exp["object"], safe=""))
+    except NotFound:
+        return _bad("The .zip isn't there (not uploaded yet, or deleted after 24 hours).", 404)
+    name = exp["object"].rsplit("/", 1)[-1]
+    url = backups.signed_url(sign_blob, PAGE_SA, EXPORT_BUCKET, exp["object"], "GET", EXPORT_GET_SECONDS, time.time(),
+                             query={"response-content-disposition": f'attachment; filename="{name}"'})
+    return 200, {"url": url, "name": name, "minutes": EXPORT_GET_SECONDS // 60}
 
 
 # ---- HTTP plumbing -----------------------------------------------------------
@@ -1250,8 +1577,13 @@ ACTIONS = {
     "/api/world/create": world_create,
     "/api/world/delete": world_delete,
     "/api/players": players_change,
+    "/api/backups/now": backup_now,
+    "/api/backups/restore": backup_restore,
+    "/api/backups/export": export_start,
+    "/api/backups/download": export_download,
 }
-ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin")}
+ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
+           ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin")}
           | {("POST", p) for p in ACTIONS})
 
 
@@ -1311,12 +1643,12 @@ def _dispatch(request, path, role):
             return 200, describe(get_instance(), role)
         if path == "/api/logs":
             return logs_view(role)
+        if path == "/api/backups":
+            return backups_list(role)
         if path == "/api/start":
             return start_vm(role)
         if path == "/api/stop":
-            if role != "owner":
-                return 403, {"error": "Only the owner can stop the server."}
-            return stop_vm(role)
+            return owner_only(role, "stop the server") or stop_vm(role)
         body = _body(request)
         if body is None:
             return 400, {"error": "Bad request."}
@@ -1439,3 +1771,300 @@ def budget_stop(cloud_event):
     if failures:
         # Surface it as an error in the logs; the next notification retries.
         raise RuntimeError(f"budget_stop: failed steps: {', '.join(failures)}")
+
+
+# --------------------------------------------------------------------------
+# Backup function
+# --------------------------------------------------------------------------
+# One IAM-authenticated HTTP function with its own service account (backup.tf).
+# Cloud Scheduler posts {"action": "tick"} every few minutes; the page posts
+# "list", "snapshot" and "restore" for the owner. Rules live in backups.py.
+#
+# tick, while the VM runs: read the agent's change marker (guest attribute
+#   mc/backup), remember it as a label on the world disk (guest attributes
+#   vanish at shutdown), and snapshot if the world changed and the last backup
+#   is at least BACKUP_INTERVAL old, or an operator typed !backup.
+# tick, while the VM is off: one exact "shutdown" snapshot if anything changed
+#   since the last one taken while off. Then prune by the retention rules.
+# restore: recorded as labels on the chosen snapshot, then carried out step by
+#   step by ticks (so a timeout or crash resumes): stop the VM, snapshot the
+#   current disk, and only once that snapshot is READY detach and delete the
+#   disk, recreate it under the same name from the chosen snapshot, and attach it.
+
+DISK = os.environ.get("DISK", "")
+DISK_TYPE = os.environ.get("DISK_TYPE", "pd-balanced")
+DISK_GB = int(os.environ.get("DISK_GB", "20"))
+DISK_URL = f"{ZONE_URL}/disks/{DISK}"
+DISK_SUFFIX = f"/zones/{ZONE}/disks/{DISK}"
+SNAPSHOTS_URL = f"https://compute.googleapis.com/compute/v1/projects/{PROJECT}/global/snapshots"
+BACKUP_INTERVAL = int(os.environ.get("BACKUP_INTERVAL_MINUTES", "60")) * 60
+KEEP_HOURS = int(os.environ.get("BACKUP_KEEP_HOURS", "48"))
+KEEP_DAYS = int(os.environ.get("BACKUP_KEEP_DAYS", "14"))
+KEEP_WEEKS = int(os.environ.get("BACKUP_KEEP_WEEKS", "8"))
+CHAT_COOLDOWN = 600
+MANUAL_COOLDOWN = 60
+RESTORE_GIVE_UP = 2 * 3600  # a restore that hasn't touched the disk by then is dropped
+TICK_BUDGET = 420           # seconds a tick may spend advancing a restore
+SNAPSHOT_FIELDS = ("items(name,labels,labelFingerprint,sourceDisk,creationTimestamp,status,storageBytes,"
+                   "diskSizeGb,selfLink),nextPageToken")
+_backup_mutex = threading.Lock()
+
+
+def list_backups():
+    """Every backup of the world disk. (All of the project's snapshots are listed and the
+    ones that aren't ours are dropped here, rather than trusting a server-side filter.)"""
+    out, token = [], None
+    for _ in range(10):
+        params = {"maxResults": "500", "fields": SNAPSHOT_FIELDS}
+        if token:
+            params["pageToken"] = token
+        r = _api("GET", SNAPSHOTS_URL, params=params)
+        out += [s for s in (backups.clean_snapshot(i, DISK_SUFFIX) for i in r.get("items") or []) if s]
+        token = r.get("nextPageToken")
+        if not token:
+            break
+    return out
+
+
+def get_backup(name):
+    assert backups.SNAP_RE.fullmatch(name)
+    try:
+        return backups.clean_snapshot(_api("GET", f"{SNAPSHOTS_URL}/{name}"), DISK_SUFFIX)
+    except NotFound:
+        return None
+
+
+def get_disk():
+    try:
+        return _api("GET", DISK_URL)
+    except NotFound:
+        return None
+
+
+def fresh_marker(inst):
+    """The agent's change marker, if the VM is running and the agent reported since this boot."""
+    if inst.get("status") != "RUNNING":
+        return None
+    m = read_guest_key("backup", backups.clean_marker)
+    if m and time.time() - m["at"] < STATE_FRESH and m["at"] >= _parse_ts(inst.get("lastStartTimestamp")):
+        return m
+    return None
+
+
+def seen_chg(disk):
+    return backups.label_int(disk.get("labels") or {}, backups.SEEN_LABEL)
+
+
+def remember_chg(disk, chg):
+    """Record the newest change marker on the disk (not waited for; the next tick repeats it if lost)."""
+    labels = dict(disk.get("labels") or {}, **{backups.SEEN_LABEL: str(chg)})
+    _api("POST", f"{DISK_URL}/setLabels", json={"labels": labels, "labelFingerprint": disk.get("labelFingerprint")})
+
+
+def create_backup(reason, chg, live, world, now, wait=0):
+    """Start a snapshot of the world disk. With wait, hold on (up to that many seconds) until
+    its contents are fixed (status UPLOADING or READY), so what follows can't be in it."""
+    name = backups.snap_name(reason, now)
+    labels = {backups.KIND_LABEL: backups.KIND, backups.REASON_LABEL: reason, backups.CHG_LABEL: str(chg),
+              backups.LIVE_LABEL: "1" if live else "0"}
+    if valid_world_name(world):
+        labels[backups.WORLD_LABEL] = world
+    _api("POST", f"{DISK_URL}/createSnapshot",
+         json={"name": name, "labels": labels, "description": f"Minecraft world backup ({reason})"})
+    print(f"backup: started {name} (chg {chg}, {'live' if live else 'offline'})")
+    deadline = time.time() + wait
+    while wait and time.time() < deadline:
+        try:
+            if _api("GET", f"{SNAPSHOTS_URL}/{name}", params={"fields": "status"}).get("status") in ("UPLOADING", "READY"):
+                break
+        except NotFound:
+            pass
+        time.sleep(2)
+    return name
+
+
+def label_backup(name, **changes):
+    raw = _api("GET", f"{SNAPSHOTS_URL}/{name}", params={"fields": "labels,labelFingerprint"})
+    labels = dict(raw.get("labels") or {}, **changes)
+    _api("POST", f"{SNAPSHOTS_URL}/{name}/setLabels",
+         json={"labels": labels, "labelFingerprint": raw.get("labelFingerprint")})
+
+
+def pending_restore(snaps):
+    p = [s for s in snaps if s["restore"] == "pending"]
+    return max(p, key=lambda s: s["restore_at"]) if p else None
+
+
+def restore_info(snaps):
+    r = [s for s in snaps if s["restore"]]
+    if not r:
+        return None
+    s = max(r, key=lambda s: s["restore_at"])
+    return {"state": s["restore"], "from": s["name"], "at": s["restore_at"]}
+
+
+def zone_op(method, url, what, timeout=120, **kw):
+    raise_on_error(wait_op(_api(method, url, **kw), timeout, what), what)
+
+
+def restore_step(target, snaps):
+    """Do the next step of a restore from `target`. Returns "wait", "done" or "failed".
+
+    Every step looks at what is really there, so it can be repeated after a
+    crash. The old disk is deleted only when the VM is off, the disk is
+    detached, and the backup of it taken for this restore is READY.
+    """
+    pre_name = backups.pre_restore_name(target["restore_at"])
+    inst, disk = get_instance(), get_disk()
+    attached = world_disk_attached(inst)
+    # Is the disk already the restored one? (Made from the chosen snapshot, after the request.)
+    if disk is not None and str(disk.get("sourceSnapshot", "")).endswith("/global/snapshots/" + target["name"]) \
+            and _parse_ts(disk.get("creationTimestamp")) >= target["restore_at"] - 60:
+        if not attached:
+            zone_op("POST", f"{INSTANCE_URL}/attachDisk", "attachDisk",
+                    json={"source": DISK_URL, "deviceName": WORLD_DEVICE, "mode": "READ_WRITE", "autoDelete": False})
+            return "wait"
+        label_backup(target["name"], **{backups.RESTORE_LABEL: "done"})
+        print(f"restore: done ({target['name']})")
+        return "done"
+    if disk is None:
+        zone_op("POST", f"{ZONE_URL}/disks", "create disk", timeout=240, json={
+            "name": DISK, "sourceSnapshot": target["url"], "type": f"{ZONE_URL}/diskTypes/{DISK_TYPE}",
+            "sizeGb": str(max(DISK_GB, target["disk_gb"] or 0))})
+        print(f"restore: world disk recreated from {target['name']}")
+        return "wait"
+    # The disk is still the old one.
+    if time.time() - target["restore_at"] > RESTORE_GIVE_UP:
+        label_backup(target["name"], **{backups.RESTORE_LABEL: "failed"})
+        print(f"restore: gave up on {target['name']} (not started within {RESTORE_GIVE_UP}s)")
+        return "failed"
+    if inst.get("status") != "TERMINATED":
+        if inst.get("status") == "RUNNING":
+            _api("POST", f"{INSTANCE_URL}/stop")
+        return "wait"
+    pre = get_backup(pre_name)
+    if pre is None:
+        create_backup("pre-restore", seen_chg(disk), False, load_config(inst)[0]["world"], target["restore_at"])
+        return "wait"
+    if not pre["ready"]:
+        return "wait"
+    if attached:
+        zone_op("POST", f"{INSTANCE_URL}/detachDisk", "detachDisk", params={"deviceName": WORLD_DEVICE})
+        return "wait"
+    zone_op("DELETE", DISK_URL, "delete disk")
+    print(f"restore: old world disk deleted (its backup: {pre_name})")
+    return "wait"
+
+
+def advance_restore(target, snaps, deadline):
+    while True:
+        state = restore_step(target, snaps)
+        if state != "wait" or time.time() >= deadline:
+            return state
+        time.sleep(5)
+
+
+def backup_tick(now):
+    snaps = list_backups()
+    target = pending_restore(snaps)
+    if target:
+        return {"ok": True, "restore": advance_restore(target, snaps, now + TICK_BUDGET)}
+    inst, disk = get_instance(), get_disk()
+    if disk is None:
+        return {"ok": False, "error": "no_disk"}
+    status, seen = inst.get("status"), seen_chg(disk)
+    marker = fresh_marker(inst)
+    if marker and marker["chg"] > seen:
+        remember_chg(disk, marker["chg"])
+        seen = marker["chg"]
+    took = None
+    if status in ("RUNNING", "TERMINATED") and len(snaps) < backups.MAX_BACKUPS:
+        live = status == "RUNNING"
+        reason = backups.due(now, live, marker, seen, snaps, BACKUP_INTERVAL, CHAT_COOLDOWN)
+        if reason:
+            took = create_backup(reason, marker["chg"] if live else seen, live, load_config(inst)[0]["world"], now)
+    deleted = []
+    for name in backups.prune(snaps, now, KEEP_HOURS, KEEP_DAYS, KEEP_WEEKS):
+        try:
+            _api("DELETE", f"{SNAPSHOTS_URL}/{name}")
+            deleted.append(name)
+        except ComputeError as exc:
+            print(f"backup: couldn't delete {name}: {exc}")
+    if deleted:
+        print(f"backup: pruned {', '.join(deleted)}")
+    return {"ok": True, "took": took, "deleted": deleted}
+
+
+def backup_snapshot(reason, now):
+    """A backup the page asked for: manual, or the automatic one before a switch or delete."""
+    snaps = list_backups()
+    if pending_restore(snaps):
+        return {"ok": False, "error": "restore_running"}
+    inst, disk = get_instance(), get_disk()
+    if disk is None:
+        return {"ok": False, "error": "no_disk"}
+    live = inst.get("status") != "TERMINATED"
+    marker = fresh_marker(inst)
+    chg = max(seen_chg(disk), marker["chg"] if marker else 0)
+    if reason == "manual" and now - max((s["at"] for s in snaps), default=0) < MANUAL_COOLDOWN:
+        return {"ok": False, "error": "too_soon"}
+    if not backups.worth_taking(reason, chg, live, snaps):
+        return {"ok": True, "skipped": True}
+    if len(snaps) >= backups.MAX_BACKUPS:
+        return {"ok": False, "error": "too_many"}
+    if chg > seen_chg(disk):
+        remember_chg(disk, chg)
+    name = create_backup(reason, chg, live, load_config(inst)[0]["world"], now, wait=0 if reason == "manual" else 40)
+    return {"ok": True, "name": name}
+
+
+def backup_restore_request(name, now):
+    """Record the restore on the chosen snapshot and ask the VM to stop. Ticks do the rest."""
+    snaps = list_backups()
+    if pending_restore(snaps):
+        return {"ok": False, "error": "restore_running"}
+    target = next((s for s in snaps if s["name"] == name), None)
+    if target is None:
+        return {"ok": False, "error": "no_such_backup"}
+    if not target["ready"]:
+        return {"ok": False, "error": "not_ready"}
+    label_backup(name, **{backups.RESTORE_LABEL: "pending", backups.RESTORE_AT_LABEL: str(int(now))})
+    print(f"restore: requested from {name}")
+    if get_instance().get("status") == "RUNNING":
+        _api("POST", f"{INSTANCE_URL}/stop")
+    return {"ok": True}
+
+
+@functions_framework.http
+def backup(request):
+    """Only reachable with Cloud Run IAM (roles/run.invoker): Cloud Scheduler and the page."""
+    body = _body(request) if request.method == "POST" else None
+    action = body.get("action") if body else None
+    if action not in ("tick", "list", "snapshot", "restore"):
+        return _json(400, {"ok": False, "error": "failed"})
+    now = int(time.time())
+    try:
+        if action == "list":
+            snaps = list_backups()
+            return _json(200, {"ok": True, "backups": [backups.public(s) for s in snaps],
+                               "restore": restore_info(snaps)})
+        reason, name = body.get("reason"), body.get("name")
+        if action == "snapshot" and reason not in backups.PAGE_REASONS:
+            return _json(400, {"ok": False, "error": "failed"})
+        if action == "restore" and not (isinstance(name, str) and backups.SNAP_RE.fullmatch(name)):
+            return _json(400, {"ok": False, "error": "failed"})
+        # One change at a time. A tick that finds another running just leaves.
+        if not _backup_mutex.acquire(timeout=0 if action == "tick" else 20):
+            return _json(200, {"ok": False, "error": "busy"})
+        try:
+            if action == "tick":
+                return _json(200, backup_tick(now))
+            if action == "snapshot":
+                return _json(200, backup_snapshot(reason, now))
+            return _json(200, backup_restore_request(name, now))
+        finally:
+            _backup_mutex.release()
+    except ComputeError as exc:
+        print(f"backup {action} failed: {exc}")
+        # 500 for the scheduler (so a failing tick shows up as a failed job run).
+        return _json(500 if action == "tick" else 200, {"ok": False, "error": "failed"})

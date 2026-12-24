@@ -69,6 +69,7 @@ resource "google_service_account" "page" {
 //   so this service account can effectively run code as root on the VM. The VM
 //   has no service account (no Google API access), and the page only ever
 //   rewrites mc-config, but treat the page identity as VM-admin. See README.
+//   The same key space carries mc-export: the request for a world .zip.
 // getGuestAttributes: read mc-agent's progress report (mc/state).
 resource "google_project_iam_custom_role" "instance_control" {
   role_id     = "minecraftInstanceControl"
@@ -254,8 +255,8 @@ resource "google_cloudfunctions2_function" "page" {
     max_instance_request_concurrency = 8
     available_cpu                    = "1"
     available_memory                 = "512M"
-    // Worst-case start chain in main.py is ~6 min of operation polling.
-    timeout_seconds                = 540
+    // Worst-case start chain in main.py is a backup plus ~6 min of operation polling.
+    timeout_seconds                = 600
     ingress_settings               = "ALLOW_ALL"
     all_traffic_on_latest_revision = true
     service_account_email          = google_service_account.page.email
@@ -278,6 +279,10 @@ resource "google_cloudfunctions2_function" "page" {
       // Owner sign-in: both empty = no one is the owner (Owner tools off).
       GOOGLE_CLIENT_ID = var.google_oauth_client_id
       OWNER_EMAILS     = join(",", [for e in var.owner_emails : lower(e)])
+      BACKUP_URL       = google_cloudfunctions2_function.backup.service_config[0].uri
+      EXPORT_BUCKET    = google_storage_bucket.world_exports.name
+      EXPORT_MAX_GB    = tostring(var.export_max_gb)
+      PAGE_SA          = google_service_account.page.email
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.
