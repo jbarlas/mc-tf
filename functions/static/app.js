@@ -456,11 +456,42 @@ $("createForm").onsubmit = (e) => {
 };
 
 // ---------------------------------------------------------------- players (owner)
+// Heads show the player's own skin (face plus hat layer) from the same-origin
+// skin proxy, POST /api/skin. Until it answers, or if it has no skin to give
+// (every kind of miss looks the same), the head is a pattern made from the name.
+// The proxy allows each address about 12 lookups a minute, so lookups are
+// queued, spaced out, and remembered for as long as the page is open.
+const SKINS = new Map();            // lowercase name -> ImageBitmap, or null for "no skin"
+const skinQueue = [], skinAsked = new Set();    // waiting for a lookup / already queued or looked up
+let skinBudget = 8, skinBusy = false, skinPauseUntil = 0;
+setInterval(() => { if (skinBudget < 8) skinBudget++; pumpSkins(); }, 7000);
+function paintFace(c, img) {
+  const g = c.getContext("2d"); g.imageSmoothingEnabled = false; g.clearRect(0, 0, 8, 8);
+  g.drawImage(img, 8, 8, 8, 8, 0, 0, 8, 8); g.drawImage(img, 40, 8, 8, 8, 0, 0, 8, 8);
+}
+async function fetchSkin(name) {
+  const r = await fetch("/api/skin", { method: "POST", headers: { "X-Key": KEY, "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+  if (r.status === 429) return undefined;                                  // slow down, ask again later
+  if (!r.ok || r.headers.get("Content-Type") !== "image/png") return null;
+  const img = await createImageBitmap(await r.blob());
+  return img.width === 64 && (img.height === 64 || img.height === 32) ? img : null;
+}
+async function pumpSkins() {
+  if (skinBusy || !skinQueue.length || skinBudget < 1 || Date.now() < skinPauseUntil || document.hidden) return;
+  skinBusy = true; skinBudget--;
+  const name = skinQueue.shift(), key = name.toLowerCase();
+  let img = null;
+  try { img = await fetchSkin(name); } catch (e) { img = null; }
+  if (img === undefined) { skinQueue.unshift(name); skinPauseUntil = Date.now() + 30000; }
+  else {
+    SKINS.set(key, img);
+    if (img) document.querySelectorAll("canvas.head").forEach((c) => { if (c.dataset.who === key) paintFace(c, img); });
+  }
+  skinBusy = false; pumpSkins();
+}
 function headFor(name) {
-  // An identicon face from the name. This is the one place heads are made:
-  // when the skin proxy (/api/skin) is live, draw the skin's face here instead.
   const c = document.createElement("canvas"); c.width = 8; c.height = 8; c.className = "head";
-  const g = c.getContext("2d");
+  const g = c.getContext("2d"), key = name.toLowerCase();
   let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const hue = h % 360;
   g.fillStyle = "hsl(" + hue + ",45%,55%)"; g.fillRect(0, 0, 8, 8);
@@ -468,6 +499,11 @@ function headFor(name) {
   g.fillStyle = "#fff"; g.fillRect(1, 3, 2, 2); g.fillRect(5, 3, 2, 2);
   g.fillStyle = "#222"; g.fillRect(2 - ((h >> 4) & 1), 4, 1, 1); g.fillRect(6 - ((h >> 4) & 1), 4, 1, 1);
   g.fillStyle = "hsl(" + hue + ",45%,30%)"; g.fillRect(3, 6, 2, 1);
+  c.dataset.who = key;
+  if (!USER_RE.test(name)) return c;
+  const skin = SKINS.get(key);
+  if (skin) paintFace(c, skin);
+  else if (!SKINS.has(key) && !skinAsked.has(key) && skinAsked.size < 300) { skinAsked.add(key); skinQueue.push(name); pumpSkins(); }
   return c;
 }
 function toast(msg, isErr) {

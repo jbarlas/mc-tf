@@ -296,5 +296,20 @@ console.log(JSON.stringify({
             self.assertEqual(have, want, case)
 
 
+class SkinHeads(unittest.TestCase):
+    def test_heads_use_the_same_origin_skin_proxy_only(self):
+        js = read("app.js").decode()
+        block = js[js.index("const SKINS"):js.index("function toast(")]
+        self.assertIn('fetch("/api/skin", { method: "POST"', block)
+        self.assertIn("body: JSON.stringify({ name })", block)           # the name is never in the URL
+        self.assertIn('r.headers.get("Content-Type") !== "image/png"', block)
+        self.assertIn("USER_RE.test(name)", block)
+        for banned in ("http:", "https:", "createObjectURL", "blob:", "innerHTML", "new Image", ".src"):
+            self.assertNotIn(banned, block)
+        csp = load_main().CSP
+        self.assertIn("connect-src 'self'", csp)
+        self.assertNotIn("blob:", csp)
+
+
 if __name__ == "__main__":
     unittest.main()
