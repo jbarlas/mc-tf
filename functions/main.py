@@ -2653,7 +2653,7 @@ def error_page(code, title, say):
         '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">\n'
         '<link rel="stylesheet" href="/static/error.css"></head>\n'
         '<body><main class="oops">\n'
-        '<img class="dog" src="/static/dog-puzzled.svg" alt="" width="132" height="120">\n'
+        '<img class="dog" src="/static/dog-puzzled.svg" alt="" width="144" height="120">\n'
         f'<div class="plaque"><p class="code">{code}</p><h1>{title}</h1><p class="say">{say}</p></div>\n'
         '<a class="btn" href="/">BACK TO THE PAGE</a>\n'
         '</main></body></html>\n').encode())

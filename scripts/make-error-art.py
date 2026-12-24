@@ -25,39 +25,62 @@ COLOURS = {
     "n": "#2b1b14",  # nose
     "r": "#c8302c",  # collar
     "g": "#f2c94c",  # tag, and the question mark
-    "s": "#2a2420",  # saddle
 }
 
-# Sitting, seen from the front, head tipped to one side (one ear up, one down), a question
-# mark over it. "." is see-through.
-ART = """
-................gggg..
-...............gg..gg.
-...........ee......gg.
-...tttttttteee....gg..
-..ettttttttttee..gg...
-.eetttttttttte...gg...
-.eetkkttttkktt........
-eeetkkttttkktt...gg...
-ee.ttwwwwwwtTt...gg...
-e..ttwwnnwwtT.........
-...TtwwwwwwTT.........
-....rrrrrrrr..........
-...ttrrggrrtt.........
-..tttwwggwwttt........
-..ttswwwwwwstt........
-..tsswwwwwwsst....tt..
-..tsswwwwwwsst...tt...
-..ttwwWttWwwtt..tt....
-..twwwWttWwwwtttt.....
-..wwwwW..Wwwww........
-"""
+# Sitting, seen from the front, in the proportions of the page's own beagle (character.js): a
+# big round head with drooping ears, a small body, short legs, a short tail with a white tip.
+# "." is see-through. The picture is put together from parts, each (x, y, rows); the head's
+# rows step sideways towards the top, which tips it to one side: that is the "puzzled".
+HEAD = (2, 3, [
+    (2, "....tttttttt...."),
+    (2, "...tttttttttt..."),
+    (2, "..tttttwwttttt.."),
+    (1, ".eetttttwwttttee"),
+    (1, "eeetwkttwwtwktee"),
+    (1, "eeetkkttwwtkktee"),
+    (0, "eeettwwwwwwtteee"),
+    (0, "ee.ttwwnnwwtt.ee"),
+    (0, "e..ttwWwwWwtt..e"),
+    (0, "....ttwwwwtt...."),
+])
+BODY = (5, 13, [
+    ".rrrrrrrr.....",
+    "ttrrggrrtt....",
+    "ttwwggwwtt..w.",
+    "tTwwwwwwTt..t.",
+    "tTwwttwwTt.tt.",
+    "TTwwttwwTTtt..",
+    "TwwwttwwwT....",
+])
+MARK = (19, 0, [
+    ".ggg.",
+    "g...g",
+    "....g",
+    "...g.",
+    "..g..",
+    ".....",
+    "..g..",
+])
+WIDTH, HEIGHT = 24, 20
 
 
 def rows():
-    lines = [line for line in ART.strip("\n").split("\n")]
-    width = max(len(line) for line in lines)
-    return [line.ljust(width, ".") for line in lines], width
+    grid = [["."] * WIDTH for _ in range(HEIGHT)]
+
+    def put(x, y, line):
+        for i, ch in enumerate(line):
+            if ch != ".":
+                grid[y][x + i] = ch
+    x, y, lines = BODY
+    for j, line in enumerate(lines):
+        put(x, y + j, line)
+    x, y, lines = HEAD
+    for j, (shift, line) in enumerate(lines):
+        put(x + shift, y + j, line)
+    x, y, lines = MARK
+    for j, line in enumerate(lines):
+        put(x, y + j, line)
+    return ["".join(r) for r in grid], WIDTH
 
 
 def svg():
