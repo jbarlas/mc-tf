@@ -169,6 +169,17 @@ variable "show_online_names_to_friends" {
   default     = true
 }
 
+variable "duckdns_domains" {
+  description = "Optional fixed server name(s): subdomains you claimed at duckdns.org, without .duckdns.org, e.g. [\"myserver\", \"my-server\"]. All are pointed at the VM in one update; the first is the name shown on the page. Empty = off. The token goes in Secret Manager by hand (README, Fixed server name)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = length(var.duckdns_domains) <= 5 && alltrue([for d in var.duckdns_domains : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", d))])
+    error_message = "Use up to 5 DuckDNS subdomains (lowercase letters, digits, dashes), each without .duckdns.org."
+  }
+}
+
 variable "subnet_cidr" {
   description = "IP range of the dedicated minecraft-subnet."
   type        = string

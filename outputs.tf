@@ -31,6 +31,11 @@ output "address_cmd" {
   value       = "gcloud compute instances describe ${local.vm_name} ${local.gcloud_vm} --format=get(networkInterfaces[0].accessConfigs[0].natIP)"
 }
 
+output "duckdns_token_cmd" {
+  description = "One-time: store your DuckDNS token. Paste it at the silent prompt and press Enter; it stays out of shell history. Empty if duckdns_domains is empty."
+  value       = length(var.duckdns_domains) == 0 ? "" : "bash -c 'read -rs -p \"DuckDNS token: \" T; echo; printf %s \"$T\" | gcloud secrets versions add mc-duckdns-token --data-file=- --project ${var.gcp_project} --configuration ${var.gcloud_configuration}'"
+}
+
 output "start_cmd" {
   value = "gcloud compute instances start ${local.vm_name} ${local.gcloud_vm}"
 }

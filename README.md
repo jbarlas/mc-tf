@@ -322,6 +322,36 @@ entry is protected even when you are not an operator. A moderator who *is* an op
 If an address is in both lists it counts as an owner address. Friends can tell that the server has
 moderators (the start page shows Moderator sign-in), but not who they are.
 
+### Fixed server name (optional, DuckDNS)
+
+The VM gets a new IP every start. With a free [DuckDNS](https://www.duckdns.org) name, friends can
+save `myserver.duckdns.org` in Minecraft once instead of copying a new address each time. After every
+start, the page points every configured name at the new IP: one HTTPS request to DuckDNS, retried with
+backoff, and nothing waits for it. Once DuckDNS has the new IP, the page shows the name as the
+address to copy, with the raw IP as a small fallback. Until then it shows the IP. *How to join*
+then says to save the name once.
+
+One-time setup (owner):
+
+1. Sign in at <https://www.duckdns.org> and claim your name(s), e.g. `myserver` (and an alias such as
+   `my-server`). Leave the IP as it is. Keep the page open: the **token** is shown at the top.
+2. In `terraform.tfvars`: `duckdns_domains = ["myserver", "my-server"]`. The first one is shown on the
+   page. Then run `./scripts/tf.sh apply`. This creates an **empty** Secret Manager secret
+   `mc-duckdns-token`, readable only by the start page's service account.
+3. Store the token. Paste it at the silent prompt and press Enter. The token never appears in shell
+   history or in a command line, and Terraform never sees it:
+
+   ```sh
+   bash -c 'read -rs -p "DuckDNS token: " T; echo; printf %s "$T" | gcloud secrets versions add mc-duckdns-token --data-file=- --project YOUR_PROJECT_ID --configuration personal'
+   ```
+
+   `./scripts/tf.sh output -raw duckdns_token_cmd` prints the same command with your project filled in.
+4. Start the server from the page. Within a few seconds the plaque shows the name. If something's
+   wrong (no token yet, or DuckDNS answered KO), the owner link shows why on the title screen.
+
+To rotate the token, regenerate it at duckdns.org and repeat step 3. The page picks up the new one
+within 10 minutes. To turn the feature off, set `duckdns_domains = []` and apply.
+
 ## Day-to-day
 
 | Task | How |
@@ -650,6 +680,12 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - The Python runtime base image is Google-managed and auto-patched. It is deliberately not frozen,
     so it keeps getting security fixes.
   - CI actions are pinned by commit, and the gitleaks download is checksum-verified.
+- **DuckDNS token (optional).** The owner adds it to Secret Manager by hand. Terraform only creates
+  the empty secret and grants the page's service account access to that one secret, so the token is
+  never in tfvars, state or the repo. The page reads it at runtime and checks that it looks like a
+  DuckDNS token before using it. DuckDNS only accepts it in the URL of its update request, so the
+  page never logs that URL or DuckDNS's reply, and masks the token in any error it prints. The token
+  is never sent to the browser.
 - **State contains the generated tokens** (and all resource details). It lives in a private,
   versioned GCS bucket in your project and is never committed. Anyone who can read the bucket can
   read the links.

@@ -901,7 +901,8 @@ PERMS = {
     "activity": _STAFF,
     "budget.view": _OWNER,
     "budget.override": _OWNER,      # start despite the budget lock
-    "roles.view": _OWNER,           # the moderator list (changed only in terraform.tfvars)
+    "roles.view": _OWNER,
+    "dns.error": _OWNER,            # why the fixed name (DuckDNS) couldn't be updated           # the moderator list (changed only in terraform.tfvars)
     # Backups: moderators may look at the list and take one now, nothing more.
     "backup.list": _STAFF,
     "backup.now": _STAFF,
@@ -966,14 +967,144 @@ def _label_int(labels, key):
     return int(v) if v.isdigit() and len(v) <= 15 else None
 
 
+# --------------------------------------------------------------------------
+# Fixed server name (DuckDNS): <name>.duckdns.org for each of DUCKDNS_DOMAINS -> the VM's current IP
+# --------------------------------------------------------------------------
+# All configured names are updated in one request; the first is the one the
+# page shows. The VM gets a new ephemeral IP every start. When a status read shows an IP
+# that DuckDNS doesn't have yet, a background thread sends one HTTPS GET to
+# duckdns.org/update and retries with backoff; nothing waits for it. The token
+# is read from Secret Manager at runtime (the owner adds its value by hand) and
+# never logged: DuckDNS only takes it in the query string, so every error
+# message is masked before it's printed.
+
+DUCKDNS_DOMAINS = [d for d in os.environ.get("DUCKDNS_DOMAINS", "").split(",") if d][:5]
+DUCKDNS_SECRET = os.environ.get("DUCKDNS_SECRET", "")
+DUCKDNS_URL = "https://www.duckdns.org/update"
+DUCKDNS_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+DUCKDNS_TOKEN_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+DUCKDNS_BACKOFF = (0, 2, 4, 8, 16, 32)   # seconds before each try
+DUCKDNS_TOKEN_TTL = 600                  # re-read the secret this often (picks up a rotation)
+DUCKDNS_KO_PAUSE = 600                   # after "KO" (wrong name or token), wait before trying again
+DNS_ERRORS = {
+    "no_token": "The DuckDNS token isn't set yet: add it to Secret Manager (README, Fixed server name).",
+    "bad_token": "The DuckDNS token in Secret Manager doesn't look like a DuckDNS token.",
+    "ko": "DuckDNS refused the update (KO): check duckdns_domains and the token.",
+    "unreachable": "Couldn't reach DuckDNS; the name may still point at an old address. Retrying.",
+}
+_dns = {"ip": None, "want": None, "busy": False, "error": None, "not_before": 0.0}
+_dns_lock = threading.Lock()
+_dns_token = [0.0, None]
+
+
+def dns_enabled():
+    return bool(DUCKDNS_DOMAINS and all(DUCKDNS_NAME_RE.match(d) for d in DUCKDNS_DOMAINS) and DUCKDNS_SECRET)
+
+
+def mask(text, token):
+    """Remove the token (and any token= query value) from text before it is logged."""
+    text = str(text)
+    if token:
+        text = text.replace(token, "***")
+    return re.sub(r"token=[^&\s'\"]+", "token=***", text)
+
+
+def duckdns_token():
+    """The token from Secret Manager (cached), or None if there's no version yet."""
+    if time.time() - _dns_token[0] < DUCKDNS_TOKEN_TTL and _dns_token[1]:
+        return _dns_token[1]
+    url = (f"https://secretmanager.googleapis.com/v1/projects/{PROJECT}/secrets/"
+           f"{DUCKDNS_SECRET}/versions/latest:access")
+    try:
+        data = _api("GET", url, timeout=10)["payload"]["data"]
+    except NotFound:
+        return None
+    token = base64.b64decode(data).decode("utf-8", "replace").strip()
+    _dns_token[:] = [time.time(), token]
+    return token
+
+
+def duckdns_update(ip):
+    """One update. Returns None on success, else a DNS_ERRORS key. Never raises."""
+    token = None
+    try:
+        token = duckdns_token()
+        if not token:
+            return "no_token"
+        if not DUCKDNS_TOKEN_RE.match(token):
+            return "bad_token"
+        r = requests.get(DUCKDNS_URL, params={"domains": ",".join(DUCKDNS_DOMAINS), "token": token, "ip": ip},
+                         timeout=5, allow_redirects=False, headers={"User-Agent": "mc-start-page"})
+        body = r.text.strip()[:16]
+        if r.status_code == 200 and body.startswith("OK"):
+            return None
+        # Never log the reply itself: only its status and whether it was KO.
+        print(f"duckdns: HTTP {r.status_code}, {'KO' if body.startswith('KO') else 'unexpected reply'}")
+        return "ko" if body.startswith("KO") else "unreachable"
+    except Exception as exc:  # noqa: BLE001 - masked, never raised into a request
+        print(f"duckdns: {type(exc).__name__}: {mask(exc, token)}")
+        return "unreachable"
+
+
+def _dns_worker():
+    for delay in DUCKDNS_BACKOFF:
+        time.sleep(delay)
+        with _dns_lock:
+            ip = _dns["want"]
+        err = duckdns_update(ip)
+        with _dns_lock:
+            _dns["error"] = err
+            if err is None:
+                _dns["ip"] = ip
+                print("duckdns: name updated")
+            if err is None or err in ("no_token", "bad_token", "ko") or _dns["want"] != ip:
+                if err in ("no_token", "bad_token", "ko"):
+                    _dns["not_before"] = time.time() + DUCKDNS_KO_PAUSE
+                break
+    with _dns_lock:
+        _dns["busy"] = False
+
+
+def _spawn(fn):
+    threading.Thread(target=fn, daemon=True).start()
+
+
+def dns_sync(ip):
+    """Start a background update if DuckDNS doesn't have ip yet. Never blocks."""
+    if not (dns_enabled() and ip):
+        return
+    with _dns_lock:
+        if _dns["ip"] == ip or _dns["busy"]:
+            _dns["want"] = ip if _dns["busy"] else _dns["want"]
+            return
+        if _dns["want"] == ip and time.time() < _dns["not_before"]:
+            return
+        _dns.update(want=ip, busy=True)
+    _spawn(_dns_worker)
+
+
+def fixed_name():
+    if not dns_enabled():
+        return None
+    host = f"{DUCKDNS_DOMAINS[0]}.duckdns.org"  # the first name is the one shown
+    return host if MC_PORT == 25565 else f"{host}:{MC_PORT}"
+
+
 def describe(inst, role, gs=None, cfg=None):
     """Status for the page. Owner-only fields are added for the owner only."""
     status = inst.get("status", "UNKNOWN")
     ip = nat_ip(inst)
     running = status == "RUNNING"
-    address = None
+    address = ip_address = None
     if running and ip:
-        address = ip if MC_PORT == 25565 else f"{ip}:{MC_PORT}"
+        address = ip_address = ip if MC_PORT == 25565 else f"{ip}:{MC_PORT}"
+        dns_sync(ip)
+    fixed = fixed_name()
+    with _dns_lock:
+        name_ok = bool(fixed and running and ip and _dns["ip"] == ip)
+        dns_error = _dns["error"]
+    if name_ok:
+        address = fixed  # the fixed name, once DuckDNS points it at this start's IP
     labels = inst.get("labels") or {}
     if cfg is None:
         cfg, _ = load_config(inst)
@@ -988,7 +1119,10 @@ def describe(inst, role, gs=None, cfg=None):
         phase = {"name": gs["phase"], "seconds": gs["seconds"] if gs["phase"] == "warn" else None}
     out = {
         "status": status,
+        # What to copy: the fixed name when it points at this start's IP, else the IP.
         "address": address,
+        "ip_address": ip_address,
+        "fixed_name": fixed,
         "spot": (inst.get("scheduling") or {}).get("provisioningModel") == "SPOT",
         "budget_locked": labels.get(LOCK_LABEL) == "true",
         "started": inst.get("lastStartTimestamp") if status in RUNNING_STATES else None,
@@ -1053,6 +1187,8 @@ def describe(inst, role, gs=None, cfg=None):
         out["backups"] = bool(BACKUP_URL)  # is the backups feature installed?
     if may(role, "backup.export"):
         out["export"] = gs["export"] if fresh else None  # progress of a world .zip
+    if may(role, "dns.error"):
+        out["dns_error"] = DNS_ERRORS[dns_error] if fixed and dns_error else None
     if may(role, "roles.view"):
         # Read-only: roles change only in terraform.tfvars. Owner addresses are never sent.
         out["moderators"] = sorted(MODERATOR_EMAILS)
