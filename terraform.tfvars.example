@@ -34,3 +34,6 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # backup_keep_weeks     = 8               # one per week
 # export_max_gb         = 20              # largest world .zip download
 # budget_alert_emails   = ["you@example.com"]
+# map_enabled           = true              # web map (BlueMap), drawn after each session with players
+# map_render_minutes    = 10                # time box: the VM powers off this long after the server stops at the latest
+# map_max_gb            = 5                 # most space the map may take on the world disk

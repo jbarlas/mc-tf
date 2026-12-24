@@ -20,6 +20,7 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
     treated exactly like START_TOKEN. caller_role() is the one place that
     decides the role; PERMS says what each role may do, and every action and
     owner/moderator field asks may()/denied() with the role it was given.
+  - Either token can also open the web map (/map/, see "Web map" below).
 * ``budget_stop``: Pub/Sub (billing budget notifications). Records the latest
   spend as VM labels. Once actual spend reaches the budget it stops the VM,
   closes the page to everyone (owner included) and labels the VM budget-locked;
@@ -45,6 +46,7 @@ accounts, which hold narrow permissions on this one VM and its world disk
 
 import base64
 import collections
+import hashlib
 import hmac
 import json
 import os
@@ -114,7 +116,7 @@ class NotFound(ComputeError):
     """HTTP 404 from the API (e.g. no guest attribute written yet)."""
 
 
-def _api(method, url, timeout=15, **kwargs):
+def _authed():
     global _session
     with _session_lock:
         if _session is None:
@@ -122,7 +124,11 @@ def _api(method, url, timeout=15, **kwargs):
                 scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
             _session = AuthorizedSession(creds)
-    resp = _session.request(method, url, timeout=timeout, **kwargs)
+        return _session
+
+
+def _api(method, url, timeout=15, **kwargs):
+    resp = _authed().request(method, url, timeout=timeout, **kwargs)
     if resp.status_code == 404:
         raise NotFound(f"{method} {url.rsplit('/', 1)[-1]}: HTTP 404")
     if resp.status_code >= 400:
@@ -341,7 +347,7 @@ def set_metadata_key(inst, key, value):
 # What the VM reports (guest attribute mc/state, written by mc-agent)
 # --------------------------------------------------------------------------
 
-PHASES = ("idle", "warn", "stopping", "starting", "error")
+PHASES = ("idle", "warn", "stopping", "starting", "error", "map")
 # The agent reports problems as fixed codes; the owner sees only this text,
 # never anything the VM wrote ({world} is the requested, validated world name).
 AGENT_ERRORS = {
@@ -908,6 +914,9 @@ PERMS = {
     "backup.now": _STAFF,
     "backup.restore": _OWNER,
     "backup.export": _OWNER,        # zip a world and download it
+    # Web map: anyone with a link may open the current world's map.
+    "map": _ALL,
+    "map.all": _OWNER,              # every world's map (friends too if FRIENDS_CAN_SWITCH; see map_allowed())
 }
 
 
@@ -1191,6 +1200,8 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "pending": bool(fresh and (gs["rev"] or 0) < cfg["rev"]),
         "running_world": gs["world"] if fresh else None,
         "friends_can_switch": FRIENDS_CAN_SWITCH,
+        # None = the map is off; {"updated": None} = not rendered yet.
+        "map": map_status(cfg, role),
     }
     # Who is online, for the heads on the title screen: names only, and only
     # while the server answers and the VM's report is from this boot and recent.
@@ -1824,6 +1835,357 @@ def export_download(role, body):
     return 200, {"url": url, "name": name, "minutes": EXPORT_GET_SECONDS // 60}
 
 
+# --------------------------------------------------------------------------
+# Web map (BlueMap)
+# --------------------------------------------------------------------------
+# The VM renders the map and uploads it to a private bucket (scripts/mc-agent.py).
+# This function serves it under /map/, so it works while the VM is off.
+#
+# * The viewer's code (functions/map/, vendored from the pinned BlueMap release)
+#   comes from this function's own source. The bucket is written by the VM and
+#   is treated like everything else the VM says: only expected object names are
+#   read, they are sent with fixed content types (JSON, PNG, binary; never
+#   script, style or HTML), each map's settings are rebuilt from validated
+#   numbers, and marker/player files are never read at all.
+# * BlueMap's loaders can't send the X-Key header, so /map/ uses a cookie
+#   instead: POST /api/map/session (with X-Key) returns a signed, expiring
+#   session cookie limited to Path=/map. It is HttpOnly, Secure and
+#   SameSite=Strict, holds no key, and only ever unlocks GET /map/*.
+
+MAP_BUCKET = os.environ.get("MAP_BUCKET", "")
+if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]", MAP_BUCKET):
+    MAP_BUCKET = ""
+GCS_OBJECTS = f"https://storage.googleapis.com/storage/v1/b/{MAP_BUCKET}/o"
+MAP_COOKIE = "__Secure-mc-map"
+MAP_SESSION_SECONDS = 12 * 3600
+MAX_MAP_OBJECT = 24 * 1024 * 1024   # Cloud Run caps a response at 32 MB
+MAX_MAPS = 3 * MAX_WORLDS
+MAP_INDEX_SECONDS = 60
+
+# Map ids are written by the agent: the world's name, plus a suffix for the
+# nether and the end ("_" can't appear in a world name).
+MAP_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]{1,31})(_nether|_end)?\Z")
+MAP_LABELS = {None: "", "_nether": " (Nether)", "_end": " (The End)"}
+MAP_ORDER = {None: 0, "_nether": 1, "_end": 2}
+_TILE = r"x-?[0-9](?:/[0-9]){0,8}/z-?[0-9](?:/[0-9]){0,8}"
+MAP_DATA_RE = re.compile(
+    r"^maps/([a-z0-9][a-z0-9-]{1,31}(?:_nether|_end)?)/"
+    r"(settings\.json|textures\.json|live/markers\.json|live/players\.json"
+    r"|tiles/0/" + _TILE + r"\.prbm|tiles/[1-9]/" + _TILE + r"\.png)\Z")
+SESSION_RE = re.compile(r"^v1\.(o|f)\.([0-9]{10})\.([a-z0-9][a-z0-9-]{1,31})\.([0-9a-f]{64})\Z")
+
+MAP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "map")
+MAP_APP_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".ttf": "font/ttf",
+    ".conf": "text/plain; charset=utf-8",
+}
+
+
+def _load_map_app():
+    """The vendored viewer (assets/ and lang/), read once at import: exact-path lookups only."""
+    files = {}
+    for sub in ("assets", "lang"):
+        for root, _, names in os.walk(os.path.join(MAP_DIR, sub)):
+            for n in names:
+                ext = os.path.splitext(n)[1].lower()
+                if ext in MAP_APP_TYPES:
+                    full = os.path.join(root, n)
+                    with open(full, "rb") as f:
+                        files[os.path.relpath(full, MAP_DIR).replace(os.sep, "/")] = (f.read(), MAP_APP_TYPES[ext])
+    for n in ("shell.js", "shell.css"):  # ours: see the comments in each
+        with open(os.path.join(MAP_DIR, n), "rb") as f:
+            files[n] = (f.read(), MAP_APP_TYPES[os.path.splitext(n)[1]])
+    return files
+
+
+MAP_APP = _load_map_app()
+with open(os.path.join(MAP_DIR, "index.html"), "rb") as _f:
+    MAP_HTML = _f.read()
+with open(os.path.join(MAP_DIR, "VERSION")) as _f:
+    MAP_APP_VERSION = _f.read().strip()
+
+
+# ---- map session (cookie) -----------------------------------------------------
+
+def _session_mac(kind, body):
+    # Keyed with the token behind that kind of session: rotating a key ends its sessions.
+    token = OWNER_TOKEN if kind == "o" else START_TOKEN
+    key = hmac.new(token.encode(), b"mc-map-session-v1", hashlib.sha256).digest()
+    return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
+
+
+def make_session(role, world):
+    """A signed session: its kind, until when, and the world that was current.
+
+    The kind is "o" (every world's map) for whoever may("map.all"), which
+    PERMS gives the owner: the owner key and a Google sign-in, as decided by
+    caller_role(). Everyone else, the owner key alone and moderators included,
+    gets "f": the map of the world that is current.
+    """
+    kind = "o" if may(role, "map.all") else "f"
+    body = f"v1.{kind}.{int(time.time()) + MAP_SESSION_SECONDS}.{world}"
+    return f"{body}.{_session_mac(kind, body)}"
+
+
+def read_session(value):
+    """(kind, world) for a valid, unexpired session cookie; else None."""
+    if not isinstance(value, str) or not 0 < len(value) <= 160:
+        return None
+    m = SESSION_RE.fullmatch(value)
+    if not m:
+        return None
+    kind = m.group(1)
+    if not (OWNER_TOKEN and SIGNIN_READY if kind == "o" else START_TOKEN):
+        return None
+    if not hmac.compare_digest(_session_mac(kind, value.rsplit(".", 1)[0]), m.group(4)):
+        return None
+    if int(m.group(2)) <= time.time():
+        return None
+    return kind, m.group(3)
+
+
+def map_allowed(sess, map_id):
+    """An "o" session sees every world's map. The others see the map of the world that was
+    current, or all of them if friends may switch worlds."""
+    m = MAP_ID_RE.fullmatch(map_id)
+    if not m:
+        return False
+    kind, world = sess
+    return kind == "o" or FRIENDS_CAN_SWITCH or m.group(1) == world
+
+
+# ---- the bucket -----------------------------------------------------------------
+
+def gcs_read(name):
+    """One object's bytes, exactly as stored. NotFound if the bucket doesn't have it."""
+    url = f"{GCS_OBJECTS}/{quote(name, safe='')}?alt=media"
+    resp = _authed().request("GET", url, timeout=20, stream=True, headers={"Accept-Encoding": "identity"})
+    try:
+        if resp.status_code == 404:
+            raise NotFound("map object: HTTP 404")
+        if resp.status_code >= 400:
+            raise ComputeError(f"map object: HTTP {resp.status_code}")
+        length = resp.headers.get("Content-Length", "")
+        if length.isdigit() and int(length) > MAX_MAP_OBJECT:
+            raise ComputeError("map object: too large")
+        body = resp.raw.read(MAX_MAP_OBJECT + 1, decode_content=False)
+        if len(body) > MAX_MAP_OBJECT:
+            raise ComputeError("map object: too large")
+        return body
+    finally:
+        resp.close()
+
+
+_map_index = [0.0, {}]
+_map_index_lock = threading.Lock()
+
+
+def _read_map_index():
+    """{map id: when it was last uploaded} for every map in the bucket."""
+    out, page = {}, None
+    for _ in range(5):
+        params = {"matchGlob": "maps/*/settings.json", "maxResults": "500",
+                  "fields": "items(name,updated),nextPageToken"}
+        if page:
+            params["pageToken"] = page
+        j = _api("GET", GCS_OBJECTS, timeout=6, params=params)
+        for it in j.get("items") or []:
+            name = it.get("name") if isinstance(it, dict) else None
+            m = re.fullmatch(r"maps/([a-z0-9_-]{1,40})/settings\.json", name) if isinstance(name, str) else None
+            if m and MAP_ID_RE.fullmatch(m.group(1)) and len(out) < MAX_MAPS:
+                out[m.group(1)] = int(_parse_ts(it.get("updated")))
+        page = j.get("nextPageToken")
+        if not isinstance(page, str) or not page:
+            break
+    return out
+
+
+def map_index():
+    """Cached for a minute: every open page asks through /api/status.
+
+    The map must never get in the start page's way. One caller at a time
+    refreshes the list, without holding the lock while Cloud Storage answers
+    (the others use the last list meanwhile), and whatever goes wrong there
+    (an error status, a timeout, a dropped connection, a reply that isn't
+    JSON) only means the last list is kept for another minute.
+    """
+    if not MAP_BUCKET:
+        return {}
+    with _map_index_lock:
+        if time.time() - _map_index[0] < MAP_INDEX_SECONDS:
+            return _map_index[1]
+        _map_index[0] = time.time()  # this caller refreshes; nobody else for a minute
+    try:
+        fresh = _read_map_index()
+    except Exception as exc:  # noqa: BLE001 - see above
+        print(f"map index: {type(exc).__name__}: {exc}")
+        return _map_index[1]
+    _map_index[1] = fresh
+    return fresh
+
+
+# ---- what the viewer is told ------------------------------------------------------
+
+def _num(v, lo, hi):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _vec(v, n, lo, hi, whole=False):
+    return (isinstance(v, list) and len(v) == n and all(_num(x, lo, hi) for x in v)
+            and (not whole or all(isinstance(x, int) for x in v)))
+
+
+def clean_map_settings(raw, map_id):
+    """A map's settings.json, rebuilt from validated numbers. The name is ours, not the VM's."""
+    m = MAP_ID_RE.fullmatch(map_id)
+    try:
+        s = json.loads(raw)
+    except ValueError:
+        return None
+    if not m or not isinstance(s, dict):
+        return None
+    hi, lo = s.get("hires"), s.get("lowres")
+    if not isinstance(hi, dict) or not isinstance(lo, dict):
+        return None
+    ok = (_vec(hi.get("tileSize"), 2, 1, 1024, True) and _vec(hi.get("scale"), 2, 0.001, 1000)
+          and _vec(hi.get("translate"), 2, -1e6, 1e6)
+          and _vec(lo.get("tileSize"), 2, 1, 4096, True)
+          and _int(lo.get("lodFactor"), 1, 100) and _int(lo.get("lodCount"), 1, 9)
+          and _vec(s.get("startPos"), 2, -3e7, 3e7)
+          and _vec(s.get("skyColor"), 4, 0, 1) and _vec(s.get("voidColor"), 4, 0, 1)
+          and _num(s.get("ambientLight"), 0, 1) and _num(s.get("skyLight"), 0, 1)
+          and all(isinstance(s.get(k), bool) for k in ("perspectiveView", "flatView", "freeFlightView")))
+    if not ok:
+        return None
+    return {
+        "name": m.group(1) + MAP_LABELS[m.group(2)],
+        "sorting": MAP_ORDER[m.group(2)],
+        "hires": {k: hi[k] for k in ("tileSize", "scale", "translate")},
+        "lowres": {k: lo[k] for k in ("tileSize", "lodFactor", "lodCount")},
+        **{k: s[k] for k in ("startPos", "skyColor", "voidColor", "ambientLight", "skyLight",
+                             "perspectiveView", "flatView", "freeFlightView")},
+    }
+
+
+def viewer_settings(sess):
+    """BlueMap's root settings.json: fixed options and the maps this session may open."""
+    _, world = sess
+    ids = [i for i in map_index() if map_allowed(sess, i)]
+    # The world that was current when the map was opened comes first (BlueMap opens the first map).
+    ids.sort(key=lambda i: (MAP_ID_RE.fullmatch(i).group(1) != world, i))
+    return {
+        "version": MAP_APP_VERSION, "useCookies": True, "defaultToFlatView": False, "resolutionDefault": 1,
+        "minZoomDistance": 5, "maxZoomDistance": 100000,
+        "hiresSliderMax": 500, "hiresSliderDefault": 100, "hiresSliderMin": 0,
+        "lowresSliderMax": 7000, "lowresSliderDefault": 2000, "lowresSliderMin": 500,
+        "mapDataRoot": "maps", "liveDataRoot": "maps", "clientDecompression": False,
+        "maps": ids, "scripts": [], "styles": [],
+    }
+
+
+def map_status(cfg, role):
+    """For /api/status: is there a map of the current world, and how old is it?"""
+    if not MAP_BUCKET:
+        return None
+    index = map_index()
+    return {"updated": index.get(cfg["world"])}
+
+
+def map_session(role):
+    if not MAP_BUCKET:
+        return _bad("The map is turned off.", 404)
+    no = denied(role, "map", "open the map")
+    if no:
+        return no
+    cfg, _ = load_config(get_instance())
+    # page() turns this into the session cookie; `world` is the current world, which both roles already see.
+    return 200, {"ok": True, "seconds": MAP_SESSION_SECONDS, "world": cfg["world"]}
+
+
+# Map data is private to the session and changes only when the VM uploads.
+MAP_DATA_CACHE = "private, max-age=120"
+MAP_APP_CACHE = "private, max-age=86400"
+# Everything under /map/ gets the strictest policy: this origin only, whether or
+# not owner sign-in has added Google's sources to the start page's own policy.
+MAP_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+           "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def _map_reply(body, ctype, cache="no-store", code=200, **extra):
+    return body, code, {**SECURITY_HEADERS, "Content-Security-Policy": MAP_CSP, "Content-Type": ctype,
+                        "Cache-Control": cache, **extra}
+
+
+# One map tab asks for up to 16 tiles at once, and each is a Cloud Storage read.
+# The page has room for PAGE_CONCURRENCY requests (page.tf); the map may use at
+# most MAP_MAX_READS of them, so status polls and Start always get through. Past
+# that a tile is refused at once (503) rather than queued.
+MAP_MAX_READS = 18
+_map_reads = threading.BoundedSemaphore(MAP_MAX_READS)
+
+
+def serve_map(request):
+    """GET /map/...: the viewer and its data, for a valid map session only. Never raises:
+    a problem with the map is an error for that one map request, not for the page."""
+    try:
+        return _serve_map(request)
+    except Exception as exc:  # noqa: BLE001 - see above
+        print(f"map: {type(exc).__name__}: {exc}")
+        return _json(502, {"error": "The map isn't available right now."})
+
+
+def _serve_map(request):
+    sess = read_session(request.cookies.get(MAP_COOKIE)) if MAP_BUCKET else None
+    path = request.path
+    # No session, or anything that isn't an expected path: the same 404 as everywhere else.
+    if sess is None or request.method != "GET" or not path.startswith("/map"):
+        return _json(404, {"error": "Not found."})
+    if path == "/map":  # BlueMap's relative URLs need the trailing slash
+        return _map_reply(b"", "text/plain; charset=utf-8", code=308, Location="/map/")
+    rel = path[len("/map/"):]
+    if rel == "":
+        return _map_reply(MAP_HTML, "text/html; charset=utf-8")
+    if rel in MAP_APP:
+        body, ctype = MAP_APP[rel]
+        return _map_reply(body, ctype, MAP_APP_CACHE)
+    if rel == "settings.json":
+        return _map_reply(json.dumps(viewer_settings(sess)), "application/json")
+    m = MAP_DATA_RE.fullmatch(rel)
+    if not m or not map_allowed(sess, m.group(1)):
+        return _json(404, {"error": "Not found."})
+    map_id, what = m.group(1), m.group(2)
+    if what.startswith("live/"):
+        # Markers and players would be VM-written HTML and names: always empty.
+        return _map_reply(b"{}", "application/json", MAP_DATA_CACHE)
+    if not _map_reads.acquire(blocking=False):
+        out, code, headers = _json(503, {"error": "The map is busy. Try again in a moment."})
+        return out, code, {**headers, "Retry-After": "2"}
+    try:
+        if what == "settings.json":
+            settings = clean_map_settings(gcs_read(f"maps/{map_id}/settings.json"), map_id)
+            if settings is None:
+                return _json(404, {"error": "Not found."})
+            return _map_reply(json.dumps(settings), "application/json")
+        if what == "textures.json":
+            return _map_reply(gcs_read(f"maps/{map_id}/textures.json.gz"), "application/json", MAP_DATA_CACHE,
+                              **{"Content-Encoding": "gzip"})
+        if what.endswith(".prbm"):
+            return _map_reply(gcs_read(f"maps/{map_id}/{what}.gz"), "application/octet-stream", MAP_DATA_CACHE,
+                              **{"Content-Encoding": "gzip"})
+        return _map_reply(gcs_read(f"maps/{map_id}/{what}"), "image/png", MAP_DATA_CACHE)
+    except NotFound:
+        # Most of the world has no tile; BlueMap's own server answers 204 for those too.
+        if what.startswith("tiles/"):
+            return _map_reply(b"", "application/octet-stream", MAP_DATA_CACHE, code=204)
+        return _json(404, {"error": "Not found."})
+    finally:
+        _map_reads.release()
+
+
 # ---- HTTP plumbing -----------------------------------------------------------
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -1916,7 +2278,8 @@ ACTIONS = {
     "/api/backups/download": export_download,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
-           ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin")}
+           ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
+           ("POST", "/api/map/session")}
           | {("POST", p) for p in ACTIONS})
 
 
@@ -1955,6 +2318,9 @@ def page(request):
         # Public, token-free assets; short cache so a deploy shows up quickly.
         return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": "public, max-age=3600"}
 
+    if request.path == "/map" or request.path.startswith("/map/"):
+        return serve_map(request)  # its own check: a map session cookie, not the key
+
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.
     # (The route is checked first: nothing but a real route reads any header.)
     if (request.method, path) not in ROUTES:
@@ -1971,7 +2337,11 @@ def page(request):
         # link, and on the friend link only while there are moderators. The
         # client ID is public.
         out["signin"] = {**signin, "client_id": GOOGLE_CLIENT_ID if SIGNIN_READY else None}
-    return _json(code, out)
+    reply = _json(code, out)
+    if path == "/api/map/session" and code == 200:
+        reply[2]["Set-Cookie"] = (f"{MAP_COOKIE}={make_session(role, out['world'])}; Max-Age={MAP_SESSION_SECONDS}; "
+                                  "Path=/map; Secure; HttpOnly; SameSite=Strict")
+    return reply
 
 
 def _dispatch(request, path, role):
@@ -1986,6 +2356,8 @@ def _dispatch(request, path, role):
             return denied(role, "start", "start the server") or start_vm(role)
         if path == "/api/stop":
             return denied(role, "stop", "stop the server") or stop_vm(role)
+        if path == "/api/map/session":
+            return map_session(role)
         body = _body(request)
         if body is None:
             return 400, {"error": "Bad request."}

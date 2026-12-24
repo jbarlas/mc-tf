@@ -8,7 +8,7 @@ const RUNNING_STATES = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 function tabStatus(st) {
   const phase = st.phase && st.phase.name;
   if (st.status === "TERMINATED") return st.budget_locked ? "Resting" : "Asleep";
-  if (st.status === "STOPPING" || st.status === "SUSPENDING" || phase === "stopping") return "Saving\u2026";
+  if (st.status === "STOPPING" || st.status === "SUSPENDING" || phase === "stopping" || phase === "map") return "Saving\u2026";
   if (phase === "warn") return "Switching soon";
   if (st.running_world && st.world && st.running_world !== st.world && !st.agent_error) return "Switching\u2026";
   if (st.status === "RUNNING" && st.ready) {

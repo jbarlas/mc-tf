@@ -122,7 +122,8 @@ def load_main(real_jwt=None, **env):
                        "START_TOKEN": "friend-token", "OWNER_TOKEN": "owner-token",
                        "BUDGET_AMOUNT": "15", "MC_TYPE": "FORGE", "MC_VERSION": "1.20.1",
                        "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL,
-                       "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": ""})  # tests that want moderators pass MODERATOR_EMAILS
+                       "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": "",  # tests that want moderators pass MODERATOR_EMAILS
+                       "MAP_BUCKET": ""})  # the web map is off unless a test turns it on
     for k in ("BACKUP_URL", "EXPORT_BUCKET", "PAGE_SA", "DISK"):
         os.environ.pop(k, None)
     os.environ.update(env)
@@ -211,12 +212,13 @@ class FakeCompute:
 
 
 class FakeRequest:
-    def __init__(self, method, path, key=None, body=None, raw=None, headers=None, gtoken=None):
+    def __init__(self, method, path, key=None, body=None, raw=None, headers=None, gtoken=None, cookies=None):
         self.method = method
         self.path = path
         self.headers = {**({"X-Key": key} if key else {}), **(headers or {})}
         if gtoken:
             self.headers["X-Google-Token"] = gtoken
+        self.cookies = cookies or {}
         self._raw = raw if raw is not None else (json.dumps(body).encode() if body is not None else b"")
         self.content_length = len(self._raw)
 

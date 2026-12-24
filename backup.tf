@@ -5,7 +5,8 @@
 //   VM agent ──guest attribute mc/backup (change marker, !backup)──▶ read by the function
 //   VM agent ──signed URL (made by the page)──▶ exports bucket ──signed URL──▶ owner's browser
 //
-// The VM has no service account. See functions/main.py ("Backup function"),
+// None of this needs a service account on the VM (the web map's, if on, can
+// only write map tiles; see map.tf). See functions/main.py ("Backup function"),
 // functions/backups.py (the rules) and the README ("Backups").
 
 // ---- Identity and permissions of the backup function -----------------------

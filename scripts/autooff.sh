@@ -36,6 +36,16 @@
 # purpose): /run/mc-agent.busy, honoured only while younger than BUSY_LIMIT so
 # a crashed agent can't keep the VM up forever.
 #
+# Web map: on the fast path only (a clean stop after play), the VM first runs
+# `mc-agent map`, which renders the map for worlds that changed and uploads it
+# (see mc-agent.py). `timeout` kills it after MAP_LIMIT seconds, so the VM
+# powers off that much later at the latest, plus up to about 80 s of clean-up
+# (20 s for `timeout` to kill a stuck step, then two docker calls of at most
+# 30 s each), whatever the render does. MAP_LIMIT=0 (the map is off) skips
+# the step. A stop from the page or the budget switch
+# goes through the shutdown script instead and never waits for a render; the
+# change marker stays, so the map catches up after the next session.
+#
 # Hold it (maintenance): sudo touch /mnt/world/data/.skip-stop
 # That same file also pauses itzg's autostop. Remove it when done.
 set -u
@@ -45,10 +55,17 @@ IDLE_GRACE=${IDLE_GRACE:-120}
 DOWN_LIMIT=${DOWN_LIMIT:-1800}
 HEALTH_LIMIT=${HEALTH_LIMIT:-3600}
 HEALTH_EVERY=${HEALTH_EVERY:-60}
-ARMED=/run/mc-autooff.armed
-HOLD=/mnt/world/data/.skip-stop
-BUSY=/run/mc-agent.busy
+# The paths and the agent command can be replaced, for the tests only (the unit
+# file sets none of them).
+ARMED=${ARMED:-/run/mc-autooff.armed}
+HOLD=${HOLD:-/mnt/world/data/.skip-stop}
+BUSY=${BUSY:-/run/mc-agent.busy}
+MAP_BUSY=${MAP_BUSY:-/run/mc-map.busy}
+MC_AGENT=${MC_AGENT:-/usr/local/sbin/mc-agent}
 BUSY_LIMIT=${BUSY_LIMIT:-900}
+MAP_LIMIT=${MAP_LIMIT:-0}
+case "$MAP_LIMIT" in ''|*[!0-9]*) MAP_LIMIT=0 ;; esac
+[ "$MAP_LIMIT" -le 3600 ] || MAP_LIMIT=3600
 
 log() { echo "mc-autooff: $*"; }
 d() { timeout 30 docker "$@"; }
@@ -63,6 +80,18 @@ poweroff_now() {
   log "$1: powering off"
   systemctl poweroff
   exit 0
+}
+
+# Time-boxed map update. Returns 0 if the VM should now power off, 1 if the
+# server came back meanwhile (mc-agent switched worlds during the render).
+map_step() {
+  [ "$MAP_LIMIT" -gt 0 ] || return 0
+  log "updating the map (at most ${MAP_LIMIT}s)"
+  timeout -k 20 "$MAP_LIMIT" /usr/bin/python3 -I "$MC_AGENT" map \
+    || log "map update ended early (status $?)"
+  d rm -f mc-map >/dev/null 2>&1
+  rm -f "$MAP_BUSY"
+  [ "$(d inspect -f '{{.State.Status}}' mc 2>/dev/null)" != "running" ]
 }
 
 while sleep "$POLL"; do
@@ -115,7 +144,12 @@ while sleep "$POLL"; do
 
   if [ -e "$ARMED" ] && [ "$status" = "exited" ] && [ "$down_for" -ge "$IDLE_GRACE" ]; then
     if [ "$code" = "0" ] || d logs --tail 200 mc 2>&1 | grep -q '\[Autostop\]'; then
-      poweroff_now "server stopped (exit $code) ${down_for}s ago"
+      if map_step; then
+        poweroff_now "server stopped (exit $code) ${down_for}s ago"
+      fi
+      log "server is running again: not powering off"
+      down_since=$(date +%s)
+      continue
     fi
   fi
 

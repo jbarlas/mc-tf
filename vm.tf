@@ -189,7 +189,18 @@ resource "google_compute_instance" "minecraft_server_instance" {
 
   tags = [local.network_tag]
 
-  // No service_account block: the VM needs no Google API access at all.
+  // Without the web map the VM has no service account and no Google API access
+  // at all. With it, the VM gets an identity whose only grant is writing the
+  // map bucket (map.tf), limited further by the storage-only scope. Containers
+  // can't reach the metadata server to borrow it (see the startup script).
+  // Adding or removing this block makes terraform stop the VM for the update.
+  dynamic "service_account" {
+    for_each = var.map_enabled ? [1] : []
+    content {
+      email  = google_service_account.vm[0].email
+      scopes = ["https://www.googleapis.com/auth/devstorage.read_write"]
+    }
+  }
 
   // `metadata.startup-script` (unlike `metadata_startup_script`) updates in place:
   // editing the script does not destroy and recreate the VM. Changes apply on next boot.
@@ -198,10 +209,14 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // mc-agent reports progress to the start page here (guest attribute mc/state).
     enable-guest-attributes = "TRUE"
     mc-defaults             = local.mc_defaults
+    // Web map settings for mc-agent (bucket, time box, pinned BlueMap CLI).
+    mc-map = local.mc_map
     startup-script = templatefile("${path.module}/scripts/startup.sh.tftpl", {
       mc_image       = var.mc_image
       mc_env         = local.mc_env
       mc_port        = var.mc_port
+      map_limit      = var.map_enabled ? var.map_render_minutes * 60 : 0
+      map_enabled    = var.map_enabled
       autooff_script = file("${path.module}/scripts/autooff.sh")
       agent_script   = file("${path.module}/scripts/mc-agent.py")
     })

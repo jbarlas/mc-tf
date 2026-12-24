@@ -23,7 +23,9 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
    Connection** (or Add Server) and paste it. **The address changes every start**, so check the page each time.
 3. **Auto-off:** the server stops after 15 minutes with nobody online, or 30 minutes after a start if nobody
    joins. The VM then powers itself off, so leaving it alone is all you need to do.
-4. If the page says *standard VM*, Spot capacity was unavailable that time. The server works the same, it
+4. **Map:** once a world has been played, **World map** on the start page opens a 3D map of it in the
+   browser. It is redrawn after each session and works while the server is asleep (see [Web map](#web-map)).
+5. If the page says *standard VM*, Spot capacity was unavailable that time. The server works the same, it
    just costs a bit more per hour for that session.
 
 Only usernames on the allowlist can join (online mode, so real Mojang/Microsoft accounts only).
@@ -94,7 +96,7 @@ buttons, dog, scene, and the grass-block tab icon drawn by `scripts/make-favicon
 
 | File | Resources | Purpose |
 |---|---|---|
-| `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP, no service account |
+| `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP. Its service account can only write the map bucket (none at all with `map_enabled = false`) |
 | | `google_compute_disk.world` | **The world.** 20 GB pd-balanced, `prevent_destroy` |
 | | `google_compute_resource_policy.world_snapshots` | Off by default (`enable_snapshots`): the old fixed daily snapshot schedule |
 | `backup.tf` | `google_cloudfunctions2_function.backup`, `google_cloud_scheduler_job.backup`, two service accounts, custom roles | Backups of the world disk when it changed, retention, restore |
@@ -102,6 +104,7 @@ buttons, dog, scene, and the grass-block tab icon drawn by `scripts/make-favicon
 | | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
 | | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
 | `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
+| `map.tf` | `google_storage_bucket.map`, `google_service_account.vm`, two bucket-level grants, act-as grants | Private bucket for the web map: the VM writes it, the start page reads it. The three functions that change the VM may act as its account, which Compute Engine requires |
 | `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
 | `main.tf` | providers, GCS backend, API enablement | |
 
@@ -124,6 +127,10 @@ including Spot preemption.
   doesn't count against it.
 - When the container has exited cleanly and stayed down for 2 minutes, mc-autooff runs
   `systemctl poweroff`, and the VM ends up `TERMINATED` (no compute billing).
+- **Map update first.** If players were online this session, the VM redraws the web map before that
+  power-off. The update is killed after `map_render_minutes` (10), finished or not, so the VM powers
+  off that much later at the latest (plus about a minute of clean-up). Only this clean-stop path waits; the safety nets below, a stop from
+  the page and the budget switch never do. See [Web map](#web-map).
 - **No loops and no early power-offs:**
   - Auto-off is armed through a marker in `/run`, which is empty on every boot. The startup script creates
     it only after this boot's container is up, so the exited container left over from the previous
@@ -437,7 +444,8 @@ behind; `!backup` and the .zip flush the world to disk first. `shutdown` and `pr
 **How it runs.** Cloud Scheduler calls the `mc-backup` function every 5 minutes
 (`backup_check_schedule`). That is a *check*, not a backup: it reads the VM's status and marker,
 takes a backup only if one of the rules above says so, and prunes. The check is frequent because
-the VM has no service account and can't call anything itself: the function has to come and look,
+the VM can't call anything itself (its only service account, the web map's, can write map tiles and
+nothing else): the function has to come and look,
 both to catch the last marker before a shutdown wipes the guest attributes (it keeps it as the
 label `mc-seen-chg` on the disk) and to answer `!backup` promptly. The owner's Stop also has it
 look first. One gap remains: if the VM is preempted within 5 minutes of the first change of a
@@ -487,7 +495,7 @@ refused), a signed size limit, 30 minutes, and the page removes it from the meta
 .zip is fetched. The worst it allows is one upload of up to `export_max_gb` in place of the real
 .zip, by something that could already change the world itself.
 
-**What is granted** (`backup.tf`; the VM still has no service account):
+**What is granted** (`backup.tf`; backups give the VM no service account or permission of its own):
 
 | Identity | Permission | Scope |
 |---|---|---|
@@ -508,6 +516,77 @@ at the `mc-backup` function's logs after a day for a failed prune. The two name-
 IAM conditions that these tests can't exercise; if Google rejects one, the log says which call got
 a 403.
 
+## Web map
+
+**World map** on the start page opens [BlueMap](https://bluemap.bluecolored.de/)'s viewer: a 3D map of
+the world you can fly around, plus the Nether and the End once someone has been there. It needs no
+mod (the server can stay vanilla) and no running server.
+
+How it gets there:
+
+1. **Change marker.** When someone joins (the agent sees it in the server log, so even a short
+   visit counts) and while anyone is online, the VM's agent leaves an empty file named after the
+   world in `/mnt/world/mc-agent/changed/`. Nobody online for a whole session means no marker and no
+   map work at all.
+2. **Render at shutdown.** After the server has stopped by itself and before the VM powers off,
+   `mc-agent map` runs the BlueMap **CLI** for the marked worlds. BlueMap redraws only the regions
+   that changed, so after the first time this usually takes well under a minute. The first render of
+   a large world can take longer than the time box (`map_render_minutes`, 10); it then stops and
+   carries on after the next session, and the map shows what is done so far.
+3. **Upload.** The result is copied to a private bucket. The marker is removed once the render and
+   the upload have both finished.
+4. **View.** The start page serves the viewer and the tiles under `/map/` to anyone holding the
+   friend or owner link. Friends and moderators see the current world (all worlds if
+   `friends_can_switch_worlds = true`); the signed-in owner sees every world. A deleted world's map is removed
+   at the next update.
+
+Things to know:
+
+- **A stop from the page, the budget switch or a Spot preemption doesn't wait for a render.** The
+  marker stays, so the map catches up the next time the server stops by itself.
+- While the map is being drawn the page says **UPDATING MAP**. The VM is still on, so Start only
+  answers "already running"; the server can be started again once the VM has powered off
+  (`map_render_minutes` later at the latest). Switching worlds from the page during the update
+  stops the render and starts the server at once; the map catches up after that session.
+- **Java.** BlueMap 5.31 needs Java 25, whatever Java your Minecraft version uses, and reads worlds
+  from Minecraft 1.13.2 to 26.4.1. So the render doesn't use `mc_image`: it runs in its own small
+  Java runtime image, `map_java_image` (a digest-pinned `eclipse-temurin:25-jre` by default), which
+  the VM pulls once. The map works the same with a `java17`, `java21` or `java25` server image.
+- **Mojang's files.** To draw blocks, BlueMap downloads the Minecraft client jar from Mojang onto
+  the VM. `map_enabled = true` means you accept [Mojang's EULA](https://account.mojang.com/documents/minecraft_eula)
+  for that, as you already do for the server. Nothing of Mojang's is in this repository. The map's
+  tiles and its texture file are made from that jar; they are stored in your private bucket and
+  shown only to people who hold one of your links, the same people the server itself is for. If you
+  would rather not serve them at all, set `map_enabled = false`.
+- **Disk.** The map lives on the world disk (`/mnt/world/map`) and takes roughly as much space again
+  as the regions it shows (so it is part of the disk's backups too, and a restore brings back the
+  map of that moment until the next update). It can't fill that disk: while BlueMap runs, the agent looks at the disk
+  every few seconds and stops the render once the map takes more than `map_max_gb` (5) or the disk
+  has less than 2 GB free. The log then says which; raise `map_max_gb` or `world_disk_gb`.
+- **Using the map.** Drag to move, scroll to zoom, right-drag to tilt. The person icon is
+  free-flight: it takes over the mouse and goes full screen, and **Esc** gives the mouse back (the
+  page says so while it is held). **Back to start page** is at the bottom left.
+- **One tab at a time is smooth.** The page handles up to 18 tile requests at once, enough for one
+  map tab; with several tabs loading at the same moment some tiles may stay blank until you move
+  the view. Status and Start always keep their own room.
+- **Sessions.** Opening the map gives the browser a 12-hour pass for it. It ends early only when the
+  link's key is rotated: a friend keeps the map of the world that was current when they opened it,
+  even after a world switch, and removing an account from `owner_emails` doesn't end a map session
+  that account already has.
+- **No live players or markers.** The map is a snapshot. Player positions are never uploaded.
+- **The bucket** has no size limit of its own. What bounds it is what the VM can upload: the map's
+  size limit above, at most 400,000 files of at most 24 MB, and the time box.
+- **Turn it off** with `map_enabled = false`: no bucket, no VM service account, no button.
+- **Redraw by hand:** `sudo touch /mnt/world/mc-agent/changed/<world>` on the VM; it renders at the
+  next automatic stop. To start a world's map from scratch, also delete `/mnt/world/map/web/maps/<world>*`.
+- **Upgrade BlueMap:** set `VERSION` and `ZIP_SHA256` in `scripts/vendor-bluemap.py` and
+  `bluemap_version` / `bluemap_cli_sha256` in `variables.tf` (the checksums are on the
+  [release page](https://github.com/BlueMap-Minecraft/BlueMap/releases)), run the script, and update
+  the two asset names in `functions/map/index.html`. A test checks the versions agree, and CI
+  downloads the release and compares it with the vendored files and the CLI checksum
+  (`scripts/vendor-bluemap.py --upstream`). If the new BlueMap needs a newer Java, update
+  `map_java_image` too.
+
 ## Cost
 
 Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](https://cloud.google.com/products/calculator).
@@ -522,7 +601,12 @@ Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](htt
 | Egress (a few players) | ~$0.10–0.50 | $0 |
 | Start page, budget and backup functions, Cloud Scheduler (1 job), Secret Manager, Pub/Sub | $0 (free tier) | $0 |
 | World .zip downloads (stored ≤ 1 day; egress ~$0.12/GB) | ~$0.25 per 2 GB download | $0 |
-| **Total** | **~$3–4** | **~$2.50** |
+| Web map: bucket (a few hundred MB), up to 10 min of VM per session, viewing | ~$0.05–0.20 | ~$0.01 |
+| **Total** | **~$3–4.50** | **~$2.50** |
+
+The map's first upload of a large world is tens of thousands of small files, about $0.10–0.30 once
+in storage operations; later sessions upload only what changed. Looking at the map costs start-page
+instance time while tiles load (nothing while the tab is idle), normally within the free tier.
 
 **Worst case for the public page.** Only people with the link know its URL. Still, someone who has it
 could flood it. The page runs at most 1 instance (1 vCPU, 512 MB), and bad requests get a cheap 404 before
@@ -631,13 +715,28 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
     whoever controls the start page's service account can effectively run code as root on the VM.
     The page only ever rewrites its own `mc-config` key (with the metadata fingerprint, so it never
-    overwrites a concurrent change), the VM has no service account to escalate further, and the
+    overwrites a concurrent change), the VM's own service account can only write the map bucket, and the
     budget is the backstop. Treat the page's identity, its source and Terraform state as VM-admin.
+  - **The page, the backup function and the budget function may act as the VM's service account**
+    (`roles/iam.serviceAccountUser`, granted on that one account, not the project; only with the
+    web map on). Compute Engine requires this of anyone who changes a VM that runs as a service
+    account. The page needs it for certain (it sets the VM's metadata and starts it). For the
+    backup function (stop, swap the world disk in a restore) and the budget function (stop, label)
+    Google's documentation isn't clear, and a restore failing halfway or a kill switch that can't
+    stop the VM would be much worse than an unneeded grant. It adds nothing usable: "act as" only
+    matters together with a permission that makes something run as the account. The page already
+    has one (it is root-equivalent on the VM, and root on the VM can use the account anyway), the
+    other two have none, and the account itself can only write map tiles. The alternative, no VM
+    account and the page signing upload URLs as it does for the one world .zip, would put write
+    access to the map bucket on the internet-facing function, for tens of thousands of files, at a
+    moment (the VM shutting down) when nobody may have the page open.
   - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
     succeeded. Operations can't have their own IAM policy.
   - The budget function's account gets get, stop and setLabels on the instance, plus read/change of
     the IAM policy on the start page's service only, so it can close and reopen the page.
-  - The VM itself has no service account.
+  - The VM's service account exists only for the web map. Its one grant is a custom role
+    (list, create, get, delete objects) **on the map bucket**, and its token is scoped to Cloud
+    Storage. With `map_enabled = false` the VM has no service account at all.
 - **Minecraft.**
   - Whitelist is enforced, and `online-mode=true` lets in only authenticated accounts. Both are merged
     after `extra_env`, so it can't turn them off.
@@ -665,8 +764,8 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     reports a summary of at most 12 kB in the guest attribute `mc/stats`. The page reads `mc/state`
     and `mc/stats` in the same single call, validates every name and number again, and shows them
     with `textContent`. Deleting `mc-stats.json` resets the stats.
-  - **Log viewer.** The VM has no service account, so it can't write to a bucket, and giving it one
-    just for this would weaken that. Instead the agent publishes the log tail in one guest attribute
+  - **Log viewer.** The VM's only service account (for the web map; none with `map_enabled = false`)
+    can write map tiles and nothing else, and widening it just for this would weaken that. Instead the agent publishes the log tail in one guest attribute
     (`mclog/tail`; a value may hold up to 256 KiB, the agent keeps it under 200 kB), and the page
     reads it with the permission it already has (`compute.instances.getGuestAttributes` on this one
     VM). No new IAM. While the owner has the viewer open, the page's one guest read per 10 s fetches
@@ -682,9 +781,52 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - The VM sits in a dedicated VPC. Its only ingress rules are the game port and SSH from IAP's
     range (`35.235.240.0/20`), so SSH works only through IAP (with OS Login), and the VM doesn't
     answer ping.
-  - The start page runs at most one instance but serves 8 requests at a time, so a flood of bad
-    requests or a slow start can't block status checks for everyone.
+  - The start page runs at most one instance but serves 8 requests at a time (24 with the web map
+    on, of which map tiles may use at most 18), so a flood of bad requests, a slow start or an open
+    map can't block status checks for everyone.
+- **Web map.** The map adds one new trust boundary: files the VM wrote are shown in the browser,
+  on the same origin as the start page. The page treats them like everything else the VM says.
+  - **No code from the bucket.** The viewer's script, style and font are BlueMap's web app, vendored
+    in `functions/map/` from the pinned release and served from the function's own source.
+    From the bucket the page reads only names matching a strict pattern (a map's `settings.json`,
+    `textures.json` and tiles) and sends them with fixed types: JSON, PNG or binary, never script,
+    style or HTML, always with `nosniff`. A map's settings are rebuilt from validated numbers and its
+    name is the page's own. Marker and player files (which could carry HTML or names) are never
+    read: the page answers with an empty list.
+  - **The strictest CSP.** `/map/` allows this origin only, without the Google sign-in sources the
+    start page's own policy adds. The viewer's one inline
+    style is replaced by a rule in our `shell.css`, and its live-update channel by a no-op in our
+    `shell.js`, so an open map tab makes no requests while idle.
+  - **A map session instead of the key.** BlueMap's loaders can't send the key header, so
+    `POST /api/map/session` (which needs the key) hands out a cookie: an HMAC-signed, 12-hour
+    session naming the role and the world that was current (the owner role needs the owner key and
+    Google sign-in, as everywhere else; the owner key alone gets a friend's session). It is `HttpOnly`, `Secure`,
+    `SameSite=Strict` and limited to `Path=/map`; it contains no key, unlocks only `GET /map/*`,
+    and stops working when that role's key is rotated. Without a valid session every `/map` path
+    answers the usual 404.
+  - **On the VM** the BlueMap CLI is downloaded from the official GitHub release and used only if its
+    SHA-256 matches `bluemap_cli_sha256` (checked again before every run). It runs as the world's
+    unprivileged user in a read-only container with no capabilities, the world mounted read-only
+    and its config and jar owned by root. The agent uploads only regular files (no symlinks) whose
+    names match the same pattern the page serves.
+  - **Containers can't reach the metadata server** (an iptables rule; DNS still works), so neither
+    the game server nor the renderer can borrow the VM's token. This fails closed: a unit that
+    Docker requires adds the rule before Docker starts at every boot, the startup script starts no
+    container if the rule isn't there, and the agent checks it again before each render. If a
+    container were compromised anyway, the most the token allows is changing map tiles and using
+    bucket storage.
+  - **A map problem stays a map problem.** Any failure talking to Cloud Storage (an error, a
+    timeout, a dropped connection) is a 502 for that one tile or an older "updated" time on the
+    button; the start page, status and Start don't depend on the bucket.
+  - **What a compromised VM could still do to a viewer:** serve wrong map pictures, or tiles that
+    are slow or heavy for the browser to unpack (they are sent as the VM compressed them, at most
+    24 MB each). It can't run script in the page.
 - **Supply chain.**
+  - The BlueMap CLI (downloaded by the VM) and web app (vendored) are pinned by version and SHA-256,
+    and the Java runtime that runs the CLI by image digest. CI downloads BlueMap's release and
+    requires the vendored files to be exactly its files and the CLI checksum to be its checksum
+    (`scripts/vendor-bluemap.py --upstream`), so a change to the vendored code can't pass by
+    editing the checksum list beside it.
   - The game server image is pinned to an exact release and digest (`mc_image`); `mc-monitor`
     ships inside it.
   - The functions' Python dependencies are exact versions with hashes (`functions/requirements.txt`,
@@ -757,6 +899,25 @@ is no gap.
   message in Owner tools and on the title screen (fixed messages from the page, never text written
   by the VM, including when a world is refused at boot); details are in `journalctl -u mc-agent` on the VM.
 
+## Turning on the web map
+
+For a stack that is already deployed. `map_enabled` defaults to true, so the next apply adds it.
+
+1. Nothing to set: the render brings its own Java, whatever `mc_image` you use.
+2. `./scripts/tf.sh apply`. It creates the map bucket and the VM's service account, lets the three
+   functions that change the VM act as that account, redeploys the start page and updates the VM's
+   startup script. **Attaching the service account needs the VM
+   stopped**: if it is running, Terraform stops it for the update, so apply while nobody is playing
+   and check afterwards that the VM is off (`TERMINATED`).
+3. The button appears as "not drawn yet". After the first session with players, the VM draws the
+   map before powering off and the button opens it.
+4. Check once that the functions can still change the VM, now that it runs as a service account:
+   switch worlds or change the allowlist in Owner tools (the page), Start and Stop, and **Back up
+   now**. If one answers "Google Cloud refused the request", the act-as grant in `map.tf` hasn't
+   taken effect yet (IAM changes can take a couple of minutes). A restore and the budget stop use
+   the same grant; if you want to be sure of the restore, try one on a world you don't mind
+   rolling back.
+
 ## Troubleshooting
 
 - **Page says "This link is not valid":** the link is missing its `#k=…` part, or the token was rotated.
@@ -778,6 +939,16 @@ is no gap.
   It should print the server status. That is the hung-server rule's ping. If it fails on a healthy
   server, the VM would power off 60 minutes after each start, so check `journalctl -u mc-autooff`.
 - **Startup or auto-off problems:** check `sudo cat /var/log/mc-startup.log` and `journalctl -u mc-autooff` on the VM.
+- **No "World map" button:** `map_enabled` is false. **"Not drawn yet":** nobody has played since the
+  map was turned on; it is drawn when the server next stops by itself after a session with players.
+- **Map never appears or is stale:** on the VM, `journalctl -u mc-autooff | grep map` shows each
+  update and why one didn't finish: BlueMap's own error, the time limit, the map's size limit
+  (`map_max_gb`), too little free disk, or the missing metadata rule. A marker in
+  `/mnt/world/mc-agent/changed/` means a render is still owed.
+- **Server doesn't start and the startup log says "could not bar containers from the metadata
+  server":** the iptables rule couldn't be added, so nothing was started (on purpose). See
+  `systemctl status mc-metadata-guard` on the VM.
+- **Stuck in the map with no mouse pointer:** press **Esc** (that is free-flight mode).
 - **Disk full:** raise `world_disk_gb`, run `./scripts/tf.sh apply`, then restart the VM. The startup script runs `resize2fs`.
 
 ## Upgrading from the previous (always-on, static IP) version

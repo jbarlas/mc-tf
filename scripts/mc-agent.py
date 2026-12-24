@@ -13,7 +13,8 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                         online, then save & stop, then restart on the new world
                       * deletions of worlds that aren't in use
                     It reports what it is doing in guest attribute mc/state,
-                    which the start page reads.
+                    which the start page reads. While players are online it
+                    also leaves a change marker for the world being played.
                     It also follows the server log for "joined/left the game"
                     lines, keeps a small ledger of play time on the world disk
                     (mc-stats.json) and reports a bounded summary in guest
@@ -21,6 +22,10 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                     For the owner's read-only log viewer it also publishes the
                     last ~500 lines of the server log and its own recent
                     events in guest attribute mclog/tail (cleaned, capped).
+  mc-agent map      Called by mc-autooff after the server has stopped and
+                    before the VM powers off: renders the web map (BlueMap CLI)
+                    for worlds with a change marker and uploads the result to
+                    the private map bucket. Time-boxed; see "web map" below.
 
 Security notes
   * mc-config is written by the start page's service account (setMetadata) and
@@ -31,6 +36,13 @@ Security notes
     stop/up, and `docker exec mc rcon-cli` with one of say / whitelist add /
     whitelist remove / op / deop. Names in those commands have already passed
     the strict regexes below, so they can't carry spaces, quotes or slashes.
+  * The map step adds three fixed docker commands (rm -f / run / kill of the
+    container named mc-map), one fixed `iptables -C` (is the rule that keeps
+    containers away from the metadata server in place? no rule, no render)
+    and HTTPS calls to GitHub (the pinned BlueMap CLI,
+    checked against its SHA-256) and to Cloud Storage (the map bucket only).
+    The CLI runs as the world's unprivileged user in a read-only container
+    with no capabilities and the world mounted read-only.
   * Backups: the agent keeps a change marker (the time it last saw a player
     online, a join in the server log, or a world switch) and reports it in
     guest attribute mc/backup; the backup function snapshots the disk only when
@@ -38,7 +50,7 @@ Security notes
     most once per 10 minutes); the agent answers with fixed messages. For a
     world download it zips the current world and uploads it to the one signed
     URL the page put in `mc-export` (checked to be a storage.googleapis.com
-    exports/ object). The VM still has no service account.
+    exports/ object). None of this uses a service account on the VM.
   * Deletion only removes a direct child of /mnt/world/data that is a real
     directory (not a symlink) holding level.dat, plus its _nether/_the_end
     siblings, and never the current world or the one being switched to.
@@ -54,6 +66,7 @@ Security notes
     one way: nothing in it is ever run, here or on the page.
 """
 
+import concurrent.futures
 import gzip
 import hashlib
 import json
@@ -68,8 +81,10 @@ import threading
 import time
 import zipfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
+from datetime import datetime
 
 MNT = "/mnt/world"
 DATA = MNT + "/data"
@@ -80,6 +95,10 @@ APPLIED = RUN_DIR + "/applied.json"
 MARKER = ".mc-agent-world"           # in a world folder the agent created
 BUSY = "/run/mc-agent.busy"         # mc-autooff holds off while this is fresh
 ARMED = "/run/mc-autooff.armed"     # startup script finished this boot
+STATE_DIR = MNT + "/mc-agent"       # the agent's own notes, kept across boots
+# Change marker: an empty file per world, written while players are online on
+# it. Whatever consumes it (the map render) removes it once it has caught up.
+CHANGED_DIR = STATE_DIR + "/changed"
 MD = "http://metadata.google.internal/computeMetadata/v1/instance"
 HDR = {"Metadata-Flavor": "Google"}
 REPORT_EVERY = 60
@@ -306,6 +325,7 @@ def delete_world(name, protected, data=None):
         if os.path.isdir(p) and not os.path.islink(p) and os.path.dirname(os.path.realpath(p)) == os.path.realpath(data):
             shutil.rmtree(p)
             log(f"deleted {n}")
+    forget_world(name)
     return True
 
 
@@ -413,6 +433,8 @@ def report_again():
 def _report(applied, phase, seconds, error, rescan):
     if error and error not in ERROR_CODES:
         error = "apply_failed"
+    if phase == "idle" and map_busy():
+        phase = "map"
     if rescan or time.time() - _scan[0] > REPORT_EVERY:
         _scan[:] = [time.time(), scan_worlds(), scan_others()]
     try:
@@ -723,6 +745,7 @@ def stats_summary(led, now):
 
 
 _stats = {"led": None, "mono": None, "saved": 0.0, "sent": 0.0}
+_joined = [False]
 
 
 def stats_step():
@@ -736,6 +759,8 @@ def stats_step():
         led = _stats["led"]
         events = stats_tick(led, now, mono - _stats["mono"] if _stats["mono"] is not None else 0,
                             run=container_run())
+        if any(what == "joined" for _, what in events):
+            _joined[0] = True  # note_players() leaves the web map's change marker
         _stats["mono"] = mono
         if events or now - _stats["saved"] >= REPORT_EVERY:
             _stats["saved"] = now
@@ -1314,6 +1339,7 @@ def switch_world(applied, cfg, target):
                 time.sleep(n - (COUNTDOWN[i + 1] if i + 1 < len(COUNTDOWN) else 0))
             rcon("say", "Saving the world. Rejoin in a few minutes!")
         report(picked, "stopping", rescan=False)
+        stop_map_render()  # never two JVMs at once; the map catches up after the next session
         compose("stop", "-t", "60", timeout=120)
         prepare_world_dir(target)
         write_atomic(WORLD_ENV, render_env(target, world_settings(cfg, target), cfg["players"]))
@@ -1380,6 +1406,7 @@ def do_run():
             etag = None
             continue
         cfg = load_cfg(attrs)
+        note_players(applied["world"])
         if cfg["rev"] != applied["rev"]:
             try:
                 applied, error = apply(cfg, applied)
@@ -1404,11 +1431,638 @@ def do_run():
             last = time.time()
 
 
+# ---- web map (BlueMap CLI) ---------------------------------------------------------
+# After a session in which players were online, and once the server has
+# stopped, mc-autooff runs `mc-agent map` before powering the VM off:
+#   1. worlds with a change marker are rendered with the BlueMap CLI. BlueMap
+#      keeps its own render state, so only changed regions are redrawn and an
+#      interrupted render carries on next time;
+#   2. the result is copied to the private map bucket, which the start page
+#      serves to anyone holding the friend or owner key.
+# Everything is bounded by the time box in the mc-map metadata key (and
+# mc-autooff kills this process if it overruns), so the VM always powers off.
+#
+# Layout (the parent is root's; BlueMap's user owns only data/ and web/):
+#   /mnt/world/map/cli/     the pinned CLI jar (root's, mounted read-only)
+#   /mnt/world/map/config/  generated on every run (root's, mounted read-only)
+#   /mnt/world/map/data/    BlueMap's working files
+#   /mnt/world/map/web/     BlueMap's output: maps/<map id>/...
+
+MAP_DIR = MNT + "/map"
+MAP_WEB = MAP_DIR + "/web"
+MAP_BUSY = "/run/mc-map.busy"                 # a map update is running (shown on the page)
+MAP_PENDING = STATE_DIR + "/map-upload-pending"   # the bucket may be behind /mnt/world/map/web
+MAP_CONTAINER = "mc-map"
+MAP_KEY = "mc-map"
+RELEASES = "https://github.com/BlueMap-Minecraft/BlueMap/releases/download"
+GCS = "https://storage.googleapis.com"
+MAX_JAR = 50_000_000
+MAX_MAP_FILE = 24 * 1024 * 1024    # the page refuses larger objects too
+MAX_MAP_FILES = 400_000
+MAP_MIN_FREE_MB = 2048             # the render is stopped before the world disk has less than this free
+MAP_WATCH_EVERY = 5                # seconds between looks at the disk while BlueMap runs
+MAP_SIZE_EVERY = 30                # seconds between measurements of the map's own size
+MAP_ABORT = "/run/mc-map.abort"    # the server is starting again: stop rendering
+GUARD_RULE = ["-p", "tcp", "-d", "169.254.169.254", "!", "--dport", "53", "-j", "REJECT"]
+UPLOAD_THREADS = 8
+
+BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]\Z")
+VERSION_RE = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,3}){1,2}\Z")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+# The Java image is always pinned by digest: a tag alone can change under us.
+IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,127}(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}\Z")
+# Map ids: the world's name for the overworld, plus a suffix for the other two.
+# World names can't contain "_", so ids never collide.
+TILE = r"x-?[0-9](?:/[0-9]){0,8}/z-?[0-9](?:/[0-9]){0,8}"
+MAP_FILE_RE = re.compile(
+    r"^maps/[a-z0-9][a-z0-9-]{1,31}(?:_nether|_end)?/"
+    r"(?:settings\.json|textures\.json\.gz|tiles/0/" + TILE + r"\.prbm\.gz|tiles/[1-9]/" + TILE + r"\.png)\Z")
+# (suffix, dimension, where its region files are: old layout, 26.1+ layout, extra map settings)
+DIMENSIONS = (
+    ("", "minecraft:overworld", ("region", "dimensions/minecraft/overworld/region"), ""),
+    ("_nether", "minecraft:the_nether", ("DIM-1/region", "dimensions/minecraft/the_nether/region"),
+     'sky-color: "#290000"\nvoid-color: "#150000"\nambient-light: 0.6\nremove-caves-below-y: -10000\n'
+     "cave-detection-ocean-floor: 10000\n"
+     "render-mask: [\n  {}\n  { subtract: true, min-y: 90, max-y: 127 }\n]\n"),   # no bedrock ceiling
+    ("_end", "minecraft:the_end", ("DIM1/region", "dimensions/minecraft/the_end/region"),
+     'sky-color: "#080010"\nvoid-color: "#080010"\nambient-light: 0.6\nremove-caves-below-y: -10000\n'
+     "cave-detection-ocean-floor: 10000\n"),
+)
+
+
+def parse_map(raw):
+    """The mc-map metadata key (written by terraform), validated. None = no map."""
+    try:
+        m = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(m, dict) or m.get("enabled") is not True:
+        return None
+    minutes, mc, max_gb = m.get("minutes"), m.get("mc_version", ""), m.get("max_gb")
+    ok = (isinstance(m.get("bucket"), str) and BUCKET_RE.fullmatch(m["bucket"])
+          and isinstance(m.get("version"), str) and VERSION_RE.fullmatch(m["version"])
+          and isinstance(m.get("sha256"), str) and SHA256_RE.fullmatch(m["sha256"])
+          and isinstance(m.get("image"), str) and IMAGE_RE.fullmatch(m["image"])
+          and isinstance(minutes, int) and not isinstance(minutes, bool) and 3 <= minutes <= 60
+          and isinstance(max_gb, int) and not isinstance(max_gb, bool) and 1 <= max_gb <= 500)
+    if not ok:
+        log("mc-map metadata is invalid: no map")
+        return None
+    return {"bucket": m["bucket"], "version": m["version"], "sha256": m["sha256"], "image": m["image"],
+            "minutes": minutes, "max_gb": max_gb,
+            # Only a plain release number is passed on; anything else (LATEST, a snapshot) lets BlueMap choose.
+            "mc_version": mc if isinstance(mc, str) and VERSION_RE.fullmatch(mc) else ""}
+
+
+# -- change marker --
+
+def mark_changed(world, changed=None):
+    changed = changed or CHANGED_DIR
+    if not valid_world_name(world):
+        return
+    try:
+        os.makedirs(changed, exist_ok=True)
+        with open(os.path.join(changed, world), "w"):
+            pass
+    except OSError as exc:
+        log(f"change marker: {exc}")
+
+
+def changed_worlds(changed=None, data=None):
+    """{world: marker mtime} for worlds that still exist. Markers of deleted worlds are dropped."""
+    changed = changed or CHANGED_DIR
+    out = {}
+    try:
+        names = sorted(os.listdir(changed))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(changed, n)
+        if not valid_world_name(n) or os.path.islink(p) or not os.path.isfile(p):
+            continue
+        if world_dir_state(n, data) != "world":
+            _unlink(p)
+            continue
+        out[n] = os.lstat(p).st_mtime_ns
+    return out
+
+
+def clear_changed(worlds, changed=None):
+    """Remove markers that weren't touched again since changed_worlds() read them."""
+    changed = changed or CHANGED_DIR
+    for n, seen in worlds.items():
+        p = os.path.join(changed, n)
+        try:
+            if os.lstat(p).st_mtime_ns == seen:
+                os.remove(p)
+        except OSError:
+            pass
+
+
+_noted = [0.0]
+
+
+def note_players(world, every=30):
+    """Called from the run loop: leave a change marker when someone joins (seen
+    in the server log, so even a short visit counts) and while anyone is online."""
+    if _joined[0]:
+        _joined[0] = False
+        mark_changed(world)
+    if time.time() - _noted[0] < every:
+        return
+    _noted[0] = time.time()
+    if container_running() and (online_players() or 0) > 0:
+        mark_changed(world)
+
+
+def forget_world(name):
+    """A world was deleted: drop its marker and have the next map update remove its maps."""
+    _unlink(os.path.join(CHANGED_DIR, name))
+    if os.path.isdir(MAP_WEB):
+        _touch(MAP_PENDING)
+
+
+def map_busy(limit=7200):
+    try:
+        return time.time() - os.lstat(MAP_BUSY).st_mtime < limit
+    except OSError:
+        return False
+
+
+def stop_map_render():
+    """The server is about to start again: a render still running must not share the VM's memory with it."""
+    if map_busy():
+        log("map: stopping the render (the server is starting again)")
+        _touch(MAP_ABORT)
+        run(["docker", "kill", MAP_CONTAINER], 30)
+
+
+def _unlink(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _touch(path):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w"):
+            pass
+    except OSError as exc:
+        log(f"{path}: {exc}")
+
+
+# -- rendering --
+
+def world_maps(world, data=None):
+    """[(map id, dimension, extra settings)] for the dimensions that have region files."""
+    data = data or DATA
+    out = []
+    for suffix, dim, folders, extra in DIMENSIONS:
+        for folder in folders:
+            try:
+                if any(f.endswith(".mca") for f in os.listdir(os.path.join(data, world, folder))):
+                    out.append((world + suffix, dim, extra))
+                    break
+            except OSError:
+                pass
+    return out
+
+
+def map_conf(world, dim, sorting, extra):
+    """One BlueMap map config. `world` has passed valid_world_name; the rest are constants."""
+    return (f'world: "/data/{world}"\ndimension: "{dim}"\nname: "{world}"\nsorting: {sorting}\n'
+            f'storage: "file"\n{extra}')
+
+
+def write_map_config(maps, config=None):
+    """Regenerate BlueMap's config folder for this run: only the maps to render."""
+    config = config or MAP_DIR + "/config"
+    if os.path.islink(config):
+        os.remove(config)
+    shutil.rmtree(config, ignore_errors=True)
+    for sub in ("maps", "storages", "packs"):
+        os.makedirs(os.path.join(config, sub))
+    files = {
+        # accept-download: BlueMap fetches the Minecraft client jar from Mojang
+        # for its block models and textures (see README > Web map).
+        "core.conf": 'accept-download: true\ndata: "/map/data"\nrender-thread-count: 0\n'
+                     "scan-for-mod-resources: false\nmetrics: false\n",
+        # The viewer is served by the start page, not generated here.
+        "webapp.conf": 'enabled: false\nwebroot: "/map/web"\n',
+        "webserver.conf": 'enabled: false\nwebroot: "/map/web"\n',
+        "storages/file.conf": 'storage-type: file\nroot: "/map/web/maps"\ncompression: gzip\n',
+    }
+    for i, (world, map_id, dim, extra) in enumerate(maps):
+        files[f"maps/{map_id}.conf"] = map_conf(world, dim, i, extra)
+    for rel, text in files.items():
+        write_atomic(os.path.join(config, rel), text)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def ensure_cli(m, cli=None):
+    """Path of the BlueMap CLI jar with the pinned SHA-256 (downloaded if needed), or None."""
+    cli = cli or MAP_DIR + "/cli"
+    path = os.path.join(cli, f"bluemap-{m['version']}-cli.jar")
+    if sha256_file(path) == m["sha256"]:
+        return path
+    url = f"{RELEASES}/v{m['version']}/bluemap-{m['version']}-cli.jar"
+    try:
+        os.makedirs(cli, exist_ok=True)
+        with urllib.request.urlopen(url, timeout=60) as r:
+            body = r.read(MAX_JAR + 1)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        log(f"map: downloading the BlueMap CLI failed: {exc}")
+        return None
+    if len(body) > MAX_JAR or hashlib.sha256(body).hexdigest() != m["sha256"]:
+        log("map: the downloaded BlueMap CLI doesn't match the pinned SHA-256; not using it")
+        return None
+    for old in os.listdir(cli):
+        _unlink(os.path.join(cli, old))
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(body)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    log(f"map: downloaded BlueMap CLI {m['version']}")
+    return path
+
+
+def map_user(data=None):
+    """uid:gid BlueMap runs as: the owner of /data (the server's user), never root."""
+    st = os.stat(data or DATA)
+    return (st.st_uid or 1000), (st.st_gid or 1000)
+
+
+def map_heap_mb():
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1 << 20)
+    except (ValueError, OSError):
+        total = 2048
+    return max(512, min(4096, total // 2))
+
+
+def map_docker_args(m, jar, uid, gid, heap_mb):
+    """The one `docker run` for a render. Every variable part has been validated."""
+    args = ["docker", "run", "--rm", "--name", MAP_CONTAINER, "--user", f"{uid}:{gid}",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
+            "--memory", f"{heap_mb + 1024}m", "--pids-limit", "1024",
+            "--entrypoint", "java",
+            "-v", DATA + ":/data:ro", "-v", jar + ":/bluemap-cli.jar:ro",
+            "-v", MAP_DIR + "/config:/map/config:ro",
+            "-v", MAP_DIR + "/data:/map/data", "-v", MAP_WEB + ":/map/web",
+            m["image"], f"-Xmx{heap_mb}m", "-jar", "/bluemap-cli.jar", "-c", "/map/config"]
+    if m["mc_version"]:
+        args += ["-v", m["mc_version"]]
+    return args + ["-r"]
+
+
+def free_mb(path=None):
+    """Free space on the world disk in MB, or None if it can't be read."""
+    try:
+        st = os.statvfs(path or MNT)
+        return st.f_bavail * st.f_frsize // 1_000_000
+    except OSError:
+        return None
+
+
+def tree_mb(path=None):
+    """Size of everything the map keeps on the world disk, in MB (what the files occupy; symlinks not followed)."""
+    total = 0
+    for root, _dirs, files in os.walk(path or MAP_DIR):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_blocks * 512
+            except OSError:
+                pass
+    return total // 1_000_000
+
+
+def disk_guard(max_gb, map_dir=None, mnt=None):
+    """A check to call while BlueMap runs: None, or why the render must stop now.
+
+    The map lives on the same disk as the worlds, so it has a budget
+    (map_max_gb) and must always leave MAP_MIN_FREE_MB free. Free space is
+    read on every call; the map's own size (a walk over its files) at most
+    every MAP_SIZE_EVERY seconds.
+    """
+    sized = [0.0]
+
+    def check():
+        free = free_mb(mnt)
+        if free is not None and free < MAP_MIN_FREE_MB:
+            return f"only {free} MB free on the world disk"
+        if time.time() - sized[0] >= MAP_SIZE_EVERY:
+            size = tree_mb(map_dir)
+            sized[0] = time.time()
+            if size > max_gb * 1000:
+                return f"the map takes {size} MB, over its {max_gb} GB limit (map_max_gb)"
+        return None
+    return check
+
+
+def run_render(args, seconds, guard):
+    """Run BlueMap. (exit code, last output, why it was stopped or None). Never through a shell."""
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError as exc:
+        return None, "", str(exc)
+    until, why, out = time.time() + seconds, None, ""
+    while True:
+        try:
+            out, _ = proc.communicate(timeout=MAP_WATCH_EVERY)
+            break
+        except subprocess.TimeoutExpired:
+            if os.path.exists(MAP_ABORT):
+                why = "the server is starting again"
+            elif time.time() >= until:
+                why = "the time limit"
+            else:
+                why = guard()
+            if why:
+                run(["docker", "kill", MAP_CONTAINER], 30)
+                proc.kill()
+                out, _ = proc.communicate()
+                break
+    return proc.returncode, (out or "")[-600:], why
+
+
+def guard_ok():
+    """Containers are barred from the metadata server (startup script). No rule, no render:
+    BlueMap must never be able to fetch the VM's token."""
+    r = run(["iptables", "-w", "5", "-C", "DOCKER-USER"] + GUARD_RULE, 30)
+    return bool(r and r.returncode == 0)
+
+
+def render_maps(m, worlds, until):
+    """Render every dimension of `worlds`. True only if BlueMap finished cleanly in time."""
+    maps = [(w, map_id, dim, extra) for w in worlds for map_id, dim, extra in world_maps(w)]
+    if not maps:
+        return True
+    guard = disk_guard(m["max_gb"])
+    why = guard()
+    if why:
+        log(f"map: not rendering: {why}")
+        return False
+    if not guard_ok():
+        log("map: not rendering: the rule that keeps containers away from the metadata server is missing")
+        return False
+    jar = ensure_cli(m)
+    if not jar:
+        return False
+    uid, gid = map_user()
+    write_map_config(maps)
+    for d in (MAP_DIR + "/data", MAP_WEB):
+        if os.path.islink(d):
+            os.remove(d)
+        os.makedirs(d, exist_ok=True)
+        os.chown(d, uid, gid)
+    run(["docker", "rm", "-f", MAP_CONTAINER], 60)
+    left = until - time.time()
+    if left < 30:
+        log("map: no time left to render")
+        return False
+    log(f"map: rendering {', '.join(i for _, i, _, _ in maps)} (at most {int(left)}s)")
+    code, out, why = run_render(map_docker_args(m, jar, uid, gid, map_heap_mb()), left, guard)
+    if why:  # stopped by us (or docker missing): make sure nothing keeps running
+        run(["docker", "rm", "-f", MAP_CONTAINER], 30)
+        log(f"map: render stopped: {why}; it carries on after the next session")
+        return False
+    if code != 0:
+        log(f"map: BlueMap exited with {code}: {out}")
+        return False
+    log("map: render finished")
+    return True
+
+
+# -- the bucket --
+
+def _is_real_dir(path):
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def prune_maps(web=None, data=None):
+    """Remove rendered maps whose world no longer exists (the upload then removes them from the bucket)."""
+    web = web or MAP_WEB
+    maps = os.path.join(web, "maps")
+    if not _is_real_dir(web) or not _is_real_dir(maps):
+        return
+    for n in sorted(os.listdir(maps)):
+        p = os.path.join(maps, n)
+        world = re.sub(r"(_nether|_end)\Z", "", n)
+        if valid_world_name(world) and world_dir_state(world, data) == "world":
+            continue
+        if _is_real_dir(p):
+            shutil.rmtree(p, ignore_errors=True)
+            log(f"map: removed the map {n!r} (no such world)")
+        else:
+            _unlink(p)
+
+
+def local_map_files(web=None):
+    """{object name: (path, size, mtime)} for BlueMap's output. Only expected names; no symlinks."""
+    web = web or MAP_WEB
+    out = {}
+    if not _is_real_dir(web) or not _is_real_dir(os.path.join(web, "maps")):
+        return out
+    for root, dirs, files in os.walk(os.path.join(web, "maps")):
+        dirs[:] = sorted(d for d in dirs if d not in ("rstate", "live") and _is_real_dir(os.path.join(root, d)))
+        for f in files:
+            path = os.path.join(root, f)
+            name = os.path.relpath(path, web).replace(os.sep, "/")
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if MAP_FILE_RE.fullmatch(name) and stat.S_ISREG(st.st_mode) and 0 < st.st_size <= MAX_MAP_FILE:
+                out[name] = (path, st.st_size, st.st_mtime)
+                if len(out) >= MAX_MAP_FILES:
+                    return out
+    return out
+
+
+def _rfc3339(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return 0.0
+
+
+def sync_plan(local, remote):
+    """What to upload and what to delete so the bucket matches `local`.
+
+    remote: {name: (size, updated)}. A file is uploaded if the bucket doesn't
+    have it, its size differs, or it changed after the bucket's copy was
+    written. settings.json goes last: it is what makes a map show up on the page.
+    """
+    up = [n for n, (_, size, mtime) in local.items()
+          if n not in remote or remote[n][0] != size or mtime > remote[n][1]]
+    up.sort(key=lambda n: (n.endswith("/settings.json"), n))
+    return up, sorted(n for n in remote if n not in local)
+
+
+class Bucket:
+    """The few Cloud Storage calls the upload needs, as the VM's service account."""
+
+    def __init__(self, bucket):
+        self.bucket = bucket
+        self._token, self._at, self._lock = None, 0.0, threading.Lock()
+
+    def token(self):
+        with self._lock:
+            if not self._token or time.time() - self._at > 300:
+                req = urllib.request.Request(MD + "/service-accounts/default/token", headers=HDR)
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    self._token = json.loads(r.read(100_000))["access_token"]
+                self._at = time.time()
+            return self._token
+
+    def _call(self, method, url, data=None, timeout=60):
+        headers = {"Authorization": "Bearer " + self.token()}
+        if data is not None:
+            headers["Content-Type"] = "application/octet-stream"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read(10_000_000)
+
+    def list(self):
+        out, page = {}, ""
+        while True:
+            q = {"prefix": "maps/", "maxResults": "1000", "fields": "items(name,size,updated),nextPageToken"}
+            if page:
+                q["pageToken"] = page
+            j = json.loads(self._call("GET", f"{GCS}/storage/v1/b/{self.bucket}/o?" + urllib.parse.urlencode(q)))
+            for it in j.get("items") or []:
+                if isinstance(it.get("name"), str):
+                    size = it.get("size")
+                    out[it["name"]] = (int(size) if isinstance(size, str) and size.isdigit() else -1,
+                                       _rfc3339(it.get("updated")))
+            page = j.get("nextPageToken")
+            if not page or len(out) > 2 * MAX_MAP_FILES:
+                return out
+
+    def upload(self, name, path):
+        # Not through a symlink, whatever happened to the path since it was listed.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise OSError("not a regular file")
+            data = f.read(MAX_MAP_FILE + 1)
+        if len(data) > MAX_MAP_FILE:
+            raise OSError("file grew past the size limit")
+        q = urllib.parse.urlencode({"uploadType": "media", "name": name})
+        self._call("POST", f"{GCS}/upload/storage/v1/b/{self.bucket}/o?{q}", data=data)
+
+    def delete(self, name):
+        try:
+            self._call("DELETE", f"{GCS}/storage/v1/b/{self.bucket}/o/{urllib.parse.quote(name, safe='')}")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+
+
+def sync_bucket(bucket, deadline, web=None):
+    """Make the bucket match BlueMap's output. True if it finished; False if time ran out or a call failed."""
+    local = local_map_files(web)
+    try:
+        up, gone = sync_plan(local, bucket.list())
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+        log(f"map: listing the bucket failed: {exc}")
+        return False
+    failed = []
+
+    def each(fn, names):
+        def one(n):
+            for attempt in (1, 2):  # one retry: a dropped connection shouldn't cost a whole session
+                if time.time() >= deadline:
+                    return False
+                try:
+                    fn(n)
+                    return True
+                except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+                    if attempt == 2:
+                        failed.append(f"{n}: {exc}")
+            return False
+        with concurrent.futures.ThreadPoolExecutor(UPLOAD_THREADS) as pool:
+            return all(list(pool.map(one, names)))
+
+    # settings.json files (sorted last) only once every tile before them is up.
+    tiles = [n for n in up if not n.endswith("/settings.json")]
+    ok = each(lambda n: bucket.upload(n, local[n][0]), tiles)
+    ok = ok and each(lambda n: bucket.upload(n, local[n][0]), [n for n in up if n.endswith("/settings.json")])
+    ok = ok and each(bucket.delete, gone)
+    if failed:
+        log(f"map: {len(failed)} bucket calls failed, e.g. {failed[0][:300]}")
+    log(f"map: bucket {'up to date' if ok else 'not finished'} ({len(up)} to upload, {len(gone)} to remove)")
+    return ok
+
+
+def do_map():
+    """Render changed worlds and upload the result, inside the time box. Never raises."""
+    start = time.time()
+    attrs = None
+    for _ in range(3):
+        try:
+            attrs, _etag = get_attributes()
+            break
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log(f"metadata unavailable ({exc}); retrying")
+            time.sleep(3)
+    m = parse_map((attrs or {}).get(MAP_KEY))
+    if not m:
+        return
+    worlds = changed_worlds()
+    if not worlds and not os.path.exists(MAP_PENDING):
+        log("map: no world changed since the last update")
+        return
+    # mc-autooff kills this process at minutes*60; stop a little earlier ourselves.
+    deadline = start + m["minutes"] * 60 - 30
+    upload_time = min(180, m["minutes"] * 60 // 3)
+    if container_running():
+        log("map: the server is running; not rendering now")
+        return
+    applied = load_applied()
+    _unlink(MAP_ABORT)
+    _touch(MAP_BUSY)
+    try:
+        if applied:
+            report(applied, "map", rescan=False)
+        _touch(MAP_PENDING)
+        rendered = render_maps(m, sorted(worlds), deadline - upload_time) if worlds else True
+        prune_maps()
+        if sync_bucket(Bucket(m["bucket"]), deadline):
+            _unlink(MAP_PENDING)
+            if rendered:
+                clear_changed(worlds)
+    except Exception as exc:  # noqa: BLE001 - the VM must still power off
+        log(f"map: failed: {exc}")
+    finally:
+        _unlink(MAP_BUSY)
+        _unlink(MAP_ABORT)
+    log(f"map: done in {int(time.time() - start)}s")
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "render":
         do_render()
     elif mode == "run":
         do_run()
+    elif mode == "map":
+        do_map()
     else:
-        sys.exit("usage: mc-agent render|run")
+        sys.exit("usage: mc-agent render|run|map")

@@ -20,6 +20,8 @@ Description=Power the VM off when the Minecraft server has stopped
 After=network-online.target
 
 [Service]
+# Seconds the map update may take before the VM powers off (0 = no map).
+Environment=MAP_LIMIT=${map_limit}
 ExecStart=/usr/local/sbin/mc-autooff
 Restart=on-failure
 RestartSec=30
@@ -79,7 +81,7 @@ fi
 mountpoint -q "$MNT" || mount "$MNT"
 # Grow the filesystem if the disk was resized in terraform.
 resize2fs "$DEV" || true
-mkdir -p "$MNT/data" "$MNT/mods"
+mkdir -p "$MNT/data" "$MNT/mods" "$MNT/mc-agent" "$MNT/map"
 
 # --- 2. Install Docker (first boot only) -----------------------------------
 if ! command -v docker >/dev/null 2>&1; then
@@ -95,6 +97,57 @@ if ! command -v docker >/dev/null 2>&1; then
   apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 fi
 systemctl enable --now docker
+
+%{ if map_enabled ~}
+# The VM has a service account for the map bucket, so containers get no access
+# to the metadata server (TCP to 169.254.169.254; DNS on port 53 still works):
+# neither the game server nor the map renderer can fetch the VM's token. Only
+# root on the VM (mc-agent) can.
+#
+# Fails closed, twice over:
+#  - Here: if the rule can't be put in place, no container is started (the
+#    30-minute safety net in mc-autooff then powers the VM off).
+#  - On later boots Docker itself starts before this script runs. A unit
+#    ordered before docker.service adds the rule first (Docker keeps an existing
+#    DOCKER-USER chain and its rules), and docker.service requires that unit, so
+#    Docker doesn't start without it.
+# mc-agent checks the rule again before every map render.
+cat > /usr/local/sbin/mc-metadata-guard <<'MC_GUARD_SCRIPT'
+#!/bin/sh
+# Installed by the startup script. Bars containers from the metadata server.
+set -e
+R="-p tcp -d 169.254.169.254 ! --dport 53 -j REJECT"
+iptables -w 10 -N DOCKER-USER 2>/dev/null || true
+iptables -w 10 -C DOCKER-USER $R 2>/dev/null || iptables -w 10 -I DOCKER-USER $R
+iptables -w 10 -C DOCKER-USER $R
+MC_GUARD_SCRIPT
+chmod 0755 /usr/local/sbin/mc-metadata-guard
+cat > /etc/systemd/system/mc-metadata-guard.service <<'MC_GUARD_UNIT'
+[Unit]
+Description=Keep containers away from the metadata server
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mc-metadata-guard
+
+[Install]
+WantedBy=multi-user.target
+MC_GUARD_UNIT
+mkdir -p /etc/systemd/system/docker.service.d
+cat > /etc/systemd/system/docker.service.d/10-mc-metadata-guard.conf <<'MC_GUARD_DROPIN'
+[Unit]
+Requires=mc-metadata-guard.service
+After=mc-metadata-guard.service
+MC_GUARD_DROPIN
+systemctl daemon-reload
+systemctl enable mc-metadata-guard
+if ! /usr/local/sbin/mc-metadata-guard; then
+  echo "ERROR: could not bar containers from the metadata server; not starting the server"
+  exit 1
+fi
+%{ endif ~}
 
 # --- 3. Write the compose file (regenerated each boot from terraform vars) --
 cat > "$MNT/compose.yml" <<'EOF'

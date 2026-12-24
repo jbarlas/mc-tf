@@ -79,8 +79,9 @@ resource "google_service_account" "page" {
 // setMetadata: save world/player settings (the mc-config key) for mc-agent.
 //   NOTE: setMetadata can change any metadata key, including startup-script,
 //   so this service account can effectively run code as root on the VM. The VM
-//   has no service account (no Google API access), and the page only ever
-//   rewrites mc-config, but treat the page identity as VM-admin. See README.
+//   has no service account (with the web map: one that can only write map
+//   tiles, see map.tf), and the page only ever rewrites mc-config, but treat
+//   the page identity as VM-admin. See README.
 //   The same key space carries mc-export: the request for a world .zip.
 // getGuestAttributes: read mc-agent's progress report (mc/state).
 resource "google_project_iam_custom_role" "instance_control" {
@@ -271,7 +272,10 @@ resource "google_cloudfunctions2_function" "page" {
     max_instance_count = 1
     // Concurrency > 1 (needs a full vCPU) so status polls and a flood of 404s
     // can't block each other or a running start. Still $0 idle at 0 instances.
-    max_instance_request_concurrency = 8
+    // With the web map on there is room for one map tab's burst of tile
+    // requests (the function caps those at 18, see MAP_MAX_READS in main.py)
+    // with slots left over for status and Start.
+    max_instance_request_concurrency = local.page_concurrency
     available_cpu                    = "1"
     available_memory                 = "512M"
     // Worst-case start chain in main.py is a backup plus ~6 min of operation polling.
@@ -309,6 +313,11 @@ resource "google_cloudfunctions2_function" "page" {
       // page deploys and works before the owner has added the token.
       DUCKDNS_DOMAINS = join(",", var.duckdns_domains)
       DUCKDNS_SECRET  = length(var.duckdns_domains) > 0 ? google_secret_manager_secret.duckdns_token[0].secret_id : ""
+      // Empty = no map: the Map button stays hidden and /map answers 404.
+      MAP_BUCKET = var.map_enabled ? google_storage_bucket.map[0].name : ""
+      // Worker threads of the functions framework (its default is 4 per CPU):
+      // one per request the instance may be handed.
+      THREADS = tostring(local.page_concurrency)
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.
@@ -346,6 +355,7 @@ resource "google_cloudfunctions2_function" "page" {
     google_secret_manager_secret_version.owner_token,
     google_secret_manager_secret_iam_member.page_start_token,
     google_secret_manager_secret_iam_member.page_owner_token,
+    google_storage_bucket_iam_member.map_page,
   ]
 }
 

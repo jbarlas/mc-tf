@@ -266,7 +266,8 @@ class Matrix(Base):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
                    "/api/world/delete", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download",
-                   "/api/skin"}  # any valid key; see test_signin.SkinRoute
+                   "/api/skin",  # any valid key; see test_signin.SkinRoute
+                   "/api/map/session"}  # any valid key (PERMS "map"); who sees which map: test_map.MapSession
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
                          "a route was added: give it a row in MATRIX (and a permission in PERMS)")
 
@@ -354,15 +355,15 @@ class Fields(Base):
 
     def test_can_lists(self):
         can = {r: set(self.as_role(r, "GET", "/api/status")[1]["can"]) for r in ROLES}
-        self.assertEqual(can["friend"], {"start"})
+        self.assertEqual(can["friend"], {"start", "map"})
         self.assertEqual(can["moderator"], {"start", "start.unlimited", "stop", "world.switch", "players",
-                                            "online.names", "logs", "activity", "backup.list", "backup.now"})
+                                            "online.names", "logs", "activity", "backup.list", "backup.now", "map"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
         self.assertLess(can["moderator"], can["owner"])
         # What the brief says a moderator must never have.
         for perm in ("world.delete", "world.create", "backup.restore", "backup.export", "budget.override",
-                     "budget.view", "roles.view", "world.adopt", "worlds.detail", "players.ops"):
+                     "budget.view", "roles.view", "world.adopt", "worlds.detail", "players.ops", "map.all"):
             self.assertEqual([r for r in ROLES if self.main.may(r, perm)], ["owner"], perm)
 
     def test_unknown_permission_or_role_is_refused(self):

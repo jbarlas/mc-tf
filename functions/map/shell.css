@@ -1,0 +1,14 @@
+/* BlueMap sets these on its root element with an inline style attribute, which
+   the page's Content-Security-Policy (style-src 'self') blocks. Same rules, from a file. */
+#map-container > div { position: relative; width: 100%; height: 100%; overflow: hidden; }
+
+/* Ours: the way back, and the hint shown while free-flight mode holds the mouse. */
+#mc-back, #mc-esc {
+  position: fixed; z-index: 10000; font: 600 14px/1.2 Quicksand, system-ui, sans-serif;
+  color: #fff; background: rgba(24, 24, 24, 0.88); border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 4px; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+#mc-back { left: 8px; bottom: 8px; padding: 9px 12px; cursor: pointer; pointer-events: auto; }
+#mc-back:hover, #mc-back:focus-visible { background: #2a6fd6; outline: none; }
+#mc-esc { left: 50%; top: 56px; transform: translateX(-50%); padding: 10px 16px; font-size: 16px; pointer-events: none; }
+#mc-esc[hidden] { display: none; }

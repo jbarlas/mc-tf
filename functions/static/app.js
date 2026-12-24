@@ -52,7 +52,7 @@ async function refresh() {
 function transitional() {
   return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
 }
-const busyPhase = () => st && st.phase && ["warn", "stopping", "starting"].includes(st.phase.name);
+const busyPhase = () => st && st.phase && ["warn", "stopping", "starting", "map"].includes(st.phase.name);
 const running = () => st && RUNNING.includes(st.status);
 
 // ---------------------------------------------------------------- title screen
@@ -67,6 +67,7 @@ function plaqueState() {
   if (s === "RUNNING") {
     if (st.phase && st.phase.name === "warn") return ["SWITCHING SOON", "Players are being warned in chat.", "starting"];
     if (st.phase && st.phase.name === "stopping") return ["SAVING", "Saving the world before switching...", "stopping"];
+    if (st.phase && st.phase.name === "map") return ["UPDATING MAP", "Drawing the map, then shutting down. You can start again in a few minutes.", "stopping"];
     if (st.running_world && st.running_world !== st.world && !st.agent_error) return ["SWITCHING WORLDS", "Loading " + st.world + "...", "booting"];
     if (st.ready && !busyPhase()) return ["READY!", null, "ready"];
     return ["LOADING WORLD", null, "booting"];
@@ -112,6 +113,7 @@ function render() {
   $("stopBtn").disabled = !running();
   $("ownerBtn").textContent = owner ? "OWNER TOOLS" : staff() ? "MOD TOOLS" : "WORLDS";
   $("ownerTitle").textContent = owner ? "OWNER TOOLS" : staff() ? "MODERATOR TOOLS" : "WORLDS";
+  renderMap();
   $("versionText").textContent = st ? (st.version || st.profile || "") : "";
   $("cornerStatus").textContent = !st ? "" : cls === "ready"
     ? (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves"
@@ -311,6 +313,45 @@ $("stopBtn").onclick = async () => {
   $("stopBtn").disabled = true;
   try { st = await call("POST", "/api/stop"); render(); say(st.message || "Stopping."); } catch (e) { say(e.message, true); }
   refresh();
+};
+
+// ---------------------------------------------------------------- world map
+// /map/ can't read the key from this page's URL, so it uses a short-lived
+// session cookie (HttpOnly, limited to /map) that only /api/map/session hands
+// out, in exchange for the key. It is fetched as soon as a map exists, so the
+// button can open the new tab straight from the click.
+// A session is for one role and one current world: signing in as the owner or
+// switching worlds gets a new one.
+let mapSessionAt = 0, mapSessionFor = null;
+const mapSessionKey = () => st && st.role + "/" + st.world;
+async function mapSession() {
+  const key = mapSessionKey();
+  await call("POST", "/api/map/session");
+  mapSessionAt = Date.now(); mapSessionFor = key;
+}
+const mapSessionFresh = () => Date.now() - mapSessionAt < 3600000 && mapSessionFor === mapSessionKey();
+function mapAge(ts) {
+  const m = Math.floor((Date.now() / 1000 - ts) / 60);
+  return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : m < 2880 ? Math.floor(m / 60) + " hours ago" : Math.floor(m / 1440) + " days ago";
+}
+function renderMap() {
+  const b = $("mapBtn"), has = !!(st && st.map && st.map.updated);
+  b.classList.toggle("hide", !(st && st.map));
+  b.disabled = !has;
+  b.textContent = has || !(st && st.map) ? "WORLD MAP" : "WORLD MAP (NOT DRAWN YET)";
+  b.title = has ? "Updated " + mapAge(st.map.updated) + ". It redraws after each session, once everyone has left." : "";
+  if (has && !mapSessionFresh()) mapSession().catch(() => { /* retried on click */ });
+}
+$("mapBtn").onclick = async () => {
+  if (mapSessionFresh()) { window.open("/map/", "_blank", "noopener"); return; }
+  // No session yet (or it is old): get one first. A new tab opened after the
+  // wait could be blocked as a pop-up, so the map then opens in this tab.
+  try {
+    await mapSession();
+    // For the map's "Back to start page" button: where this page is in the tab's history.
+    try { sessionStorage.setItem("mc-map-from", String(history.length)); } catch (e) { /* private mode */ }
+    location.assign("/map/");
+  } catch (e) { say(e.message, true); }
 };
 
 // ---------------------------------------------------------------- copy
