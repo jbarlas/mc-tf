@@ -1,7 +1,7 @@
 "use strict";
 // Browser tab: "<World> · <status>" (plus "· Owner" for the signed-in owner) and an
-// icon with a green dot while the server is ready. Built only from the world
-// name, the server state and player counts: never the key or player names.
+// icon with a green dot while the server is ready. Built only from the world's
+// display name, the server state and player counts: never the key or player names.
 
 const RUNNING_STATES = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
@@ -18,10 +18,33 @@ function tabStatus(st) {
   return "Offline";
 }
 
+// A world's display name. The server sends one for every world (world_title,
+// running_world_title, worlds[].title); a folder name without one, e.g. from an older
+// server, is made presentable the same way the server does it: "my-world" -> "My World".
+function defaultTitle(folder) {
+  const f = String(folder || "");
+  return f.split("-").filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ") || f;
+}
+function worldTitle(st, folder) {
+  if (!st || !folder) return defaultTitle(folder);
+  if (folder === st.running_world && typeof st.running_world_title === "string" && st.running_world_title) return st.running_world_title;
+  if (folder === st.world && typeof st.world_title === "string" && st.world_title) return st.world_title;
+  const w = Array.isArray(st.worlds) ? st.worlds.find((x) => x && x.name === folder) : null;
+  return (w && typeof w.title === "string" && w.title) || defaultTitle(folder);
+}
+// The title for the screen and the tab: the world that is running, else the current one.
+function shownTitle(st) {
+  return st ? worldTitle(st, st.running_world || st.world) : "";
+}
+// What may be remembered and drawn before the server answers (localStorage is this
+// origin's, but it is still checked like any input): short, no control characters.
+function okTitle(t) {
+  return typeof t === "string" && t.length > 0 && t.length <= 128 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(t);
+}
+
 function tabTitle(st) {
   if (!st) return "Minecraft server";
-  const w = String(st.running_world || st.world || "server");
-  const name = w.charAt(0).toUpperCase() + w.slice(1);
+  const name = shownTitle(st) || "Server";
   return name + " \u00b7 " + tabStatus(st) + (st.role === "owner" ? " \u00b7 Owner" : st.role === "moderator" ? " \u00b7 Moderator" : "");
 }
 
