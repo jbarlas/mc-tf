@@ -171,7 +171,7 @@ variable "owner_token" {
 variable "budget_amount" {
   description = "Monthly budget (whole units of budget_currency). Alerts at 50% and 90%; at 100% the VM is force-stopped."
   type        = number
-  default     = 10
+  default     = 15
 }
 
 variable "budget_currency" {

@@ -16,5 +16,5 @@ whitelist       = ["YourMinecraftName", "AFriend"]
 # autostop_idle_minutes = 15
 # autostop_init_minutes = 30
 # world_disk_gb         = 20
-# budget_amount         = 10
+# budget_amount         = 15
 # budget_alert_emails   = ["you@example.com"]
