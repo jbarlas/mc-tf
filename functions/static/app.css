@@ -483,3 +483,10 @@ body.loading canvas#scene { visibility: hidden; }
    them. app.js sets --scene-top where they end; above it, the sky's own colour (--sky-top). */
 html, body { background: var(--sky-top, #0d1020); }
 canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px)); }
+
+/* "Playing now: name, name +2 more" on the READY sign: the names in words, each head before its name. */
+.heads { align-items: center; gap: 4px 10px; font: 12px/1.4 var(--body); color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; }
+.heads li { align-items: center; gap: 5px; }
+.heads .head { width: 20px; height: 20px; }
+.heads .lead { font-weight: 700; }
+.heads .more { font: 12px/1.4 var(--body); }

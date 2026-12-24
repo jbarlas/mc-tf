@@ -191,7 +191,7 @@ class TitleLayout(unittest.TestCase):
         # START SERVER or the line of text, never both; a visitor who can't start sees the reason.
         for rule in ('setCls($("startBtn"), "hide", !on)', 'setDis($("startBtn"), !on)', 'setCls($("addrLine"), "hide", on)'):
             self.assertIn(rule, fn)
-        self.assertIn("showStart(off && (!st.budget_locked || override));", self.js)
+        self.assertIn("showStart(off && !st.restoring && (!st.budget_locked || override));", self.js)
 
     def test_no_separate_copy_address_button(self):
         for gone in ('id="copyBtn"', '$("copyBtn")', "COPY ADDRESS</button>"):
@@ -256,6 +256,69 @@ class PhoneSceneAndNames(unittest.TestCase):
         self.assertIn('setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");', js)
         with open(os.path.join(ROOT, "README.md")) as f:
             self.assertNotIn("Owner tools", f.read())
+
+
+class StartFlowText(unittest.TestCase):
+    """The UX audit's status and start-flow findings (wording from the report)."""
+
+    def setUp(self):
+        self.html, self.js = read("index.html").decode(), read("app.js").decode()
+
+    def fn(self, start):
+        return self.js[self.js.index(start):].split("\n}\n")[0]
+
+    def test_a_bad_or_unreachable_first_load_says_so_and_start_never_runs(self):
+        self.assertIn('"This link doesn\'t work any more. Ask the owner for a new one."', self.fn("function badLink()"))
+        un = self.fn("function unreachable()")
+        for text in ('"CAN\'T REACH THE PAGE"', '"Trying again every few seconds. If this stays, tell the owner."', "showStart(false)"):
+            self.assertIn(text, un)
+        self.assertIn("if (!st) unreachable();", self.js)
+        self.assertIn("setTimeout(refresh, !st || seq", self.js)   # every few seconds until it answers
+        self.assertIn("if (!st || starting) return;", self.fn('$("startBtn").onclick'))
+
+    def test_a_refused_start_stays_on_the_title(self):
+        start = self.fn('$("startBtn").onclick')
+        self.assertIn('catch (e) { say(errText(e), true); }', start)
+        # The loading screen opens only after the server said yes.
+        self.assertLess(start.index('await call("POST", "/api/start")'), start.index("beginSeq("))
+        self.assertIn("if (answer) { st = answer; stAt = Date.now(); beginSeq(", start)
+        # The hourly cap's time in the visitor's own clock.
+        self.assertIn('return e.message.replace(/Try again after .*$/, "Try again after " + t + ".");', self.js)
+        fail = self.fn("function failSeq(msg)")
+        for text in ('["pbar", "loadStep", "loadDetail", "loadAddr", "chatLine"].forEach((id) => $(id).classList.add("hide"));', '$("loadBack").textContent = "BACK";'):
+            self.assertIn(text, fail)
+        self.assertIn('start: "Couldn\'t start"', self.js)
+
+    def test_friends_get_friendly_errors(self):
+        self.assertIn('const FRIEND_ERROR = "Something went wrong on our side. Try again in a minute. If it keeps happening, tell the owner.";', self.js)
+        self.assertIn('return (e && e.generic === false) || can("errors.detail") ? e.message : FRIEND_ERROR;', self.js)
+        self.assertIn('"The server stopped while it was loading. Try Start once more; if it happens again, tell the owner."', self.js)
+        self.assertIn('["NOT AVAILABLE", "The server is in an unusual state. Tell the owner.", "off"]', self.js)
+        self.assertNotIn("Check the owner's logs", self.js)
+
+    def test_restoring(self):
+        self.assertIn('if (s === "TERMINATED" && st.restoring) return ["RESTORING", "A backup is being put back. This takes a few minutes; Start works again after that.", "locked"];', self.js)
+        self.assertIn('if (off && owner) say("Restore finished. Press Start.");', self.js)
+
+    def test_names_next_to_the_heads(self):
+        fn = self.fn("function renderOnline()")
+        for text in ('lead.textContent = "Playing now:"', 'head.setAttribute("aria-hidden", "true")', '" more"', '" players"'):
+            self.assertIn(text, fn)
+        self.assertIn("const NAMES_SHOWN = 4;", self.js)
+
+    def test_address_wording_and_hide_button(self):
+        self.assertNotIn("Address is ready", self.html + self.js)
+        self.assertIn("Your address (works when this says READY): <code id=\"loadAddrText\"", self.html)
+        self.assertIn('"Your address (works when this says READY): "', self.js)
+        self.assertIn('"Minecraft is starting " + seq.title', self.js)
+        self.assertIn('start: "HIDE THIS (THE SERVER KEEPS STARTING)"', self.js)
+        self.assertIn('$("loadBack").focus({ preventScroll: true });', self.js)
+        self.assertNotIn("BACK TO TITLE", self.html)
+
+    def test_sign_wording_with_a_fixed_name(self):
+        self.assertIn('"Press Start. When this says READY, join at " + st.fixed_name + "."', self.js)
+        self.assertIn('"Press Start. The address appears here when it\'s ready."', self.js)
+        self.assertIn('"Nobody online · turns off after " + st.autostop_minutes + " min with nobody playing"', self.js)
 
 
 class IpFallbackContrast(unittest.TestCase):

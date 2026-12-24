@@ -21,6 +21,8 @@ const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
 let st = null;          // last /api/status
 let stAt = 0;           // when it arrived (ms)
+let starting = false;   // START SERVER pressed, the server hasn't answered yet
+let wasRestoring = false;   // this page saw a restore running (to say when it ends)
 let seq = null;         // the action the loading screen is following
 let pollTimer = 0, selected = null, titleFor = null;
 let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
@@ -33,9 +35,19 @@ async function call(method, path, body) {
   let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
   if (!r.ok) {
     const err = new Error(j.error || (r.status === 404 ? "This link is not valid." : "Something went wrong (HTTP " + r.status + ")."));
-    err.status = r.status; throw err;
+    err.status = r.status; err.data = j; err.generic = !j.error; throw err;
   }
   return j;
+}
+// Errors as this visitor should read them: the server already words its own by role; a bare
+// HTTP failure (or no answer at all) is technical, so only the owner gets it as it is.
+const FRIEND_ERROR = "Something went wrong on our side. Try again in a minute. If it keeps happening, tell the owner.";
+function errText(e) {
+  if (e && e.data && typeof e.data.retry_at === "number" && /Try again after/.test(e.message)) {   // the hourly cap: their own clock
+    const t = new Date(e.data.retry_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return e.message.replace(/Try again after .*$/, "Try again after " + t + ".");
+  }
+  return (e && e.generic === false) || can("errors.detail") ? e.message : FRIEND_ERROR;
 }
 function say(text, isErr) { const m = $("msgLine"); setText(m, text || ""); setCls(m, "err", isErr); }
 
@@ -85,9 +97,10 @@ async function refresh() {
   try { st = await call("GET", "/api/status"); stAt = Date.now(); saveSnap(); render(); if (seq) followSeq(); }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
-    say(e.message, true);
+    if (!st) unreachable();   // nothing to show yet: say so on the sign, and keep trying every few seconds
+    else say(errText(e), true);
   }
-  pollTimer = setTimeout(refresh, seq || zipId || (st && transitional()) ? 3000 : 10000);
+  pollTimer = setTimeout(refresh, !st || seq || zipId || transitional() ? 3000 : 10000);
 }
 // The server doesn't know this link's key (a mistyped, renewed or retired link).
 // Say so plainly, forget what this tab kept, and stop asking.
@@ -96,7 +109,13 @@ function badLink() {
   try { sessionStorage.removeItem("mc-st"); sessionStorage.removeItem("mc-k"); } catch (e) { /* private mode */ }
   if (drawn) { location.reload(); return; }   // an earlier answer is on screen: start clean (st is empty after it, so this happens once)
   setText($("statusText"), "LINK NOT VALID");
-  setText($("addrLine"), "This link doesn't work (any more). Ask the server's owner for the current one.");
+  setText($("addrLine"), "This link doesn't work any more. Ask the owner for a new one.");
+  showStart(false); say("");
+}
+// The first status didn't come back (no answer, or not from this page's server).
+function unreachable() {
+  setText($("statusText"), "CAN'T REACH THE PAGE");
+  setText($("addrLine"), "Trying again every few seconds. If this stays, tell the owner.");
   showStart(false); say("");
 }
 function transitional() {
@@ -109,9 +128,11 @@ const running = () => st && RUNNING.includes(st.status);
 function plaqueState() {
   if (!st) return ["LOADING...", "Checking the server...", "off"];
   const s = st.status;
+  if (s === "TERMINATED" && st.restoring) return ["RESTORING", "A backup is being put back. This takes a few minutes; Start works again after that.", "locked"];
+  // (Asleep, START SERVER takes the place of this line; it shows when this visitor can't start.)
   if (s === "TERMINATED") return st.budget_locked
     ? ["RESTING", can("budget.override") ? "Budget reached: closed to friends. You can override." : "This month's budget is used up. Back next month.", "locked"]
-    : ["ASLEEP", "Press Start, then copy the address here.", "off"];
+    : ["ASLEEP", st.fixed_name ? "Press Start. When this says READY, join at " + st.fixed_name + "." : "Press Start. The address appears here when it's ready.", "off"];
   if (s === "STOPPING" || s === "SUSPENDING") return ["SAVING", "Saving the world and shutting down...", "stopping"];
   if (s === "PROVISIONING" || s === "STAGING") return ["WAKING UP", "Starting the machine...", "starting"];
   if (s === "RUNNING") {
@@ -121,7 +142,8 @@ function plaqueState() {
     if (st.ready && !busyPhase()) return ["READY!", null, "ready"];
     return ["LOADING WORLD", null, "booting"];
   }
-  return [s, "", "off"];
+  // A machine state the page has no words for: the owner sees it as it is.
+  return can("errors.detail") ? [s, "", "off"] : ["NOT AVAILABLE", "The server is in an unusual state. Tell the owner.", "off"];
 }
 // What this visitor may do, as the server's last status said (see PERMS in main.py).
 function can(perm) { return !!(st && Array.isArray(st.can) && st.can.includes(perm)); }
@@ -183,7 +205,7 @@ function render() {
   if (changed("addr", [line, cls, withAddr && st.address])) {
     al.textContent = "";
     if (withAddr) {
-      al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
+      al.append(cls === "ready" ? "Join at " : "Your address (works when this says READY): ");
       const code = document.createElement("code"); code.textContent = st.address; al.append(code);
       // Click or tap the address itself to copy it (same feedback as COPY ADDRESS).
       // Click or tap the address itself to copy it (there is no copy button).
@@ -199,8 +221,12 @@ function render() {
   document.querySelectorAll(".fixedName").forEach((e) => setText(e, (st && st.fixed_name) || ""));
   // Asleep: START SERVER takes the place of the line under the status (when this visitor can start).
   const off = st && st.status === "TERMINATED";
-  setText($("startBtn"), override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER");
-  showStart(off && (!st.budget_locked || override));
+  setText($("startBtn"), starting ? "STARTING..." : override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER");
+  showStart(off && !st.restoring && (!st.budget_locked || override));
+  if (starting) setDis($("startBtn"), true);
+  // A restore just ended (this page saw it run): tell the owner on the sign.
+  if (st.restoring) wasRestoring = true;
+  else if (wasRestoring) { wasRestoring = false; if (off && owner) say("Restore finished. Press Start."); }
   setDis($("stopBtn"), !running());
   // The top-right account spot: owner and moderators open their tools there; a friend who may
   // switch worlds gets WORLDS in the menu instead.
@@ -216,7 +242,8 @@ function render() {
   setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");
   setText($("versionText"), st ? (st.version || st.profile || "") : "");
   setText($("cornerStatus"), !st ? "" : cls === "ready"
-    ? (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves"
+    ? (st.online === 0 ? "Nobody online · turns off after " + st.autostop_minutes + " min with nobody playing"
+      : (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves")
     : "");   // only while it runs: live info (nothing while asleep)
   setText($("friendsNote"), st && st.friends_can_switch
     ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
@@ -322,7 +349,10 @@ function beginSeq(kind, world, generate, title) {
   else steps = ["save", "wake", generate ? "gen" : "load", "ready"];
   seq = { kind, steps, at: 0, world, title: title || worldTitle(st, world), began: Date.now(), error: null };
   $("loadErr").textContent = ""; $("loadErr").classList.add("hide");
+  ["pbar", "loadStep", "loadAddr"].forEach((id) => $(id).classList.remove("hide"));
+  $("loadBack").textContent = HIDE_LABEL[kind] || "HIDE THIS (IT KEEPS GOING)";
   showScreen("loadingScreen"); paintSeq();
+  $("loadBack").focus({ preventScroll: true });   // the button that opened it is hidden now
 }
 function seqDone() {
   const s = st;
@@ -344,7 +374,7 @@ function stepNow() {
 function followSeq() {
   if (seq.error) return;
   if (seq.kind !== "start" && st.agent && !st.pending && st.phase && st.phase.name === "error" && st.running_world !== seq.world) {
-    failSeq(st.agent_error ? st.agent_error : "The server couldn't switch worlds. The owner can check the VM's mc-agent log.");
+    failSeq(st.agent_error ? st.agent_error : can("errors.detail") ? "The server couldn't switch worlds. Check the VM's mc-agent log." : FRIEND_ERROR);
     paintSeq(); return;
   }
   const k = stepNow(), idx = seq.steps.indexOf(k);
@@ -355,7 +385,8 @@ function followSeq() {
     return;
   }
   if (st.status === "TERMINATED" && seq.at > seq.steps.indexOf("wake") && Date.now() - seq.began > 60000) {
-    failSeq("The server stopped while loading. Check the owner's logs, then try again.");
+    failSeq(can("errors.detail") ? "The server stopped while loading. Check the logs (Server settings, Logs), then try again."
+      : "The server stopped while it was loading. Try Start once more; if it happens again, tell the owner.");
   } else if (Date.now() - seq.began > 20 * 60000) {
     failSeq("This is taking much longer than usual. The server may still finish; check back in a few minutes.");
   }
@@ -394,7 +425,7 @@ function paintDetail(fine) {
 }
 setInterval(() => { if (seq && !seq.error && $("loadingScreen").classList.contains("on")) paintSeq(); }, 1000);
 function paintSeq() {
-  if (!seq) return;
+  if (!seq || seq.error) return;   // failSeq() has drawn the failure
   const k = seq.steps[seq.at], [t, sub] = STEP_TEXT[k], n = seq.steps.length, fine = seqFine();
   let pct = (seq.at + 0.5) / n * 100;
   if (fine) {   // the start-up steps share the rest of the bar, filled by real milestones
@@ -404,7 +435,7 @@ function paintSeq() {
   pct = seq.pct = Math.round(Math.max(seq.pct || 0, pct));   // never backwards
   paintDetail(fine);
   $("loadTitle").textContent = t;
-  $("loadSub").textContent = (k === "gen" || k === "load") ? sub + " (" + seq.title + ")" : sub;
+  $("loadSub").textContent = k === "load" ? "Minecraft is starting " + seq.title : k === "gen" ? sub + " of " + seq.title : sub;
   $("pfill").style.width = pct + "%";
   $("pbar").setAttribute("aria-valuenow", String(pct));
   $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
@@ -417,22 +448,42 @@ function paintSeq() {
   $("chatLine").classList.toggle("hide", !warn);
   if (warn) $("chatLine").textContent = "[Server] Switching to " + seq.title + " in " + (st.phase.seconds || 0) + " seconds";
 }
+// It didn't work: say so in the heading, drop the bar and the step count (nothing is in
+// progress any more), and the one button just goes BACK.
+const FAIL_TITLE = { start: "Couldn't start", switch: "Couldn't switch worlds", create: "Couldn't create the world" };
 function failSeq(msg) {
   if (!seq) return;
   seq.error = msg; $("loadErr").textContent = msg; $("loadErr").classList.remove("hide");
+  $("loadTitle").textContent = FAIL_TITLE[seq.kind] || "That didn't work"; $("loadSub").textContent = "";
+  ["pbar", "loadStep", "loadDetail", "loadAddr", "chatLine"].forEach((id) => $(id).classList.add("hide"));
+  $("loadBack").textContent = "BACK";
 }
+// Hiding the loading screen doesn't cancel anything; the label says so.
+const HIDE_LABEL = { start: "HIDE THIS (THE SERVER KEEPS STARTING)" };
 $("loadBack").onclick = () => { seq = null; showScreen("titleScreen"); refresh(); };
 
 async function act(kind, world, generate, path, body, title) {
   beginSeq(kind, world, generate, title);
   try { st = await call("POST", path, body); stAt = Date.now(); render(); followSeq(); }
-  catch (e) { failSeq(e.message); }
+  catch (e) { failSeq(errText(e)); }
   refresh();
 }
-$("startBtn").onclick = () => act("start", st.world, false, "/api/start");
+// START SERVER: the loading screen opens only once the server has said yes. A refusal (just
+// switched on, too many starts this hour, budget, a restore) stays on the title, on the sign.
+$("startBtn").onclick = async () => {
+  if (!st || starting) return;   // no status yet: nothing to start (the button is hidden then anyway)
+  starting = true; setText($("startBtn"), "STARTING..."); setDis($("startBtn"), true); say("");
+  let answer = null;
+  try { answer = await call("POST", "/api/start"); }
+  catch (e) { say(errText(e), true); }
+  starting = false;
+  if (answer) { st = answer; stAt = Date.now(); beginSeq("start", st.world, false); render(); followSeq(); }
+  else render();
+  refresh();
+};
 $("stopBtn").onclick = async () => {
   $("stopBtn").disabled = true;
-  try { st = await call("POST", "/api/stop"); render(); say(st.message || "Stopping."); } catch (e) { say(e.message, true); }
+  try { st = await call("POST", "/api/stop"); render(); say(st.message || "Stopping."); } catch (e) { say(errText(e), true); }
   refresh();
 };
 
@@ -963,16 +1014,24 @@ function renderBudget() {
 }
 
 // ---------------------------------------------------------------- who is online (everyone) and activity (owner)
-const MAX_HEADS = 12;
-function namedHead(name) {
-  const c = headFor(name); c.setAttribute("role", "img"); c.setAttribute("aria-label", name); c.title = name; return c;
-}
+// "Playing now: BlockFan_42, pixel_pal": each name in words, its head before it as decoration,
+// "+3 more" past four. Without names (friends, unless the owner shows them): just how many.
+const NAMES_SHOWN = 4;
 function renderOnline() {
-  const ul = $("onlineHeads"), names = (st && st.status === "RUNNING" && st.ready && st.online_players) || [];
-  if (!changed("online", names)) return;
-  ul.textContent = ""; ul.classList.toggle("hide", !names.length);
-  names.slice(0, MAX_HEADS).forEach((n) => { const li = document.createElement("li"); li.appendChild(namedHead(n)); ul.appendChild(li); });
-  if (names.length > MAX_HEADS) { const li = document.createElement("li"); li.className = "more"; li.textContent = "+" + (names.length - MAX_HEADS); ul.appendChild(li); }
+  const on = st && st.status === "RUNNING" && st.ready, names = (on && st.online_players) || [], count = (on && st.online) || 0;
+  if (!changed("online", [names, count])) return;
+  const ul = $("onlineHeads"); ul.textContent = ""; setCls(ul, "hide", !names.length && !count);
+  if (!names.length && !count) return;
+  const lead = document.createElement("li"); lead.className = "lead"; lead.textContent = "Playing now:"; ul.appendChild(lead);
+  if (!names.length) { const li = document.createElement("li"); li.textContent = count + (count === 1 ? " player" : " players"); ul.appendChild(li); return; }
+  const shown = names.slice(0, NAMES_SHOWN);
+  shown.forEach((n, i) => {
+    const li = document.createElement("li"), head = headFor(n), t = document.createElement("span");
+    head.setAttribute("aria-hidden", "true");
+    t.textContent = n + (i < shown.length - 1 || names.length > NAMES_SHOWN ? "," : "");
+    li.append(head, t); ul.appendChild(li);
+  });
+  if (names.length > NAMES_SHOWN) { const li = document.createElement("li"); li.className = "more"; li.textContent = "+" + (names.length - NAMES_SHOWN) + " more"; ul.appendChild(li); }
 }
 function fmtDur(sec) {
   const m = Math.floor((sec || 0) / 60), h = Math.floor(m / 60);

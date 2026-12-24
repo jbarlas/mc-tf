@@ -49,6 +49,7 @@ import base64
 import collections
 import hashlib
 import hmac
+import math
 import json
 import os
 import re
@@ -1185,6 +1186,7 @@ PERMS = {
     "budget.override": _OWNER,      # start despite the budget lock
     "roles.view": _OWNER,           # the moderator list (changed only in terraform.tfvars)
     "dns.error": _OWNER,            # why the fixed name (DuckDNS) couldn't be updated
+    "errors.detail": _OWNER,        # cloud errors in technical words (function logs); others get FRIEND_ERROR
     # Backups: moderators may look at the list and take one now, nothing more.
     "backup.list": _STAFF,
     "backup.now": _STAFF,
@@ -1478,6 +1480,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "running_world": gs["world"] if fresh else None,
         "running_world_title": world_title(cfg, gs["world"]) if fresh and gs["world"] else None,
         "friends_can_switch": FRIENDS_CAN_SWITCH,
+        "restoring": restoring_now(inst, ask=dns),
     }
     # Who is online, for the heads on the title screen: names only, and only
     # while the server answers and the VM's report is from this boot and recent.
@@ -1538,7 +1541,7 @@ def world_disk_attached(inst):
     return any(d.get("deviceName") == WORLD_DEVICE for d in inst.get("disks") or [])
 
 
-def restore_in_progress(inst):
+def restore_in_progress(inst, timeout=20):
     """Must the VM stay off because a restore is running? Nobody may start it then (owner included).
 
     The page labels the VM when the owner asks for a restore; that alone blocks every start,
@@ -1553,7 +1556,7 @@ def restore_in_progress(inst):
     if RESTORE_LABEL not in labels:
         return False
     try:
-        state = _clean_backup_list(call_backup("list", timeout=20))["restore"]
+        state = _clean_backup_list(call_backup("list", timeout=timeout))["restore"]
     except BackupError as exc:
         print(f"restore check: {exc}")
         return True
@@ -1566,17 +1569,49 @@ def restore_in_progress(inst):
 
 
 def check_rate_limit(inst):
-    since_start = time.time() - _parse_ts(inst.get("lastStartTimestamp"))
+    """None, or (message, retry_at): why a start is refused now, and when it would be allowed
+    (epoch seconds; the page shows it in the visitor's own time)."""
+    now = time.time()
+    since_start = now - _parse_ts(inst.get("lastStartTimestamp"))
     if since_start < START_COOLDOWN:
-        wait = int(START_COOLDOWN - since_start) + 1
-        return f"The server was started moments ago. Try again in {wait}s."
+        wait = START_COOLDOWN - since_start
+        minutes = max(1, math.ceil(wait / 60))
+        return (f"The server was switched on a few minutes ago and has stopped again. You can start it "
+                f"again in about {minutes} minute{'' if minutes == 1 else 's'}.", int(now + wait) + 1)
     with _starts_lock:
-        now = time.time()
         _starts[:] = [t for t in _starts if now - t < 3600]
         if len(_starts) >= MAX_STARTS_PER_HOUR:
-            return "Too many starts this hour. Try again later."
+            at = int(min(_starts) + 3600) + 1
+            return (f"The server has been started {len(_starts)} times in the last hour. "
+                    f"Try again after {time.strftime('%H:%M', time.gmtime(at))} UTC.", at)
         _starts.append(now)
     return None
+
+
+# What everyone but the owner is told when the cloud side fails: the technical wording (function
+# logs) is for the person who runs the project.
+FRIEND_ERROR = "Something went wrong on our side. Try again in a minute. If it keeps happening, tell the owner."
+
+# The status says "restoring" while a backup is being put back. The VM's restore label is only
+# taken off once someone asks (restore_in_progress), so the status asks too, at most this often.
+RESTORE_RECHECK = 30
+_restore_seen = {"at": 0.0, "pending": False}
+
+
+def restoring_now(inst, ask=False):
+    """Is a restore running? ask=True (the status poll) may ask the backup function, rate-limited."""
+    if inst.get("status") != "TERMINATED":
+        return False
+    if not world_disk_attached(inst):
+        return True
+    if RESTORE_LABEL not in (inst.get("labels") or {}):
+        return False
+    if not ask:
+        return True
+    now = time.time()
+    if now - _restore_seen["at"] >= RESTORE_RECHECK:
+        _restore_seen.update(at=now, pending=restore_in_progress(inst, timeout=5))
+    return _restore_seen["pending"]
 
 
 def start_checks(inst, role):
@@ -1590,7 +1625,7 @@ def start_checks(inst, role):
     if not may(role, "start.unlimited"):
         limited = check_rate_limit(inst)
         if limited:
-            return 429, {"error": limited}
+            return 429, {"error": limited[0], "retry_at": limited[1]}
     return None
 
 
@@ -2062,6 +2097,7 @@ def backup_restore(role, body):
             # From here on nobody can start the VM (see restore_in_progress): labelled BEFORE
             # the restore is asked for, so there is no moment when a start could slip in.
             set_labels(inst, dict(inst.get("labels") or {}, **{RESTORE_LABEL: str(int(time.time()))}))
+            _restore_seen.update(at=0.0, pending=True)   # the status says RESTORING from now on
             call_backup("restore", name=name)
         except BackupError as exc:
             # Not started (or unknown): the label stays, and the next start attempt checks with
@@ -2363,10 +2399,10 @@ def _dispatch(request, path, role):
         return ACTIONS[path](role, body)
     except OpTimeout as exc:
         log_event("error", f"operation timeout: {exc}")
-        return 504, {"error": "Google Cloud is still working on it. Refresh in a minute."}
+        return 504, {"error": "Google Cloud is still working on it. Refresh in a minute." if may(role, "errors.detail") else FRIEND_ERROR}
     except ComputeError as exc:
         log_event("error", f"compute error: {exc}")
-        return 502, {"error": "Google Cloud refused the request; check the function logs."}
+        return 502, {"error": "Google Cloud refused the request; check the function logs." if may(role, "errors.detail") else FRIEND_ERROR}
 
 
 # --------------------------------------------------------------------------
