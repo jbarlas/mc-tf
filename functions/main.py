@@ -174,9 +174,10 @@ def set_labels(inst, labels):
 # The same rules are enforced again on the VM by scripts/mc-agent.py; the
 # tests in tests/ check that both agree.
 
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
-SEED_RE = re.compile(r"^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$")
-USER_RE = re.compile(r"^[A-Za-z0-9_]{3,16}$")
+# Used with fullmatch; \Z (not $) as well, since "$" would accept a trailing newline.
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}\Z")
+SEED_RE = re.compile(r"^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})\Z")
+USER_RE = re.compile(r"^[A-Za-z0-9_]{3,16}\Z")
 MODES = ("survival", "creative", "adventure")
 DIFFICULTIES = ("peaceful", "easy", "normal", "hard")
 LEVEL_TYPES = ("normal", "flat", "amplified", "large_biomes")
@@ -195,7 +196,7 @@ DEFAULTS_KEY = "mc-defaults"
 
 
 def valid_world_name(name):
-    return isinstance(name, str) and bool(NAME_RE.match(name)) and name not in RESERVED
+    return isinstance(name, str) and bool(NAME_RE.fullmatch(name)) and name not in RESERVED
 
 
 def clean_world(w):
@@ -208,7 +209,7 @@ def clean_world(w):
     ltype = w.get("level_type", "normal")
     hard = w.get("hardcore", False)
     created = w.get("created", 0)
-    if not isinstance(seed, str) or (seed and not SEED_RE.match(seed)):
+    if not isinstance(seed, str) or (seed and not SEED_RE.fullmatch(seed)):
         return None
     if mode not in MODES or diff not in DIFFICULTIES or ltype not in LEVEL_TYPES:
         return None
@@ -226,7 +227,7 @@ def clean_players(players):
         if not isinstance(p, dict):
             continue
         name, op = p.get("name"), p.get("op", False)
-        if isinstance(name, str) and USER_RE.match(name) and isinstance(op, bool) and name.lower() not in seen:
+        if isinstance(name, str) and USER_RE.fullmatch(name) and isinstance(op, bool) and name.lower() not in seen:
             seen.add(name.lower())
             out.append({"name": name, "op": op})
     return out
@@ -325,14 +326,21 @@ def clean_state(v):
         return None
     worlds = []
     for w in (v.get("worlds") if isinstance(v.get("worlds"), list) else [])[:50]:
-        if isinstance(w, dict) and isinstance(w.get("name"), str) and NAME_RE.match(w["name"]):
+        if isinstance(w, dict) and isinstance(w.get("name"), str) and NAME_RE.fullmatch(w["name"]):
             worlds.append({"name": w["name"], "mb": _int(w.get("mb")), "played": _int(w.get("played"))})
+    others = [n for n in (v.get("others") if isinstance(v.get("others"), list) else [])[:200]
+              if isinstance(n, str) and NAME_RE.fullmatch(n)]
     disk = v.get("disk") if isinstance(v.get("disk"), dict) else {}
     world = v.get("world")
+    error = v.get("error") if isinstance(v.get("error"), str) else ""
     return {
+        # Folders on the world disk that aren't worlds (a new world can't take their name).
+        "others": others,
+        # Plain text from the agent, shown to the owner only (textContent on the page).
+        "error": "".join(c for c in error[:200] if c.isprintable()),
         "at": _int(v.get("at")) or 0,
         "rev": _int(v.get("rev")),
-        "world": world if isinstance(world, str) and NAME_RE.match(world) else None,
+        "world": world if isinstance(world, str) and NAME_RE.fullmatch(world) else None,
         "phase": v.get("phase") if v.get("phase") in PHASES else "idle",
         "seconds": _int(v.get("seconds"), 0, 60) or 0,
         "worlds": worlds,
@@ -526,6 +534,7 @@ def describe(inst, role, gs=None, cfg=None):
         cfg, _ = load_config(inst)
     if gs is None and running:
         gs = guest_state()
+    # fresh: the VM agent has reported since this boot (and recently).
     fresh = bool(gs and running and time.time() - gs["at"] < STATE_FRESH
                  and gs["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
     ping = ping_cached(ip, MC_PORT) if running and ip else None
@@ -547,8 +556,11 @@ def describe(inst, role, gs=None, cfg=None):
         "profile": PROFILE,
         "autostop_minutes": AUTOSTOP_MINUTES,
         "phase": phase,
-        # True while the VM agent hasn't picked up the latest settings yet.
-        "pending": bool(running and (not fresh or (gs["rev"] or 0) < cfg["rev"])),
+        # The agent's report: has it picked up the latest settings, and which
+        # world is actually running? (None until it reports after a boot.)
+        "agent": fresh,
+        "pending": bool(fresh and (gs["rev"] or 0) < cfg["rev"]),
+        "running_world": gs["world"] if fresh else None,
         "friends_can_switch": FRIENDS_CAN_SWITCH,
     }
     on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
@@ -568,6 +580,7 @@ def describe(inst, role, gs=None, cfg=None):
             "worlds": worlds,
             "disk": gs["disk"] if gs else None,
             "players": cfg["players"],
+            "agent_error": gs["error"] if fresh and gs["error"] else None,
             "budget": {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
                        "spent_cents": spent if spent_at else None, "at": spent_at,
                        "locked": out["budget_locked"]},
@@ -702,7 +715,7 @@ def world_switch(role, body):
         inst = get_instance()
         cfg, defaults = load_config(inst)
         gs = guest_state() if inst.get("status") == "RUNNING" else None
-        if name not in _known_worlds(cfg, gs):
+        if name not in _known_worlds(cfg, gs) or (role != "owner" and name not in cfg["worlds"]):
             return _bad("There's no world with that name.", 404)
         if name == cfg["world"]:
             if inst.get("status") in RUNNING_STATES:
@@ -740,6 +753,8 @@ def world_create(role, body):
         cfg = _prune_deletes(cfg, gs)
         if name in _known_worlds(cfg, gs) or name in cfg["delete"]:
             return _bad("A world with that name already exists (or is still being deleted).", 409)
+        if gs and name in gs["others"]:
+            return _bad("The server already has a folder with that name. Pick another name.", 409)
         if len(cfg["worlds"]) >= MAX_WORLDS:
             return _bad(f"That's the maximum of {MAX_WORLDS} worlds. Delete one first.", 409)
         worlds = dict(cfg["worlds"], **{name: w})
@@ -779,7 +794,7 @@ def mojang_lookup(name):
         return None
     r.raise_for_status()
     found = r.json().get("name")
-    return found if isinstance(found, str) and USER_RE.match(found) else name
+    return found if isinstance(found, str) and USER_RE.fullmatch(found) else name
 
 
 def players_change(role, body):
@@ -788,7 +803,7 @@ def players_change(role, body):
     action, name = body.get("action"), body.get("name")
     if action not in ("add", "remove", "op", "deop"):
         return _bad("Unknown action.")
-    if not isinstance(name, str) or not USER_RE.match(name):
+    if not isinstance(name, str) or not USER_RE.fullmatch(name):
         return _bad("Usernames are 3-16 letters, digits or _.")
     note = ""
     if action == "add" and body.get("verify") is True:

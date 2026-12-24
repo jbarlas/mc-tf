@@ -133,7 +133,8 @@ class Worlds(Base):
         self.assertEqual(code, 200)
         self.assertEqual(self.api.config()["world"], "world")
         self.assertNotIn("/start", [c[1] for c in self.api.calls])
-        self.assertTrue(st["pending"])
+        self.assertFalse(st["agent"])  # no report from the VM agent yet, so nothing to compare
+        self.assertIsNone(st["running_world"])
 
     def test_delete_rules(self):
         call(self.main, "POST", "/api/world/create", OWNER, {"name": "two", "mode": "survival",
@@ -166,6 +167,71 @@ class Worlds(Base):
         self.api.inst["labels"] = {"mc-budget-lock": "true"}
         self.assertEqual(call(self.main, "POST", "/api/start", FRIEND)[0], 403)
         self.assertEqual(call(self.main, "POST", "/api/start", OWNER)[0], 200)
+
+
+class Fixes(Base):
+    def test_trailing_newline_rejected(self):
+        m = self.main
+        self.assertFalse(m.valid_world_name("world\n"))
+        self.assertIsNone(m.clean_world({"seed": "123\n"}))
+        self.assertEqual(m.clean_players([{"name": "bob\n"}]), [])
+        for body in ({"action": "add", "name": "bob\n"},):
+            self.assertEqual(call(m, "POST", "/api/players", OWNER, body)[0], 400)
+        self.assertEqual(call(m, "POST", "/api/world/create", OWNER, {
+            "name": "abc\n", "mode": "survival", "difficulty": "normal", "level_type": "normal"})[0], 400)
+
+    def _running(self, **guest):
+        import time
+        self.api.inst["status"] = "RUNNING"
+        self.api.guest = {"at": int(time.time()), "rev": 0, "world": "world", "phase": "idle",
+                          "worlds": [{"name": "world", "mb": 1, "played": 1}], "disk": None, **guest}
+        self.main._guest_cache[0] = 0
+
+    def test_create_refuses_existing_non_world_folder(self):
+        self._running(others=["journeymap"])
+        code, body, _ = call(self.main, "POST", "/api/world/create", OWNER, {
+            "name": "journeymap", "mode": "survival", "difficulty": "normal", "level_type": "normal"})
+        self.assertEqual(code, 409, body)
+        self.assertIsNone(self.api.config())
+
+    def test_switch_progress_is_not_pending_and_shows_countdown(self):
+        call(self.main, "POST", "/api/world/create", OWNER, {"name": "two", "mode": "survival",
+                                                               "difficulty": "normal", "level_type": "normal"})
+        rev = self.api.config()["rev"]
+        self._running(rev=rev, world="world", phase="warn", seconds=20)
+        st = call(self.main, "GET", "/api/status", OWNER)[1]
+        self.assertEqual((st["pending"], st["phase"], st["running_world"], st["world"]),
+                         (False, {"name": "warn", "seconds": 20}, "world", "two"))
+
+    def test_agent_error_and_fallback_world_reach_the_owner_only(self):
+        self._running(rev=5, world="world", phase="error", error="world two can't be used\x1b[31m")
+        st = call(self.main, "GET", "/api/status", OWNER)[1]
+        self.assertEqual(st["agent_error"], "world two can't be used[31m")
+        self.assertEqual(st["running_world"], "world")
+        friend = call(self.main, "GET", "/api/status", FRIEND)[1]
+        self.assertNotIn("agent_error", friend)
+
+    def test_no_agent_report_does_not_block_ready(self):
+        self.api.inst["status"] = "RUNNING"
+        self.main.ping_cached = lambda h, p: {"online": 0, "max": 20, "version": "1.20.1"}
+        st = call(self.main, "GET", "/api/status", FRIEND)[1]
+        self.assertEqual((st["ready"], st["pending"], st["agent"]), (True, False, False))
+
+
+class FriendNoAdopt(Base):
+    env = {"FRIENDS_CAN_SWITCH": "true"}
+
+    def tearDown(self):
+        import os
+        os.environ["FRIENDS_CAN_SWITCH"] = "false"
+
+    def test_friend_cannot_adopt_disk_world(self):
+        import time
+        self.api.inst["status"] = "RUNNING"
+        self.api.guest = {"at": int(time.time()), "rev": 0, "world": "world", "phase": "idle",
+                          "worlds": [{"name": "world"}, {"name": "copied-in"}], "disk": None}
+        self.assertEqual(call(self.main, "POST", "/api/world/switch", FRIEND, {"name": "copied-in"})[0], 404)
+        self.assertEqual(call(self.main, "POST", "/api/world/switch", OWNER, {"name": "copied-in"})[0], 200)
 
 
 class Players(Base):

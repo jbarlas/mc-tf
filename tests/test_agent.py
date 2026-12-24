@@ -10,6 +10,7 @@ class AgentFiles(unittest.TestCase):
         self.a = load_agent()
         self.tmp = tempfile.TemporaryDirectory()
         self.data = self.tmp.name
+        self.a.DATA = self.data
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -56,13 +57,36 @@ class AgentFiles(unittest.TestCase):
     def test_usable_target(self):
         self.world("real")
         self.world("half", level=False)
-        cfg = {"worlds": {"half": {}}}
-        self.assertTrue(self.a.usable_target("real", cfg, self.data))
-        self.assertTrue(self.a.usable_target("brand-new", cfg, self.data))
-        self.assertTrue(self.a.usable_target("half", cfg, self.data))      # known, interrupted first start
-        self.world("stray", level=False)
-        self.assertFalse(self.a.usable_target("stray", cfg, self.data))    # unknown folder without level.dat
-        self.assertFalse(self.a.usable_target("config", cfg, self.data))
+        open(os.path.join(self.data, "half", self.a.MARKER), "w").close()
+        self.assertTrue(self.a.usable_target("real", self.data))
+        self.assertTrue(self.a.usable_target("brand-new", self.data))
+        self.assertTrue(self.a.usable_target("half", self.data))       # agent-made, first start interrupted
+        self.world("journeymap", level=False)
+        self.assertFalse(self.a.usable_target("journeymap", self.data))  # a mod's folder: never a world
+        self.assertFalse(self.a.usable_target("config", self.data))
+        self.assertEqual(self.a.scan_others(self.data), ["journeymap"])
+
+    def test_mod_folder_never_becomes_a_world_or_gets_deleted(self):
+        self.world("cur")
+        self.world("schematics", level=False)
+        open(os.path.join(self.data, "schematics", "build.nbt"), "w").close()
+        cfg = {"world": "schematics", "worlds": {"schematics": {}, "cur": {}}}
+        self.assertEqual(self.a.choose_world(cfg, "cur"), "cur")      # refused, stays on the old world
+        self.assertFalse(self.a.delete_world("schematics", {"cur"}, self.data))
+        self.assertTrue(os.path.exists(os.path.join(self.data, "schematics", "build.nbt")))
+
+    def test_prepare_world_dir_marks_new_worlds(self):
+        self.a.prepare_world_dir("fresh", self.data)
+        self.assertTrue(os.path.isfile(os.path.join(self.data, "fresh", self.a.MARKER)))
+        self.assertTrue(self.a.usable_target("fresh", self.data))
+        self.assertTrue(self.a.delete_world("fresh", set(), self.data))  # never-started agent world can go
+        self.assertFalse(os.path.exists(os.path.join(self.data, "fresh")))
+
+    def test_trailing_newline_rejected(self):
+        for name in ("world\n", "abc\n"):
+            self.assertFalse(self.a.valid_world_name(name))
+        self.assertEqual(self.a.clean_players([{"name": "bob\n"}, {"name": "Bob_1"}]), [{"name": "Bob_1", "op": False}])
+        self.assertIsNone(self.a.clean_world({"seed": "123\n"}))
 
     def test_scan_worlds(self):
         self.world("aa")
@@ -96,6 +120,9 @@ class AgentCommands(unittest.TestCase):
         self.a.APPLIED = os.path.join(self.tmp.name, "applied.json")
         self.a.RUN_DIR = self.tmp.name
         self.a.DATA = self.tmp.name
+        self.reports = []
+        self.a.report = lambda applied, phase="idle", seconds=0, error=None, rescan=True: \
+            self.reports.append((applied["rev"], applied["world"], phase, seconds))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -128,6 +155,68 @@ class AgentCommands(unittest.TestCase):
         self.assertIn("LEVEL=two\n", open(self.a.WORLD_ENV).read())
         self.assertFalse(os.path.exists(self.a.BUSY))
         self.assertTrue(all(isinstance(c, list) for c in self.cmds))
+        # Progress carries the new rev (picked up) and the old world until it restarts.
+        self.assertEqual(self.reports[0], (2, "one", "warn", 30))
+        self.assertIn((2, "one", "stopping", 0), self.reports)
+        self.assertIn((2, "two", "starting", 0), self.reports)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, "two", self.a.MARKER)))
+
+    def test_countdown_when_player_count_unknown(self):
+        real = self.a.run
+
+        def no_monitor(args, timeout=120):
+            r = real(args, timeout)
+            if "mc-monitor" in args:
+                r.returncode = 1
+            return r
+        self.a.run = no_monitor
+        cfg = {"rev": 2, "world": "two", "worlds": {}, "players": [], "delete": []}
+        self.a.apply(cfg, {"rev": 1, "world": "one", "players": []})
+        self.assertTrue(any(c[4:5] == ["say"] for c in self.cmds))
+
+
+class Render(unittest.TestCase):
+    def setUp(self):
+        self.a = load_agent()
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.a.WORLD_ENV, self.a.APPLIED, self.a.RUN_DIR, self.a.DATA = (
+            os.path.join(d, "world.env"), os.path.join(d, "applied.json"), d, os.path.join(d, "data"))
+        os.mkdir(self.a.DATA)
+        self.a.time.sleep = lambda s: None
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fail_metadata(self, *a, **k):
+        raise OSError("metadata down")
+
+    def test_metadata_failure_keeps_previous_world_env(self):
+        env = "LEVEL=keep\nWHITELIST=Abc,Def\nOPS=Abc\n"
+        open(self.a.WORLD_ENV, "w").write(env)
+        os.makedirs(os.path.join(self.a.DATA, "old"))
+        open(os.path.join(self.a.DATA, "old", "level.dat"), "w").close()
+        self.a.get_attributes = self.fail_metadata
+        self.a.do_render(tries=2)
+        self.assertEqual(open(self.a.WORLD_ENV).read(), env)             # untouched
+        self.assertTrue(os.path.isdir(os.path.join(self.a.DATA, "old")))  # nothing deleted
+        applied = self.a.load_applied()
+        self.assertEqual((applied["rev"], applied["world"]), (-1, "keep"))
+        self.assertEqual(applied["players"], [{"name": "Abc", "op": True}, {"name": "Def", "op": False}])
+
+    def test_metadata_failure_on_first_boot_refuses_to_guess(self):
+        self.a.get_attributes = self.fail_metadata
+        with self.assertRaises(SystemExit):
+            self.a.do_render(tries=1)
+        self.assertFalse(os.path.exists(self.a.WORLD_ENV))
+
+    def test_render_from_metadata(self):
+        import json
+        self.a.get_attributes = lambda *a, **k: ({"mc-defaults": json.dumps(
+            {"world": "world", "players": [{"name": "Abc", "op": True}]})}, "e")
+        self.a.do_render()
+        self.assertIn("LEVEL=world\nMODE=survival", open(self.a.WORLD_ENV).read())
+        self.assertTrue(os.path.isfile(os.path.join(self.a.DATA, "world", self.a.MARKER)))
 
 
 if __name__ == "__main__":

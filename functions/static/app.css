@@ -225,3 +225,4 @@ body:not(.owner) #stopBtn, body:not(.owner) #delBtn, body:not(.owner) .disk,
 body:not(.owner) #friendsNote, body:not(.owner) .tabs .btn:not([data-tab="worlds"]) { display: none; }
 .row-actions .btn { min-width: 0; overflow-wrap: anywhere; }
 .menu-panel summary { font: 10px/1.5 var(--pix); color: #ffd36b; cursor: pointer; margin: 14px 0 8px; }
+#agentErr { color: #ffb4a8; font: 12px/1.5 var(--body); margin: 0 0 8px; } #agentErr:empty { display: none; }

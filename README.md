@@ -362,7 +362,11 @@ Keep tfvars values in GitHub environment secrets, and protect the environment wi
   changes a server whose owner has already saved settings on the page (Terraform ignores `mc-config`).
 - `extra_env` can no longer set `LEVEL`, `MODE`, `DIFFICULTY`, `HARDCORE`, `LEVEL_TYPE`, `SEED`,
   `WHITELIST` or `OPS`; set them per world on the page instead.
-- The VM picks up the new startup script (and `mc-agent`) at its next start.
+- The VM picks up the new startup script (and `mc-agent`) at its next start. **If it is running when
+  you apply, stop it and start it again** from the page: until then there is no agent, so world
+  switches, live player changes and deletions wait (a plain start still works).
+- If the agent hits a problem (for example a world folder that isn't a world), the owner sees its
+  message in Owner tools and on the title screen; details are in `journalctl -u mc-agent` on the VM.
 
 ## Troubleshooting
 

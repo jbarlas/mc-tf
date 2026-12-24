@@ -45,6 +45,7 @@ COMPOSE = MNT + "/compose.yml"
 WORLD_ENV = MNT + "/world.env"
 RUN_DIR = "/run/mc-agent"
 APPLIED = RUN_DIR + "/applied.json"
+MARKER = ".mc-agent-world"           # in a world folder the agent created
 BUSY = "/run/mc-agent.busy"         # mc-autooff holds off while this is fresh
 ARMED = "/run/mc-autooff.armed"     # startup script finished this boot
 MD = "http://metadata.google.internal/computeMetadata/v1/instance"
@@ -53,9 +54,10 @@ REPORT_EVERY = 60
 COUNTDOWN = (30, 20, 10, 5, 4, 3, 2, 1)
 
 # ---- validation (keep identical to functions/main.py) -----------------------
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
-SEED_RE = re.compile(r"^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$")
-USER_RE = re.compile(r"^[A-Za-z0-9_]{3,16}$")
+# Used with fullmatch; \Z (not $) as well, since "$" would accept a trailing newline.
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}\Z")
+SEED_RE = re.compile(r"^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})\Z")
+USER_RE = re.compile(r"^[A-Za-z0-9_]{3,16}\Z")
 MODES = ("survival", "creative", "adventure")
 DIFFICULTIES = ("peaceful", "easy", "normal", "hard")
 LEVEL_TYPES = ("normal", "flat", "amplified", "large_biomes")
@@ -70,7 +72,7 @@ MAX_DELETE = 20
 
 
 def valid_world_name(name):
-    return isinstance(name, str) and bool(NAME_RE.match(name)) and name not in RESERVED
+    return isinstance(name, str) and bool(NAME_RE.fullmatch(name)) and name not in RESERVED
 
 
 def clean_world(w):
@@ -82,7 +84,7 @@ def clean_world(w):
     ltype = w.get("level_type", "normal")
     hard = w.get("hardcore", False)
     created = w.get("created", 0)
-    if not isinstance(seed, str) or (seed and not SEED_RE.match(seed)):
+    if not isinstance(seed, str) or (seed and not SEED_RE.fullmatch(seed)):
         return None
     if mode not in MODES or diff not in DIFFICULTIES or ltype not in LEVEL_TYPES:
         return None
@@ -100,7 +102,7 @@ def clean_players(players):
         if not isinstance(p, dict):
             continue
         name, op = p.get("name"), p.get("op", False)
-        if isinstance(name, str) and USER_RE.match(name) and isinstance(op, bool) and name.lower() not in seen:
+        if isinstance(name, str) and USER_RE.fullmatch(name) and isinstance(op, bool) and name.lower() not in seen:
             seen.add(name.lower())
             out.append({"name": name, "op": op})
     return out
@@ -185,8 +187,9 @@ def write_atomic(path, text, mode=0o644):
 
 # ---- the world folders -------------------------------------------------------
 
-def world_dir_state(name, data=DATA):
+def world_dir_state(name, data=None):
     """'missing', 'world' (real dir with level.dat) or 'other' (anything else)."""
+    data = data or DATA
     path = os.path.join(data, name)
     if not os.path.lexists(path):
         return "missing"
@@ -195,29 +198,47 @@ def world_dir_state(name, data=DATA):
     return "world" if os.path.isfile(os.path.join(path, "level.dat")) else "other"
 
 
-def usable_target(name, cfg, data=DATA):
+def usable_target(name, data=None):
     """May the server run on this world? New (missing) or an existing world.
 
-    A folder that exists without level.dat is only used if it is a world the
-    page knows about (a fresh world whose first start was interrupted).
+    A folder without level.dat is only used if the agent created it for a new
+    world (MARKER inside: its first start was interrupted). Anything else, such
+    as a mod's data folder, is never turned into a world, so a later delete
+    can't remove someone else's files.
     """
+    data = data or DATA
     if not valid_world_name(name):
         return False
     state = world_dir_state(name, data)
     if state in ("missing", "world"):
         return True
     path = os.path.join(data, name)
-    return name in cfg["worlds"] and not os.path.islink(path) and os.path.isdir(path)
+    return (not os.path.islink(path) and os.path.isdir(path)
+            and os.path.isfile(os.path.join(path, MARKER)))
 
 
-def delete_world(name, protected, data=DATA):
+def prepare_world_dir(name, data=None):
+    """Create a new world's folder with MARKER, owned like /data (the server's user)."""
+    data = data or DATA
+    path = os.path.join(data, name)
+    if os.path.lexists(path):
+        return
+    st = os.stat(data)
+    os.mkdir(path, 0o755)
+    open(os.path.join(path, MARKER), "w").close()
+    for p in (path, os.path.join(path, MARKER)):
+        os.chown(p, st.st_uid, st.st_gid)
+
+
+def delete_world(name, protected, data=None):
     """Remove one world (and its dimension folders). Returns True if it's gone."""
+    data = data or DATA
     if not valid_world_name(name) or name in protected:
         return False
     state = world_dir_state(name, data)
     if state == "missing":
         return True
-    if state != "world":
+    if state != "world" and not usable_target(name, data):  # a world the agent made but never started is fine
         log(f"not deleting {name}: not a world folder")
         return False
     for n in (name, name + "_nether", name + "_the_end"):
@@ -240,7 +261,19 @@ def dir_mb(path):
     return total // 1_000_000
 
 
-def scan_worlds(data=DATA):
+def scan_others(data=None):
+    """Names a new world can't take: entries under /data that aren't worlds."""
+    data = data or DATA
+    try:
+        names = sorted(os.listdir(data))
+    except OSError:
+        return []
+    return [n for n in names if valid_world_name(n) and world_dir_state(n, data) == "other"
+            and not usable_target(n, data)][:200]
+
+
+def scan_worlds(data=None):
+    data = data or DATA
     out = []
     try:
         names = sorted(os.listdir(data))
@@ -279,11 +312,12 @@ def get_attributes(etag=None, wait=55):
         return json.loads(body), r.headers.get("ETag")
 
 
-_last_report = {}
+_scan = [0.0, [], []]  # time, worlds, others: walking big worlds is slow, so at most once a minute
 
 
-def report(applied, phase="idle", seconds=0, error=None, force=False):
-    global _last_report
+def report(applied, phase="idle", seconds=0, error=None, rescan=True):
+    if rescan or time.time() - _scan[0] > REPORT_EVERY:
+        _scan[:] = [time.time(), scan_worlds(), scan_others()]
     try:
         st = os.statvfs(MNT)
         disk = {"used_mb": (st.f_blocks - st.f_bfree) * st.f_frsize // 1_000_000,
@@ -291,9 +325,8 @@ def report(applied, phase="idle", seconds=0, error=None, force=False):
     except OSError:
         disk = None
     state = {"v": 1, "at": int(time.time()), "rev": applied.get("rev", 0), "world": applied.get("world"),
-             "phase": phase, "seconds": seconds, "worlds": scan_worlds(), "disk": disk,
+             "phase": phase, "seconds": seconds, "worlds": _scan[1], "others": _scan[2], "disk": disk,
              "error": (error or "")[:200]}
-    _last_report = state
     try:
         req = urllib.request.Request(MD + "/guest-attributes/mc/state", data=json.dumps(state).encode(),
                                      headers=HDR, method="PUT")
@@ -319,10 +352,11 @@ def container_running():
 
 
 def online_players():
+    """Players online, or None if the server didn't answer (then assume someone might be)."""
     r = run(["docker", "exec", "mc", "mc-monitor", "status", "--host", "localhost", "--port", "25565",
              "--timeout", "5s"], 30)
     m = re.search(r"\bonline=(\d+)", r.stdout) if r and r.returncode == 0 else None
-    return int(m.group(1)) if m else 0
+    return int(m.group(1)) if m else None
 
 
 RCON_ACTIONS = {"say", "whitelist add", "whitelist remove", "op", "deop"}
@@ -331,7 +365,7 @@ RCON_ACTIONS = {"say", "whitelist add", "whitelist remove", "op", "deop"}
 def rcon(action, arg):
     assert action in RCON_ACTIONS
     if action != "say":
-        assert USER_RE.match(arg)
+        assert USER_RE.fullmatch(arg)
     r = run(["docker", "exec", "mc", "rcon-cli", *action.split(), arg], 30)
     return bool(r and r.returncode == 0)
 
@@ -367,10 +401,10 @@ def save_applied(applied):
 
 
 def choose_world(cfg, fallback):
-    if usable_target(cfg["world"], cfg):
+    if usable_target(cfg["world"]):
         return cfg["world"]
     log(f"refusing world {cfg['world']!r}: its folder isn't a world")
-    return fallback if fallback and usable_target(fallback, cfg) else None
+    return fallback if fallback and usable_target(fallback) else None
 
 
 def world_settings(cfg, name):
@@ -378,18 +412,54 @@ def world_settings(cfg, name):
                                       "level_type": "normal", "hardcore": False, "created": 0}
 
 
-def do_render():
-    """Before the server starts: deletions, then world.env."""
+def read_env(path=None):
+    """LEVEL / WHITELIST / OPS from an existing world.env, re-validated."""
+    vals = {}
+    with open(path or WORLD_ENV) as f:
+        for line in f:
+            k, sep, v = line.rstrip("\n").partition("=")
+            if sep:
+                vals[k] = v
+    world = vals.get("LEVEL")
+    if not valid_world_name(world):
+        raise ValueError("no valid LEVEL")
+    ops = set(filter(None, vals.get("OPS", "").split(",")))
+    players = clean_players([{"name": n, "op": n in ops} for n in vals.get("WHITELIST", "").split(",") if n])
+    return world, players
+
+
+def do_render(tries=10):
+    """Before the server starts: deletions, then world.env.
+
+    Fails closed: if the settings can't be read, the previous world.env (and
+    its allowlist) is kept and nothing is deleted. The running agent applies
+    the real settings as soon as metadata answers (rev -1 never matches).
+    """
     os.makedirs(RUN_DIR, exist_ok=True)
-    try:
-        attrs, _ = get_attributes()
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        log(f"metadata unavailable ({exc}); keeping the previous world.env")
-        attrs = {}
+    attrs = None
+    for i in range(tries):
+        try:
+            attrs, _ = get_attributes()
+            break
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log(f"metadata unavailable ({exc}); retrying")
+            time.sleep(3)
+    if attrs is None:
+        try:
+            world, players = read_env()
+        except (OSError, ValueError) as exc:
+            # First boot and no settings: don't start a server with a guessed allowlist.
+            raise SystemExit(f"mc-agent: no settings and no previous world.env ({exc})")
+        save_applied({"rev": -1, "world": world, "players": players})
+        log(f"keeping the previous world.env ({world})")
+        return
     cfg = load_cfg(attrs)
     world = choose_world(cfg, None) or parse_defaults(attrs.get("mc-defaults"))["world"]
+    if not usable_target(world):
+        raise SystemExit(f"mc-agent: world folder {world!r} isn't a world; not starting")
     for name in cfg["delete"]:
         delete_world(name, {world})
+    prepare_world_dir(world)
     write_atomic(WORLD_ENV, render_env(world, world_settings(cfg, world), cfg["players"]))
     save_applied({"rev": cfg["rev"], "world": world, "players": cfg["players"]})
     log(f"rendered world.env for {world} (rev {cfg['rev']})")
@@ -416,19 +486,26 @@ def apply_players(old, new):
 
 
 def switch_world(applied, cfg, target):
-    """Countdown (if players are online), save & stop, restart on target."""
+    """Countdown (if players are online), save & stop, restart on target.
+
+    Progress is reported with the new rev (picked up) and the old world (still
+    running), so the page can show the countdown and knows when it's done.
+    """
+    picked = dict(applied, rev=cfg["rev"])
     open(BUSY, "w").close()
     try:
-        if container_running() and online_players() > 0:
+        online = online_players() if container_running() else 0
+        if online is None or online > 0:
             for i, n in enumerate(COUNTDOWN):
-                report(applied, "warn", n)
+                report(picked, "warn", n, rescan=False)
                 rcon("say", f"Switching to world {target} in {n} second{'s' if n != 1 else ''}")
                 time.sleep(n - (COUNTDOWN[i + 1] if i + 1 < len(COUNTDOWN) else 0))
             rcon("say", "Saving the world. Rejoin in a few minutes!")
-        report(applied, "stopping")
+        report(picked, "stopping", rescan=False)
         compose("stop", "-t", "60", timeout=120)
+        prepare_world_dir(target)
         write_atomic(WORLD_ENV, render_env(target, world_settings(cfg, target), cfg["players"]))
-        report(applied, "starting")
+        report(dict(picked, world=target), "starting", rescan=False)
         compose("up", "-d", "--force-recreate", timeout=600)
     finally:
         try:
@@ -487,7 +564,7 @@ def do_run():
                 report(applied, "error", error=error)
                 last = time.time()
                 continue
-            report(applied, error=error)
+            report(applied, "error" if error else "idle", error=error)
             last = time.time()
         elif time.time() - last >= REPORT_EVERY:
             report(applied, "error" if error else "idle", error=error)

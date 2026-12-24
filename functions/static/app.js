@@ -50,6 +50,7 @@ function plaqueState() {
   if (s === "RUNNING") {
     if (st.phase && st.phase.name === "warn") return ["SWITCHING SOON", "Players are being warned in chat.", "starting"];
     if (st.phase && st.phase.name === "stopping") return ["SAVING", "Saving the world before switching...", "stopping"];
+    if (st.running_world && st.running_world !== st.world && !st.agent_error) return ["SWITCHING WORLDS", "Loading " + st.world + "...", "booting"];
     if (st.ready && !busyPhase()) return ["READY!", null, "ready"];
     return ["LOADING WORLD", null, "booting"];
   }
@@ -59,7 +60,8 @@ function render() {
   const owner = st && st.role === "owner";
   document.body.classList.toggle("owner", !!owner);
   document.body.classList.toggle("can-switch", !!(st && (owner || st.friends_can_switch)));
-  if (st && titleFor !== st.world) { titleFor = st.world; drawTitle(st.world); document.title = st.world + " · Minecraft server"; }
+  const shown = st && (st.running_world || st.world);
+  if (st && titleFor !== shown) { titleFor = shown; drawTitle(shown); document.title = shown + " · Minecraft server"; }
   const [label, line, cls] = plaqueState();
   $("plaque").className = "plaque st-" + cls;
   $("statusText").textContent = label;
@@ -82,6 +84,8 @@ function render() {
   $("friendsNote").textContent = st && st.friends_can_switch
     ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
     : "Friends can start the current world only (friends_can_switch_worlds = false).";
+  $("agentErr").textContent = owner && st.agent_error ? "Server: " + st.agent_error : "";
+  if (owner && st.agent_error && !seq && !$("msgLine").textContent) say("Server: " + st.agent_error, true);
   if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
   renderWorlds(); renderPlayers(); renderBudget();
 }
@@ -110,13 +114,20 @@ function beginSeq(kind, world, generate) {
   if (kind === "start") steps = ["wake", "load", "ready"];
   else if (wasRunning) steps = ["save", ...(online > 0 ? ["warn"] : []), "stop", generate ? "gen" : "load", "ready"];
   else steps = ["save", "wake", generate ? "gen" : "load", "ready"];
-  seq = { steps, at: 0, world, began: Date.now(), error: null };
+  seq = { kind, steps, at: 0, world, began: Date.now(), error: null };
   $("loadErr").textContent = ""; $("loadErr").classList.add("hide");
   showScreen("loadingScreen"); paintSeq();
 }
+function seqDone() {
+  const s = st;
+  if (!(s.status === "RUNNING" && s.ready && !busyPhase())) return false;
+  // A plain start is done when Minecraft answers. A switch or new world is
+  // done when the VM agent reports that world running.
+  return seq.kind === "start" || (s.agent && !s.pending && s.running_world === seq.world);
+}
 function stepNow() {
   const s = st;
-  if (s.status === "RUNNING" && s.ready && s.world === seq.world && !s.pending && !busyPhase()) return "ready";
+  if (seqDone()) return "ready";
   if (s.pending) return "save";
   if (s.phase && s.phase.name === "warn") return "warn";
   if (s.phase && s.phase.name === "stopping") return "stop";
@@ -126,6 +137,10 @@ function stepNow() {
 }
 function followSeq() {
   if (seq.error) return;
+  if (seq.kind !== "start" && st.agent && !st.pending && st.phase && st.phase.name === "error" && st.running_world !== seq.world) {
+    failSeq(st.agent_error ? "The server couldn't do that: " + st.agent_error : "The server couldn't switch worlds. The owner can check the VM's mc-agent log.");
+    paintSeq(); return;
+  }
   const k = stepNow(), idx = seq.steps.indexOf(k);
   if (idx > seq.at) seq.at = idx;
   if (k === "ready") {
@@ -265,7 +280,7 @@ function renderWorlds() {
     li.setAttribute("aria-selected", w.name === selected ? "true" : "false");
     const n = document.createElement("span"); n.className = "wn"; n.textContent = w.name;
     const b = document.createElement("span");
-    if (w.name === st.world) { b.className = "badge"; b.textContent = "CURRENT"; }
+    if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
     const m = document.createElement("span"); m.className = "wm";
     m.textContent = st.role === "owner"
       ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played), fmtSize(w.mb), w.seed ? "seed " + w.seed : ""].filter(Boolean).join(" \u00b7 ")
