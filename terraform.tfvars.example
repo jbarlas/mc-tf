@@ -10,6 +10,7 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # Owner sign-in (README "Owner sign-in"). Until both are set, Owner tools are off.
 # owner_emails           = ["you@gmail.com"]                                  # your Google account
 # google_oauth_client_id = "000000000000-xxxxxxxx.apps.googleusercontent.com" # from the console, once
+# moderator_emails       = ["a-friend@gmail.com"]                             # optional helpers (README "Moderators")
 
 # Optional overrides (defaults shown in variables.tf)
 # gcp_region            = "us-west1"

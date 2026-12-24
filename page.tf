@@ -283,6 +283,7 @@ resource "google_cloudfunctions2_function" "page" {
       EXPORT_BUCKET    = google_storage_bucket.world_exports.name
       EXPORT_MAX_GB    = tostring(var.export_max_gb)
       PAGE_SA          = google_service_account.page.email
+      MODERATOR_EMAILS = join(",", [for e in var.moderator_emails : lower(e)])
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.
@@ -305,6 +306,10 @@ resource "google_cloudfunctions2_function" "page" {
     precondition {
       condition     = (var.google_oauth_client_id == "") == (length(var.owner_emails) == 0)
       error_message = "Set google_oauth_client_id and owner_emails together (README \"Owner sign-in\"), or leave both empty (Owner tools stay off)."
+    }
+    precondition {
+      condition     = length(var.moderator_emails) == 0 || (var.google_oauth_client_id != "" && length(var.owner_emails) > 0)
+      error_message = "moderator_emails needs owner sign-in to be set up first: set google_oauth_client_id and owner_emails (README \"Owner sign-in\")."
     }
   }
 

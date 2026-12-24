@@ -8,13 +8,17 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
   server, so the token does not appear in request logs.
   - START_TOKEN ("friend") may view status and start the current world, and
     switch worlds only if FRIENDS_CAN_SWITCH is on.
+  - Either key *plus* a Google ID token for an account in MODERATOR_EMAILS is a
+    moderator: players and operators, switching worlds, start and stop, logs
+    and activity; never deleting or creating worlds, the budget, or roles.
   - OWNER_TOKEN *plus* a Google ID token for an account in OWNER_EMAILS (the
     ``X-Google-Token`` header) is the owner, who may also stop, start despite
     the budget lock, create, switch and delete worlds, and edit the allowlist
     and operators. Owner-only data (worlds, seeds, disk, players, budget,
     activity) is only ever returned to the owner. OWNER_TOKEN without a valid sign-in is
     treated exactly like START_TOKEN. caller_role() is the one place that
-    decides this; every action receives the role it returns.
+    decides the role; PERMS says what each role may do, and every action and
+    owner/moderator field asks may()/denied() with the role it was given.
 * ``budget_stop``: Pub/Sub (billing budget notifications). Records the latest
   spend as VM labels. Once actual spend reaches the budget it stops the VM,
   closes the page to everyone (owner included) and labels the VM budget-locked;
@@ -584,8 +588,9 @@ def clean_logs(v):
 
 
 def logs_view(role):
-    if role != "owner":
-        return _bad("Only the owner can read the logs.", 403)
+    no = denied(role, "logs", "read the logs")
+    if no:
+        return no
     inst = get_instance()
     running = inst.get("status") == "RUNNING"
     with _guest_lock:
@@ -727,15 +732,20 @@ def _key_role(key):
     return None
 
 
-# ---- Google sign-in for the owner ---------------------------------------------
-# The owner link's key is not enough for owner actions: the caller must also
-# send a Google ID token (from Google Identity Services on the page) for an
-# account in OWNER_EMAILS. If sign-in isn't configured, nobody is the owner.
+# ---- Google sign-in for the owner and moderators --------------------------------
+# A key alone is a friend. The owner is the owner key plus a Google ID token
+# (from Google Identity Services on the page) for an account in OWNER_EMAILS.
+# A moderator is either key plus a token for an account in MODERATOR_EMAILS.
+# If sign-in isn't configured, nobody is the owner or a moderator.
 
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 OWNER_EMAILS = frozenset(e.strip().lower() for e in os.environ.get("OWNER_EMAILS", "").split(",") if e.strip())
 CLIENT_ID_RE = re.compile(r"[0-9]{6,30}-[a-z0-9]{16,64}\.apps\.googleusercontent\.com\Z")
 SIGNIN_READY = bool(CLIENT_ID_RE.fullmatch(GOOGLE_CLIENT_ID)) and bool(OWNER_EMAILS)
+# Moderators exist only on top of a working owner sign-in. An address in both lists is an owner.
+MODERATOR_EMAILS = frozenset(
+    e.strip().lower() for e in os.environ.get("MODERATOR_EMAILS", "").split(",") if e.strip()
+) - OWNER_EMAILS if SIGNIN_READY else frozenset()
 # A compact JWT: three base64url parts. Google's ID tokens are about 1.2 kB.
 ID_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{1,3072}\.[A-Za-z0-9_-]{1,512}\Z")
 GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v1/certs"  # x509 PEM by key id
@@ -789,75 +799,133 @@ def _verified_claims(token, certs):
     return claims if isinstance(claims, dict) else None
 
 
-def google_signin(token):
-    """Is this ID token a current sign-in by an owner account? Returns a fixed state:
+def google_account(token):
+    """Whose current Google sign-in is this ID token? Returns (state, e-mail).
 
-    ok       valid and the account is in OWNER_EMAILS
+    The e-mail (lower case) is given only with state "ok". States are fixed:
+
+    ok       a valid token for this page, for a Google account with a verified e-mail
     off      sign-in isn't configured (no client ID or no owner e-mails)
     needed   no token sent
     invalid  not a valid, unexpired Google ID token for this page (sign in again)
-    denied   a valid sign-in, but not an owner account
+    denied   a valid token, but without a verified e-mail address
     error    Google's certificates couldn't be fetched
+
+    Whether that account is anybody here is caller_role()'s business.
     """
     if not SIGNIN_READY:
-        return "off"
+        return "off", None
     if not token:
-        return "needed"
+        return "needed", None
     if not isinstance(token, str) or len(token) > 4096 or not ID_TOKEN_RE.fullmatch(token):
-        return "invalid"
+        return "invalid", None
     certs = google_certs()
     if certs is None:
-        return "error"
+        return "error", None
     claims = _verified_claims(token, certs)
     if claims is None:
         newer = google_certs(refresh=True)  # Google may have rotated to a key we haven't seen
         if newer is not certs:
             claims = _verified_claims(token, newer)
     if claims is None:
-        return "invalid"
+        return "invalid", None
     # Don't rely on the library alone for the claims that matter.
     exp = claims.get("exp")
     if claims.get("aud") != GOOGLE_CLIENT_ID or claims.get("iss") not in GOOGLE_ISSUERS:
-        return "invalid"
+        return "invalid", None
     if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp + CLOCK_SKEW <= time.time():
-        return "invalid"
+        return "invalid", None
     email = claims.get("email")
-    if claims.get("email_verified") is not True or not isinstance(email, str) or email.lower() not in OWNER_EMAILS:
-        return "denied"
-    return "ok"
+    if claims.get("email_verified") is not True or not isinstance(email, str) or not email:
+        return "denied", None
+    return "ok", email.lower()
 
 
 def caller_role(request):
-    """THE authorisation check: (role, sign-in state) for a request.
+    """THE authorisation check: (role, sign-in) for a request.
 
-    role is "owner" only with the owner key AND a valid Google sign-in by an
-    owner account. The owner key alone is a "friend", exactly like the friend
-    key; no key is None. Every owner-only action and field tests
-    `role == "owner"` on the role returned here, so new owner actions need
-    nothing else. The sign-in state (see google_signin) is None unless the
-    owner key was sent: only that link is ever told about sign-in, and tokens
-    from anyone else are never even looked at.
+    role is one of None (no valid key), "friend", "moderator", "owner":
+
+    owner      the owner key AND a valid Google sign-in by an account in OWNER_EMAILS
+    moderator  either key AND a valid Google sign-in by an account in MODERATOR_EMAILS
+               (an owner account with only the friend key is a moderator too:
+               the owner key is still what makes an owner)
+    friend     a valid key and nothing more; that includes the owner key alone
+
+    What a role may do is PERMS, below; nothing else decides it.
+
+    sign-in is what the page is told about signing in: {"state", "prompt"}.
+    state is google_account()'s, plus "denied" for an account that is nobody
+    here. prompt says whether the page should ask straight away (owner link)
+    or only when the visitor asks to sign in (friend link). It is None when
+    this link is not offered sign-in at all: the friend key while there are no
+    moderators. Then a token is never even looked at.
     """
-    role = _key_role(request.headers.get("X-Key"))
-    if role != "owner":
-        return role, None
-    state = google_signin(request.headers.get("X-Google-Token"))
-    return ("owner" if state == "ok" else "friend"), state
+    key = _key_role(request.headers.get("X-Key"))
+    if key is None:
+        return None, None
+    if key == "friend" and not MODERATOR_EMAILS:
+        return "friend", None
+    state, email = google_account(request.headers.get("X-Google-Token"))
+    role = "friend"
+    if state == "ok":
+        if key == "owner" and email in OWNER_EMAILS:
+            role = "owner"
+        elif email in MODERATOR_EMAILS or email in OWNER_EMAILS:
+            role = "moderator"
+        else:
+            state = "denied"
+    return role, {"state": state, "prompt": key == "owner"}
 
 
-def is_owner(role):
-    """Is this caller the owner? The ONE place that decides it: every owner-only action goes
-    through owner_only() below, and every owner-only field or exemption asks this. A further
-    check (e.g. a sign-in on top of the owner key) belongs where `role` is worked out, in
-    caller_role() above (which already requires the Google sign-in), never at the call sites."""
-    return role == "owner"
+# ---- What each role may do -------------------------------------------------------
+# The one table. A permission that isn't listed here is refused for everyone
+# (may() raises, so a typo can't open anything), and a role that isn't listed
+# for a permission doesn't have it. The page gets the caller's own list
+# ("can" in the status) only to hide what wouldn't work; the server never trusts it.
+_ALL, _STAFF, _OWNER = ("friend", "moderator", "owner"), ("moderator", "owner"), ("owner",)
+PERMS = {
+    "start": _ALL,                  # start the current world (friends: rate limited)
+    "start.unlimited": _STAFF,      # no start cooldown / hourly cap
+    "stop": _STAFF,
+    "world.switch": _STAFF,         # friends too if FRIENDS_CAN_SWITCH (see may())
+    "world.adopt": _OWNER,          # switch to a folder found on disk that isn't in the settings yet
+    "world.create": _OWNER,
+    "world.delete": _OWNER,
+    "worlds.detail": _OWNER,        # seeds, sizes, disk use
+    "players": _STAFF,              # the allowlist and operators, and seeing them
+    "online.names": _STAFF,         # friends too if SHOW_ONLINE_NAMES
+    "logs": _STAFF,
+    "activity": _STAFF,
+    "budget.view": _OWNER,
+    "budget.override": _OWNER,      # start despite the budget lock
+    "roles.view": _OWNER,           # the moderator list (changed only in terraform.tfvars)
+    # Backups: moderators may look at the list and take one now, nothing more.
+    "backup.list": _STAFF,
+    "backup.now": _STAFF,
+    "backup.restore": _OWNER,
+    "backup.export": _OWNER,        # zip a world and download it
+}
 
 
-def owner_only(role, what):
-    """The owner gate for actions and views. None if `role` may do it, else the (code, body) to answer with."""
-    if not is_owner(role):
-        return 403, {"error": f"Only the owner can {what}."}
-    return None
+def may(role, perm):
+    """May `role` do `perm`? Unknown permissions raise; unknown roles may do nothing."""
+    allowed = PERMS[perm]
+    if perm == "world.switch" and FRIENDS_CAN_SWITCH:
+        allowed = _ALL
+    return role in allowed
+
+
+def denied(role, perm, what):
+    """None if `role` may do `perm`, else the 403 (code, body) to answer with."""
+    if may(role, perm):
+        return None
+    who = "the owner" if PERMS[perm] == _OWNER else "the owner or a moderator"
+    return 403, {"error": f"Only {who} can {what}."}
+
+
+def permissions(role):
+    return sorted(p for p in PERMS if may(role, p))
 
 
 def _parse_ts(ts):
@@ -931,9 +999,10 @@ def describe(inst, role, gs=None, cfg=None):
     # get them only if SHOW_ONLINE_NAMES is on; otherwise they see just the count.
     allowed = {p["name"].lower() for p in cfg["players"]}
     names = [n for n in stats["online"] if n.lower() in allowed] if live and ping and ping["online"] else []
-    out["online_players"] = names if is_owner(role) or SHOW_ONLINE_NAMES else []
+    out["online_players"] = names if may(role, "online.names") or SHOW_ONLINE_NAMES else []
+    out["can"] = permissions(role)
     on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
-    if is_owner(role):
+    if may(role, "worlds.detail"):
         worlds = []
         for name, w in cfg["worlds"].items():
             d = on_disk.get(name, {})
@@ -944,24 +1013,30 @@ def describe(inst, role, gs=None, cfg=None):
                 worlds.append({"name": name, "seed": "", "mode": "survival", "difficulty": "normal",
                                "level_type": "normal", "hardcore": False, "mb": d["mb"], "played": d["played"],
                                "found_on_disk": True})
-        spent, spent_at = _label_int(labels, SPEND_LABEL), _label_int(labels, SPEND_AT_LABEL)
-        out.update({
-            "worlds": worlds,
-            "disk": gs["disk"] if gs else None,
-            "players": cfg["players"],
-            "agent_error": AGENT_ERRORS[gs["error"]].format(world=cfg["world"]) if fresh and gs["error"] else None,
-            "export": gs["export"] if fresh else None,
-            "backups": bool(BACKUP_URL),
-            "budget": {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
-                       "spent_cents": spent if spent_at else None, "at": spent_at,
-                       "locked": out["budget_locked"]},
-            # Play time and history: owner only. "online" is only claimed while live.
-            "activity": {"at": stats["at"], "day": stats["day"], "live": live,
-                         "players": [dict(p, online=p["online"] and live) for p in stats["players"]],
-                         "month_seconds": stats["month_seconds"], "spark": stats["spark"]} if stats else None,
-        })
-    elif FRIENDS_CAN_SWITCH:
+        out.update({"worlds": worlds, "disk": gs["disk"] if gs else None})
+    elif may(role, "world.switch"):
         out["worlds"] = [{"name": n, "played": on_disk.get(n, {}).get("played")} for n in cfg["worlds"]]
+    if may(role, "players"):
+        out["players"] = cfg["players"]
+        # Shown to whoever can act on it (switch worlds, change players).
+        out["agent_error"] = AGENT_ERRORS[gs["error"]].format(world=cfg["world"]) if fresh and gs["error"] else None
+    if may(role, "budget.view"):
+        spent, spent_at = _label_int(labels, SPEND_LABEL), _label_int(labels, SPEND_AT_LABEL)
+        out["budget"] = {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
+                         "spent_cents": spent if spent_at else None, "at": spent_at,
+                         "locked": out["budget_locked"]}
+    if may(role, "activity"):
+        # Play time and history. "online" is only claimed while live.
+        out["activity"] = {"at": stats["at"], "day": stats["day"], "live": live,
+                           "players": [dict(p, online=p["online"] and live) for p in stats["players"]],
+                           "month_seconds": stats["month_seconds"], "spark": stats["spark"]} if stats else None
+    if may(role, "backup.list"):
+        out["backups"] = bool(BACKUP_URL)  # is the backups feature installed?
+    if may(role, "backup.export"):
+        out["export"] = gs["export"] if fresh else None  # progress of a world .zip
+    if may(role, "roles.view"):
+        # Read-only: roles change only in terraform.tfvars. Owner addresses are never sent.
+        out["moderators"] = sorted(MODERATOR_EMAILS)
     return out
 
 
@@ -1016,9 +1091,9 @@ def start_checks(inst, role):
         return 409, {"error": "A backup is being restored, so the server can't be started yet. "
                               "Try again in a few minutes."}
     locked = (inst.get("labels") or {}).get(LOCK_LABEL) == "true"
-    if locked and not is_owner(role):
+    if locked and not may(role, "budget.override"):
         return 403, {"error": "Monthly budget reached; the owner has to start it."}
-    if not is_owner(role):
+    if not may(role, "start.unlimited"):
         limited = check_rate_limit(inst)
         if limited:
             return 429, {"error": limited}
@@ -1104,7 +1179,7 @@ def apply_world_change(inst, role, cfg, message):
         err = start_checks(inst, role)
         if err:
             return err
-    elif not is_owner(role):
+    elif not may(role, "start.unlimited"):
         # A switch restarts the server for everyone: friends share the start limit.
         limited = check_rate_limit(inst)
         if limited:
@@ -1118,17 +1193,16 @@ def apply_world_change(inst, role, cfg, message):
 
 def world_switch(role, body):
     name = body.get("name")
-    if not FRIENDS_CAN_SWITCH:
-        denied = owner_only(role, "switch worlds")
-        if denied:
-            return denied
+    no = denied(role, "world.switch", "switch worlds")
+    if no:
+        return no
     if not valid_world_name(name):
         return _bad("That's not a valid world name.")
     with _action_lock:
         inst = get_instance()
         cfg, defaults = load_config(inst)
         gs = guest_state() if inst.get("status") == "RUNNING" else None
-        if name not in _known_worlds(cfg, gs) or (not is_owner(role) and name not in cfg["worlds"]):
+        if name not in _known_worlds(cfg, gs) or (not may(role, "world.adopt") and name not in cfg["worlds"]):
             return _bad("There's no world with that name.", 404)
         if name == cfg["world"]:
             if inst.get("status") in RUNNING_STATES:
@@ -1149,9 +1223,9 @@ def world_switch(role, body):
 
 
 def world_create(role, body):
-    denied = owner_only(role, "create worlds")
-    if denied:
-        return denied
+    no = denied(role, "world.create", "create worlds")
+    if no:
+        return no
     name = body.get("name")
     if not valid_world_name(name):
         return _bad("World names are 2-32 lowercase letters, digits and dashes, and can't be a reserved folder name.")
@@ -1177,9 +1251,9 @@ def world_create(role, body):
 
 
 def world_delete(role, body):
-    denied = owner_only(role, "delete worlds")
-    if denied:
-        return denied
+    no = denied(role, "world.delete", "delete worlds")
+    if no:
+        return no
     name = body.get("name")
     if not valid_world_name(name) or body.get("confirm") != name:
         return _bad("Type the world's name exactly to confirm.")
@@ -1218,9 +1292,9 @@ def mojang_lookup(name):
 
 
 def players_change(role, body):
-    denied = owner_only(role, "change the player list")
-    if denied:
-        return denied
+    no = denied(role, "players", "change the player list")
+    if no:
+        return no
     action, name = body.get("action"), body.get("name")
     if action not in ("add", "remove", "op", "deop"):
         return _bad("Unknown action.")
@@ -1407,9 +1481,9 @@ def _backup_fail(exc):
 
 
 def backups_list(role):
-    denied = owner_only(role, "see the backups")
-    if denied:
-        return denied
+    no = denied(role, "backup.list", "see the backups")
+    if no:
+        return no
     with _backup_cache_lock:
         if _backup_cache[1] is None or time.time() - _backup_cache[0] >= BACKUP_CACHE_SECONDS:
             try:
@@ -1420,9 +1494,9 @@ def backups_list(role):
 
 
 def backup_now(role, body):
-    denied = owner_only(role, "take a backup")
-    if denied:
-        return denied
+    no = denied(role, "backup.now", "take a backup")
+    if no:
+        return no
     try:
         res = call_backup("snapshot", reason="manual")
     except BackupError as exc:
@@ -1434,9 +1508,9 @@ def backup_now(role, body):
 
 
 def backup_restore(role, body):
-    denied = owner_only(role, "restore a backup")
-    if denied:
-        return denied
+    no = denied(role, "backup.restore", "restore a backup")
+    if no:
+        return no
     name = body.get("name")
     if not isinstance(name, str) or not backups.SNAP_RE.fullmatch(name):
         return _bad("Pick a backup from the list.")
@@ -1486,9 +1560,9 @@ def parse_export(raw):
 
 
 def export_start(role, body):
-    denied = owner_only(role, "download the world")
-    if denied:
-        return denied
+    no = denied(role, "backup.export", "download the world")
+    if no:
+        return no
     if not (EXPORT_BUCKET and PAGE_SA):
         return _bad("World downloads aren't set up.", 409)
     with _action_lock:
@@ -1515,9 +1589,9 @@ def export_start(role, body):
 
 
 def export_download(role, body):
-    denied = owner_only(role, "download the world")
-    if denied:
-        return denied
+    no = denied(role, "backup.export", "download the world")
+    if no:
+        return no
     inst = get_instance()
     exp = parse_export(metadata_items(inst).get(EXPORT_KEY))
     if not exp or body.get("id") != exp["id"] or time.time() - exp["at"] > EXPORT_MAX_AGE:
@@ -1682,9 +1756,10 @@ def page(request):
 
     code, out = _dispatch(request, path, role)
     if signin is not None:
-        # Owner link only: lets the page offer (or re-offer) Google sign-in.
-        # The client ID is public; the owner e-mails are never sent.
-        out["signin"] = {"state": signin, "client_id": GOOGLE_CLIENT_ID if SIGNIN_READY else None}
+        # Lets the page offer (or re-offer) Google sign-in: always on the owner
+        # link, and on the friend link only while there are moderators. The
+        # client ID is public.
+        out["signin"] = {**signin, "client_id": GOOGLE_CLIENT_ID if SIGNIN_READY else None}
     return _json(code, out)
 
 
@@ -1697,9 +1772,9 @@ def _dispatch(request, path, role):
         if path == "/api/backups":
             return backups_list(role)
         if path == "/api/start":
-            return start_vm(role)
+            return denied(role, "start", "start the server") or start_vm(role)
         if path == "/api/stop":
-            return owner_only(role, "stop the server") or stop_vm(role)
+            return denied(role, "stop", "stop the server") or stop_vm(role)
         body = _body(request)
         if body is None:
             return 400, {"error": "Bad request."}

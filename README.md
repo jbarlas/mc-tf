@@ -225,7 +225,8 @@ Owner tools need **two things**: the owner link *and* a Google sign-in with an a
 `owner_emails`. The owner link on its own behaves exactly like the friend link, so a leaked or
 forwarded owner link can't stop the server, change worlds or players, or override the budget lock.
 **Until this step is done, Owner tools are off for everyone** (`./scripts/tf.sh output owner_signin`
-says which). Friend links never need a Google account and never load anything from Google.
+says which). Friend links never need a Google account, and load nothing from Google unless someone
+presses **Moderator sign-in** (see [Moderators](#5-moderators-optional)).
 
 Google sign-in needs an OAuth client ID, which can only be created in the console (there is no
 Terraform resource for it in a personal project). Do this once, in the same project, signed in to
@@ -254,9 +255,48 @@ the console with your personal account:
 A sign-in lasts about an hour (that's how long Google's ID token is valid) and is kept for the
 browser tab only; after that the page asks you to sign in again. On the owner link the page takes
 the key out of the address bar once it has read it (it stays in that tab), so keep the link itself
-somewhere safe rather than copying it back from the browser. **Sign out of Owner tools** is at
-the bottom of Owner tools. To let a second person in, add their address to `owner_emails` (and to
-the test users) and apply.
+somewhere safe rather than copying it back from the browser. **Sign out** is at the bottom of Owner tools. To give someone else the full owner role, add their
+address to `owner_emails` (and to the test users), apply, and give them the owner link. To let
+someone help without that much power, make them a moderator instead:
+
+### 5. Moderators (optional)
+
+A moderator is a helper who signs in with their own Google account. They never get the owner link.
+
+| | Friend | Moderator | Owner |
+|---|---|---|---|
+| See status and address, start the server | yes (rate limited) | yes | yes |
+| Stop the server | | yes | yes |
+| Players: allowlist and operators | | yes | yes |
+| Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
+| Logs and Activity | | yes | yes |
+| Back up now (once backups are installed) | | yes | yes |
+| Create or delete worlds, world sizes and seeds | | | yes |
+| Restore a backup, download a world | | | yes |
+| Budget: see spend, start past the budget lock | | | yes |
+| See who the moderators are | | | yes |
+
+Nobody can change roles on the page: owners and moderators are set only in `terraform.tfvars`.
+Owner tools › **Roles** shows the moderator list, read only.
+
+**Add a moderator** (you need [Owner sign-in](#4-owner-sign-in-google) working first):
+
+1. Ask for the e-mail address of their Google account.
+2. While the sign-in app is still in **Testing** (it is, unless you published it): in the console
+   go to **Google Auth Platform › Audience › Test users › Add users**, add that address and save.
+   Without this, Google refuses their sign-in with "access blocked".
+3. In `terraform.tfvars` (never committed):
+   ```hcl
+   moderator_emails = ["their-address@gmail.com"]
+   ```
+4. `./scripts/tf.sh apply`
+5. They open the **normal start link** (the one all friends have), press **Moderator sign-in**
+   under the menu and sign in with Google. The button changes to **Mod tools**.
+
+**Remove a moderator:** take the address out of `moderator_emails` and apply. It takes effect
+with the new revision (within a minute); nothing else needs revoking, because every request is
+checked against the current list. Removing them from the test users as well is tidy but not
+needed. If an address is in both lists it counts as an owner address.
 
 ## Day-to-day
 
@@ -436,12 +476,13 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
 
 ## Security model
 
-- **Two secret links, and a Google sign-in for the owner.** The start link can view status and
+- **Two secret links, and a Google sign-in for the owner and moderators.** The start link can view status and
   start the server (and switch worlds only if `friends_can_switch_worlds = true`). The owner link
   **plus a Google sign-in by an account in `owner_emails`** can also stop it, start it despite the
   budget-lock label, and manage worlds and players. Every owner-only action and every owner-only
-  field (worlds, seeds, disk, players, budget) is checked **on the server**, in one function
-  (`caller_role` in `functions/main.py`); the start link's status response never contains them.
+  field (worlds, seeds, disk, players, budget) is checked **on the server**: one function
+  (`caller_role` in `functions/main.py`) decides who the caller is, and one table (`PERMS`) says
+  what each role may do; the start link's status response never contains them.
   That only applies while the page is reachable: over budget, the page is closed to both links
   (see Budget lock).
   - **The owner link alone is a friend link**: same answers, same limits, no owner data. So is the
@@ -450,11 +491,19 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - The page gets a Google **ID token** from Google Identity Services and sends it with each
     request. The server verifies it every time: Google's RS256 signature (certificates fetched from
     Google and cached for an hour), audience = your client ID, issuer = Google, not expired,
-    `email_verified`, and the e-mail in `owner_emails`. The ID token is only looked at when the
-    owner key is also present. The allowlist is never sent to the browser or logged.
+    `email_verified`, and the e-mail in `owner_emails` (or `moderator_emails`). An ID token is
+    never looked at without a valid key, and with the friend key only while there are moderators.
+    Owner addresses are never sent to the browser or logged; the moderator list is sent only to
+    the signed-in owner (Owner tools › Roles).
+  - **Moderators** are either key plus a Google sign-in by an account in `moderator_emails`
+    ([what they can do](#5-moderators-optional)). The owner key never lifts a moderator to owner,
+    and an owner account with only the friend key is a moderator: owner always needs both. A
+    permission that isn't in the table is refused for everyone, and the page only *hides* what a
+    role can't do; the server refuses it regardless. A test checks every route against every role.
   - The token is an identity proof only (no access to your Google account), is valid for about an
     hour, and is kept in the tab's `sessionStorage`. There is no server session or cookie.
-  - Google's script is loaded only on the owner link. With sign-in configured, the CSP adds
+  - Google's script is loaded only on the owner link, or on the friend link after a visitor
+    presses Moderator sign-in (shown only while there are moderators). With sign-in configured, the CSP adds
     exactly the four sources Google documents (`https://accounts.google.com/gsi/client`,
     `/gsi/style`, `/gsi/` for requests and its button frame); the page itself then sends its origin
     (never a path) as referrer so Google can check the site, and allows Google's pop-up to answer.
