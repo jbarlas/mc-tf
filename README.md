@@ -325,18 +325,29 @@ moderators (the start page shows Moderator sign-in), but not who they are.
 ### Fixed server name (optional, DuckDNS)
 
 The VM gets a new IP every start. With a free [DuckDNS](https://www.duckdns.org) name, friends can
-save `myserver.duckdns.org` in Minecraft once instead of copying a new address each time. After every
-start, the page points every configured name at the new IP: one HTTPS request to DuckDNS, retried with
-backoff, and nothing waits for it. Once DuckDNS has the new IP, the page shows the name as the
-address to copy, with the raw IP as a small fallback. Until then it shows the IP. *How to join*
-then says to save the name once.
+save `myserver.duckdns.org` in Minecraft once instead of copying a new address each time.
+
+- **Updates:** when the page sees a new IP after a start, it points every configured name at it with
+  one HTTPS request to DuckDNS. The request runs during the page's own status checks, with short
+  timeouts and at most one try per check. If it fails, the page retries after 2, 4, 8, 16 and 32 s,
+  then every 5 minutes. Starting the server never waits for it.
+- **What friends see:** once DuckDNS has the new IP, the page shows the name as the address to copy,
+  with the raw IP as a small fallback; until then it shows the IP. DNS caches can keep the old
+  address for about a minute, and the IP line covers that. *How to join* tells friends to save the
+  name only once an update has actually worked.
+- **When the server stops,** the page clears the names, so they never point at an IP Google may give
+  to someone else.
+- **Both depend on the page being open:** it does this work while it is checking status. After an
+  auto-off, or a start from the CLI (`start_cmd`), the name is updated or cleared the next time
+  someone opens the page.
 
 One-time setup (owner):
 
 1. Sign in at <https://www.duckdns.org> and claim your name(s), e.g. `myserver` (and an alias such as
    `my-server`). Leave the IP as it is. Keep the page open: the **token** is shown at the top.
 2. In `terraform.tfvars`: `duckdns_domains = ["myserver", "my-server"]`. The first one is shown on the
-   page. Then run `./scripts/tf.sh apply`. This creates an **empty** Secret Manager secret
+   page. Every name must belong to the same DuckDNS account as the token: if one doesn't, DuckDNS
+   rejects the whole update (KO) and none of them is updated. Then run `./scripts/tf.sh apply`. This creates an **empty** Secret Manager secret
    `mc-duckdns-token`, readable only by the start page's service account.
 3. Store the token. Paste it at the silent prompt and press Enter. The token never appears in shell
    history or in a command line, and Terraform never sees it:
@@ -346,11 +357,14 @@ One-time setup (owner):
    ```
 
    `./scripts/tf.sh output -raw duckdns_token_cmd` prints the same command with your project filled in.
-4. Start the server from the page. Within a few seconds the plaque shows the name. If something's
-   wrong (no token yet, or DuckDNS answered KO), the owner link shows why on the title screen.
+4. Start the server from the page. The plaque shows the name within a few seconds, or within a minute
+   if you stored the token while the server was already running. If something's wrong (no token,
+   an unreadable secret, or DuckDNS answered KO), the owner link shows why on the title screen while
+   the server runs.
 
 To rotate the token, regenerate it at duckdns.org and repeat step 3. The page picks up the new one
-within 10 minutes. To turn the feature off, set `duckdns_domains = []` and apply.
+within 10 minutes. To turn the feature off, set `duckdns_domains = []` and apply. That also deletes
+the `mc-duckdns-token` secret and the token in it, so turning it back on means repeating step 3.
 
 ## Day-to-day
 
