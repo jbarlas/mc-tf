@@ -219,6 +219,10 @@ class Render(unittest.TestCase):
         reports = []
         self.a.report = lambda ap, phase="idle", seconds=0, error=None, rescan=True: reports.append((phase, error))
         self.a.ARMED = self.a.WORLD_ENV  # exists
+        # do_run starts the backup watcher on a daemon thread. Nothing stops it, and with sleep
+        # stubbed out it spins, writing into the temp folder while tearDown removes it and
+        # sending reports into other tests. This test isn't about it, so it doesn't run here.
+        self.a.BackupWatch.run = lambda watch: None
 
         class Stop(Exception):
             pass
