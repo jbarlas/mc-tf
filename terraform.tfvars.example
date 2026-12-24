@@ -5,6 +5,7 @@ billing_account         = "000000-000000-000000"
 whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; then manage it on the start page
 # ops                     = ["YourMinecraftName"]
 # friends_can_switch_worlds = false
+# show_online_names_to_friends = true   # false: friends see only how many are online, not who
 
 # Optional overrides (defaults shown in variables.tf)
 # gcp_region            = "us-west1"

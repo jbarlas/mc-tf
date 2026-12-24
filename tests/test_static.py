@@ -198,6 +198,18 @@ console.log(JSON.stringify({ t0: at(0), t5: at(0.5), t8: at(0.8), t99: at(0.99),
         self.assertLess(html.index("/static/hearts.js"), html.index("/static/scene.js"))
 
 
+class Activity(unittest.TestCase):
+    def test_page_has_the_tab_and_never_parses_server_text_as_html(self):
+        html, js, css = (read(n).decode() for n in ("index.html", "app.js", "app.css"))
+        for ref in ('data-tab="activity"', 'id="pane-activity"', 'id="onlineHeads"', 'id="aSpark"'):
+            self.assertIn(ref, html)
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+            self.assertNotIn(banned, js)
+        self.assertNotIn("style=", html)  # the CSP allows no inline styles
+        # Friends never see the owner's tabs (the data isn't sent to them either: see test_stats).
+        self.assertIn('body:not(.owner) .tabs .btn:not([data-tab="worlds"]) { display: none; }', css)
+
+
 class Dog(unittest.TestCase):
     def test_tapping_the_dog_leaves_the_scene_alone(self):
         js = read("scene.js").decode()

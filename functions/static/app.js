@@ -88,7 +88,7 @@ function render() {
   $("agentErr").textContent = owner && st.agent_error ? st.agent_error : "";
   if (owner && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
-  renderWorlds(); renderPlayers(); renderBudget();
+  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity();
 }
 
 // ---------------------------------------------------------------- loading screen
@@ -343,7 +343,8 @@ $("createForm").onsubmit = (e) => {
 
 // ---------------------------------------------------------------- players (owner)
 function headFor(name) {
-  // An identicon face from the name (no skins in v1).
+  // An identicon face from the name. This is the one place heads are made:
+  // when the skin proxy (/api/skin) is live, draw the skin's face here instead.
   const c = document.createElement("canvas"); c.width = 8; c.height = 8; c.className = "head";
   const g = c.getContext("2d");
   let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -386,23 +387,88 @@ $("addForm").onsubmit = async (e) => {
 };
 
 // ---------------------------------------------------------------- budget (owner)
+function budgetView(b) {
+  // One reading of the budget numbers, shared by the Budget and Activity tabs.
+  const money = (cents) => (b.currency === "USD" ? "$" : b.currency + " ") + (cents / 100).toFixed(2);
+  const pct = b.spent_cents == null || !(b.amount > 0) ? null : Math.round(b.spent_cents / (b.amount * 100) * 100);
+  return { pct, spent: (pct === null ? "?" : money(b.spent_cents)) + " of " + money(b.amount * 100), chip: b.locked ? "LOCKED" : "UNLOCKED" };
+}
 function renderBudget() {
   const b = st && st.budget; if (!b) return;
-  const pct = b.spent_cents == null ? null : Math.round(b.spent_cents / (b.amount * 100) * 100);
-  $("lockChip").textContent = b.locked ? "LOCKED" : "UNLOCKED"; $("lockChip").classList.toggle("locked", b.locked);
+  const v = budgetView(b), pct = v.pct;
+  $("lockChip").textContent = v.chip; $("lockChip").classList.toggle("locked", b.locked);
   $("bar").className = "bar" + (pct === null ? "" : pct >= 100 ? " red" : pct >= 90 ? " orange" : pct >= 50 ? " amber" : "");
-  const money = (cents) => (b.currency === "USD" ? "$" : b.currency + " ") + (cents / 100).toFixed(2);
+  $("bSpent").textContent = v.spent;
   if (pct === null) {
-    $("bSpent").textContent = "? of " + money(b.amount * 100); $("bPct").textContent = "--"; $("barFill").style.width = "0%";
+    $("bPct").textContent = "--"; $("barFill").style.width = "0%";
     $("bNote").textContent = "No budget update yet this month (Google sends the first within a day). Alerts at 50% and 90%; at 100% the server stops and the page closes.";
     return;
   }
-  $("bSpent").textContent = money(b.spent_cents) + " of " + money(b.amount * 100);
   $("bPct").textContent = pct + "%";
   $("barFill").style.width = Math.min(pct, 100) + "%";
   const crossed = pct >= 90 ? " The 50% and 90% alerts were sent." : pct >= 50 ? " The 50% alert was sent." : "";
   $("bNote").textContent = "As of " + new Date(b.at * 1000).toLocaleString() + " (Google updates spend a few times a day)." + crossed +
     (b.locked ? " Raise budget_amount and apply to reopen for everyone." : " At 100% the server stops and the page closes.");
+}
+
+// ---------------------------------------------------------------- who is online (everyone) and activity (owner)
+const MAX_HEADS = 12;
+function namedHead(name) {
+  const c = headFor(name); c.setAttribute("role", "img"); c.setAttribute("aria-label", name); c.title = name; return c;
+}
+function renderOnline() {
+  const ul = $("onlineHeads"), names = (st && st.status === "RUNNING" && st.ready && st.online_players) || [];
+  ul.textContent = ""; ul.classList.toggle("hide", !names.length);
+  names.slice(0, MAX_HEADS).forEach((n) => { const li = document.createElement("li"); li.appendChild(namedHead(n)); ul.appendChild(li); });
+  if (names.length > MAX_HEADS) { const li = document.createElement("li"); li.className = "more"; li.textContent = "+" + (names.length - MAX_HEADS); ul.appendChild(li); }
+}
+function fmtDur(sec) {
+  const m = Math.floor((sec || 0) / 60), h = Math.floor(m / 60);
+  return h >= 100 ? h + "h" : h ? h + "h " + (m % 60) + "m" : m + "m";
+}
+function fmtSeen(ts) {
+  if (!ts) return "never seen";
+  const d = Date.now() / 1000 - ts;
+  if (d < 90) return "seen just now";
+  if (d < 3600) return "seen " + Math.floor(d / 60) + " min ago";
+  if (d < 86400) return "seen " + Math.floor(d / 3600) + "h ago";
+  return d < 30 * 86400 ? "seen " + Math.floor(d / 86400) + (d < 2 * 86400 ? " day ago" : " days ago") : "seen " + new Date(ts * 1000).toLocaleDateString();
+}
+function renderActivity() {
+  if (!st || st.role !== "owner") return;
+  const a = st.activity, b = st.budget, ul = $("actList"), sp = $("aSpark");
+  if (b) { const v = budgetView(b); $("aCost").textContent = v.spent; $("aLock").textContent = v.chip; $("aLock").classList.toggle("locked", b.locked); }
+  ul.textContent = ""; sp.textContent = "";
+  if (!a) {
+    $("aHours").textContent = "--"; $("aSparkText").textContent = ""; sp.setAttribute("aria-label", "No data yet");
+    $("aNote").textContent = "No report from the server yet. Activity shows up about a minute after the server starts.";
+    return;
+  }
+  $("aHours").textContent = (a.month_seconds / 3600).toFixed(1) + " h";
+  const max = Math.max(1, ...a.spark), end = a.day ? Date.parse(a.day + "T00:00:00Z") : NaN;
+  const label = (i) => isNaN(end) ? (a.spark.length - 1 - i) + " days back" : new Date(end - (a.spark.length - 1 - i) * 86400000).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+  a.spark.forEach((n, i) => {
+    const col = document.createElement("i"), bar = document.createElement("b");
+    col.className = (n ? "" : "zero") + (i === a.spark.length - 1 ? " today" : "");
+    col.title = label(i) + ": " + n + (n === 1 ? " session" : " sessions");
+    bar.style.height = n ? Math.max(4, Math.round(n / max * 40)) + "px" : "2px";
+    col.appendChild(bar); sp.appendChild(col);
+  });
+  const total = a.spark.reduce((x, y) => x + y, 0);
+  sp.setAttribute("aria-label", "Sessions per day, oldest first: " + a.spark.join(", "));
+  $("aSparkText").textContent = total + (total === 1 ? " session" : " sessions") + " in 14 days · busiest day " + Math.max(...a.spark) + " · today " + a.spark[a.spark.length - 1];
+  a.players.forEach((p) => {
+    const li = document.createElement("li"); li.className = "player act";
+    const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;
+    const badge = document.createElement("span"); if (p.online) { badge.className = "badge"; badge.textContent = "ONLINE"; }
+    const m = document.createElement("span"); m.className = "pm";
+    m.textContent = [p.online ? "online now" : fmtSeen(p.last), "this week " + fmtDur(p.week), "all time " + fmtDur(p.total),
+      p.sessions + (p.sessions === 1 ? " session" : " sessions")].join(" · ");
+    li.append(headFor(p.name), n, badge, m); ul.appendChild(li);
+  });
+  if (!a.players.length) { const li = document.createElement("li"); li.className = "player act"; const m = document.createElement("span"); m.className = "pm"; m.textContent = "Nobody has joined yet."; li.append(m); ul.appendChild(li); }
+  $("aNote").textContent = (a.live ? "Live from the server log" : "Last report " + new Date(a.at * 1000).toLocaleString() + " (the server is off)") +
+    ". This week is the last 7 days; days and months are counted in UTC. Server hours count from the end of each boot, so a few minutes less per start than Google bills.";
 }
 
 // ---------------------------------------------------------------- help

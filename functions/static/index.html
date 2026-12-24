@@ -28,6 +28,7 @@
   <section class="plaque st-off" id="plaque" aria-live="polite">
     <p class="status"><span class="dot"></span><span id="statusText">LOADING...</span></p>
     <p class="addrline" id="addrLine">Checking the server...</p>
+    <ul class="heads hide" id="onlineHeads" aria-label="Players online"></ul>
     <p class="msg" id="msgLine" role="status"></p>
   </section>
 
@@ -124,6 +125,7 @@
       <button class="btn" role="tab" aria-pressed="false" data-tab="create">NEW WORLD</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="players">PLAYERS</button>
       <button class="btn" role="tab" aria-pressed="false" data-tab="budget">BUDGET</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="activity">ACTIVITY</button>
     </div>
 
     <div class="pane on" id="pane-worlds">
@@ -197,6 +199,20 @@
         <span class="tick t90"><span>90%</span></span>
       </div>
       <p class="bnote" id="bNote"></p>
+    </div>
+
+    <div class="pane" id="pane-activity">
+      <div class="tiles">
+        <div class="tile"><span class="tl">SERVER HOURS THIS MONTH</span><span class="tv" id="aHours">--</span></div>
+        <div class="tile"><span class="tl">COST THIS MONTH</span><span class="tv" id="aCost">--</span>
+          <span class="chip" id="aLock">UNLOCKED</span></div>
+        <div class="tile wide-tile"><span class="tl">SESSIONS PER DAY, LAST 14 DAYS</span>
+          <div class="spark" id="aSpark" role="img" aria-label=""></div>
+          <span class="ts" id="aSparkText"></span></div>
+      </div>
+      <h3>PLAYERS</h3>
+      <ul class="players acts" id="actList"></ul>
+      <p class="small" id="aNote"></p>
     </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
