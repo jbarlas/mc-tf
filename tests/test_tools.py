@@ -1,0 +1,704 @@
+"""The tools screens (Owner tools, Moderator tools, Worlds): their words and small decisions
+(functions/static/tools.js, run here with node) and how the page uses them."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+
+from helpers import FakeRequest, ROOT, load_main
+
+STATIC = os.path.join(ROOT, "functions", "static")
+NOW = 1798156800  # 2026-12-25 00:00:00 UTC
+
+
+def read(name):
+    with open(os.path.join(STATIC, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def js(expr, *files):
+    """Evaluate `expr` with tools.js (and title.js) loaded; the result comes back through JSON. Times are UTC."""
+    script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = { NOW: %d * 1000 }; vm.createContext(ctx);
+for (const f of JSON.parse(process.argv[1])) vm.runInContext(fs.readFileSync(f, "utf8"), ctx);
+console.log(JSON.stringify(vm.runInContext(process.argv[2], ctx)));
+""" % NOW
+    paths = [os.path.join(STATIC, f) for f in (files or ("title.js", "tools.js"))]
+    out = subprocess.run(["node", "-e", script, json.dumps(paths), expr], capture_output=True, text=True, check=True,
+                         timeout=30, env=dict(os.environ, TZ="UTC")).stdout
+    return json.loads(out)
+
+
+def section(text, start, end):
+    i = text.index(start)
+    return text[i:text.index(end, i)]
+
+
+class Wiring(unittest.TestCase):
+    def test_served_and_loaded_before_the_page_script(self):
+        html = read("index.html")
+        self.assertIn('<script src="/static/tools.js" defer></script>', html)
+        self.assertLess(html.index("/static/tools.js"), html.index("/static/app.js"))
+        _, code, h = load_main().page(FakeRequest("GET", "/static/tools.js"))
+        self.assertEqual((code, h["Content-Type"]), (200, "text/javascript; charset=utf-8"))
+        tools = read("tools.js")
+        for banned in ("innerHTML", "document.", "fetch(", "eval(", "localStorage", "sessionStorage"):
+            self.assertNotIn(banned, tools)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class LastWorldReport(unittest.TestCase):
+    """#8: while the server is off, the last report with its time; never a false "never played"."""
+    W = {"name": "world", "mode": "survival", "difficulty": "hard", "hardcore": False, "seed": "", "mb": None, "played": None}
+
+    def test_no_report_says_nothing_false(self):
+        got = js("[worldMeta(%s, true, false, NOW), worldMeta(%s, false, false, NOW), worldsNote(null, NOW), diskText(null)]"
+                 % (json.dumps(self.W), json.dumps(self.W)))
+        self.assertEqual(got, ["survival \u00b7 hard \u00b7 folder world", "folder world",
+                               "Last played and sizes show while the server is running.", "shows while the server is running"])
+        for text in got:
+            self.assertNotIn("never played", text)
+            self.assertNotIn("unknown", text)
+
+    def test_kept_report_shows_its_figures_and_time(self):
+        w = dict(self.W, mb=1800, played=NOW - 3600)
+        meta, note, disk = js("[worldMeta(%s, true, true, NOW), worldsNote({at: %d, live: false}, NOW), diskText({used_mb: 6100, total_mb: 20000})]"
+                              % (json.dumps(w), NOW - 2700))
+        self.assertEqual(meta, "survival \u00b7 hard \u00b7 played today \u00b7 1.8 GB \u00b7 folder world")
+        self.assertRegex(note, r"^Last played and sizes as of yesterday 11:15( |\u202f)?PM \(the server is off\)\.$")
+        self.assertEqual(disk, "6.1 GB of 20 GB")
+
+    def test_live_report_needs_no_note_and_a_new_world_is_not_played_yet(self):
+        self.assertEqual(js("[worldsNote({at: 5, live: true}, NOW), fmtAgo(null, true, NOW), fmtAsOf(%d, NOW).slice(0, 6)]" % (NOW + 60)),
+                         ["", "not played yet", "today "])
+
+    def test_page_draws_it(self):
+        app, html = read("app.js"), read("index.html")
+        fn = section(app, "function renderWorlds()", "\n}\n")
+        self.assertIn("st.worlds_report", fn)
+        self.assertIn('setText($("worldsNote"), st ? worldsNote(report) : "");', fn)
+        self.assertIn('<p class="small asof" id="worldsNote"></p>', html)
+        self.assertNotIn("never played", app + read("tools.js"))
+        self.assertNotIn("size unknown", app + read("tools.js"))
+
+
+class WorldsStatusLine(unittest.TestCase):
+    """#5: what a delete or rename did is said in the Worlds pane, not on the Players tab."""
+
+    def test_the_pane_has_its_own_status_line_under_the_buttons(self):
+        pane = section(read("index.html"), 'id="pane-worlds"', 'id="pane-create"')
+        self.assertIn('<p class="toast pane-say" id="wToast" role="status"></p>', pane)
+        self.assertLess(pane.index('id="delBtn"'), pane.index('id="wToast"'))
+        self.assertLess(pane.index('id="wToast"'), pane.index('id="delBox"'))   # above the boxes, so it shows while one is open
+
+    def test_delete_and_rename_report_there_and_failures_stay(self):
+        app = read("app.js")
+        worlds = section(app, "let wSayTimer", "// ---------------------------------------------------------------- create")
+        self.assertNotRegex(worlds, r"\btoast\(")                      # the Players pane's line is never used here
+        self.assertIn('wSay(st.message || "Deleted.")', worlds)
+        self.assertIn('wSay(st.message || "Renamed.")', worlds)
+        self.assertIn("catch (e) { wSay(e.message, true); $(\"delConfirm\").disabled = $(\"delInput\").value !== selected; }", worlds)
+        say = section(worlds, "function wSay(", "\n}\n")
+        self.assertIn("if (msg && !isErr) wSayTimer = setTimeout(", say)   # only a success times out
+        self.assertGreaterEqual(worlds.count('wSay("")'), 4)              # cleared by the next action: pick, play, rename, delete
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class WorldsList(unittest.TestCase):
+    """#16: the rows say they are for picking, and the main button keeps one verb."""
+
+    def test_one_verb_whatever_the_state(self):
+        got = js('[playButton("Creative Build", false, true), playButton("Creative Build", false, false), '
+                 'playButton("World", true, false), playButton("World", true, true)]')
+        self.assertEqual(got, [{"text": "PLAY CREATIVE BUILD", "off": False}, {"text": "PLAY CREATIVE BUILD", "off": False},
+                               {"text": "PLAY WORLD", "off": False}, {"text": "WORLD IS RUNNING", "off": True}])   # all capitals, like the rest of the button
+        app = read("app.js")
+        for old in ("PLAYING NOW", "START IT", "SWITCH & START", '"SWITCH"'):
+            self.assertNotIn(old, app)
+
+    def test_rows_are_marked_as_choices(self):
+        app, html, css = read("app.js"), read("index.html"), read("app.css")
+        self.assertIn('<p class="muted lead" id="worldsLead">Pick a world, then press the button.</p>', html)
+        self.assertIn('<ul class="worlds" id="worldList" role="listbox" aria-labelledby="worldsLead">', html)
+        fn = section(app, "function renderWorlds()", "\n}\n")
+        self.assertIn('li.setAttribute("role", "option");', fn)
+        self.assertIn('b.textContent = "FOUND ON DISK";', fn)
+        # chosen = a filled mark and the yellow frame, not only a brighter border
+        self.assertIn('.world.pick .wn::before {', css)
+        self.assertIn('.world.pick[aria-selected="true"] .wn::before {', css)
+        self.assertIn(".world:focus-visible { outline:", css)
+
+    def test_disabled_delete_says_why_and_a_single_tab_has_no_tab_bar(self):
+        app, html = read("app.js"), read("index.html")
+        self.assertIn('<p class="small hide" id="delNote" data-can="world.delete">Switch to another world before deleting this one.</p>', html)
+        self.assertIn('setCls($("delNote"), "hide", !(st && isCur));', app)
+        self.assertIn('setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);', app)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Confirmations(unittest.TestCase):
+    """#6: stopping with people online, removing a player, making an operator and creating a
+    world over a running one all ask first."""
+
+    def test_the_questions(self):
+        got = js('[stopWarning(2), stopWarning(1), switchWarning(2, "World"), removeWarning("RetroRita"), opWarning("BlockFan_42")]')
+        self.assertEqual(got, [
+            "2 players are online. Stopping saves the world and disconnects them.",
+            "1 player is online. Stopping saves the world and disconnects them.",
+            "2 players are online on World. They get a 30-second warning in chat, then the world is saved and they're disconnected.",
+            "Remove RetroRita? They won't be able to join until someone adds them again.",
+            "Make BlockFan_42 an operator? Operators can do anything in the game, including stopping the server."])
+
+    def test_stop_asks_only_when_someone_is_playing(self):
+        app, html = read("app.js"), read("index.html")
+        stop = section(app, '$("stopBtn").onclick = () => {', "\n};\n")
+        self.assertIn("if (!n) { doStop(); return; }", stop)               # nobody online: as before, at once
+        self.assertIn('openScreen("confirmScreen"); $("confirmNo").focus(', stop)
+        self.assertNotIn('call("POST"', stop)                              # the press itself sends nothing
+        self.assertIn('$("confirmYes").onclick = () => { closeScreen(); doStop(); };', app)
+        self.assertIn('const onlineNow = () => (st && st.status === "RUNNING" && st.ready ? (st.online || 0) : 0);', app)
+        box = section(html, 'id="confirmScreen"', "</section>")
+        self.assertIn('role="alertdialog" aria-modal="true"', html[html.index('id="confirmScreen"') - 80:html.index('id="confirmScreen"') + 120])
+        self.assertIn(">STOP ANYWAY</button>", box)
+        self.assertIn(">CANCEL</button>", box)
+        # the title screen's own markup is untouched: the question is a screen of its own
+        title = section(html, 'id="titleScreen"', "</main>")
+        self.assertNotIn("confirm", title)
+
+    def test_remove_and_make_operator_ask_in_the_row(self):
+        app = read("app.js")
+        fn = section(app, "function renderPlayers()", "\n}\n")
+        self.assertIn('x.onclick = () => askPlayer(li, x, removeWarning(p.name), "REMOVE", "stop", () => playerAction("remove", p.name));', fn)
+        self.assertIn('askPlayer(li, op, opWarning(p.name), "MAKE OPERATOR", "warn", () => playerAction("op", p.name))', fn)
+        self.assertIn('p.op ? playerAction("deop", p.name) :', fn)        # taking rights away needs no question
+        self.assertEqual(len(re.findall(r"playerAction\(\"(?:remove|op)\"", fn)), 2)   # and only inside the confirmed callbacks
+        ask = section(app, "function askPlayer(", "\n}\n")
+        self.assertIn("ok.onclick = () => { closeAsk(); run(); };", ask)
+        self.assertIn("no.focus();", ask)
+        self.assertNotIn("innerHTML", ask)
+
+    def test_create_over_a_running_server_asks(self):
+        app, html = read("app.js"), read("index.html")
+        fn = section(app, "function submitCreate(confirmed) {", "\n}\n")
+        self.assertIn("if (onlineNow() > 0 && !confirmed) {", fn)
+        self.assertLess(fn.index("if (onlineNow() > 0 && !confirmed) {"), fn.index('act("create"'))
+        self.assertIn('$("createConfirm").onclick = () => submitCreate(true);', app)
+        self.assertIn('$("createForm").onsubmit = (e) => { e.preventDefault(); submitCreate(false); };', app)
+        self.assertIn(">CREATE ANYWAY</button>", section(html, 'id="createWarn"', 'id="createBtn"'))
+
+    def test_touch_targets(self):
+        css = read("app.css")
+        rule = section(css, "@media (pointer: coarse), (max-width: 520px) {\n  .player .btn", "\n}\n")
+        self.assertIn(".player .btn { min-width: 40px; min-height: 40px; }", rule)
+        self.assertIn(".warnbox .btn, .confirm-screen .btn { min-height: 40px; }", rule)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class DownloadWorld(unittest.TestCase):
+    """#13: the .zip is of the current world, not of the backup picked in the list."""
+
+    def test_its_own_block_away_from_the_backup_buttons(self):
+        pane = section(read("index.html"), 'id="pane-backups"', 'id="pane-budget"')
+        row = section(pane, '<div class="row-actions gap-below">', "</div>")
+        self.assertNotIn("bZip", row)                                       # not beside BACK UP NOW / RESTORE
+        block = section(pane, '<div class="block" data-can="backup.export">', "</div>")
+        self.assertIn("<h3>DOWNLOAD THE CURRENT WORLD</h3>", block)
+        self.assertIn('<button class="btn" id="bZip" type="button" disabled>', block)
+        self.assertLess(pane.index('id="backupList"'), pane.index('id="bZip"'))
+        self.assertEqual(pane.count(".zip"), 0)                             # nothing about it left for moderators, who can't make one
+        self.assertEqual(pane.count("(.ZIP)"), 1)
+
+    def test_says_what_it_is_and_why_it_is_off(self):
+        run = {"status": "RUNNING", "agent": True, "running_world": "world"}
+        got = js("[zipLine('World'), zipWhy(null), zipWhy({status: 'TERMINATED'}), zipWhy({status: 'RUNNING', agent: false}), zipWhy(%s)]"
+                 % json.dumps(run))
+        self.assertEqual(got, ["A .zip of World as it is right now (not a backup). The server must be running.",
+                               "Start the server first: the world is zipped on the server.",
+                               "Start the server first: the world is zipped on the server.",
+                               "The server is still starting. Try again when it says READY.", ""])
+        app = read("app.js")
+        self.assertIn('setDis($("bZip"), zipBusy || !!zipId || !!why);', app)
+        self.assertNotIn('$("bZip").disabled', app)                         # one place decides
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class NewWorld(unittest.TestCase):
+    """#15: no greyed-out block for a feature that doesn't exist; the name rule is there from the start."""
+
+    def test_no_coming_soon_controls(self):
+        pane = section(read("index.html"), 'id="pane-create"', 'id="pane-players"')
+        for gone in ("COMING SOON", "fieldset", "VANILLA", "NEOFORGE", "MODRINTH", "(server version)"):
+            self.assertNotIn(gone, pane)
+        self.assertNotIn("fieldset.soon", read("app.css"))
+        self.assertNotIn("coming later", read("app.js"))
+        self.assertIn('id="profileNote"', pane)
+        self.assertEqual(js('[newWorldLine("Forge 1.20.1"), newWorldLine("")]'),
+                         ["New worlds use this server's Minecraft: Forge 1.20.1.", "New worlds use this server's Minecraft."])
+        self.assertIn('setText($("profileNote"), newWorldLine(st && st.profile));', read("app.js"))
+
+    def test_the_name_rule_is_shown_before_a_failed_submit(self):
+        pane = section(read("index.html"), 'id="pane-create"', 'id="pane-players"')
+        self.assertIn("Lowercase letters, digits and dashes, e.g. spring-2027.", pane)
+        self.assertLess(pane.index('id="wName"'), pane.index('id="wNameHint"'))
+        self.assertLess(pane.index('id="wNameHint"'), pane.index('id="wTitle"'))
+        self.assertIn('aria-describedby="wNameHint wNameErr"', pane)
+        got = js('[nameProblem("My World"), nameProblem("my world"), nameProblem("x"), nameProblem("-abc"), nameProblem("")]')
+        self.assertEqual(got, ["Lowercase letters only (the display name below can have capitals).",
+                               "No spaces: use dashes, e.g. my-world.", "At least 2 characters.",
+                               "Lowercase letters, digits and dashes only, starting with a letter or digit (2-32 characters).",
+                               "Type a folder name."])
+
+
+class PlayersPane(unittest.TestCase):
+    """#21: a refusal is said once, and an empty list says what that means."""
+
+    def test_an_error_is_shown_once(self):
+        app = read("app.js")
+        fn = section(app, "async function playerAction(", "\n}\n")
+        self.assertNotIn("toast(e.message", fn)                             # not on the green line as well
+        self.assertIn('catch (e) { $("pToast").textContent = ""; $("pErr").textContent = e.message; return false; }', fn)
+        self.assertIn('$("pErr").textContent = ""; render(); toast(st.message || "Saved.");', fn)
+
+    def test_empty_list_and_plain_checkbox_wording(self):
+        app, pane = read("app.js"), section(read("index.html"), 'id="pane-players"', 'id="pane-backups"')
+        self.assertIn('const NO_PLAYERS = "Nobody is on the list yet, so nobody can join. Add a Minecraft username below.";', read("tools.js"))
+        self.assertIn("if (st && Array.isArray(st.players) && !players.length) {", section(app, "function renderPlayers()", "\n}\n"))
+        self.assertIn("Check that this Minecraft account exists</label>", pane)
+        self.assertNotIn("Mojang", pane)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class EmptyStates(unittest.TestCase):
+    """#22: Activity and Budget with nothing to show don't read like lost data."""
+
+    def test_budget_without_a_figure(self):
+        got = js('[budgetSpent({amount: 15, currency: "USD", spent_cents: null}), budgetSpent({amount: 15, currency: "USD", spent_cents: 450}), '
+                 'budgetSpent({amount: 20, currency: "EUR", spent_cents: 0})]')
+        self.assertEqual(got, ["No figure yet \u00b7 limit $15.00", "$4.50 of $15.00", "EUR 0.00 of EUR 20.00"])
+        self.assertNotIn('"?"', read("app.js") + read("tools.js"))
+
+    def test_activity_without_a_report(self):
+        self.assertEqual(js("[activityEmpty(false), activityEmpty(true), HOURS_NOTE]"), [
+            "Play history shows here while the server is running.",
+            "No report from the server yet. Activity shows up about a minute after the server starts.",
+            "Hours are a little lower than Google's bill (start-up time isn't counted)."])
+        fn = section(read("app.js"), "function renderActivity()", "\n}\n")
+        self.assertIn('$("aNote").textContent = activityEmpty(running());', fn)
+        self.assertIn("!a && running()", fn)                                # redrawn when the server starts or stops
+        self.assertNotIn("end of each boot", fn)
+
+
+class RolesPane(unittest.TestCase):
+    """#23: what moderators can and can't do is two short lists, and they agree with the server's table."""
+    CAN = {"players": "add players", "stop": "stop the server", "world.switch": "switch worlds",
+           "backup.now": "take a backup", "logs": "Logs", "activity": "Activity"}
+    CANT = {"players.ops": "operators", "world.create": "create", "world.rename": "rename", "world.delete": "delete worlds",
+            "backup.restore": "restore a backup", "backup.export": "download a world", "budget.view": "see the budget",
+            "budget.override": "start past the budget limit", "roles.view": "see this list"}
+
+    def test_two_lists_that_match_what_the_server_allows(self):
+        pane = section(read("index.html"), 'id="pane-roles"', "</section>")
+        can = section(pane, "<h4>MODERATORS CAN</h4>", "</ul>")
+        cant = section(pane, "<h4>MODERATORS CAN'T</h4>", "</ul>")
+        main = load_main()
+        for perm, words in self.CAN.items():
+            self.assertTrue(main.may("moderator", perm), perm)
+            self.assertIn(words, can)
+        for perm, words in self.CANT.items():
+            self.assertFalse(main.may("moderator", perm), perm)
+            self.assertIn(words, cant)
+        # every permission a moderator lacks is in the second list (a new owner-only one must be added here)
+        self.assertEqual({p for p in main.PERMS if not main.may("moderator", p)} - {"world.adopt", "worlds.detail", "dns.error", "errors.detail"},
+                         set(self.CANT))
+        for li in re.findall(r"<li>(.*?)</li>", can + cant):
+            self.assertLess(len(li.split()), 14, li)                        # short lines, not one 60-word sentence
+
+    def test_setup_line_names_the_real_steps(self):
+        pane = section(read("index.html"), 'id="pane-roles"', "</section>")
+        for text in ("<code>moderator_emails</code>", "<code>terraform.tfvars</code>", "Test users", "<code>./scripts/tf.sh apply</code>",
+                     "press <b>Sign in</b> (the G in the top-right corner)"):
+            self.assertIn(text, pane)
+        self.assertNotIn("Moderator sign-in", pane)                         # that button is gone (one link, Google decides the role)
+        self.assertNotIn("test user of the Google sign-in app", pane)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class PlainWords(unittest.TestCase):
+    """#14: words a new moderator or owner doesn't have to guess at."""
+
+    def test_tools_text(self):
+        html = read("index.html")
+        tools = section(html, 'id="ownerScreen"', "</section>")
+        for old in ("allowlist", "OP = operator commands", "Snapshots of the whole world disk", "UNLOCKED", ">AGENT<",
+                    "settings agent", "and an apply", "whole world disk"):
+            self.assertNotIn(old, tools)
+        for new in ("Only these players can join (Minecraft calls this the whitelist).",
+                    "<b>OP</b> makes someone an operator: they can use every command.",
+                    "Copies of all your worlds. One is made only when something changed.",
+                    'data-src="agent" aria-pressed="false">SETTINGS</button>',
+                    "Settings: what the server did with changes made on this page",
+                    "raise <code>world_disk_gb</code> in <code>terraform.tfvars</code> and run <code>./scripts/tf.sh apply</code>"):
+            self.assertIn(new, tools)
+
+    def test_rows_chips_and_setup_hints(self):
+        got = js('[backupMeta({mb: 2200, live: true, ready: true}, "World"), backupMeta({mb: null, live: false, ready: false}, ""), '
+                 "budgetChip(false), budgetChip(true), BUDGET_FULL, BUDGET_REOPEN, friendsNote(false), friendsNote(true)]")
+        self.assertEqual(got, [
+            "world: World \u00b7 2.2 GB \u00b7 made while the server was running",
+            "made while the server was off \u00b7 still saving...",
+            "OPEN", "CLOSED (BUDGET)",
+            "At 100% the server stops and friends see RESTING until next month.",
+            "To reopen for everyone: raise budget_amount in terraform.tfvars and run ./scripts/tf.sh apply.",
+            "Friends can start the current world only. To let them switch worlds: set friends_can_switch_worlds = true "
+            "in terraform.tfvars and run ./scripts/tf.sh apply.",
+            "Friends can also switch worlds (friends_can_switch_worlds = true in terraform.tfvars)."])
+        app = read("app.js")
+        for old in ("the page closes", "Raise budget_amount and apply", "taken while off (exact)", '"UNLOCKED"',
+                    "(friends_can_switch_worlds = false)"):
+            self.assertNotIn(old, app)
+
+    def test_only_the_owner_is_pointed_at_logs(self):
+        main = load_main()
+        main.print = lambda *a, **k: None   # _backup_fail logs what it was given
+        self.assertEqual(main.with_detail("It broke.", "apply_failed", "owner"), "It broke. Details: journalctl -u mc-agent on the VM.")
+        self.assertEqual(main.with_detail("It broke.", "apply_failed", "moderator"), "It broke. Tell the owner.")
+        self.assertEqual(main.with_detail("Later.", "players_later", "moderator"), "Later.")   # nothing to look up: unchanged
+        code, body = main._backup_fail(main.BackupError("x", "failed"), "moderator")
+        self.assertEqual((code, body["error"]), (502, "The backup service couldn't do that. Tell the owner."))
+        self.assertEqual(main._backup_fail(main.BackupError("x", "failed"), "owner")[1]["error"],
+                         "The backup service couldn't do that. Check the mc-backup function's logs.")
+        self.assertEqual(main._backup_fail(main.BackupError("x", "too_soon"), "moderator")[1]["error"], main.BACKUP_ERRORS["too_soon"])
+        for text in list(main.AGENT_ERRORS.values()) + list(main.BACKUP_ERRORS.values()):
+            self.assertNotRegex(text, r"journalctl|function's logs")           # never in what everyone gets
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class WhichMinecraft(unittest.TestCase):
+    """#7: the version and the mod loader come from the configuration and are named in How to join."""
+
+    def test_label_and_step(self):
+        forge = {"mc": {"type": "FORGE", "version": "1.20.1"}}
+        cases = [forge, dict(forge, version="Minecraft 1.20.1", status="RUNNING"), {"mc": {"type": "VANILLA", "version": "1.21.4"}},
+                 {"mc": {"type": "PAPER", "version": "1.21.4"}}, {"mc": {"type": "FABRIC", "version": ""}, "version": "Minecraft 1.21"},
+                 {"mc": {"type": "VANILLA", "version": ""}}, {"mc": {"type": "<b>", "version": "1.20.1<img>"}}, {}]
+        got = js("JSON.parse(%s).map((s) => [mcLabel(s), mcStepNote(s)])" % json.dumps(json.dumps(cases)))
+        forge_step = " 1.20.1 (this server uses Forge: install Forge 1.20.1, and ask the owner which mods you need)"
+        self.assertEqual(got, [
+            ["Minecraft 1.20.1 \u00b7 Forge", forge_step],
+            ["Minecraft 1.20.1 \u00b7 Forge", forge_step],                       # the same once it runs: Forge doesn't vanish
+            ["Minecraft 1.21.4", ", version 1.21.4"],
+            ["Minecraft 1.21.4", ", version 1.21.4"],                          # Paper takes a plain game
+            ["Minecraft 1.21 \u00b7 Fabric", " 1.21 (this server uses Fabric: install Fabric 1.21, and ask the owner which mods you need)"],
+            ["Minecraft", ""], ["Minecraft", ""], ["Minecraft", ""]])
+        self.assertEqual(js("mcLabel(null)"), "")
+
+    def test_server_sends_it_to_everyone_from_the_configuration(self):
+        from helpers import FRIEND, FakeCompute
+        main = load_main()
+        main.ping_cached = lambda host, port: None
+        main._api = FakeCompute(main)
+        out, code, _ = main.page(FakeRequest("GET", "/api/status", FRIEND))
+        self.assertEqual((code, json.loads(out)["mc"]), (200, {"type": "FORGE", "version": "1.20.1"}))
+        odd = load_main(MC_TYPE="forge; rm", MC_VERSION="LATEST")
+        self.assertEqual(odd.MC_NEEDS, {"type": "", "version": ""})
+
+    def test_page_uses_it(self):
+        app, html = read("app.js"), read("index.html")
+        self.assertIn('setText($("versionText"), mcLabel(st));', app)
+        self.assertNotIn("st.version || st.profile", app)
+        help_ = section(html, 'id="helpScreen"', "</section>")
+        self.assertEqual(help_.count('Open Minecraft <b>Java Edition</b><span class="mcNeed"></span>. Go to <b>Multiplayer</b>.'), 2)
+        self.assertNotIn("bottom left", help_)
+        self.assertIn('"mc"', re.search(r"const SNAP_KEYS = \[(.*?)\];", app, re.S).group(1))   # drawn at once on a reload too
+
+
+class YourCharacter(unittest.TestCase):
+    """#17: USE says whether the skin was found, once the lookup has answered."""
+
+    def test_the_answer_waits_for_the_lookup(self):
+        with open(os.path.join(ROOT, "design", "v2-character", "live", "post.js"), encoding="utf-8") as f:
+            post = f.read()
+        self.assertNotIn("If your skin can be shown", post + read("character.js"))
+        self.assertIn('return found ? "Found " + name + "\'s skin. Press DONE to see it."', post)
+        self.assertIn("so you're still the explorer. Check the spelling", post)
+        handler = section(post, 'el("meForm").addEventListener("submit"', "\n});")
+        self.assertIn("Promise.resolve(entry && entry.done).then(() => { if (asked === meAsked)", handler)   # a later USE wins
+        self.assertIn('el("meNote").textContent = "Looking for " + n + "\'s skin...";', handler)
+        with open(os.path.join(ROOT, "design", "v2-character", "src", "actors.js"), encoding="utf-8") as f:
+            self.assertIn("e.done = loadSkin(key);", f.read())
+        self.assertIn("meResult(n, !!(entry && entry.parts))", read("character.js"))   # the built file has it
+
+    def test_scene_labels_read_at_once(self):
+        scene = section(read("index.html"), 'id="sceneScreen"', "</section>")
+        self.assertIn('<span>MOVEMENT</span><div class="opts" data-key="motion">', scene)
+        self.assertIn('<button class="btn" data-v="animate">ON</button><button class="btn" data-v="reduced">LESS</button>', scene)
+        self.assertIn('<span>WALKING CHARACTER</span><div class="opts" data-key="character">', scene)
+        for old in ("ANIMATE", "REDUCED", "WALK AROUND"):
+            self.assertNotIn(old, scene)
+
+
+class HowToJoinFirstTimers(unittest.TestCase):
+    """#19: the two most common first-time failures are answered in both variants."""
+
+    def test_both_variants_cover_them(self):
+        help_ = section(read("index.html"), 'id="helpScreen"', "</section>")
+        for cls in ("ip-only", "name-only"):
+            steps = re.findall(r"<li>(.*?)</li>", section(help_, '<ol class="%s">' % cls, "</ol>"))
+            self.assertEqual(steps[0], "You need <b>Minecraft: Java Edition</b> on a computer, with your own account.", cls)
+            self.assertIn("press <b>Start server</b>", steps[1])
+        tip = re.search(r'<p class="tipbox"><b>Can\'t connect.*?</p>', help_).group(0)   # no variant class: everyone sees it
+        self.assertIn("The server sleeps when nobody is playing. Come back to this page, press <b>Start server</b> and wait for <b>READY</b>.", tip)
+        self.assertIn("body.has-name .name-only.inline { display: inline; }", read("app.css"))
+
+    def test_operator_commands_start_closed_for_everyone(self):
+        app = read("app.js")
+        self.assertIn('$("helpBtn").onclick = () => { $("opsBox").open = false; openScreen("helpScreen"); };', app)
+        self.assertNotIn('$("opsBox").open = staff()', app)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class SigninRunsOut(unittest.TestCase):
+    """#20: when the hour is up the tools don't just vanish, and signing in again returns to them."""
+
+    def test_expired_only_when_this_tab_had_the_tools(self):
+        owner, friend = {"role": "owner", "signin": {"state": "ok"}}, {"role": "friend", "signin": {"state": "invalid"}}
+        steps = [("fresh", None, friend), ("had", {"staff": True, "expired": False}, friend),
+                 ("still", {"staff": True, "expired": True}, friend), ("back", {"staff": True, "expired": True}, owner),
+                 # the real-life order: the cookie is gone before the token is judged invalid, so the server says "needed"
+                 ("cookie gone", {"staff": True, "expired": False}, {"role": "friend", "signin": {"state": "needed"}}),
+                 ("wrong account", {"staff": True, "expired": False}, {"role": "friend", "signin": {"state": "denied"}}),
+                 ("moderator", {"staff": False, "expired": False}, {"role": "moderator", "signin": {"state": "ok"}})]
+        got = js("JSON.parse(%s).map((c) => signinWatch(c[1], c[2]))" % json.dumps(json.dumps(steps)))
+        self.assertEqual(got, [{"staff": False, "expired": False}, {"staff": True, "expired": True}, {"staff": True, "expired": True},
+                               {"staff": True, "expired": False}, {"staff": True, "expired": True},
+                               {"staff": False, "expired": False}, {"staff": True, "expired": False}])
+        # a friend who never had the tools sees "needed" all day: never "expired"
+        self.assertEqual(js('signinWatch({staff:false,expired:false}, {role:"friend",signin:{state:"needed"}})'), {"staff": False, "expired": False})
+        # SIGN OUT is told apart by resetting the state itself, before the server answers "needed"
+        out = section(read("app.js"), '$("signOutBtn").onclick', "refresh();")
+        self.assertIn("signedOut = { staff: false, expired: false }; signingOut = true;", out)
+        self.assertLess(out.index("signingOut = true"), out.index('call("POST", "/api/signout"'))
+        watch = section(read("app.js"), "function watchSignin()", "\n}\n")
+        # a status answer from before the sign-out can't bring the notice up; and the notice goes once signed in again
+        self.assertIn("if (signingOut) { signedOut = { staff: false, expired: false }; if (!staff()) signingOut = false; }", watch)
+        self.assertIn('if (before && !signedOut.expired && $("msgLine").textContent === SIGNED_OUT_TEXT) say("");', watch)
+        self.assertEqual(js("SIGNED_OUT_TEXT"), "Signed out after an hour. Sign in again to get your tools back.")
+
+    def test_the_user_stays_where_they_are(self):
+        app, html, css = read("app.js"), read("index.html"), read("app.css")
+        render = section(app, "function render() {", "function renderRoles")
+        self.assertIn('setCls(document.body, "expired", signedOut.expired);', render)
+        self.assertIn("&& !signedOut.expired) document.querySelector('.tabs .btn[data-tab=\"worlds\"]').click();", render)   # not thrown back to Worlds
+        self.assertIn("if (signedOut.expired && !before && !seq) say(SIGNED_OUT_TEXT, true);", app)                       # said on the sign, once
+        box = section(html, 'id="expiredBox"', "</div>")
+        self.assertIn("Signed out after an hour. Sign in again to get your tools back.", box)
+        self.assertIn('<button class="btn go" id="expiredSignin" type="button">SIGN IN AGAIN</button>', box)
+        self.assertIn('$("expiredSignin").onclick = () => $("gSignBtn").click();', app)   # still the one way to Google, on a press
+        self.assertLess(html.index('id="ownerScreen"'), html.index('id="expiredBox"'))
+        self.assertIn('setCls($("ownerBtn"), "hide", !(staff() || signedOut.expired));', render)                           # the tools button doesn't vanish
+        self.assertNotIn("body.expired .owner-only", css)
+        self.assertIn("body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none !important; }", css)
+        self.assertIn("#expiredBox", css)
+        self.assertNotIn("id=\"expiredBox\" class", html)
+        # hidden unless expired: .warnbox is display none until .on, and only body.expired shows this one
+        self.assertIn('<div class="warnbox calm" id="expiredBox" role="alert">', html)
+
+    def test_back_from_google_reopens_the_tools_tab(self):
+        app = read("app.js")
+        go = section(app, "async function goSignin()", "\n}\n")
+        self.assertLess(go.index("hideKey()"), go.index("keepPlace();"))
+        self.assertLess(go.index("keepPlace();"), go.index("location.assign(r.url);"))
+        keep = section(app, "function keepPlace()", "\n}\n")
+        self.assertIn('sessionStorage.setItem("mc-back", tab.dataset.tab)', keep)      # a tab name only, this tab only
+        self.assertNotRegex(keep, r"\bKEY\b|localStorage")
+        back = section(app, "function resumeTools()", "\n}\n")
+        self.assertIn('sessionStorage.removeItem("mc-back");', back)                   # once
+        self.assertIn("if (!tab || !staff()) return;", back)
+        self.assertIn("(!b.dataset.can || can(b.dataset.can))", back)                  # only a tab this account may use
+        self.assertIn("signedOut = { staff: false, expired: false }; signingOut = true;", section(app, '$("signOutBtn").onclick', "refresh();"))
+
+
+class TouchTargets(unittest.TestCase):
+    """#24: on touch screens nothing tappable in the menu screens is under 40 px (measured in a
+    headless phone-size browser; this pins the rule that does it)."""
+
+    def test_menu_screens_have_a_40px_floor_on_touch(self):
+        css = read("app.css")
+        rule = css[css.index("/* ---------- touch targets (UX #24)"):]
+        self.assertIn("@media (pointer: coarse), (max-width: 520px) {", rule)
+        floor = section(rule, ".menu-screen .btn,", "}")
+        for sel in (".menu-screen .btn", ".menu-screen .minibtn", ".menu-screen .linkbtn", ".menu-screen .inp", ".menu-screen .tsel-box",
+                    ".menu-screen summary", ".menu-screen .check"):
+            self.assertIn(sel, floor)
+        self.assertIn("min-height: 40px;", floor)
+        # only the menu screens: the title screen and its sign are laid out elsewhere
+        self.assertNotRegex(rule, r"\.title-screen|\.plaque|\.corner|\.loading-screen")
+
+    def test_log_search_placeholder_fits_a_phone(self):
+        self.assertIn('placeholder="Search" aria-label="Search these log lines"', read("index.html"))
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Keyboard(unittest.TestCase):
+    """#25: the scene is not the first Tab stop, the tools tabs are real tabs, Tab stays in an open menu."""
+
+    def test_scene_comes_after_the_menu_and_shows_its_focus(self):
+        html, css = read("index.html"), read("app.css")
+        self.assertLess(html.index('id="titleScreen"'), html.index('<canvas id="scene" tabindex="0"'))
+        self.assertLess(html.index('id="confirmScreen"'), html.index('<canvas id="scene" tabindex="0"'))   # after every screen
+        self.assertIn("canvas#scene:focus-visible { outline: 3px solid #fff3b0;", css)
+        # it still paints behind the screens: they have a z-index, the canvas has none
+        self.assertRegex(css, r"\.screen \{ position: fixed; inset: 0; display: none; z-index: 5; \}")
+        self.assertNotRegex(re.search(r"canvas#scene \{[^}]*\}", css).group(0), r"z-index")
+
+    def test_tools_tabs_are_tabs(self):
+        html, app, css = read("index.html"), read("app.js"), read("app.css")
+        bar = section(html, '<div class="tabs" role="tablist" aria-label="Tools">', "</div>")
+        self.assertEqual((bar.count('role="tab"'), bar.count('aria-selected="true"'), bar.count('aria-selected="false" tabindex="-1"')), (8, 1, 7))
+        self.assertNotIn("aria-pressed", bar)
+        self.assertIn('x.setAttribute("aria-selected", x === t ? "true" : "false"); x.tabIndex = x === t ? 0 : -1;', app)
+        self.assertIn('pane.setAttribute("role", "tabpanel"); pane.setAttribute("aria-labelledby", t.id);', app)
+        self.assertIn('.btn[aria-pressed="true"], .btn[aria-selected="true"] {', css)   # the chosen tab looks as before
+        got = js('[nextTab("ArrowRight", 0, 8), nextTab("ArrowRight", 7, 8), nextTab("ArrowLeft", 0, 8), nextTab("Home", 5, 8), '
+                 'nextTab("End", 2, 8), nextTab("a", 2, 8), nextTab("ArrowRight", -1, 8), nextTab("ArrowRight", 0, 1)]')
+        self.assertEqual(got, [1, 0, 7, 0, 7, -1, -1, 0])
+
+    def test_tab_stays_inside_an_open_menu(self):
+        app = read("app.js")
+        trap = section(app, "// Tab stays inside an open menu screen", "\n});")
+        self.assertIn('document.querySelector(".menu-screen.on")', trap)
+        self.assertIn("if (!scr.contains(at) || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }", trap)
+        self.assertIn("else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }", trap)
+        self.assertIn("el.tabIndex >= 0 && el.getClientRects().length", trap)   # only what can take focus and is shown
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class RememberedKey(unittest.TestCase):
+    """The page key is remembered per device once it has worked: the bare address then opens the
+    page, with the key put back in the fragment. Run against tools.js's keyKeeper with a fake
+    browser: two storages and an address whose fragment can be replaced."""
+
+    SIM = """
+(() => {
+  const store = () => { const m = {}; return { m, get: (k) => m[k] || "", set: (k, v) => { m[k] = v; }, del: (k) => { delete m[k]; } }; };
+  const device = store();                                   // survives every visit below
+  let tab = store(), fragment = "", log = [];
+  // One page load: `link` is the key in the address ("" for the bare address); `sameTab` keeps the tab's storage.
+  const visit = (link, sameTab) => {
+    if (!sameTab) tab = store();
+    fragment = link ? "#k=" + link : "";
+    const k = keyKeeper({ link, tab, device, setFragment: (f) => { fragment = f; } });
+    return k;
+  };
+  const snap = (k) => ({ key: k.key, from: k.from, fragment, device: device.m["mc-key"] || "", remembered: k.remembered() });
+  const out = {};
+  %s
+  return out;
+})()
+"""
+
+    def sim(self, body):
+        return js(self.SIM % body)
+
+    def test_first_visit_keeps_the_key_only_once_it_has_worked(self):
+        got = self.sim("""
+  let k = visit("good-key"); out.before = snap(k);
+  k.accepted(); out.after = snap(k);
+""")
+        self.assertEqual(got["before"], {"key": "good-key", "from": "link", "fragment": "#k=good-key", "device": "", "remembered": False})
+        self.assertEqual(got["after"], {"key": "good-key", "from": "link", "fragment": "#k=good-key", "device": "good-key", "remembered": True})
+
+    def test_bare_address_revisit_uses_it_and_puts_it_back_in_the_fragment(self):
+        got = self.sim("""
+  visit("good-key").accepted();
+  let k = visit(""); out.revisit = snap(k);                 // a new tab, the address without #k
+  out.nothing = snap((() => { delete device.m["mc-key"]; return visit(""); })());
+""")
+        self.assertEqual(got["revisit"], {"key": "good-key", "from": "device", "fragment": "#k=good-key", "device": "good-key", "remembered": True})
+        self.assertEqual(got["nothing"], {"key": "", "from": "", "fragment": "", "device": "", "remembered": False})   # never visited: NO KEY, as before
+
+    def test_a_rejected_stored_key_is_cleared(self):
+        got = self.sim("""
+  visit("old-key").accepted();
+  let k = visit(""); k.rejected(); out.stored = snap(k);    // the server answers 404 for the kept key
+  out.next = snap(visit(""));
+  visit("good-key").accepted();
+  k = visit("typo-key"); k.rejected(); out.typo = snap(k);  // a wrong link doesn't cost the device its good key
+  k = visit("new-key"); k.accepted(); out.renewed = snap(k);   // a renewed link replaces the kept one
+""")
+        self.assertEqual(got["stored"], {"key": "old-key", "from": "device", "fragment": "", "device": "", "remembered": False})
+        self.assertEqual(got["next"]["key"], "")
+        self.assertEqual((got["typo"]["device"], got["typo"]["fragment"]), ("good-key", "#k=typo-key"))
+        self.assertEqual(got["renewed"]["device"], "new-key")
+        app = read("app.js")
+        bad = section(app, "function badLink()", "\n}\n")
+        self.assertIn("KEYS.rejected();", bad)
+        self.assertIn('setText($("statusText"), "LINK NOT VALID");', bad)
+        self.assertIn("if (e.status === 404) { badLink(); return; }", app)
+
+    def test_google_round_trip_still_works(self):
+        got = self.sim("""
+  let k = visit("good-key"); k.accepted();
+  // hideKey() in app.js, on the way to Google: the tab keeps the key and the address is stripped
+  tab.set("mc-k", k.key); fragment = "";
+  out.away = { fragment, tab: tab.m["mc-k"] };
+  k = visit("", true); out.back = snap(k);                   // Google sends the browser back to the bare address
+  delete device.m["mc-key"];
+  out.backWithoutDevice = snap(visit("", true));            // (a browser that keeps nothing per device: the tab's copy is enough)
+""")
+        self.assertEqual(got["away"], {"fragment": "", "tab": "good-key"})
+        self.assertEqual(got["back"], {"key": "good-key", "from": "tab", "fragment": "#k=good-key", "device": "good-key", "remembered": True})
+        self.assertEqual((got["backWithoutDevice"]["key"], got["backWithoutDevice"]["from"]), ("good-key", "tab"))
+        # app.js: hideKey is as it was (strip the address, keep it for the tab, check both), and it runs before leaving
+        app = read("app.js")
+        hide = section(app, "function hideKey()", "\n}\n")
+        self.assertIn('sessionStorage.setItem("mc-k", KEY)', hide)
+        self.assertIn('history.replaceState(null, "", location.pathname)', hide)
+        self.assertIn('return location.hash === "" && location.search === "" && !location.href.includes(KEY);', hide)
+
+    def test_forget_this_link_on_this_device(self):
+        got = self.sim("""
+  let k = visit("good-key"); k.accepted(); k.forget(); out.forgot = snap(k);
+  k.accepted(); out.stillForgotten = snap(k);               // the next poll in this tab doesn't put it back
+  out.sameTabReload = (() => { const r = visit("good-key", true); r.accepted(); return snap(r); })();
+  out.later = snap(visit(""));
+""")
+        self.assertEqual(got["forgot"], {"key": "good-key", "from": "link", "fragment": "#k=good-key", "device": "", "remembered": False})
+        self.assertEqual(got["stillForgotten"]["device"], "")
+        self.assertEqual(got["sameTabReload"]["device"], "")
+        self.assertEqual(got["later"]["key"], "")                 # the bare address needs the full link again
+        scene = section(read("index.html"), 'id="sceneScreen"', "</section>")
+        self.assertIn('<button class="linkbtn" id="forgetKeyBtn" type="button">FORGET THIS LINK ON THIS DEVICE</button>', scene)
+        self.assertIn('$("forgetKeyBtn").onclick = () => { KEYS.forget();', read("app.js"))
+
+    def test_never_in_a_query_string_never_logged_and_bounded(self):
+        app, tools = read("app.js"), read("tools.js")
+        keeper = section(tools, "function keyKeeper(env)", "\n}\n")
+        self.assertIn('env.setFragment("#k=" + encodeURIComponent(key));', keeper)
+        self.assertNotIn("?", keeper.replace("? \"link\"", "").replace("? \"tab\"", "").replace("? \"device\"", "").replace("? k : \"\"", ""))
+        self.assertIn("history.replaceState(null, \"\", location.pathname + location.search + f)", app)   # only ever appended as the fragment
+        self.assertNotRegex(app + tools, r"console\.(log|info|warn|error|debug)")
+        self.assertNotRegex(app, r"[?&]k=")
+        long = "x" * 257
+        got = self.sim('out.k = snap(visit(%s)); device.m["mc-key"] = %s; out.d = snap(visit(""));' % (json.dumps(long), json.dumps(long)))
+        self.assertEqual((got["k"]["key"], got["d"]["key"]), ("", ""))  # the server refuses longer keys anyway; nothing oversized is used or restored
+        # the key goes to the server only in the X-Key header of same-origin requests
+        self.assertEqual(len(re.findall(r'"X-Key": KEY', app)), 2)
+        snap = section(app, "function saveSnap", "function loadSnap")
+        self.assertNotRegex(snap, r"\bKEYS?\b")
+
+
+class PastedLink(unittest.TestCase):
+    def test_a_different_link_pasted_into_an_open_tab_is_used(self):
+        app = read("app.js")
+        on = section(app, 'addEventListener("hashchange"', "});")
+        self.assertIn('const k = new URLSearchParams(location.hash.slice(1)).get("k") || "";', on)
+        self.assertIn("if (k && k !== KEY) location.reload();", on)       # only for another key; the page's own replaceState fires no hashchange
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,9 +10,26 @@
 // action itself, so hiding is only for tidiness.
 
 const S = { loc: "meadow", tod: "cycle", weather: "clear", motion: true, motionChosen: false };
-// The key: from the link, or (after hideKey() below, on the way to Google) from this tab's storage.
-let KEY = new URLSearchParams(location.hash.slice(1)).get("k") || "";
-if (!KEY) { try { const k = sessionStorage.getItem("mc-k") || ""; if (k.length <= 256) KEY = k; } catch (e) { /* private mode */ } }
+// The key: from the link; or (after hideKey() below, on the way back from Google) from this
+// tab's storage; or, once it has worked here, from this device's storage, so the bare address
+// opens the page too. See keyKeeper in tools.js. It is never logged and never put in a query string.
+const safeStore = (pick) => ({
+  get: (k) => { try { return pick().getItem(k) || ""; } catch (e) { return ""; } },   // private mode: nothing kept
+  set: (k, v) => { try { pick().setItem(k, v); } catch (e) { /* not kept */ } },
+  del: (k) => { try { pick().removeItem(k); } catch (e) { /* nothing there */ } },
+});
+const KEYS = keyKeeper({
+  link: new URLSearchParams(location.hash.slice(1)).get("k") || "",
+  tab: safeStore(() => sessionStorage), device: safeStore(() => localStorage),
+  setFragment: (f) => { try { history.replaceState(null, "", location.pathname + location.search + f); } catch (e) { /* the page works without it */ } },
+});
+let KEY = KEYS.key;
+// A different link pasted into this open tab only changes the fragment, which doesn't load the
+// page again by itself: do that, so the new link is the one in use.
+addEventListener("hashchange", () => {
+  const k = new URLSearchParams(location.hash.slice(1)).get("k") || "";
+  if (k && k !== KEY) location.reload();
+});
 const $ = (id) => document.getElementById(id);
 const NAME_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const SEED_RE = /^(-?[0-9]{1,19}|[A-Za-z0-9_-]{1,32})$/;
@@ -73,7 +90,7 @@ const hourNow = () => Math.floor(Date.now() / 3600000);   // for "played today",
 // reload can draw it at once instead of "LOADING...". No player names, no
 // budget, no roles, nothing of the key: only what a friend sees too, plus
 // which tools to show. Used only when this very page is reloaded.
-const SNAP_KEYS = ["status", "ready", "world", "world_title", "running_world", "running_world_title", "budget_locked", "address", "version", "profile",
+const SNAP_KEYS = ["status", "ready", "world", "world_title", "running_world", "running_world_title", "budget_locked", "address", "version", "profile", "mc",
   "autostop_minutes", "online", "role", "can", "friends_can_switch", "phase", "pending", "backups", "fixed_name", "ip_address"];
 function reloaded() { try { return performance.getEntriesByType("navigation")[0].type === "reload"; } catch (e) { return false; } }
 function saveSnap() {
@@ -94,7 +111,7 @@ function loadSnap() {
 
 async function refresh() {
   clearTimeout(pollTimer);
-  try { st = await call("GET", "/api/status"); stAt = Date.now(); saveSnap(); render(); if (seq) followSeq(); }
+  try { st = await call("GET", "/api/status"); stAt = Date.now(); KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
     if (!st) unreachable();   // nothing to show yet: say so on the sign, and keep trying every few seconds
@@ -107,6 +124,7 @@ async function refresh() {
 function badLink() {
   const drawn = !!st; st = null;
   try { sessionStorage.removeItem("mc-st"); sessionStorage.removeItem("mc-k"); } catch (e) { /* private mode */ }
+  KEYS.rejected();   // and this device forgets it, if this is the key it kept
   if (drawn) { location.reload(); return; }   // an earlier answer is on screen: start clean (st is empty after it, so this happens once)
   setText($("statusText"), "LINK NOT VALID");
   setText($("addrLine"), "This link doesn't work any more. Ask the owner for a new one.");
@@ -189,8 +207,10 @@ function render() {
   setCls(document.body, "can-switch", can("world.switch"));
   document.querySelectorAll("[data-can]").forEach((el) => setCls(el, "can", can(el.dataset.can)));
   // A tab this visitor can no longer use (signed out, or a moderator): back to Worlds.
-  const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
-  if (tab && tab.dataset.can && !can(tab.dataset.can)) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
+  // (Not when the sign-in has just run out: then the tools screen stays as it is, behind a "sign in again" box.)
+  setCls(document.body, "expired", signedOut.expired);
+  const tab = document.querySelector('.tabs .btn[aria-selected="true"]');
+  if (tab && tab.dataset.can && !can(tab.dataset.can) && !signedOut.expired) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
   const shown = shownTitle(st);
   if (st && shown && titleFor !== shown) {
     titleFor = shown; drawTitle(shown);
@@ -233,7 +253,7 @@ function render() {
   const tools = "SERVER SETTINGS";   // owner and moderators alike
   setText($("ownerBtnText"), tools);
   if ($("ownerBtn").getAttribute("aria-label") !== tools) $("ownerBtn").setAttribute("aria-label", tools);
-  setCls($("ownerBtn"), "hide", !staff());
+  setCls($("ownerBtn"), "hide", !(staff() || signedOut.expired));   // the sign-in ran out: the way back to the tools stays
   // Under HOW TO JOIN: WORLDS (a friend who may switch) and STOP SERVER (only while it runs, for who may stop).
   const worlds = !staff() && can("world.switch"), stop = can("stop") && running();
   // Phone: the scene starts under these buttons, so for who may stop, STOP SERVER's row keeps its
@@ -245,22 +265,24 @@ function render() {
   setCls($("stopBtn"), "slot", slot);
   setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);
   setCls($("worldsBtn").parentNode, "slot-only", slot);
-  setText($("ownerTitle"), staff() ? "SERVER SETTINGS" : "WORLDS");
-  setText($("versionText"), st ? (st.version || st.profile || "") : "");
+  setText($("ownerTitle"), staff() || signedOut.expired ? "SERVER SETTINGS" : "WORLDS");
+  setText($("versionText"), mcLabel(st));   // from the configuration: the same asleep and running, mod loader included
+  document.querySelectorAll(".mcNeed").forEach((e) => setText(e, mcStepNote(st)));
   setText($("cornerStatus"), !st ? "" : cls === "ready"
     ? (st.online === 0 ? "Nobody online · turns off after " + st.autostop_minutes + " min with nobody playing"
       : (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves")
     : "");   // only while it runs: live info (nothing while asleep)
-  setText($("friendsNote"), st && st.friends_can_switch
-    ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
-    : "Friends can start the current world only (friends_can_switch_worlds = false).");
+  setText($("friendsNote"), friendsNote(st && st.friends_can_switch));
   setText($("agentErr"), st && st.agent_error ? st.agent_error : "");
   if (st && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.dns_error && !st.agent_error && !seq && !$("msgLine").textContent) say(st.dns_error, true);
-  if (st && st.profile) setText($("profileNote"), "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.");
+  setText($("profileNote"), newWorldLine(st && st.profile));
   setCls($("backupsTab"), "hide", !(can("backup.list") && st.backups));
   layoutTabs();
-  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
+  // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
+  const tabs = Array.from(document.querySelectorAll(".tabs .btn")).filter((t) => (!t.dataset.can || can(t.dataset.can)) && !t.classList.contains("hide"));
+  setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
+  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
   layoutScene();
 }
 function renderRoles() {
@@ -277,7 +299,7 @@ function renderRoles() {
 // visitor is a friend. The account is checked on the server, on every request,
 // and it alone decides the role: owner, moderator, or (anyone else) friend.
 const SIGNIN_TEXT = {
-  invalid: "Your Google sign-in ran out (it lasts about an hour). Sign in again.",
+  invalid: SIGNED_OUT_TEXT,
   denied: "That Google account isn't an owner or moderator of this server. You can keep using the page as a friend, or sign in with another account.",
   error: "Couldn't check the sign-in with Google just now. Try again in a minute.",
 };
@@ -291,6 +313,31 @@ function hideKey() {
   try { history.replaceState(null, "", location.pathname); } catch (e) { /* checked below */ }
   return location.hash === "" && location.search === "" && !location.href.includes(KEY);
 }
+// A Google sign-in lasts about an hour, and the page can't renew it without the visitor (that
+// takes a trip to Google). So when it runs out mid-session the tools don't just vanish: the
+// sign says so, the tools button stays, and an open tools screen stays open behind a
+// "sign in again" box. After signing in the page reopens the tools on the tab they were on.
+let signedOut = { staff: false, expired: false };
+let signingOut = false;   // SIGN OUT was pressed: until the server agrees, nothing here is "running out"
+function watchSignin() {
+  const before = signedOut.expired;
+  if (signingOut) { signedOut = { staff: false, expired: false }; if (!staff()) signingOut = false; }
+  else signedOut = signinWatch(signedOut, st);
+  if (signedOut.expired && !before && !seq) say(SIGNED_OUT_TEXT, true);
+  if (before && !signedOut.expired && $("msgLine").textContent === SIGNED_OUT_TEXT) say("");   // signed in again: the notice goes
+}
+function keepPlace() {   // on the way to Google: which tools tab was open (nothing else, and only for this tab)
+  try {
+    const tab = document.querySelector('.tabs .btn[aria-selected="true"]');
+    if ($("ownerScreen").classList.contains("on") && tab) sessionStorage.setItem("mc-back", tab.dataset.tab); else sessionStorage.removeItem("mc-back");
+  } catch (e) { /* private mode */ }
+}
+function resumeTools() {   // back from Google and signed in: reopen the tools where they were
+  let tab = ""; try { tab = sessionStorage.getItem("mc-back") || ""; sessionStorage.removeItem("mc-back"); } catch (e) { return; }
+  if (!tab || !staff()) return;
+  const btn = Array.from(document.querySelectorAll(".tabs .btn")).find((b) => b.dataset.tab === tab && (!b.dataset.can || can(b.dataset.can)) && !b.classList.contains("hide"));
+  openScreen("ownerScreen"); if (btn) { btn.click(); btn.focus({ preventScroll: true }); }
+}
 const GOOGLE_SIGNIN = "https://accounts.google.com/o/oauth2/v2/auth?";
 let signinErr = "";
 async function goSignin() {
@@ -300,6 +347,7 @@ async function goSignin() {
     // Only ever Google's own sign-in address, and never with the key in it.
     if (typeof r.url !== "string" || !r.url.startsWith(GOOGLE_SIGNIN) || r.url.includes(KEY)) throw new Error("Bad sign-in address.");
     if (!hideKey()) throw new Error("This browser won't keep the link while you sign in (private mode?). Open the link in a normal window.");
+    keepPlace();
     location.assign(r.url);
     return;   // leaving the page
   } catch (e) { signinErr = e.message; }
@@ -312,6 +360,8 @@ function renderSignin() {
   setCls($("signOutBtn"), "hide", !(si && si.state === "ok"));
   // The box only appears when there is something to say; a visitor who never signed in sees just the button.
   const text = open ? signinErr || SIGNIN_TEXT[si.state] || "" : "";
+  setText($("expiredErr"), open ? signinErr : "");
+  setDis($("expiredSignin"), $("gSignBtn").disabled);
   setCls($("signinBox"), "hide", !text);
   if (!text) return;
   // Signed in at Google, but as nobody here (or the hour is up): let them drop that sign-in from this browser.
@@ -319,12 +369,16 @@ function renderSignin() {
   setText($("signinNote"), text);
 }
 $("gSignBtn").onclick = goSignin;
+$("expiredSignin").onclick = () => $("gSignBtn").click();   // the same one press, from inside the tools screen
 $("forgetBtn").onclick = async () => {
   try { await call("POST", "/api/signout", {}); } catch (e) { signinErr = e.message; }
   refresh();
 };
 $("signOutBtn").onclick = async () => {
-  try { await call("POST", "/api/signout", {}); } catch (e) { say(e.message, true); }
+  // On purpose: nothing to explain. (A status answer from before the sign-out can still arrive; signingOut covers it.)
+  signedOut = { staff: false, expired: false }; signingOut = true;
+  if ($("msgLine").textContent === SIGNED_OUT_TEXT) say("");
+  try { await call("POST", "/api/signout", {}); } catch (e) { signingOut = false; say(e.message, true); }
   closeScreen(); refresh();
 };
 
@@ -489,11 +543,22 @@ $("startBtn").onclick = async () => {
   else render();
   refresh();
 };
-$("stopBtn").onclick = async () => {
+async function doStop() {
   $("stopBtn").disabled = true;
   try { st = await call("POST", "/api/stop"); render(); say(st.message || "Stopping."); } catch (e) { say(errText(e), true); }
   refresh();
+}
+// How many people a stop, a switch or a new world would disconnect right now.
+const onlineNow = () => (st && st.status === "RUNNING" && st.ready ? (st.online || 0) : 0);
+// Stop asks first when someone is playing (its own small screen, so the title screen's layout is untouched).
+$("stopBtn").onclick = () => {
+  const n = onlineNow();
+  if (!n) { doStop(); return; }
+  setText($("confirmText"), stopWarning(n));
+  openScreen("confirmScreen"); $("confirmNo").focus({ preventScroll: true });   // the safe answer has the focus
 };
+$("confirmYes").onclick = () => { closeScreen(); doStop(); };
+$("confirmNo").onclick = () => closeScreen();
 
 // ---------------------------------------------------------------- copy
 function fallbackCopy(text) {
@@ -586,12 +651,14 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") dismissIpT
 let returnFocus = null;
 function openScreen(id) {
   returnFocus = document.activeElement; showScreen(id);
-  const first = $(id).querySelector(".btn[aria-pressed='true'], input, .btn, summary"); if (first) first.focus({ preventScroll: true });
+  // Focus goes to the chosen tab if the screen has tabs, else to its first control that is actually shown.
+  const all = Array.from($(id).querySelectorAll(".btn, input, summary")).filter((el) => !el.disabled && el.getClientRects().length);
+  const first = all.find((el) => el.getAttribute("aria-selected") === "true") || all[0]; if (first) first.focus({ preventScroll: true });
 }
 function closeScreen() { showScreen("titleScreen"); if (returnFocus && returnFocus.focus) returnFocus.focus({ preventScroll: true }); }
 document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = closeScreen));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.querySelector(".menu-screen.on")) closeScreen(); });
-$("helpBtn").onclick = () => { $("opsBox").open = staff(); openScreen("helpScreen"); };
+$("helpBtn").onclick = () => { $("opsBox").open = false; openScreen("helpScreen"); };   // closed for everyone: 14 COPY buttons otherwise sit between the text and DONE
 $("sceneBtn").onclick = () => { syncScene(); openScreen("sceneScreen"); };
 $("ownerBtn").onclick = () => openScreen("ownerScreen");
 $("worldsBtn").onclick = () => { document.querySelector('.tabs .btn[data-tab="worlds"]').click(); openScreen("ownerScreen"); };
@@ -620,7 +687,14 @@ function syncScene() {
   });
   $("todNote").textContent = S.loc === "camp" ? "Night camp is always night." : S.loc === "field" ? "Golden field is always golden hour." : "";
   $("motionNote").textContent = S.motionChosen ? "" : "Following your device's reduce-motion setting.";
+  // "This device remembers the link": shown while it does, and (with what happens next) right after forgetting.
+  setCls($("keyGrp"), "hide", !(KEYS.remembered() || keyForgotten));
+  setCls($("forgetKeyBtn"), "hide", !KEYS.remembered());
+  setText($("keyNote"), KEYS.remembered() ? "This device remembers the link, so the page opens from its plain address too. On a shared computer, forget it."
+    : "Forgotten. Next time, open the page with the full link.");
 }
+let keyForgotten = false;
+$("forgetKeyBtn").onclick = () => { KEYS.forget(); keyForgotten = true; syncScene(); $("sceneScreen").querySelector("[data-done]").focus({ preventScroll: true }); };
 document.querySelectorAll("#sceneScreen .opts .btn").forEach((b) => b.addEventListener("click", () => {
   const key = b.parentElement.dataset.key, v = b.dataset.v;
   if (key === "motion") { S.motion = v === "animate"; S.motionChosen = true; } else S[key] = v;
@@ -629,48 +703,79 @@ document.querySelectorAll("#sceneScreen .opts .btn").forEach((b) => b.addEventLi
 }));
 
 // ---------------------------------------------------------------- tabs
-document.querySelectorAll(".tabs .btn").forEach((t) => t.addEventListener("click", () => {
-  document.querySelectorAll(".tabs .btn").forEach((x) => x.setAttribute("aria-pressed", x === t ? "true" : "false"));
-  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + t.dataset.tab));
-}));
+// Real tabs: aria-selected, one Tab stop for the whole bar (the chosen tab), and Left/Right/Home/End
+// move along it, choosing as they go. Each pane is a tabpanel named by its tab.
+const TABS = Array.from(document.querySelectorAll(".tabs .btn"));
+TABS.forEach((t) => {
+  const pane = $("pane-" + t.dataset.tab);
+  if (!t.id) t.id = "tab-" + t.dataset.tab;   // (Backups already has one)
+  t.setAttribute("aria-controls", pane.id);
+  pane.setAttribute("role", "tabpanel"); pane.setAttribute("aria-labelledby", t.id);
+  t.addEventListener("click", () => {
+    TABS.forEach((x) => { x.setAttribute("aria-selected", x === t ? "true" : "false"); x.tabIndex = x === t ? 0 : -1; });
+    document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p === pane));
+  });
+});
+document.querySelector(".tabs").addEventListener("keydown", (e) => {
+  const shown = TABS.filter((t) => t.getClientRects().length), at = shown.indexOf(document.activeElement);
+  const to = nextTab(e.key, at, shown.length);
+  if (to < 0) return;
+  e.preventDefault(); shown[to].click(); shown[to].focus();
+});
+// Tab stays inside an open menu screen: it used to walk on into the page behind it.
+document.addEventListener("keydown", (e) => {
+  const scr = e.key === "Tab" && document.querySelector(".menu-screen.on"); if (!scr) return;
+  const items = Array.from(scr.querySelectorAll("button, input, select, summary, a[href], [tabindex]"))
+    .filter((el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1], at = document.activeElement;
+  if (!scr.contains(at) || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
+});
 
 // ---------------------------------------------------------------- worlds
-function fmtSize(mb) { return mb == null ? "size unknown" : mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : mb + " MB"; }
-function fmtAgo(ts) {
-  if (!ts) return "never played";
-  const d = (Date.now() / 1000 - ts) / 86400;
-  return d < 1 ? "played today" : d < 2 ? "played yesterday" : d < 30 ? "played " + Math.floor(d) + " days ago" : "played " + new Date(ts * 1000).toLocaleDateString();
+// The Worlds pane's own status line, right under its buttons: what a rename or delete did.
+// A success goes away by itself; a failure stays until the next action in the pane.
+let wSayTimer = 0;
+function wSay(msg, isErr) {
+  clearTimeout(wSayTimer);
+  const t = $("wToast"); setText(t, msg || ""); setCls(t, "err", !!msg && !!isErr);
+  if (msg && !isErr) wSayTimer = setTimeout(() => wSay(""), 8000);
 }
 function renderWorlds() {
   const ul = $("worldList");
   const list = (st && st.worlds) || [];
   if (!selected || !list.some((w) => w.name === selected)) selected = st ? st.world : null;
-  const fresh = changed("worlds", [list, selected, st && (st.running_world || st.world), can("worlds.detail"), hourNow()]);
+  const report = (st && st.worlds_report) || null, known = !!report;
+  const fresh = changed("worlds", [list, selected, st && (st.running_world || st.world), can("worlds.detail"), hourNow(), known]);
   if (fresh) ul.textContent = "";
   if (fresh) list.forEach((w) => {
     const li = document.createElement("li");
-    li.className = "world"; li.tabIndex = 0;
+    li.className = "world pick"; li.tabIndex = 0; li.setAttribute("role", "option");
     li.setAttribute("aria-selected", w.name === selected ? "true" : "false");
     const n = document.createElement("span"); n.className = "wn"; n.textContent = worldTitle(st, w.name);
     const b = document.createElement("span");
     if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
+    else if (w.found_on_disk) { b.className = "badge legacy"; b.textContent = "FOUND ON DISK"; }   // a folder on the disk that isn't in the settings yet
     const m = document.createElement("span"); m.className = "wm";
-    m.textContent = can("worlds.detail")
-      ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played), fmtSize(w.mb), w.seed ? "seed " + w.seed : "", "folder " + w.name].filter(Boolean).join(" \u00b7 ")
-      : [fmtAgo(w.played), "folder " + w.name].join(" \u00b7 ");
+    m.textContent = worldMeta(w, can("worlds.detail"), known);
     li.append(n, b, m);
-    const choose = () => { selected = w.name; ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
+    const choose = () => { selected = w.name; wSay(""); ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
     ul.appendChild(li);
   });
   const isCur = st && selected === st.world;
-  setText($("switchBtn"), isCur ? (running() ? "PLAYING NOW" : "START IT") : (running() ? "SWITCH" : "SWITCH & START"));
-  setDis($("switchBtn"), !st || (isCur && running()) || !!seq);
+  // One verb whatever the state: PLAY <world>. (It starts the server, or switches worlds, as needed.)
+  const play = playButton(st && selected ? worldTitle(st, selected) : "", isCur, running());
+  setText($("switchBtn"), st && selected ? play.text : "PLAY THIS WORLD");
+  setDis($("switchBtn"), !st || play.off || !!seq);
   setDis($("delBtn"), !st || isCur);
+  setCls($("delNote"), "hide", !(st && isCur));
   setDis($("renBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk));
   setAttr($("delBtn"), "title", isCur ? "Switch to another world before deleting this one" : "");
   const disk = st && st.disk;
-  setText($("diskText"), disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "unknown until the server runs");
+  setText($("diskText"), diskText(disk));
+  setText($("worldsNote"), st ? worldsNote(report) : "");
   setWidth($("diskFill"), disk ? Math.max(2, disk.used_mb / disk.total_mb * 100) + "%" : "0%");
 }
 function doSwitch() {
@@ -679,20 +784,21 @@ function doSwitch() {
   closeScreen(); act("switch", selected, false, "/api/world/switch", { name: selected }, worldTitle(st, selected));
 }
 $("switchBtn").onclick = () => {
-  if (selected !== st.world && st.status === "RUNNING" && st.ready && (st.online || 0) > 0) {
-    $("switchWarnText").textContent = st.online + (st.online === 1 ? " player is" : " players are") + " online on " + worldTitle(st, st.world) +
-      ". They get a 30-second warning in chat, then the world is saved and they're disconnected.";
+  wSay("");
+  if (selected !== st.world && onlineNow() > 0) {
+    $("switchWarnText").textContent = switchWarning(onlineNow(), worldTitle(st, st.running_world || st.world));
     $("switchWarn").classList.add("on"); return;
   }
   doSwitch();
 };
 $("switchConfirm").onclick = doSwitch;
 $("switchCancel").onclick = () => $("switchWarn").classList.remove("on");
-$("delBtn").onclick = () => { $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delFolder").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
+$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delFolder").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
 $("delInput").oninput = () => { $("delConfirm").disabled = $("delInput").value !== selected; };
 $("delCancel").onclick = () => $("delBox").classList.remove("on");
 // Rename: the display name only (the folder never changes). Empty = back to the default.
 $("renBtn").onclick = () => {
+  wSay("");
   $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on");
   const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w) return;
   $("renFolder").textContent = selected; $("renInput").value = worldTitle(st, selected);
@@ -705,14 +811,14 @@ $("renBox").onsubmit = async (e) => {
   const title = $("renInput").value, err = titleProblem(title);
   $("renErr").textContent = err; if (err) return;
   $("renSave").disabled = true;
-  try { st = await call("POST", "/api/world/rename", { name: selected, title }); $("renBox").classList.remove("on"); render(); toast(st.message || "Renamed."); }
+  try { st = await call("POST", "/api/world/rename", { name: selected, title }); $("renBox").classList.remove("on"); render(); wSay(st.message || "Renamed."); }
   catch (ex) { $("renErr").textContent = ex.message; }
   $("renSave").disabled = false;
 };
 $("delConfirm").onclick = async () => {
   $("delConfirm").disabled = true;
-  try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value }); $("delBox").classList.remove("on"); selected = st.world; render(); toast(st.message || "Deleted."); }
-  catch (e) { toast(e.message, true); }
+  try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value }); $("delBox").classList.remove("on"); selected = st.world; render(); wSay(st.message || "Deleted."); }
+  catch (e) { wSay(e.message, true); $("delConfirm").disabled = $("delInput").value !== selected; }   // said here, and the box stays open to try again
 };
 
 // ---------------------------------------------------------------- create (same rules the server enforces)
@@ -726,22 +832,33 @@ function titleProblem(t) {
 }
 $("wName").addEventListener("input", () => { $("wTitle").placeholder = defaultTitle($("wName").value.trim()) || "e.g. Spring 2027"; });
 $("wHard").onchange = () => { $("wDiff").disabled = $("wHard").checked; if ($("wHard").checked) $("wDiff").value = "hard"; };
-$("createForm").onsubmit = (e) => {
-  e.preventDefault();
+// CREATE & START restarts a running server, so with people online it asks first, like a switch.
+const hideCreateWarn = () => $("createWarn").classList.remove("on");
+$("createForm").addEventListener("input", hideCreateWarn);
+$("createCancel").onclick = () => { hideCreateWarn(); $("createBtn").focus({ preventScroll: true }); };
+$("createConfirm").onclick = () => submitCreate(true);
+$("createForm").onsubmit = (e) => { e.preventDefault(); submitCreate(false); };
+function submitCreate(confirmed) {
   const name = $("wName").value.trim(), seed = $("wSeed").value.trim();
   let ok = true;
   const title = $("wTitle").value, titleErr = titleProblem(title);
   $("wNameErr").textContent = ""; $("wSeedErr").textContent = ""; $("wTitleErr").textContent = titleErr;
   if (titleErr) ok = false;
-  if (!NAME_RE.test(name)) { $("wNameErr").textContent = "2-32 characters: lowercase letters, digits and dashes; start with a letter or digit."; ok = false; }
+  if (!NAME_RE.test(name)) { $("wNameErr").textContent = nameProblem(name); ok = false; }
   else if (st && st.worlds && st.worlds.some((w) => w.name === name)) { $("wNameErr").textContent = "A world with that name already exists."; ok = false; }
   if (seed && !SEED_RE.test(seed)) { $("wSeedErr").textContent = "A number, or up to 32 letters, digits, - and _."; ok = false; }
-  if (!ok) return;
+  if (!ok) { hideCreateWarn(); return; }
+  if (onlineNow() > 0 && !confirmed) {
+    setText($("createWarnText"), switchWarning(onlineNow(), worldTitle(st, st.running_world || st.world)));
+    $("createWarn").classList.add("on"); $("createCancel").focus();
+    return;
+  }
+  hideCreateWarn();
   const body = { name, title: title.trim(), seed, mode: $("wMode").value, difficulty: $("wHard").checked ? "hard" : $("wDiff").value, level_type: $("wType").value, hardcore: $("wHard").checked };
   $("createForm").reset(); $("wDiff").disabled = false; $("wTitle").placeholder = "e.g. Spring 2027";
   document.querySelector('.tabs .btn[data-tab="worlds"]').click();
   closeScreen(); act("create", name, true, "/api/world/create", body, title.trim().replace(/\s+/g, " ") || defaultTitle(name));
-};
+}
 
 // ---------------------------------------------------------------- players (owner)
 // Heads show the player's own skin (face plus hat layer) from the same-origin
@@ -867,24 +984,45 @@ function toast(msg, isErr) {
   setTimeout(() => { if (t.textContent === msg) t.textContent = ""; }, 4000);
 }
 async function playerAction(action, name, extra) {
-  try { st = await call("POST", "/api/players", { action, name, ...(extra || {}) }); render(); toast(st.message || "Saved."); return true; }
-  catch (e) { toast(e.message, true); $("pErr").textContent = e.message; return false; }
+  // What happened is said once: a success on the green line, a refusal on the error line.
+  try { st = await call("POST", "/api/players", { action, name, ...(extra || {}) }); $("pErr").textContent = ""; render(); toast(st.message || "Saved."); return true; }
+  catch (e) { $("pToast").textContent = ""; $("pErr").textContent = e.message; return false; }
+}
+// A question about one player, asked in a row right under that player: REMOVE and MAKE
+// OPERATOR don't happen on one press. One question at a time; CANCEL has the focus.
+let askBox = null;
+function closeAsk() { if (askBox) { askBox.remove(); askBox = null; } }
+function askPlayer(li, from, text, yes, cls, run) {
+  closeAsk();
+  const box = document.createElement("li"); box.className = "warnbox on ask"; box.setAttribute("role", "group");
+  const p = document.createElement("p"); p.textContent = text; box.setAttribute("aria-label", text);
+  const row = document.createElement("div"); row.className = "row-actions";
+  const ok = document.createElement("button"); ok.type = "button"; ok.className = "btn " + cls; ok.textContent = yes;
+  const no = document.createElement("button"); no.type = "button"; no.className = "btn"; no.textContent = "CANCEL";
+  ok.onclick = () => { closeAsk(); run(); };
+  no.onclick = () => { closeAsk(); from.focus({ preventScroll: true }); };
+  box.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); no.click(); } };   // closes the question, not the whole screen
+  row.append(ok, no); box.append(p, row); li.after(box); askBox = box;
+  no.focus();
 }
 function renderPlayers() {
   const players = (st && st.players) || [];
   if (!changed("players", [players, can("players.ops")])) return;
-  const ul = $("playerList"); ul.textContent = "";
+  const ul = $("playerList"); ul.textContent = ""; askBox = null;
+  if (st && Array.isArray(st.players) && !players.length) { const li = document.createElement("li"); li.className = "small empty"; li.textContent = NO_PLAYERS; ul.appendChild(li); }
   players.forEach((p) => {
     const li = document.createElement("li"); li.className = "player";
     const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;
     const op = document.createElement("button"); op.className = "btn"; op.type = "button";
     op.textContent = "OP"; op.setAttribute("aria-pressed", p.op ? "true" : "false"); op.title = "Operator";
-    op.onclick = () => playerAction(p.op ? "deop" : "op", p.name);
+    op.setAttribute("aria-label", "Operator: " + p.name);
+    // Taking the rights away is harmless and immediate; handing them out asks first.
+    op.onclick = () => (p.op ? playerAction("deop", p.name) : askPlayer(li, op, opWarning(p.name), "MAKE OPERATOR", "warn", () => playerAction("op", p.name)));
     // Operators are the owner's to hand out; without that the button only shows who is one.
     if (!can("players.ops")) { op.disabled = true; op.title = p.op ? "Operator (only the owner can change this)" : "Only the owner can make operators"; }
     const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
     x.setAttribute("aria-label", "Remove " + p.name);
-    x.onclick = () => playerAction("remove", p.name);
+    x.onclick = () => askPlayer(li, x, removeWarning(p.name), "REMOVE", "stop", () => playerAction("remove", p.name));
     if (p.protected) { x.disabled = true; x.title = "Only the owner can remove this player"; }
     li.append(headFor(p.name), n, op, x); ul.appendChild(li);
   });
@@ -931,8 +1069,7 @@ function renderBackups() {
     const n = document.createElement("span"); n.className = "wn"; n.textContent = new Date(b.at * 1000).toLocaleString();
     const r = document.createElement("span"); r.className = "badge reason"; r.textContent = REASON_TEXT[b.reason] || "BACKUP";
     const m = document.createElement("span"); m.className = "wm";
-    m.textContent = [b.world ? "world " + worldTitle(st, b.world) : "", b.mb == null ? "" : fmtSize(b.mb) + " stored",
-      b.live ? "taken while running" : "taken while off (exact)", b.ready ? "" : "still saving..."].filter(Boolean).join(" \u00b7 ");
+    m.textContent = backupMeta(b, b.world ? worldTitle(st, b.world) : "");
     li.append(n, r, m);
     const choose = () => { bkSel = b.name; $("bRestoreBox").classList.remove("on"); renderBackups(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
@@ -972,16 +1109,26 @@ $("bRestoreConfirm").onclick = async () => {
   } catch (e) { bToast(e.message, true); }
   loadBackups(); refresh();
 };
+// Download the current world: its own block, because it has nothing to do with the backup
+// picked in the list. It needs the running server, so the button is off (with the reason) otherwise.
+let zipBusy = false;
+function paintZip() {
+  const why = zipWhy(st);
+  setText($("bZipLine"), zipLine(shownTitle(st)));
+  setText($("bZipWhy"), why);
+  setDis($("bZip"), zipBusy || !!zipId || !!why);
+}
 $("bZip").onclick = async () => {
-  $("bZip").disabled = true;
+  zipBusy = true; paintZip();
   try { const r = await call("POST", "/api/backups/export", {}); zipId = r.export.id; bToast(r.message || "Zipping the world..."); refresh(); }
-  catch (e) { bToast(e.message, true); $("bZip").disabled = false; }
+  catch (e) { bToast(e.message, true); }
+  zipBusy = false; paintZip();
 };
 // The VM reports the .zip's progress in the status; when it's uploaded, fetch a short-lived link.
 async function followZip() {
   const ex = st && st.export;
   if (!zipId || !ex || ex.id !== zipId || ex.state === "zipping" || ex.state === "uploading") return;
-  const id = zipId; zipId = null; $("bZip").disabled = false;
+  const id = zipId; zipId = null; paintZip();
   if (ex.state !== "done") { bToast(ZIP_TEXT[ex.state] || ZIP_TEXT.failed, true); return; }
   try {
     const r = await call("POST", "/api/backups/download", { id });
@@ -996,9 +1143,8 @@ async function followZip() {
 // ---------------------------------------------------------------- budget (owner)
 function budgetView(b) {
   // One reading of the budget numbers, shared by the Budget and Activity tabs.
-  const money = (cents) => (b.currency === "USD" ? "$" : b.currency + " ") + (cents / 100).toFixed(2);
   const pct = b.spent_cents == null || !(b.amount > 0) ? null : Math.round(b.spent_cents / (b.amount * 100) * 100);
-  return { pct, spent: (pct === null ? "?" : money(b.spent_cents)) + " of " + money(b.amount * 100), chip: b.locked ? "LOCKED" : "UNLOCKED" };
+  return { pct, spent: budgetSpent(b), chip: budgetChip(b.locked) };
 }
 function renderBudget() {
   const b = st && st.budget; if (!b || !changed("budget", b)) return;
@@ -1008,14 +1154,14 @@ function renderBudget() {
   $("bSpent").textContent = v.spent;
   if (pct === null) {
     $("bPct").textContent = "--"; $("barFill").style.width = "0%";
-    $("bNote").textContent = "No budget update yet this month (Google sends the first within a day). Alerts at 50% and 90%; at 100% the server stops and the page closes.";
+    $("bNote").textContent = "No figure from Google yet this month (the first comes within a day). You get an e-mail at 50% and 90%. " + BUDGET_FULL;
     return;
   }
   $("bPct").textContent = pct + "%";
   $("barFill").style.width = Math.min(pct, 100) + "%";
   const crossed = pct >= 90 ? " The 50% and 90% alerts were sent." : pct >= 50 ? " The 50% alert was sent." : "";
   $("bNote").textContent = "As of " + new Date(b.at * 1000).toLocaleString() + " (Google updates spend a few times a day)." + crossed +
-    (b.locked ? " Raise budget_amount and apply to reopen for everyone." : " At 100% the server stops and the page closes.");
+    " " + (b.locked ? BUDGET_REOPEN : BUDGET_FULL);
 }
 
 // ---------------------------------------------------------------- who is online (everyone) and activity (owner)
@@ -1054,12 +1200,12 @@ function renderActivity() {
   if (!can("activity")) return;
   const a = st.activity, b = st.budget, ul = $("actList"), sp = $("aSpark");
   // `at` moves with every report from the server; it is only shown when the server is off.
-  if (!changed("activity", [a && { ...a, at: a.live ? 0 : a.at }, b, hourNow(), shownTitle(st)])) return;
+  if (!changed("activity", [a && { ...a, at: a.live ? 0 : a.at }, b, hourNow(), shownTitle(st), !a && running()])) return;
   if (b) { const v = budgetView(b); $("aCost").textContent = v.spent; $("aLock").textContent = v.chip; $("aLock").classList.toggle("locked", b.locked); }
   ul.textContent = ""; sp.textContent = "";
   if (!a) {
     $("aHours").textContent = "--"; $("aSparkText").textContent = ""; sp.setAttribute("aria-label", "No data yet");
-    $("aNote").textContent = "No report from the server yet. Activity shows up about a minute after the server starts.";
+    $("aNote").textContent = activityEmpty(running());
     return;
   }
   $("aHours").textContent = (a.month_seconds / 3600).toFixed(1) + " h";
@@ -1086,7 +1232,7 @@ function renderActivity() {
   });
   if (!a.players.length) { const li = document.createElement("li"); li.className = "player act"; const m = document.createElement("span"); m.className = "pm"; m.textContent = "Nobody has joined yet."; li.append(m); ul.appendChild(li); }
   $("aNote").textContent = "World: " + shownTitle(st) + ". " + (a.live ? "Live from the server log" : "Last report " + new Date(a.at * 1000).toLocaleString() + " (the server is off)") +
-    ". This week is the last 7 days; days and months are counted in UTC. Server hours count from the end of each boot, so a few minutes less per start than Google bills.";
+    ". This week is the last 7 days; days and months are counted in UTC. " + HOURS_NOTE;
 }
 
 // ---------------------------------------------------------------- logs (owner, read only)

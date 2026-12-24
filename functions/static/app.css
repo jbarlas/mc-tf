@@ -80,7 +80,7 @@ canvas#bg { position: fixed; inset: 0; width: 100%; height: 100%; image-renderin
 .btn:disabled { color: #a0a0a0; filter: brightness(.7); cursor: default; }
 .btn.go { color: #b6ff8f; } .btn.stop { color: #ff9c8f; } .btn.warn { color: #ffd36b; }
 .btn.copy { min-width: 96px; } .btn.copy.done { color: #b6ff8f; }
-.btn[aria-pressed="true"] { color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
+.btn[aria-pressed="true"], .btn[aria-selected="true"] { color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
 
 /* ---------- dark dirt menu panels (server settings, scene menu, help) ---------- */
 .dirt {
@@ -111,20 +111,41 @@ select.inp { background-image: linear-gradient(45deg, transparent 50%, #f2ead8 5
 .err { font: 11px/1.4 var(--body); color: #ff9c8f; min-height: 1.4em; margin: -6px 0 8px; }
 .check { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; }
 .check { cursor: pointer; }
-fieldset.soon { border: 0; margin: 4px 0 12px; padding: 10px; background: rgba(0,0,0,.35); box-shadow: inset 0 0 0 2px rgba(255,255,255,.12); }
-fieldset.soon legend { font: 9px/1 var(--pix); padding: 0 6px; color: #ffd36b; }
+.small.hint { margin: -6px 0 6px; }   /* the rule for a field, right under it, before anyone gets it wrong */
+.small.hint + .err { margin-top: 0; }
 .tools .btn { font-size: 10px; padding: 11px 12px; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .worlds, .players { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
 .world { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; padding: 8px 10px; background: rgba(0,0,0,.45); box-shadow: inset 0 0 0 2px #555; cursor: pointer; }
 .world[aria-selected="true"] { box-shadow: inset 0 0 0 2px #fff; }
+.world:hover { box-shadow: inset 0 0 0 2px #9a9a9a; } .world[aria-selected="true"]:hover { box-shadow: inset 0 0 0 2px #fff; }
+.world:focus-visible { outline: 3px solid #fff3b0; outline-offset: 2px; }
 .world .wn { font: 10px/1.5 var(--pix); overflow-wrap: anywhere; }
+/* Rows you pick from (Worlds): a pixel radio mark in front of the name, filled on the chosen row,
+   which also gets the buttons' yellow. So "chosen" is a shape as well as a colour. */
+.world.pick .wn { display: flex; align-items: center; gap: 8px; }
+.world.pick .wn::before { content: ""; flex: none; width: 10px; height: 10px; background: #000; box-shadow: inset 0 0 0 2px #9a9a9a; }
+.world.pick[aria-selected="true"] { box-shadow: inset 0 0 0 2px #ffffa0; background: rgba(60,60,20,.55); }
+.world.pick[aria-selected="true"]:hover { box-shadow: inset 0 0 0 2px #ffffa0; }
+.world.pick[aria-selected="true"] .wn { color: #ffffa0; }
+.world.pick[aria-selected="true"] .wn::before { background: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset 0 0 0 4px #000; }
 .world .wm { grid-column: 1 / -1; font: 12px/1.4 var(--body); color: var(--light-soft); }
 .badge { font: 7px/1 var(--pix); padding: 4px 5px; background: #3f7a2a; color: #fff; }
 .badge.legacy { background: #6a4a98; }
 .disk { margin: 2px 0 14px; }
+.small.asof { margin: -6px 0 12px; } .small.asof:empty { display: none; }
 .warnbox { display: none; padding: 10px; margin: 0 0 10px; background: rgba(120,30,20,.55); box-shadow: inset 0 0 0 2px #d9453b; }
 .warnbox.on { display: block; } .warnbox p { margin: 0 0 8px; }
+.players .warnbox.ask { margin: 0; }
+.players .empty { margin: 0; padding: 8px 10px; background: rgba(0,0,0,.45); color: var(--light); }
+.confirm-screen { justify-content: center; }
+.confirm-screen .row-actions .btn, .warnbox.ask .row-actions .btn { flex: 1 1 120px; }
+/* Touch screens: nothing in a player row or a question is smaller than 40 px (X was 24 x 24, right beside OP). */
+@media (pointer: coarse), (max-width: 520px) {
+  .player .btn { min-width: 40px; min-height: 40px; }
+  .player { gap: 10px 12px; }
+  .warnbox .btn, .confirm-screen .btn { min-height: 40px; }
+}
 .warnbox.calm { background: rgba(0,0,0,.55); box-shadow: inset 0 0 0 2px #9a9a9a; }
 .player { display: grid; grid-template-columns: 22px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 8px; background: rgba(0,0,0,.45); }
 .head { width: 22px; height: 22px; image-rendering: pixelated; }
@@ -236,6 +257,7 @@ body.owner .owner-only { display: grid; }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } .pbar i { transition: none; } }
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .toast.err { color: #ffb4a8; }
+.toast.pane-say { margin: 6px 0 10px; }
 body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 /* Anything marked with a permission stays hidden until the server's status says this visitor has it
    (render() adds .can). Hiding is for tidiness only: the server checks every action itself. */
@@ -243,6 +265,11 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .mod-signin { color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; flex: none; }
 .roles li { display: block; font: 12px/1.6 var(--body); color: var(--light); overflow-wrap: anywhere; }
 .row-actions .btn { min-width: 0; overflow-wrap: anywhere; }
+/* Roles: what moderators can and can't do, as two short lists side by side (stacked on phones). */
+.cando { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; margin: 10px 0 4px; }
+.cando h4 { font: 8px/1.5 var(--pix); margin: 0 0 6px; color: #b6ff8f; } .cando div + div h4 { color: #ff9c8f; }
+.menu-panel .cando ul { font: 12px/1.5 var(--body); padding-left: 18px; }
+@media (max-width: 520px) { .cando { grid-template-columns: 1fr; } }
 .menu-panel summary { font: 10px/1.5 var(--pix); color: #ffd36b; cursor: pointer; margin: 14px 0 8px; }
 #agentErr { color: #ffb4a8; font: 12px/1.5 var(--body); margin: 0 0 8px; } #agentErr:empty { display: none; }
 
@@ -281,6 +308,11 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .signin-note { font: 12px/1.5 var(--body); margin: 0; color: #ffe9c0; }
 .signin .linkbtn { margin-top: 8px; }
 .owner-signout { display: block; margin: 10px auto 0; color: #ddd; }
+/* The sign-in ran out mid-session (app.js watchSignin): the tools button stays in the corner, and an
+   open tools screen shows only the "sign in again" box until the visitor is back. */
+body.expired #expiredBox { display: block; margin: 0; }
+body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none !important; }
+#expiredBox .err { margin: 8px 0 0; } #expiredBox .err:empty { display: none; }
 
 /* ---------- Server settings > Logs (read only) ---------- */
 .logbar { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 8px; }
@@ -306,6 +338,9 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 /* ---------- backups (owner) ---------- */
 .backups { max-height: 38vh; overflow: auto; }
 .badge.reason { background: #4a5a78; }
+/* A separate block inside a pane (Backups > Download the current world). */
+.block { margin: 16px 0 0; padding: 12px 0 0; box-shadow: inset 0 2px 0 rgba(255,255,255,.15); }
+.block .small:empty { display: none; }
 
 /* ================= themed form controls (controls.js) =================
    One look for every control: black field, 2px grey frame that turns white on
@@ -380,6 +415,7 @@ select.tsel-native { display: none; }
 .menu-panel summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .name-only { display: none; } body.has-name .name-only { display: block; } body.has-name li.name-only { display: list-item; }
 body.has-name .ip-only { display: none; }
+body.has-name .name-only.inline { display: inline; }
 /* Raw-IP fallback under the fixed name. Same height whether filled or not (no jump). */
 .ipfb { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 44px; margin: 4px 0 0; font: 11px/1.4 var(--body); }
 .ipfb[hidden] { display: none; }
@@ -424,7 +460,7 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
 
 /* ---------- the walkable character (character.js) ---------- */
 canvas#scene { display: none; position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-canvas#scene:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
+canvas#scene:focus-visible { outline: 3px solid #fff3b0; outline-offset: -5px; }   /* a ring you can see (an inset shadow doesn't paint over a canvas) */
 body.character canvas#scene { display: block; }
 body.character canvas#bg, body.character canvas#fg { display: none; }
 body.loading canvas#scene { visibility: hidden; }
@@ -433,6 +469,8 @@ body.loading canvas#scene { visibility: hidden; }
 .t-hint { display: none; }
 @media (hover: none) { .k-hint { display: none; } .t-hint { display: inline; } }
 #meGrp .addrow { margin-top: 2px; }
+.menu-panel .keygrp { margin: 14px 0 0; padding-top: 10px; box-shadow: inset 0 2px 0 rgba(255,255,255,.15); }
+.keygrp .note { margin: 0 0 4px; min-height: 0; } .keygrp .linkbtn { color: var(--light); padding-left: 0; text-align: left; }
 
 /* ---------- How to join: steps, tips and the operator command cards ---------- */
 #helpScreen code { font: 12px/1.5 var(--body); color: #ffef3a; overflow-wrap: anywhere; }
@@ -493,3 +531,16 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .heads .head { width: 20px; height: 20px; }
 .heads .lead { font-weight: 700; }
 .heads .more { font: 12px/1.4 var(--body); }
+
+/* ---------- touch targets (UX #24) ----------
+   On touch screens and phone-width windows nothing you tap in the menu screens (How to join,
+   Scene settings, the tools, the question screen) is under 40 px tall. Desktop keeps its compact sizes. */
+@media (pointer: coarse), (max-width: 520px) {
+  .menu-screen .btn, .menu-screen .minibtn, .menu-screen .linkbtn, .menu-screen .inp, .menu-screen .tsel-box, .menu-screen .tsel-opt,
+  .menu-screen summary, .menu-screen .check { min-height: 40px; }
+  .menu-screen .minibtn, .menu-screen .linkbtn { min-width: 44px; }
+  .menu-screen .linkbtn { padding: 4px 12px; }
+  .menu-screen summary { margin: 8px 0 4px; }
+  .tools .logopts .btn { padding: 9px 10px; }
+  .logbar { gap: 8px 14px; } .logopts { gap: 6px; }
+}

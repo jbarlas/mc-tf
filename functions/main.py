@@ -400,8 +400,21 @@ AGENT_ERRORS = {
     "world_refused": "World {world} wasn't started: the server already has a folder with that name that "
                      "isn't a world (a mod's data, for example). Switch to another world or pick a new name.",
     "players_later": "Some player changes couldn't be applied live; they apply at the next start.",
-    "apply_failed": "The server couldn't apply the last change. Details: journalctl -u mc-agent on the VM.",
+    "apply_failed": "The server couldn't apply the last change.",
 }
+# Where to look is for the owner, who can get onto the VM and into the cloud project.
+# A moderator can do nothing with "journalctl": they are told to tell the owner.
+OWNER_DETAILS = {
+    "apply_failed": "Details: journalctl -u mc-agent on the VM.",
+    "backup_failed": "Check the mc-backup function's logs.",
+}
+
+
+def with_detail(text, code, role):
+    """`text`, plus where the owner can look (or, for anyone else, 'Tell the owner.')."""
+    if code not in OWNER_DETAILS:
+        return text
+    return f"{text} {OWNER_DETAILS[code] if may(role, 'errors.detail') else 'Tell the owner.'}"
 STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
 # The agent's progress on a world .zip (mc-export). Fixed codes, like AGENT_ERRORS.
 EXPORT_STATES = ("zipping", "uploading", "done", "failed", "no_space", "too_big")
@@ -502,6 +515,10 @@ _guest_lock = threading.Lock()
 # this is what the owner's Activity tab shows while the server is off (until
 # this function instance is recycled).
 _stats_cache = [None]
+# The last report that listed the worlds (sizes, last played, disk use), kept
+# the same way and for the same reason: while the server is off the Worlds tab
+# shows it with its time ("as of ...") instead of "never played".
+_world_report = [None]
 
 
 # Start-up progress (guest attribute mc/boot, written by mc-agent): fixed
@@ -594,9 +611,17 @@ def guest_state():
         _guest_cache[:] = [time.time(), state]
         if stats:
             _stats_cache[0] = stats
+        if state and state["at"] and (state["worlds"] or state["disk"]):
+            _world_report[0] = {"at": state["at"], "worlds": state["worlds"], "disk": state["disk"]}
         if logs:
             _logs_cache[1] = logs
         return _guest_cache[1]
+
+
+def last_world_report():
+    """The last world report seen (possibly from before the VM stopped), or None."""
+    with _guest_lock:
+        return _world_report[0]
 
 
 def guest_stats():
@@ -850,6 +875,12 @@ MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
 FRIENDS_CAN_SWITCH = os.environ.get("FRIENDS_CAN_SWITCH", "false").lower() == "true"
 SHOW_ONLINE_NAMES = os.environ.get("SHOW_ONLINE_NAMES_TO_FRIENDS", "true").lower() == "true"
 PROFILE = " ".join(x for x in (os.environ.get("MC_TYPE", "").title(), os.environ.get("MC_VERSION", "")) if x)
+# What a friend has to install, from the configuration (so it reads the same asleep or running):
+# the server type (FORGE, VANILLA, ...) and the pinned version. Anything unexpected is sent as "".
+MC_TYPE = os.environ.get("MC_TYPE", "").strip().upper()
+MC_VERSION = os.environ.get("MC_VERSION", "").strip()
+MC_NEEDS = {"type": MC_TYPE if re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}", MC_TYPE) else "",
+            "version": MC_VERSION if re.fullmatch(r"[0-9]{1,2}(\.[0-9]{1,3}){1,2}", MC_VERSION) else ""}
 AUTOSTOP_MINUTES = int(os.environ.get("AUTOSTOP_MINUTES", "15"))
 BUDGET_AMOUNT = float(os.environ.get("BUDGET_AMOUNT", "0") or 0)
 BUDGET_CURRENCY = os.environ.get("BUDGET_CURRENCY", "USD")
@@ -1548,6 +1579,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "max": ping["max"] if ping else None,
         "version": f"Minecraft {ping['version']}" if ping and ping.get("version") else None,
         "profile": PROFILE,
+        "mc": dict(MC_NEEDS),
         "autostop_minutes": AUTOSTOP_MINUTES,
         "phase": phase,
         # How far this start has got (fixed codes and seconds; the same for every role).
@@ -1572,7 +1604,13 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     names = [n for n in stats["online"] if n.lower() in allowed] if live and ping and ping["online"] else []
     out["online_players"] = names if may(role, "online.names") or SHOW_ONLINE_NAMES else []
     out["can"] = permissions(role)
-    on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
+    # Sizes and last-played come from the VM. With no report from this boot, the last one
+    # seen is shown with its time: only for those figures, never to list or act on a world.
+    kept = None if gs else last_world_report()
+    rep = gs or kept
+    on_disk = {w["name"]: w for w in (rep["worlds"] if rep else [])}
+    if may(role, "worlds.detail") or may(role, "world.switch"):
+        out["worlds_report"] = {"at": rep["at"], "live": not kept} if rep and rep["at"] else None
     if may(role, "worlds.detail"):
         worlds = []
         for name, w in cfg["worlds"].items():
@@ -1580,12 +1618,12 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
             worlds.append({"name": name, "title": world_title(cfg, name),
                            **{k: w[k] for k in ("seed", "mode", "difficulty", "level_type", "hardcore")},
                            "mb": d.get("mb"), "played": d.get("played")})
-        for name, d in on_disk.items():
+        for name, d in ({} if kept else on_disk).items():
             if name not in cfg["worlds"] and name not in cfg["delete"]:
                 worlds.append({"name": name, "title": default_title(name), "seed": "", "mode": "survival", "difficulty": "normal",
                                "level_type": "normal", "hardcore": False, "mb": d["mb"], "played": d["played"],
                                "found_on_disk": True})
-        out.update({"worlds": worlds, "disk": gs["disk"] if gs else None})
+        out.update({"worlds": worlds, "disk": rep["disk"] if rep else None})
     elif may(role, "world.switch"):
         out["worlds"] = [{"name": n, "title": world_title(cfg, n), "played": on_disk.get(n, {}).get("played")}
                          for n in cfg["worlds"]]
@@ -1593,7 +1631,8 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         # "protected": this caller can't remove or change the entry (an operator, or the owner's own).
         out["players"] = [dict(p, protected=True) if player_protected(role, p) else p for p in cfg["players"]]
         # Shown to whoever can act on it (switch worlds, change players).
-        out["agent_error"] = AGENT_ERRORS[gs["error"]].format(world=cfg["world"]) if fresh and gs["error"] else None
+        out["agent_error"] = (with_detail(AGENT_ERRORS[gs["error"]].format(world=cfg["world"]), gs["error"], role)
+                              if fresh and gs["error"] else None)
     if may(role, "budget.view"):
         spent, spent_at = _label_int(labels, SPEND_LABEL), _label_int(labels, SPEND_AT_LABEL)
         out["budget"] = {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
@@ -2032,7 +2071,7 @@ BACKUP_ERRORS = {
     "no_such_backup": "That backup no longer exists.",
     "not_ready": "That backup isn't finished yet. Try again in a minute.",
     "no_disk": "The world disk is missing (a restore may be running).",
-    "failed": "The backup service couldn't do that; check the mc-backup function's logs.",
+    "failed": "The backup service couldn't do that.",
 }
 EXPORT_TEXT = {
     "failed": "Zipping the world failed. Details: journalctl -u mc-agent on the VM.",
@@ -2136,9 +2175,10 @@ _backup_cache = [0.0, None]
 _backup_cache_lock = threading.Lock()
 
 
-def _backup_fail(exc):
+def _backup_fail(exc, role):
     print(f"backup: {exc}")
-    return (409 if exc.code != "failed" else 502), {"error": BACKUP_ERRORS[exc.code]}
+    text = BACKUP_ERRORS[exc.code]
+    return (409 if exc.code != "failed" else 502), {"error": with_detail(text, "backup_failed", role) if exc.code == "failed" else text}
 
 
 def backups_list(role):
@@ -2150,7 +2190,7 @@ def backups_list(role):
             try:
                 _backup_cache[:] = [time.time(), _clean_backup_list(call_backup("list", timeout=20))]
             except BackupError as exc:
-                return _backup_fail(exc)
+                return _backup_fail(exc, role)
         return 200, dict(_backup_cache[1])  # a copy: page() adds to what it sends
 
 
@@ -2161,7 +2201,7 @@ def backup_now(role, body):
     try:
         res = call_backup("snapshot", reason="manual")
     except BackupError as exc:
-        return _backup_fail(exc)
+        return _backup_fail(exc, role)
     _backup_cache[0] = 0.0
     name = res.get("name")
     ok = isinstance(name, str) and backups.SNAP_RE.fullmatch(name)
@@ -2192,8 +2232,10 @@ def backup_restore(role, body):
         except BackupError as exc:
             # Not started (or unknown): the label stays, and the next start attempt checks with
             # the backup function and removes it if no restore is pending.
-            return _backup_fail(exc)
+            return _backup_fail(exc, role)
     _backup_cache[0] = 0.0
+    with _guest_lock:
+        _world_report[0] = None  # the disk is being replaced: the kept sizes no longer describe it
     kick_backup()
     return 200, {"message": "Restoring. The server is stopped, the current disk is backed up first, then the "
                             "world disk is replaced. This takes a few minutes; then press Start."}

@@ -70,7 +70,7 @@ function partsFor(name) {
   const key = String(name || "").toLowerCase();
   if (!key) return explorerParts;
   const hit = skinCache.get(key);
-  if (!hit) { skinCache.set(key, { parts: null }); loadSkin(key); return explorerParts; }
+  if (!hit) { const e = { parts: null }; skinCache.set(key, e); e.done = loadSkin(key); return explorerParts; }   // done: settles when the lookup has answered either way
   return hit.parts || explorerParts;
 }
 async function loadSkin(key) {

@@ -294,6 +294,34 @@ class Fixes(Base):
         friend = call(self.main, "GET", "/api/status", FRIEND)[1]
         self.assertNotIn("agent_error", friend)
 
+    def test_last_world_report_is_kept_while_the_server_is_off(self):
+        import time
+        st = call(self.main, "GET", "/api/status", OWNER)[1]
+        self.assertIsNone(st["worlds_report"])                       # nothing seen yet: the page says so, not "never played"
+        self.assertEqual((st["worlds"][0]["mb"], st["worlds"][0]["played"], st["disk"]), (None, None, None))
+        at = int(time.time()) - 30
+        self._running(at=at, worlds=[{"name": "world", "mb": 1800, "played": 1700000000},
+                                     {"name": "old-map", "mb": 5, "played": 3}],
+                      disk={"used_mb": 2000, "total_mb": 10000})
+        st = call(self.main, "GET", "/api/status", OWNER)[1]
+        self.assertEqual(st["worlds_report"], {"at": at, "live": True})
+        self.assertEqual([w["name"] for w in st["worlds"]], ["world", "old-map"])
+        # The VM stops and its report goes away: the figures stay, marked with their time.
+        self.api.inst["status"], self.api.guest = "TERMINATED", None
+        self.main._guest_cache[0] = 0
+        st = call(self.main, "GET", "/api/status", OWNER)[1]
+        self.assertEqual(st["worlds_report"], {"at": at, "live": False})
+        self.assertEqual((st["worlds"][0]["mb"], st["worlds"][0]["played"]), (1800, 1700000000))
+        self.assertEqual(st["disk"], {"used_mb": 2000, "total_mb": 10000})
+        # A kept report never lists a world to act on: folders found on disk show only while it's live.
+        self.assertEqual([w["name"] for w in st["worlds"]], ["world"])
+        code, _, _ = call(self.main, "POST", "/api/world/switch", OWNER, {"name": "old-map"})
+        self.assertEqual(code, 404)
+        # Friends get neither the figures nor the report time.
+        friend = call(self.main, "GET", "/api/status", FRIEND)[1]
+        self.assertNotIn("worlds_report", friend)
+        self.assertNotIn("1800", json.dumps(friend))
+
     def test_no_agent_report_does_not_block_ready(self):
         self.api.inst["status"] = "RUNNING"
         self.main.ping_cached = lambda h, p: {"online": 0, "max": 20, "version": "1.20.1"}

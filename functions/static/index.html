@@ -18,13 +18,13 @@
 <script src="/static/title.js" defer></script>
 <script src="/static/controls.js" defer></script>
 <script src="/static/progress.js" defer></script>
+<script src="/static/tools.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/character.js" defer></script>
 </head>
 <body class="boot">
 <canvas id="bg" aria-hidden="true"></canvas>
 <canvas id="fg" aria-label="A little dog sits in the scene. Tap it for a surprise."></canvas>
-<canvas id="scene" tabindex="0" role="img" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>
 
 <!-- ================= TITLE SCREEN ================= -->
 <main class="screen title-screen on" id="titleScreen">
@@ -95,19 +95,22 @@
   <div class="menu-panel">
     <h3>JOINING</h3>
     <ol class="ip-only">
+      <li>You need <b>Minecraft: Java Edition</b> on a computer, with your own account.</li>
       <li>If the title screen says ASLEEP, press <b>Start server</b> on the sign and wait for <b>READY</b>. It usually takes 3 to 5 minutes; the loading screen shows how far along it is.</li>
       <li>Tap the address on the sign to copy it.</li>
-      <li>Open Minecraft <b>Java Edition</b>, on the version shown at the bottom left of this page. Go to <b>Multiplayer</b>.</li>
+      <li>Open Minecraft <b>Java Edition</b><span class="mcNeed"></span>. Go to <b>Multiplayer</b>.</li>
       <li><b>Direct Connection</b>: paste the address and press <b>Join Server</b>.</li>
     </ol>
     <p class="tipbox ip-only"><b>The address changes every session.</b> The server gets a new one each time it wakes up, so copy it from this page every time. A server saved with Add Server stops working after the next start unless you edit its address.</p>
     <ol class="name-only">
+      <li>You need <b>Minecraft: Java Edition</b> on a computer, with your own account.</li>
       <li>If the title screen says ASLEEP, press <b>Start server</b> on the sign and wait for <b>READY</b>. It usually takes 3 to 5 minutes; the loading screen shows how far along it is.</li>
-      <li>Open Minecraft <b>Java Edition</b>, on the version shown at the bottom left of this page. Go to <b>Multiplayer</b>.</li>
+      <li>Open Minecraft <b>Java Edition</b><span class="mcNeed"></span>. Go to <b>Multiplayer</b>.</li>
       <li>The first time only: <b>Add Server</b>, put <code class="fixedName"></code> in Server Address (tap it on the sign to copy it), and press <b>Done</b>.</li>
       <li>Pick the server in your list and press <b>Join Server</b>. From now on it stays in your list.</li>
     </ol>
-    <p class="tipbox name-only"><b>Shown as offline in Minecraft?</b> The server sleeps when nobody is playing, so press Start server here first. If this page says READY and the name still won't connect, use <b>Direct Connection</b> with the numbers shown under the name on the title screen; the name can take a minute to catch up.</p>
+    <p class="tipbox"><b>Can't connect<span class="name-only inline">, or shown as offline in Minecraft</span>?</b> The server sleeps when nobody is playing. Come back to this page, press <b>Start server</b> and wait for <b>READY</b>.</p>
+    <p class="tipbox name-only"><b>This page says READY and the name still won't connect?</b> Use <b>Direct Connection</b> with the numbers shown under the name on the title screen; the name can take a minute to catch up.</p>
     <p>Only Java Edition can join; console and phone editions (Bedrock) can't. If Minecraft says "You are not white-listed on this server", ask the owner or a moderator to add your Minecraft username.</p>
     <p>There's nothing to switch off: the server stops by itself a while after the last player leaves (the title screen says how long).</p>
     <h3>IN-GAME BASICS</h3>
@@ -139,18 +142,21 @@
       <p class="note" id="todNote"></p></div>
     <div class="grp"><span>WEATHER</span><div class="opts three" data-key="weather">
       <button class="btn" data-v="clear">CLEAR</button><button class="btn" data-v="rain">RAIN</button><button class="btn" data-v="snow">SNOW</button></div></div>
-    <div class="grp"><span>MOTION</span><div class="opts" data-key="motion">
-      <button class="btn" data-v="animate">ANIMATE</button><button class="btn" data-v="reduced">REDUCED</button></div>
+    <div class="grp"><span>MOVEMENT</span><div class="opts" data-key="motion">
+      <button class="btn" data-v="animate">ON</button><button class="btn" data-v="reduced">LESS</button></div>
       <p class="note" id="motionNote"></p></div>
-    <div class="grp hide" id="charGrp"><span>CHARACTER</span><div class="opts" data-key="character">
-      <button class="btn" data-v="on">WALK AROUND</button><button class="btn" data-v="off">OFF</button></div></div>
+    <div class="grp hide" id="charGrp"><span>WALKING CHARACTER</span><div class="opts" data-key="character">
+      <button class="btn" data-v="on">ON</button><button class="btn" data-v="off">OFF</button></div></div>
     <div class="grp" id="meGrp"><span>YOUR CHARACTER</span>
       <form class="addrow" id="meForm" novalidate>
         <input class="inp" id="meName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your Minecraft username" aria-label="Your Minecraft username">
         <button class="btn go" type="submit">USE</button>
       </form>
-      <p class="note" id="meNote">Type your username to walk around as your own skin.</p></div>
+      <p class="note" id="meNote" role="status">Type your username to walk around as your own skin.</p></div>
     <p class="small">Saved in this browser only.</p>
+    <div class="grp keygrp hide" id="keyGrp"><span>THIS DEVICE</span>
+      <p class="note" id="keyNote" role="status"></p>
+      <button class="linkbtn" id="forgetKeyBtn" type="button">FORGET THIS LINK ON THIS DEVICE</button></div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
 </section>
@@ -158,28 +164,38 @@
 <section class="screen menu-screen" id="ownerScreen" role="dialog" aria-modal="true" aria-labelledby="ownerTitle">
   <h2 class="screen-title" id="ownerTitle">SERVER SETTINGS</h2>
   <div class="menu-panel tools">
-    <div class="tabs" role="tablist">
-      <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="create" data-can="world.create">NEW WORLD</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="players" data-can="players">PLAYERS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="backups" id="backupsTab" data-can="backup.list">BACKUPS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="budget" data-can="budget.view">BUDGET</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="activity" data-can="activity">ACTIVITY</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="logs" data-can="logs">LOGS</button>
-      <button class="btn" role="tab" aria-pressed="false" data-tab="roles" data-can="roles.view">ROLES</button>
+    <!-- The Google sign-in ran out while the tools were in use: they stay here, behind this. -->
+    <div class="warnbox calm" id="expiredBox" role="alert">
+      <p>Signed out after an hour. Sign in again to get your tools back.</p>
+      <button class="btn go" id="expiredSignin" type="button">SIGN IN AGAIN</button>
+      <p class="err" id="expiredErr" role="status"></p>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Tools">
+      <button class="btn" role="tab" aria-selected="true" data-tab="worlds">WORLDS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="create" data-can="world.create">NEW WORLD</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="players" data-can="players">PLAYERS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="backups" id="backupsTab" data-can="backup.list">BACKUPS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="budget" data-can="budget.view">BUDGET</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="activity" data-can="activity">ACTIVITY</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="logs" data-can="logs">LOGS</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="roles" data-can="roles.view">ROLES</button>
     </div>
 
     <div class="pane on" id="pane-worlds">
-      <ul class="worlds" id="worldList"></ul>
+      <p class="muted lead" id="worldsLead">Pick a world, then press the button.</p>
+      <ul class="worlds" id="worldList" role="listbox" aria-labelledby="worldsLead"></ul>
+      <p class="small asof" id="worldsNote"></p>
       <div class="warnbox" id="switchWarn">
         <p id="switchWarnText"></p>
         <div class="row-actions"><button class="btn warn" id="switchConfirm" type="button">SWITCH ANYWAY</button><button class="btn" id="switchCancel" type="button">CANCEL</button></div>
       </div>
-      <div class="row-actions gap-below">
+      <div class="row-actions">
         <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
         <button class="btn" id="renBtn" type="button" data-can="world.rename">RENAME...</button>
         <button class="btn stop" id="delBtn" type="button" data-can="world.delete">DELETE...</button>
       </div>
+      <p class="small hide" id="delNote" data-can="world.delete">Switch to another world before deleting this one.</p>
+      <p class="toast pane-say" id="wToast" role="status"></p>
       <form class="warnbox calm" id="renBox" novalidate>
         <label class="field"><span>DISPLAY NAME</span><input class="inp" id="renInput" maxlength="64" autocomplete="off" spellcheck="false"></label>
         <p class="err" id="renErr" role="status"></p>
@@ -187,14 +203,14 @@
         <div class="row-actions gap-above"><button class="btn go" id="renSave" type="submit">SAVE NAME</button><button class="btn" id="renCancel" type="button">CANCEL</button></div>
       </form>
       <div class="warnbox" id="delBox">
-        <p>Delete <b id="delName"></b> for good? Type its folder name, <b id="delFolder"></b>, to confirm. (The world disk is backed up first; see Backups.)</p>
+        <p>Delete <b id="delName"></b> for good? Type its folder name, <b id="delFolder"></b>, to confirm. (All worlds are backed up first; see Backups.)</p>
         <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world's folder name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
       </div>
       <div class="disk" data-can="worlds.detail">
         <div class="brow brow-small"><span>WORLD DISK</span><span id="diskText"></span></div>
         <div class="bar"><i id="diskFill"></i></div>
-        <p class="small">Grow it with <code>world_disk_gb</code> and an apply when it passes about 80%.</p>
+        <p class="small">To make it bigger (worth doing past about 80%): raise <code>world_disk_gb</code> in <code>terraform.tfvars</code> and run <code>./scripts/tf.sh apply</code>.</p>
       </div>
       <p class="load-err" id="agentErr" role="status"></p>
       <p class="small" id="friendsNote" data-can="worlds.detail"></p>
@@ -202,8 +218,9 @@
 
     <div class="pane" id="pane-create">
       <form id="createForm" novalidate>
-        <label class="field"><span>FOLDER NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. spring-2027"></label>
-        <p class="err" id="wNameErr"></p>
+        <label class="field"><span>FOLDER NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. spring-2027" aria-describedby="wNameHint wNameErr"></label>
+        <p class="small hint" id="wNameHint">Lowercase letters, digits and dashes, e.g. spring-2027. This is the folder on the server; it can't be changed later.</p>
+        <p class="err" id="wNameErr" role="status"></p>
         <label class="field"><span>DISPLAY NAME (OPTIONAL)</span><input class="inp" id="wTitle" maxlength="64" autocomplete="off" spellcheck="false" placeholder="e.g. Spring 2027"></label>
         <p class="err" id="wTitleErr"></p>
         <label class="field"><span>SEED (OPTIONAL)</span><input class="inp" id="wSeed" maxlength="32" autocomplete="off" spellcheck="false" placeholder="random"></label>
@@ -214,53 +231,55 @@
         </div>
         <label class="field"><span>WORLD TYPE</span><select class="inp" id="wType"><option value="normal">normal</option><option value="flat">flat</option><option value="amplified">amplified</option><option value="large_biomes">large biomes</option></select></label>
         <label class="check"><input type="checkbox" id="wHard"> Hardcore (one life; difficulty locked to hard)</label>
-        <fieldset class="soon" disabled>
-          <legend>PROFILE &amp; MODS (COMING SOON)</legend>
-          <div class="grid2">
-            <label class="field"><span>SERVER TYPE</span><select class="inp"><option>VANILLA</option><option>FABRIC</option><option>FORGE</option><option>NEOFORGE</option></select></label>
-            <label class="field"><span>VERSION</span><select class="inp"><option>(server version)</option></select></label>
-          </div>
-          <label class="field"><span>MODS (MODRINTH / CURSEFORGE IDS)</span><input class="inp" placeholder="e.g. fabric-api, lithium"></label>
-          <p class="small" id="profileNote">New worlds use the server's configured type and version.</p>
-        </fieldset>
+        <p class="small gap-below" id="profileNote">New worlds use this server's Minecraft.</p>
+        <div class="warnbox" id="createWarn">
+          <p id="createWarnText"></p>
+          <div class="row-actions"><button class="btn warn" id="createConfirm" type="button">CREATE ANYWAY</button><button class="btn" id="createCancel" type="button">CANCEL</button></div>
+        </div>
         <button class="btn wide go" id="createBtn" type="submit">CREATE &amp; START</button>
         <p class="small">One tap: saves the settings, starts the server (or restarts it), generates the world, then lands on READY with the address.</p>
       </form>
     </div>
 
     <div class="pane" id="pane-players">
-      <p class="muted lead">Who may join (allowlist). OP = operator commands.</p>
+      <p class="muted lead">Only these players can join (Minecraft calls this the whitelist). <b>OP</b> makes someone an operator: they can use every command.</p>
       <ul class="players" id="playerList"></ul>
       <form class="addrow" id="addForm" novalidate>
         <input class="inp" id="pName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Minecraft username" aria-label="Minecraft username">
         <button class="btn go" type="submit">ADD</button>
       </form>
-      <label class="check gap-above"><input type="checkbox" id="pVerify" checked> Check the account exists (Mojang)</label>
-      <p class="err" id="pErr"></p>
-      <p class="toast" id="pToast"></p>
+      <label class="check gap-above"><input type="checkbox" id="pVerify" checked> Check that this Minecraft account exists</label>
+      <p class="err" id="pErr" role="alert"></p>
+      <p class="toast" id="pToast" role="status"></p>
       <p class="small">Changes apply right away while the server is running, and at every start.</p>
     </div>
 
     <div class="pane" id="pane-backups">
-      <p class="muted lead">Snapshots of the whole world disk, taken only when the world changed.</p>
+      <p class="muted lead">Copies of all your worlds. One is made only when something changed.</p>
       <p class="load-err hide" id="bRestoreLine" role="status"></p>
       <ul class="worlds backups" id="backupList"></ul>
       <div class="row-actions gap-below">
         <button class="btn go" id="bNow" type="button">BACK UP NOW</button>
         <button class="btn warn" id="bRestoreBtn" type="button" data-can="backup.restore" disabled>RESTORE...</button>
-        <button class="btn" id="bZip" type="button" data-can="backup.export">DOWNLOAD WORLD (.ZIP)</button>
       </div>
       <div class="warnbox" id="bRestoreBox">
-        <p>Replace the <b>whole world disk</b> (every world) with the backup from <b id="bRestoreName"></b>? The server is stopped and the current disk is backed up first. Type the current world's folder name (<b id="bWorldName"></b>) to confirm.</p>
+        <p>Replace <b>every world</b> with the backup from <b id="bRestoreName"></b>? The server is stopped, and the worlds as they are now are backed up first. Type the current world's folder name (<b id="bWorldName"></b>) to confirm.</p>
         <input class="inp" id="bRestoreInput" autocomplete="off" spellcheck="false" aria-label="Type the current world's name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="bRestoreConfirm" type="button" disabled>RESTORE</button><button class="btn" id="bRestoreCancel" type="button">CANCEL</button></div>
       </div>
       <p class="toast" id="bToast" role="status"></p>
-      <p class="small">Automatic: at most hourly while people play, once more at shutdown, and before a world switch or delete. Operators can type <code>!backup</code> in chat. The .zip is the current world only, made while the server runs; its link lasts 10 minutes and the file is deleted after a day or two.</p>
+      <p class="small">Automatic: at most hourly while people play, once more at shutdown, and before a world switch or delete. Operators can type <code>!backup</code> in chat.</p>
+      <div class="block" data-can="backup.export">
+        <h3>DOWNLOAD THE CURRENT WORLD</h3>
+        <p id="bZipLine"></p>
+        <button class="btn" id="bZip" type="button" disabled>DOWNLOAD WORLD (.ZIP)</button>
+        <p class="small" id="bZipWhy" role="status"></p>
+        <p class="small">The download link lasts 10 minutes and the file is deleted after a day or two.</p>
+      </div>
     </div>
 
     <div class="pane" id="pane-budget">
-      <div class="brow"><span>THIS MONTH</span><span class="chip" id="lockChip">UNLOCKED</span></div>
+      <div class="brow"><span>THIS MONTH</span><span class="chip" id="lockChip">OPEN</span></div>
       <div class="brow"><span id="bSpent"></span><span id="bPct"></span></div>
       <div class="bar" id="bar"><i id="barFill"></i>
         <span class="tick t50"><span>50%</span></span>
@@ -273,7 +292,7 @@
       <div class="tiles">
         <div class="tile"><span class="tl">SERVER HOURS THIS MONTH</span><span class="tv" id="aHours">--</span></div>
         <div class="tile" data-can="budget.view"><span class="tl">COST THIS MONTH</span><span class="tv" id="aCost">--</span>
-          <span class="chip" id="aLock">UNLOCKED</span></div>
+          <span class="chip" id="aLock">OPEN</span></div>
         <div class="tile wide-tile"><span class="tl">SESSIONS PER DAY, LAST 14 DAYS</span>
           <div class="spark" id="aSpark" role="img" aria-label=""></div>
           <span class="ts" id="aSparkText"></span></div>
@@ -287,7 +306,7 @@
       <div class="logbar">
         <div class="logopts" role="group" aria-label="Which log">
           <button class="btn" type="button" data-src="mc" aria-pressed="true">SERVER</button>
-          <button class="btn" type="button" data-src="agent" aria-pressed="false">AGENT</button>
+          <button class="btn" type="button" data-src="agent" aria-pressed="false">SETTINGS</button>
           <button class="btn" type="button" data-src="page" aria-pressed="false">PAGE</button>
         </div>
         <div class="logopts" role="group" aria-label="Levels shown">
@@ -300,26 +319,61 @@
         </div>
       </div>
       <div class="addrow">
-        <input class="inp" id="logSearch" type="search" maxlength="100" autocomplete="off" spellcheck="false" placeholder="Search these lines" aria-label="Search the log">
+        <input class="inp" id="logSearch" type="search" maxlength="100" autocomplete="off" spellcheck="false" placeholder="Search" aria-label="Search these log lines">
         <button class="btn" id="logLatest" type="button">JUMP TO LATEST</button>
       </div>
       <div class="logbox" id="logBox" role="log" aria-label="Log lines" aria-live="off" tabindex="0"></div>
-      <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Agent: what the VM's settings agent did since it booted. Page: this page's own recent problems. While the server is off you see the end of its last session (saved every minute while it runs, kept for 14 days); Previous session shows the one before the session running now.</p>
+      <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Settings: what the server did with changes made on this page (worlds, players). Page: this page's own recent problems. While the server is off you see the end of its last session (saved every minute while it runs, kept for 14 days); Previous session shows the one before the session running now.</p>
     </div>
 
     <div class="pane" id="pane-roles">
       <h3>OWNER</h3>
-      <p class="muted lead">You. Owners are set with <code>owner_emails</code>.</p>
+      <p class="muted lead">You. Owners are set with <code>owner_emails</code> in <code>terraform.tfvars</code>.</p>
       <h3>MODERATORS</h3>
       <ul class="players roles" id="modList"></ul>
       <p class="small" id="modNote"></p>
-      <p class="small">Moderators open the normal start link, press <b>Sign in</b> (the G in the top-right corner) and sign in with Google. They can add players and remove ordinary players, switch worlds, start and stop, take a backup, and read Logs and Activity. They can't make or remove operators, remove an operator or your own player, create, rename or delete worlds, restore a backup or download a world, see the budget or start past the budget lock, or see this list.</p>
-      <p class="small">Read only here. To change it: edit <code>moderator_emails</code> in <code>terraform.tfvars</code>, add the person as a test user of the Google sign-in app, then apply (README, "Moderators").</p>
+      <p class="small">Moderators open the same link as everyone, press <b>Sign in</b> (the G in the top-right corner) and use their own Google account.</p>
+      <div class="cando">
+        <div>
+          <h4>MODERATORS CAN</h4>
+          <ul>
+            <li>add players, and remove ordinary players</li>
+            <li>start and stop the server</li>
+            <li>switch worlds</li>
+            <li>take a backup</li>
+            <li>read Logs and Activity</li>
+          </ul>
+        </div>
+        <div>
+          <h4>MODERATORS CAN'T</h4>
+          <ul>
+            <li>make or remove operators, or remove an operator or your own player</li>
+            <li>create, rename or delete worlds</li>
+            <li>restore a backup or download a world</li>
+            <li>see the budget, or start past the budget limit</li>
+            <li>see this list</li>
+          </ul>
+        </div>
+      </div>
+      <p class="small">This list can't be changed here. To add or remove a moderator: change <code>moderator_emails</code> in <code>terraform.tfvars</code>, add their Google address under <b>Audience &rsaquo; Test users</b> in the Google Cloud console (Google Auth Platform), then run <code>./scripts/tf.sh apply</code>. Steps: README, "Moderators".</p>
     </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
   <button class="linkbtn owner-signout" id="signOutBtn" type="button">SIGN OUT</button>
 </section>
+
+<!-- A question before something that affects people playing right now (STOP SERVER with players online). -->
+<section class="screen menu-screen confirm-screen" id="confirmScreen" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+  <h2 class="screen-title" id="confirmTitle">STOP THE SERVER?</h2>
+  <div class="menu-panel narrow">
+    <p id="confirmText"></p>
+    <div class="row-actions"><button class="btn stop" id="confirmYes" type="button">STOP ANYWAY</button><button class="btn" id="confirmNo" type="button">CANCEL</button></div>
+  </div>
+</section>
+
+<!-- The walkable scene. It is drawn behind every screen (they have a z-index; this has none), and it
+     comes last in the document so that Tab reaches the menu first and the scene after it. -->
+<canvas id="scene" tabindex="0" role="img" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>
 
 <div class="egg" id="egg" hidden></div>
 <p class="offscreen" id="copyNote" role="status"></p>

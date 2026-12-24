@@ -29,15 +29,24 @@ window.applyScene = function (rebuildOnly) {
   if (characterOn) applyScene(); else first.applyScene(rebuildOnly);
 };
 // Your character: type your username once. The page asks the server only about that one name.
+let meAsked = 0;
+function meResult(name, found) {
+  return found ? "Found " + name + "'s skin. Press DONE to see it."
+    : "No skin found for " + name + ", so you're still the explorer. Check the spelling (an account that never changed its skin stays the explorer too).";
+}
 el("meForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const n = el("meName").value.trim();
   if (n && !NAME_OK.test(n)) { el("meNote").textContent = "Usernames are 3-16 letters, digits or _."; return; }
   myName = n;
   try { if (n) localStorage.setItem("mc-me", n); else localStorage.removeItem("mc-me"); } catch (err) { /* private mode */ }
-  el("meNote").textContent = n ? "Saved. If your skin can be shown you'll see it; otherwise you're the explorer." : "Cleared. You're the explorer.";
   partsFor(n); wake();
   if (!animating()) paint(0);
+  // Say which it was once the lookup has answered: a typo and a right name must not look the same.
+  const asked = ++meAsked, entry = skinCache.get(n.toLowerCase());
+  if (!n) { el("meNote").textContent = "Cleared. You're the explorer."; return; }
+  el("meNote").textContent = "Looking for " + n + "'s skin...";
+  Promise.resolve(entry && entry.done).then(() => { if (asked === meAsked) el("meNote").textContent = meResult(n, !!(entry && entry.parts)); });
 });
 try { const me = localStorage.getItem("mc-me") || ""; if (NAME_OK.test(me)) myName = me; } catch (e) { /* private mode */ }
 el("meName").value = myName;

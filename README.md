@@ -74,6 +74,11 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
   - **Worlds:** switch, create (folder name, display name, seed, mode, difficulty, type, hardcore),
     rename and delete worlds, plus disk use. New worlds use the server's configured type and version
     (`mc_type`/`mc_version`). Switching while people are playing sends a **30-second countdown in chat**, then saves.
+    Last-played times and sizes come from the VM while it runs; with the server off, the page shows the
+    last report it saw, marked "as of …" (empty after the page itself has been idle for a while).
+  - **Questions before anything that affects people:** stopping the server, switching worlds or
+    creating one while players are online, removing a player and making someone an operator each
+    ask first. Deleting a world and restoring a backup ask you to type a name.
   - **Display names:** each world has a display name, separate from its folder (which never changes):
     1-32 characters, emoji welcome, no line breaks, control characters or `§`. It is shown in the stone
     title (two lines when long; emoji are left out of the lettering unless the name is only emoji),
@@ -93,7 +98,7 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
     The numbers come from the VM while it runs; with the server off, the page shows the last
     report it saw (after the page itself has been idle for a while, that is empty until the next start).
   - **Logs:** a read-only view of the last ~500 lines of the Minecraft server log, what the VM's
-    settings agent did since boot, and the page's own recent problems. Filter by level
+    settings agent did since boot (the **Settings** log), and the page's own recent problems. Filter by level
     (info/warn/error), search, and jump to the latest line; it refreshes while open. IP addresses
     are shown as `[ip]`. There is no command box: nothing can be sent to the server from here.
     While the server is off it shows **the end of the last session** ("Last session (ended …)"),
@@ -308,10 +313,11 @@ client also needs that address: JavaScript origin `https://<name>.web.app` and r
 `https://<name>.web.app/signin`, next to the `run.app` ones.
 
 A sign-in lasts about an hour (that's how long Google's ID token is valid); after that the page
-says so and you sign in again. It is kept in a cookie for this site that scripts can't read, so it
+says so and you sign in again (an open tools screen stays open behind a "sign in again" box, and
+you come back to the same tab). It is kept in a cookie for this site that scripts can't read, so it
 is shared by the tabs of one browser (and belongs to one address: `run.app` and `web.app` each have their own). When you press the button, the page takes the key out of the
 address bar and keeps it for that tab, because the way back from Google lands on the bare page
-address; so keep the link itself somewhere safe rather than copying it back from the browser. **Sign out** is at the bottom of Server settings. To give someone else the full owner role, add their
+address; once you are back, the page puts the key into the address bar again. **Sign out** is at the bottom of Server settings. To give someone else the full owner role, add their
 address to `owner_emails` (and to the test users) and apply; they sign in on the same link. To let
 someone help without that much power, make them a moderator instead:
 
@@ -757,6 +763,12 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - Terraform shows the link only as a sensitive output.
   - The token sits in the URL **fragment** (`#k=…`), which browsers never send to the server, so it
     doesn't end up in request logs. The page passes it in a header instead.
+  - **The page remembers the link on each device.** After the full link has worked once, the token
+    is kept in that browser's `localStorage`, so opening the bare address later works too; the page
+    puts the token back into the fragment (never a query string), so the address bar still holds a
+    link you can copy. Anyone using that browser profile can open the page, as they could from its
+    history, so on a shared computer use **Scene › Forget this link on this device**. If the server
+    no longer knows a kept token (you rotated it), the page drops it and says the link isn't valid.
   - A missing or wrong token gets the same 404 as an unknown path. The page sets `no-referrer`,
     `no-store` and a strict CSP: scripts, styles, fonts, images and requests only from the page
     itself (plus `data:` images drawn on its own canvas, and the Google sign-in sources above), no
@@ -960,7 +972,7 @@ is no gap.
 
 ## Troubleshooting
 
-- **Page says "This link is not valid":** the link is missing its `#k=…` part, or the token was rotated.
+- **Page says "NO KEY" or "LINK NOT VALID":** the link is missing its `#k=…` part (and this device hasn't opened the full link before), or the token was rotated.
 - **Page returns 403 / "Forbidden" from Google:** the monthly budget was reached and the page closed
   itself (see Budget lock).
 - **Can't connect:**

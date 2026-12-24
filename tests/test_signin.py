@@ -569,7 +569,9 @@ class PageSource(unittest.TestCase):
         self.assertIn('sessionStorage.setItem("mc-k", KEY)', hide)
         self.assertIn("history.replaceState(null, \"\", location.pathname)", hide)
         self.assertIn("location.hash === \"\"", hide)
-        self.assertNotIn('localStorage.setItem("mc-k"', self.js)
+        # The trip to Google itself is unchanged by the key being remembered per device (tests/test_tools.py,
+        # RememberedKey): the address is still stripped first, and the tab's copy is what the way back uses.
+        self.assertNotIn("localStorage", hide)
 
     def test_sign_in_buttons_are_our_own_with_googles_mark_unaltered(self):
         with open(os.path.join(ROOT, "functions", "static", "google-g.svg"), "rb") as f:
