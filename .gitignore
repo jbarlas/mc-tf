@@ -11,3 +11,14 @@ crash.*.log
 # Real variable values (commit terraform.tfvars.example instead)
 terraform.tfvars
 *.auto.tfvars
+
+# Backend config (bucket name stays out of the repo)
+backend.hcl
+*.backend.hcl
+
+# Function build output
+.build/
+*.zip
+__pycache__/
+*.pyc
+.venv/
