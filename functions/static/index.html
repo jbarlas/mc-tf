@@ -192,14 +192,14 @@
         <div class="row-actions gap-above"><button class="btn go" id="renSave" type="submit">SAVE NAME</button><button class="btn" id="renCancel" type="button">CANCEL</button></div>
       </form>
       <div class="warnbox" id="delBox">
-        <p>Delete <b id="delName"></b> for good? Type its folder name, <b id="delFolder"></b>, to confirm. (The world disk is backed up first; see Backups.)</p>
+        <p>Delete <b id="delName"></b> for good? Type its folder name, <b id="delFolder"></b>, to confirm. (All worlds are backed up first; see Backups.)</p>
         <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world's folder name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
       </div>
       <div class="disk" data-can="worlds.detail">
         <div class="brow brow-small"><span>WORLD DISK</span><span id="diskText"></span></div>
         <div class="bar"><i id="diskFill"></i></div>
-        <p class="small">Grow it with <code>world_disk_gb</code> and an apply when it passes about 80%.</p>
+        <p class="small">To make it bigger (worth doing past about 80%): raise <code>world_disk_gb</code> in <code>terraform.tfvars</code> and run <code>./scripts/tf.sh apply</code>.</p>
       </div>
       <p class="load-err" id="agentErr" role="status"></p>
       <p class="small" id="friendsNote" data-can="worlds.detail"></p>
@@ -231,7 +231,7 @@
     </div>
 
     <div class="pane" id="pane-players">
-      <p class="muted lead">Who may join (allowlist). OP = operator commands.</p>
+      <p class="muted lead">Only these players can join (Minecraft calls this the whitelist). <b>OP</b> makes someone an operator: they can use every command.</p>
       <ul class="players" id="playerList"></ul>
       <form class="addrow" id="addForm" novalidate>
         <input class="inp" id="pName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Minecraft username" aria-label="Minecraft username">
@@ -244,7 +244,7 @@
     </div>
 
     <div class="pane" id="pane-backups">
-      <p class="muted lead">Snapshots of the whole world disk, taken only when the world changed.</p>
+      <p class="muted lead">Copies of all your worlds. One is made only when something changed.</p>
       <p class="load-err hide" id="bRestoreLine" role="status"></p>
       <ul class="worlds backups" id="backupList"></ul>
       <div class="row-actions gap-below">
@@ -252,7 +252,7 @@
         <button class="btn warn" id="bRestoreBtn" type="button" data-can="backup.restore" disabled>RESTORE...</button>
       </div>
       <div class="warnbox" id="bRestoreBox">
-        <p>Replace the <b>whole world disk</b> (every world) with the backup from <b id="bRestoreName"></b>? The server is stopped and the current disk is backed up first. Type the current world's folder name (<b id="bWorldName"></b>) to confirm.</p>
+        <p>Replace <b>every world</b> with the backup from <b id="bRestoreName"></b>? The server is stopped, and the worlds as they are now are backed up first. Type the current world's folder name (<b id="bWorldName"></b>) to confirm.</p>
         <input class="inp" id="bRestoreInput" autocomplete="off" spellcheck="false" aria-label="Type the current world's name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="bRestoreConfirm" type="button" disabled>RESTORE</button><button class="btn" id="bRestoreCancel" type="button">CANCEL</button></div>
       </div>
@@ -268,7 +268,7 @@
     </div>
 
     <div class="pane" id="pane-budget">
-      <div class="brow"><span>THIS MONTH</span><span class="chip" id="lockChip">UNLOCKED</span></div>
+      <div class="brow"><span>THIS MONTH</span><span class="chip" id="lockChip">OPEN</span></div>
       <div class="brow"><span id="bSpent"></span><span id="bPct"></span></div>
       <div class="bar" id="bar"><i id="barFill"></i>
         <span class="tick t50"><span>50%</span></span>
@@ -281,7 +281,7 @@
       <div class="tiles">
         <div class="tile"><span class="tl">SERVER HOURS THIS MONTH</span><span class="tv" id="aHours">--</span></div>
         <div class="tile" data-can="budget.view"><span class="tl">COST THIS MONTH</span><span class="tv" id="aCost">--</span>
-          <span class="chip" id="aLock">UNLOCKED</span></div>
+          <span class="chip" id="aLock">OPEN</span></div>
         <div class="tile wide-tile"><span class="tl">SESSIONS PER DAY, LAST 14 DAYS</span>
           <div class="spark" id="aSpark" role="img" aria-label=""></div>
           <span class="ts" id="aSparkText"></span></div>
@@ -295,7 +295,7 @@
       <div class="logbar">
         <div class="logopts" role="group" aria-label="Which log">
           <button class="btn" type="button" data-src="mc" aria-pressed="true">SERVER</button>
-          <button class="btn" type="button" data-src="agent" aria-pressed="false">AGENT</button>
+          <button class="btn" type="button" data-src="agent" aria-pressed="false">SETTINGS</button>
           <button class="btn" type="button" data-src="page" aria-pressed="false">PAGE</button>
         </div>
         <div class="logopts" role="group" aria-label="Levels shown">
@@ -312,7 +312,7 @@
         <button class="btn" id="logLatest" type="button">JUMP TO LATEST</button>
       </div>
       <div class="logbox" id="logBox" role="log" aria-label="Log lines" aria-live="off" tabindex="0"></div>
-      <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Agent: what the VM's settings agent did since it booted. Page: this page's own recent problems. While the server is off you see the end of its last session (saved every minute while it runs, kept for 14 days); Previous session shows the one before the session running now.</p>
+      <p class="small">Read only. IP addresses are replaced with [ip]. Server: the last 500 lines of the Minecraft log. Settings: what the server did with changes made on this page (worlds, players). Page: this page's own recent problems. While the server is off you see the end of its last session (saved every minute while it runs, kept for 14 days); Previous session shows the one before the session running now.</p>
     </div>
 
     <div class="pane" id="pane-roles">

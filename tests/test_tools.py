@@ -326,5 +326,54 @@ class RolesPane(unittest.TestCase):
         self.assertNotIn("test user of the Google sign-in app", pane)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class PlainWords(unittest.TestCase):
+    """#14: words a new moderator or owner doesn't have to guess at."""
+
+    def test_tools_text(self):
+        html = read("index.html")
+        tools = section(html, 'id="ownerScreen"', "</section>")
+        for old in ("allowlist", "OP = operator commands", "Snapshots of the whole world disk", "UNLOCKED", ">AGENT<",
+                    "settings agent", "and an apply", "whole world disk"):
+            self.assertNotIn(old, tools)
+        for new in ("Only these players can join (Minecraft calls this the whitelist).",
+                    "<b>OP</b> makes someone an operator: they can use every command.",
+                    "Copies of all your worlds. One is made only when something changed.",
+                    'data-src="agent" aria-pressed="false">SETTINGS</button>',
+                    "Settings: what the server did with changes made on this page",
+                    "raise <code>world_disk_gb</code> in <code>terraform.tfvars</code> and run <code>./scripts/tf.sh apply</code>"):
+            self.assertIn(new, tools)
+
+    def test_rows_chips_and_setup_hints(self):
+        got = js('[backupMeta({mb: 2200, live: true, ready: true}, "World"), backupMeta({mb: null, live: false, ready: false}, ""), '
+                 "budgetChip(false), budgetChip(true), BUDGET_FULL, BUDGET_REOPEN, friendsNote(false), friendsNote(true)]")
+        self.assertEqual(got, [
+            "world: World \u00b7 2.2 GB \u00b7 made while the server was running",
+            "made while the server was off \u00b7 still saving...",
+            "OPEN", "CLOSED (BUDGET)",
+            "At 100% the server stops and friends see RESTING until next month.",
+            "To reopen for everyone: raise budget_amount in terraform.tfvars and run ./scripts/tf.sh apply.",
+            "Friends can start the current world only. To let them switch worlds: set friends_can_switch_worlds = true "
+            "in terraform.tfvars and run ./scripts/tf.sh apply.",
+            "Friends can also switch worlds (friends_can_switch_worlds = true in terraform.tfvars)."])
+        app = read("app.js")
+        for old in ("the page closes", "Raise budget_amount and apply", "taken while off (exact)", '"UNLOCKED"',
+                    "(friends_can_switch_worlds = false)"):
+            self.assertNotIn(old, app)
+
+    def test_only_the_owner_is_pointed_at_logs(self):
+        main = load_main()
+        self.assertEqual(main.with_detail("It broke.", "apply_failed", "owner"), "It broke. Details: journalctl -u mc-agent on the VM.")
+        self.assertEqual(main.with_detail("It broke.", "apply_failed", "moderator"), "It broke. Tell the owner.")
+        self.assertEqual(main.with_detail("Later.", "players_later", "moderator"), "Later.")   # nothing to look up: unchanged
+        code, body = main._backup_fail(main.BackupError("x", "failed"), "moderator")
+        self.assertEqual((code, body["error"]), (502, "The backup service couldn't do that. Tell the owner."))
+        self.assertEqual(main._backup_fail(main.BackupError("x", "failed"), "owner")[1]["error"],
+                         "The backup service couldn't do that. Check the mc-backup function's logs.")
+        self.assertEqual(main._backup_fail(main.BackupError("x", "too_soon"), "moderator")[1]["error"], main.BACKUP_ERRORS["too_soon"])
+        for text in list(main.AGENT_ERRORS.values()) + list(main.BACKUP_ERRORS.values()):
+            self.assertNotRegex(text, r"journalctl|function's logs")           # never in what everyone gets
+
+
 if __name__ == "__main__":
     unittest.main()

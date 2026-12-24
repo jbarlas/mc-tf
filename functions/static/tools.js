@@ -92,3 +92,17 @@ function activityEmpty(isRunning) {
     : "Play history shows here while the server is running.";
 }
 const HOURS_NOTE = "Hours are a little lower than Google's bill (start-up time isn't counted).";
+
+// ---- Plain words for the tools (no "allowlist", "snapshot", "agent" or bare variable names)
+// A backup row: "world: World \u00b7 2.2 GB \u00b7 made while the server was running".
+function backupMeta(b, title) {
+  return [title ? "world: " + title : "", fmtSize(b.mb), b.live ? "made while the server was running" : "made while the server was off",
+    b.ready ? "" : "still saving..."].filter(Boolean).join(" \u00b7 ");
+}
+function budgetChip(locked) { return locked ? "CLOSED (BUDGET)" : "OPEN"; }
+const BUDGET_FULL = "At 100% the server stops and friends see RESTING until next month.";
+const BUDGET_REOPEN = "To reopen for everyone: raise budget_amount in terraform.tfvars and run ./scripts/tf.sh apply.";
+function friendsNote(canSwitch) {
+  return canSwitch ? "Friends can also switch worlds (friends_can_switch_worlds = true in terraform.tfvars)."
+    : "Friends can start the current world only. To let them switch worlds: set friends_can_switch_worlds = true in terraform.tfvars and run ./scripts/tf.sh apply.";
+}

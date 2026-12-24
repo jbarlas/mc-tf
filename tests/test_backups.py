@@ -276,7 +276,7 @@ class PageBackups(PageBase):
                          (409, {"error": self.main.BACKUP_ERRORS["too_soon"]}))
         self.answers["snapshot"] = self.main.BackupError("<script>alert(1)</script>", "<script>")
         code, out = call(self.main, "POST", "/api/backups/now", OWNER, {})
-        self.assertEqual((code, out["error"]), (502, self.main.BACKUP_ERRORS["failed"]))
+        self.assertEqual((code, out["error"]), (502, self.main.BACKUP_ERRORS["failed"] + " Check the mc-backup function's logs."))
 
     def test_backup_before_a_switch_never_blocks_it(self):
         self.api.inst["status"] = "RUNNING"

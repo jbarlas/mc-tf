@@ -251,9 +251,7 @@ function render() {
     ? (st.online === 0 ? "Nobody online · turns off after " + st.autostop_minutes + " min with nobody playing"
       : (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves")
     : "");   // only while it runs: live info (nothing while asleep)
-  setText($("friendsNote"), st && st.friends_can_switch
-    ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
-    : "Friends can start the current world only (friends_can_switch_worlds = false).");
+  setText($("friendsNote"), friendsNote(st && st.friends_can_switch));
   setText($("agentErr"), st && st.agent_error ? st.agent_error : "");
   if (st && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.dns_error && !st.agent_error && !seq && !$("msgLine").textContent) say(st.dns_error, true);
@@ -984,8 +982,7 @@ function renderBackups() {
     const n = document.createElement("span"); n.className = "wn"; n.textContent = new Date(b.at * 1000).toLocaleString();
     const r = document.createElement("span"); r.className = "badge reason"; r.textContent = REASON_TEXT[b.reason] || "BACKUP";
     const m = document.createElement("span"); m.className = "wm";
-    m.textContent = [b.world ? "world " + worldTitle(st, b.world) : "", b.mb == null ? "" : fmtSize(b.mb) + " stored",
-      b.live ? "taken while running" : "taken while off (exact)", b.ready ? "" : "still saving..."].filter(Boolean).join(" \u00b7 ");
+    m.textContent = backupMeta(b, b.world ? worldTitle(st, b.world) : "");
     li.append(n, r, m);
     const choose = () => { bkSel = b.name; $("bRestoreBox").classList.remove("on"); renderBackups(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
@@ -1060,7 +1057,7 @@ async function followZip() {
 function budgetView(b) {
   // One reading of the budget numbers, shared by the Budget and Activity tabs.
   const pct = b.spent_cents == null || !(b.amount > 0) ? null : Math.round(b.spent_cents / (b.amount * 100) * 100);
-  return { pct, spent: budgetSpent(b), chip: b.locked ? "LOCKED" : "UNLOCKED" };
+  return { pct, spent: budgetSpent(b), chip: budgetChip(b.locked) };
 }
 function renderBudget() {
   const b = st && st.budget; if (!b || !changed("budget", b)) return;
@@ -1070,14 +1067,14 @@ function renderBudget() {
   $("bSpent").textContent = v.spent;
   if (pct === null) {
     $("bPct").textContent = "--"; $("barFill").style.width = "0%";
-    $("bNote").textContent = "No budget update yet this month (Google sends the first within a day). Alerts at 50% and 90%; at 100% the server stops and the page closes.";
+    $("bNote").textContent = "No figure from Google yet this month (the first comes within a day). You get an e-mail at 50% and 90%. " + BUDGET_FULL;
     return;
   }
   $("bPct").textContent = pct + "%";
   $("barFill").style.width = Math.min(pct, 100) + "%";
   const crossed = pct >= 90 ? " The 50% and 90% alerts were sent." : pct >= 50 ? " The 50% alert was sent." : "";
   $("bNote").textContent = "As of " + new Date(b.at * 1000).toLocaleString() + " (Google updates spend a few times a day)." + crossed +
-    (b.locked ? " Raise budget_amount and apply to reopen for everyone." : " At 100% the server stops and the page closes.");
+    " " + (b.locked ? BUDGET_REOPEN : BUDGET_FULL);
 }
 
 // ---------------------------------------------------------------- who is online (everyone) and activity (owner)

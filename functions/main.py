@@ -400,8 +400,21 @@ AGENT_ERRORS = {
     "world_refused": "World {world} wasn't started: the server already has a folder with that name that "
                      "isn't a world (a mod's data, for example). Switch to another world or pick a new name.",
     "players_later": "Some player changes couldn't be applied live; they apply at the next start.",
-    "apply_failed": "The server couldn't apply the last change. Details: journalctl -u mc-agent on the VM.",
+    "apply_failed": "The server couldn't apply the last change.",
 }
+# Where to look is for the owner, who can get onto the VM and into the cloud project.
+# A moderator can do nothing with "journalctl": they are told to tell the owner.
+OWNER_DETAILS = {
+    "apply_failed": "Details: journalctl -u mc-agent on the VM.",
+    "backup_failed": "Check the mc-backup function's logs.",
+}
+
+
+def with_detail(text, code, role):
+    """`text`, plus where the owner can look (or, for anyone else, 'Tell the owner.')."""
+    if code not in OWNER_DETAILS:
+        return text
+    return f"{text} {OWNER_DETAILS[code] if role == 'owner' else 'Tell the owner.'}"
 STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
 # The agent's progress on a world .zip (mc-export). Fixed codes, like AGENT_ERRORS.
 EXPORT_STATES = ("zipping", "uploading", "done", "failed", "no_space", "too_big")
@@ -1611,7 +1624,8 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         # "protected": this caller can't remove or change the entry (an operator, or the owner's own).
         out["players"] = [dict(p, protected=True) if player_protected(role, p) else p for p in cfg["players"]]
         # Shown to whoever can act on it (switch worlds, change players).
-        out["agent_error"] = AGENT_ERRORS[gs["error"]].format(world=cfg["world"]) if fresh and gs["error"] else None
+        out["agent_error"] = (with_detail(AGENT_ERRORS[gs["error"]].format(world=cfg["world"]), gs["error"], role)
+                              if fresh and gs["error"] else None)
     if may(role, "budget.view"):
         spent, spent_at = _label_int(labels, SPEND_LABEL), _label_int(labels, SPEND_AT_LABEL)
         out["budget"] = {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
@@ -2050,7 +2064,7 @@ BACKUP_ERRORS = {
     "no_such_backup": "That backup no longer exists.",
     "not_ready": "That backup isn't finished yet. Try again in a minute.",
     "no_disk": "The world disk is missing (a restore may be running).",
-    "failed": "The backup service couldn't do that; check the mc-backup function's logs.",
+    "failed": "The backup service couldn't do that.",
 }
 EXPORT_TEXT = {
     "failed": "Zipping the world failed. Details: journalctl -u mc-agent on the VM.",
@@ -2154,9 +2168,10 @@ _backup_cache = [0.0, None]
 _backup_cache_lock = threading.Lock()
 
 
-def _backup_fail(exc):
+def _backup_fail(exc, role):
     print(f"backup: {exc}")
-    return (409 if exc.code != "failed" else 502), {"error": BACKUP_ERRORS[exc.code]}
+    text = BACKUP_ERRORS[exc.code]
+    return (409 if exc.code != "failed" else 502), {"error": with_detail(text, "backup_failed", role) if exc.code == "failed" else text}
 
 
 def backups_list(role):
@@ -2168,7 +2183,7 @@ def backups_list(role):
             try:
                 _backup_cache[:] = [time.time(), _clean_backup_list(call_backup("list", timeout=20))]
             except BackupError as exc:
-                return _backup_fail(exc)
+                return _backup_fail(exc, role)
         return 200, dict(_backup_cache[1])  # a copy: page() adds to what it sends
 
 
@@ -2179,7 +2194,7 @@ def backup_now(role, body):
     try:
         res = call_backup("snapshot", reason="manual")
     except BackupError as exc:
-        return _backup_fail(exc)
+        return _backup_fail(exc, role)
     _backup_cache[0] = 0.0
     name = res.get("name")
     ok = isinstance(name, str) and backups.SNAP_RE.fullmatch(name)
@@ -2210,7 +2225,7 @@ def backup_restore(role, body):
         except BackupError as exc:
             # Not started (or unknown): the label stays, and the next start attempt checks with
             # the backup function and removes it if no restore is pending.
-            return _backup_fail(exc)
+            return _backup_fail(exc, role)
     _backup_cache[0] = 0.0
     with _guest_lock:
         _world_report[0] = None  # the disk is being replaced: the kept sizes no longer describe it
