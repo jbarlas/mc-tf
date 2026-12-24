@@ -1,0 +1,20 @@
+/* The privacy note (/privacy, built from PRIVACY.md by scripts/make-privacy.py): the start page's
+   menu panel on its night sky, nothing else. The font is the page's own (see app.css). */
+@font-face { font-family: "Press Start 2P"; src: url(/static/ps2p.ttf) format("truetype"); font-display: swap; }
+:root { --pix: "Press Start 2P", ui-monospace, Menlo, Consolas, monospace; --body: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --light: #f2ead8; --light-soft: #c9bea6; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #0d1020; }
+body { padding: 22px 10px 32px; }
+.note { width: min(96vw, 680px); margin: 0 auto; padding: 18px 20px; color: var(--light); background: rgba(0,0,0,.62);
+  box-shadow: inset 0 0 0 2px #000, inset 0 0 0 3px rgba(255,255,255,.15); }
+.note h1 { font: 16px/1.4 var(--pix); color: #fff; text-shadow: 2px 2px 0 #000; margin: 0 0 14px; }
+.note h2 { font: 10px/1.5 var(--pix); color: #ffd36b; margin: 18px 0 8px; }
+.note p, .note li { font: 14px/1.65 var(--body); }
+.note p { margin: 0 0 10px; }
+.note ul { margin: 0 0 10px; padding-left: 22px; }
+.note li { margin: 0 0 6px; }
+.note code { font: 13px/1 var(--body); color: #ffef3a; }
+.note a { color: #9fd3ff; text-underline-offset: 3px; }
+.note a:focus-visible { outline: 3px solid #fff3b0; outline-offset: 2px; }
+.note .back { margin: 18px 0 0; font: 13px/1.6 var(--body); }
