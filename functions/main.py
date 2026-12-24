@@ -901,8 +901,8 @@ PERMS = {
     "activity": _STAFF,
     "budget.view": _OWNER,
     "budget.override": _OWNER,      # start despite the budget lock
-    "roles.view": _OWNER,
-    "dns.error": _OWNER,            # why the fixed name (DuckDNS) couldn't be updated           # the moderator list (changed only in terraform.tfvars)
+    "roles.view": _OWNER,           # the moderator list (changed only in terraform.tfvars)
+    "dns.error": _OWNER,            # why the fixed name (DuckDNS) couldn't be updated
     # Backups: moderators may look at the list and take one now, nothing more.
     "backup.list": _STAFF,
     "backup.now": _STAFF,

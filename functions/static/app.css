@@ -277,7 +277,8 @@ body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 .backups { max-height: 38vh; overflow: auto; }
 .badge.reason { background: #4a5a78; }
 
-/* ================= themed form controls (controls.js) ==========   One look for every control: black field, 2px grey frame that turns white on
+/* ================= themed form controls (controls.js) =================
+   One look for every control: black field, 2px grey frame that turns white on
    hover and focus, pixel lettering, and the buttons' yellow for the active item. */
 :root { --field-edge: #a0a0a0; --field-hot: #fff; --focus: #fff3b0; --pick: #ffffa0; }
 .inp, .tsel-box { caret-color: var(--pick); }
@@ -347,7 +348,6 @@ select.tsel-native { display: none; }
   box-shadow: 0 2px 0 currentColor, 0 4px 0 currentColor, 0 6px 0 currentColor, 0 8px 0 currentColor, 2px 2px 0 currentColor, 2px 4px 0 currentColor, 2px 6px 0 currentColor, 4px 4px 0 currentColor; }
 .menu-panel details[open] > summary::before { margin: 0 8px 2px 0; box-shadow: 2px 0 0 currentColor, 4px 0 0 currentColor, 6px 0 0 currentColor, 8px 0 0 currentColor, 2px 2px 0 currentColor, 4px 2px 0 currentColor, 6px 2px 0 currentColor, 4px 4px 0 currentColor; }
 .menu-panel summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-=======
 .name-only { display: none; } body.has-name .name-only { display: block; } body.has-name li.name-only { display: list-item; }
 body.has-name .ip-only { display: none; }
 .plaque .addrline .ipfallback { font: 10px/1.4 var(--body); color: #5a3d22; }
