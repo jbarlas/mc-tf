@@ -589,16 +589,16 @@ class FirstPaint(unittest.TestCase):
             body, code, headers = self.get(path, v)
             self.assertEqual((code, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"), path)
             self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
-            for other, cache in ((None, "public, max-age=3600"), ("0" * 10, "no-store"), (v + "x", "no-store"),
-                                 (self.main.STATIC_VERSIONS["/static/app.css"], "no-store")):
+            for other, cache in ((None, "private, max-age=3600"), ("0" * 10, "private, no-store"), (v + "x", "private, no-store"),
+                                 (self.main.STATIC_VERSIONS["/static/app.css"], "private, no-store")):
                 body2, code, headers = self.get(path, other)   # not the current version: never kept for long
                 self.assertEqual((code, headers["Cache-Control"], body2), (200, cache, body), (path, other))
             body2, code, headers = self.main.page(FakeRequest("GET", path, args={"v": ""}))
-            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(headers["Cache-Control"], "private, no-store")
         _, code, headers = self.get("/", v)
-        self.assertEqual((code, headers["Cache-Control"]), (200, "no-store"))   # the page itself: never cached
+        self.assertEqual((code, headers["Cache-Control"]), (200, "private, no-store"))   # the page itself: never cached
         _, code, headers = self.main.page(FakeRequest("GET", "/api/status", "wrong-key", args={"v": v}))
-        self.assertEqual((code, headers["Cache-Control"]), (404, "no-store"))
+        self.assertEqual((code, headers["Cache-Control"]), (404, "private, no-store"))
 
     def test_page_starts_hidden_and_preloads_what_the_first_paint_needs(self):
         html, css, app = read("index.html").decode(), read("app.css").decode(), read("app.js").decode()

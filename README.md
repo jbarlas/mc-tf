@@ -125,6 +125,7 @@ except the "G" on the sign-in buttons, which is Google's logo (a trademark of Go
 | | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
 | | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
 | `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
+| `hosting.tf` | `google_firebase_hosting_site.page` + version + release | Off by default (`hosting_site_id`): the page at `https://<name>.web.app`. Holds no files; every request goes to the page's Cloud Run service |
 | `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
 | `main.tf` | providers, GCS backend, API enablement | |
 
@@ -296,9 +297,13 @@ no redirect URI): open the same client in the console, add `https://…run.app/s
 Use the `run.app` address (the one Terraform prints). Sign-in doesn't work through the older
 `cloudfunctions.net/…` address, because the way back has to be `/signin` at the top of the site.
 
+With a [shorter address](#a-shorter-address-optional-firebase-hosting) (`hosting_site_id`), the
+client also needs that address: JavaScript origin `https://<name>.web.app` and redirect URI
+`https://<name>.web.app/signin`, next to the `run.app` ones.
+
 A sign-in lasts about an hour (that's how long Google's ID token is valid); after that the page
 says so and you sign in again. It is kept in a cookie for this site that scripts can't read, so it
-is shared by the tabs of one browser. When you press the button, the page takes the key out of the
+is shared by the tabs of one browser (and belongs to one address: `run.app` and `web.app` each have their own). When you press the button, the page takes the key out of the
 address bar and keeps it for that tab, because the way back from Google lands on the bare page
 address; so keep the link itself somewhere safe rather than copying it back from the browser. **Sign out** is at the bottom of Owner tools. To give someone else the full owner role, add their
 address to `owner_emails` (and to the test users) and apply; they sign in on the same link. To let
@@ -359,6 +364,52 @@ entry is protected even when you are not an operator. A moderator who *is* an op
 
 If an address is in both lists it counts as an owner address. Friends can tell that the server has
 Google sign-in (the start page shows the button), but not who the owner or the moderators are.
+
+### A shorter address (optional, Firebase Hosting)
+
+The page's own address is long (`https://mc-start-page-xxxxxxxx-ue.a.run.app`). With
+`hosting_site_id = "myserver"` it is also at **`https://myserver.web.app`**, and `start_link` uses
+that. Firebase Hosting stores nothing: its one rule passes every request to the same Cloud Run
+service, so the page, the key, the roles and every check are the same on both addresses. The
+`run.app` address keeps working (`./scripts/tf.sh output -raw start_page_run_app`).
+
+1. **Add Firebase to the project, once, in the console**: <https://console.firebase.google.com> ›
+   **Add project** › pick your existing Google Cloud project (no Analytics needed). Terraform
+   doesn't do this step and never manages the Firebase project itself; it only adds a Hosting site.
+2. In `terraform.tfvars`: `hosting_site_id = "myserver"` (6–30 lowercase letters, digits, hyphens).
+   The name must be free across all of Firebase; if it is taken, the apply fails on the site and
+   you pick another.
+3. **Tell Google sign-in about the new address** (only if you use [Owner sign-in](#4-owner-sign-in-google)).
+   In the console, open your OAuth client (Google Auth Platform › Clients) and add:
+   - **Authorized JavaScript origins:** `https://myserver.web.app`
+   - **Authorized redirect URIs:** `https://myserver.web.app/signin`
+
+   Keep the `run.app` entries. Until this is saved (and for a few minutes after), signing in from
+   the web.app address shows Google's "Error 400: redirect_uri_mismatch".
+4. `./scripts/tf.sh apply`, then send everyone the new link: `./scripts/tf.sh output -raw start_link`.
+   The key is the same; old `run.app` links keep working.
+
+Things to know:
+
+- **The two addresses are two separate sites to a browser.** A Google sign-in on one doesn't sign
+  you in on the other, and anything the page remembers in the browser (scene settings, your
+  Minecraft name, a remembered link) is kept per address. Pick one and stay on it.
+- **Use `…web.app`, not `…firebaseapp.com`.** Firebase gives every site both names; the page only
+  answers properly on the first (sign-in and every button are refused on any other address).
+- **Requests through Hosting are cut off after 60 seconds.** Nearly everything answers in a few
+  seconds. A start that takes longer (rare: Google slow to start the VM, or the Spot fallback)
+  shows an error on the web.app address although the server is still starting; the page's status
+  catches up by itself. The `run.app` address has no such limit.
+- **The budget lock still closes both addresses**: it closes the Cloud Run service, and Hosting has
+  nothing of its own to show.
+- **Cost:** Hosting has a free daily transfer allowance (about 360 MB a day at the time of writing),
+  far more than the page uses; anything past it is billed to the same project and counts
+  towards the same budget.
+- **To turn it off**, remove `hosting_site_id` and apply. The web.app address stops working and the
+  link goes back to `run.app`.
+
+What changes on the wire is described in the [Security model](#security-model) (one cookie, the
+address allow-list, caching).
 
 ### Fixed server name (optional, DuckDNS)
 
@@ -630,15 +681,35 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     - The address sent to Google holds the public client ID, the return address and two hashes.
       Never the key (it stays in the tab's `sessionStorage` while the browser is away), never an
       e-mail address. The token comes back in a POST body, never in a URL.
-    - Each attempt has a random value in a cookie (`__Host-`, `Secure`, `HttpOnly`,
-      `SameSite=None` because Google's POST is cross-site, 10 minutes, removed on return). `/signin`
-      accepts an answer only if its `state` matches that cookie and the token's `nonce` matches it
-      too: only the browser that started a sign-in can finish it, and only with a token issued
-      for that attempt. Anything else (a made-up request, a sign-in that took longer than ten
-      minutes) just lands on the page, not signed in, and is not written to the owner's log viewer.
-    - The accepted token is then kept in a second cookie (`__Host-`, `Secure`, `HttpOnly`,
-      `SameSite=Lax`, one hour). The server holds no session: it checks the token's signature,
-      audience, issuer, expiry and verified e-mail again on every request.
+    - **One cookie, named `__session`**, does both jobs below. Firebase Hosting passes no other
+      cookie on to the page, so there is one, on every address (`Secure`, `HttpOnly`, `Path=/`,
+      no `Domain`).
+    - Each attempt puts a random value in it (`SameSite=None` because Google's POST is cross-site,
+      10 minutes, removed on return). `/signin` accepts an answer only if its `state` matches that
+      value **and the address the attempt began on**, and the token's `nonce` matches them too:
+      only the browser that started a sign-in can finish it, only on that address, and only with a
+      token issued for that attempt. Anything else (a made-up request, a sign-in that took longer
+      than ten minutes) just lands on the page, not signed in, and is not written to the owner's
+      log viewer. A request to `/signin` that brings no attempt changes no cookie, so another
+      site can't use it to sign you out.
+    - The accepted token then replaces the attempt in the same cookie (`SameSite=Lax`, one hour).
+      The server holds no session: it checks the token's signature, audience, issuer, expiry and
+      verified e-mail again on every request. Starting a new sign-in ends the current one.
+    - **What the one cookie costs.** The two cookies it replaces had the `__Host-` name prefix,
+      with which a browser itself refuses a cookie that isn't `Secure`, host-only and `Path=/`. A
+      cookie called `__session` can't have it. The same three attributes are still set, and what
+      the prefix guarded against is covered otherwise: the addresses Terraform prints
+      (`…a.run.app` and `…web.app`) sit directly under entries of the public suffix list, so no
+      other site under them can set a cookie for this one, and all of
+      `.app` is HTTPS-only in browsers (HSTS preload), so nothing can plant one over plain HTTP.
+      If a cookie were planted all the same, the worst outcome is being signed in as somebody
+      else's Google account, which is a friend unless it is in your lists.
+    - **The page answers only on its own addresses**: its `run.app` address and, if set, the
+      `web.app` one from Terraform. The return address given to Google and the `Origin` check are
+      built from the address the request came in on, and only if it is one of those. Behind
+      Hosting that address arrives in a header (`X-Forwarded-Host`) that anyone could also send
+      to `run.app` directly, which is why it is only believed when it names one of the page's
+      own addresses; Google additionally refuses any return address not registered in the client.
     - **The cookie alone does nothing.** Every request still needs the key in a header, which
       another site can't send, and a request whose `Origin` is another site is refused as well.
       **Sign out** removes the cookie.
@@ -656,6 +727,11 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     textures, font) come from a fixed list read at deploy time; nothing else is served. The page itself is never
     cached; it asks for every other file by a hash of its content (`?v=…`), so browsers keep them for a year and
     a changed file gets a new address. A request with an outdated hash is never cached.
+  - **Nothing personal can sit in a shared cache.** Behind Firebase Hosting there is a CDN. The only
+    answers marked `public` are static files asked for by their current hash (the same bytes for
+    everyone, never with a cookie). The page, every API answer, every 404 and the sign-in
+    redirects are `private, no-store`; a static file asked for without a hash is `private`.
+    A test goes through one of every kind of answer and checks this.
   - Request bodies are capped at 4 KB, and every field is checked against a strict pattern (world
     names `a-z0-9-`, usernames `A-Za-z0-9_` 3–16, seeds digits or `A-Za-z0-9_-`).
 - **Rate limiting.** The start link allows one start per 5 minutes, based on the VM's own
@@ -780,6 +856,14 @@ If you ever want GitHub Actions to apply, use **Workload Identity Federation**, 
    `service_account`, and `permissions: id-token: write`.
 
 Keep tfvars values in GitHub environment secrets, and protect the environment with required reviewers.
+
+## Upgrading to the one sign-in cookie
+
+The sign-in cookie changed name (to `__session`, see the Security model). After this version is
+applied, anyone signed in is a friend again until they press **Sign in with Google** once more;
+the old cookies are ignored and expire by themselves within the hour. Nothing changes in the Google
+console unless you also set `hosting_site_id`
+([A shorter address](#a-shorter-address-optional-firebase-hosting)).
 
 ## Upgrading to one link
 

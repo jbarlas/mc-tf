@@ -426,7 +426,7 @@ def handle_skin(name, client_ip, allowlist, *, fetch=None, now=time.monotonic, s
         return 429, {
             "Content-Type": "text/plain; charset=utf-8",
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "no-store",
+            "Cache-Control": "private, no-store",
             "Retry-After": "1",
         }, b"slow down\n"
     try:
@@ -449,7 +449,7 @@ def _handle(name, ip, allowlist, fetch, now, sleep):
         return 429, {
             "Content-Type": "text/plain; charset=utf-8",
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "no-store",
+            "Cache-Control": "private, no-store",
             "Retry-After": str(retry_after),
         }, b"slow down\n"
 

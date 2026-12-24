@@ -11,7 +11,7 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
     status and start the current world, and switch worlds only if
     FRIENDS_CAN_SWITCH is on.
   - The role comes from the Google account the caller is signed in with (an ID
-    token in the sign-in cookie, see signin_start), checked on every request:
+    token in the one cookie, "__session", see signin_start), checked on every request:
     an account in OWNER_EMAILS is the owner, one in MODERATOR_EMAILS is a
     moderator, any other account (or none) is a friend. There is one link for
     everybody and no owner key.
@@ -967,18 +967,73 @@ def google_account(token, nonce=None):
 # From then on the token travels in that cookie and google_account() checks it
 # on every request, exactly as before. The cookie alone does nothing: every
 # API call still needs the key in a header, which another site can't send.
+#
+# ONE cookie, named "__session", does both jobs. Firebase Hosting (the optional
+# web.app address, hosting.tf) forwards no other cookie to the page, whatever
+# it is called, so there is no room for a second one. Its value says which it
+# is: "f.<random>" while a sign-in is under way (10 minutes, SameSite=None so
+# it comes back with Google's cross-site POST; worth nothing by itself), then
+# "s.<ID token>" (an hour, SameSite=Lax). Starting a sign-in therefore ends the
+# session that was there. The name rules out the __Host- prefix the two old
+# cookies had; what that prefix enforced is still true here, by other means:
+# Secure, Path=/ and no Domain are set below, a.run.app and web.app are on the
+# public suffix list (no other site under them can set a cookie for this one)
+# and the whole .app domain is HTTPS-only in browsers (HSTS preload), so
+# nothing can plant the cookie over plain HTTP either. A planted cookie could at
+# worst sign a visitor in as the planter's own Google account: a friend.
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-SESSION_COOKIE = "__Host-mc-g"     # the Google ID token (about an hour, like the token itself)
-FLOW_COOKIE = "__Host-mc-signin"   # one sign-in attempt
+SESSION_COOKIE = "__session"
+FLOW_TAG, TOKEN_TAG = "f.", "s."   # one sign-in attempt / the Google ID token
 SESSION_SECONDS, FLOW_SECONDS = 3600, 600
 FLOW_RE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?\Z")
 LOCAL_HOST_RE = re.compile(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?\Z")
 MAX_FORM = 8192
 
+# The addresses this page answers on, and nothing else:
+# - PAGE_HOSTS, from Terraform: the Firebase Hosting address (<site>.web.app), if there is one.
+# - its own run.app address. Terraform can't hand that to the function it belongs to (the
+#   address is only known once the function exists), so it is recognised by the service's
+#   name, which Cloud Run puts in K_SERVICE: <service>-<project hash or number>...run.app.
+# - localhost, only when not on Cloud Run at all (the design server, design/v2-character).
+PAGE_HOSTS = frozenset(h for h in (x.strip().lower() for x in os.environ.get("PAGE_HOSTS", "").split(","))
+                       if h and len(h) <= 253 and HOST_RE.fullmatch(h))
+_SERVICE = os.environ.get("K_SERVICE", "").strip().lower()
+OWN_RUN_HOST_RE = (re.compile(re.escape(_SERVICE) + r"-[a-z0-9-]{1,60}(\.[a-z0-9-]{1,30}){0,2}\.run\.app\Z")
+                   if re.fullmatch(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?", _SERVICE) else None)
 
-def _flow_hash(what, value):
-    return hashlib.sha256(f"mc-signin:{what}:{value}".encode()).hexdigest()
+
+def page_host(request):
+    """The address the browser reached this page on, if it is one of ours; else None.
+
+    Behind Firebase Hosting the Host header is the run.app one and the address the browser
+    used is in X-Forwarded-Host. Anyone can send that header straight to run.app, so it is
+    only ever believed when it names an address on the list: a caller can pick which of our
+    own addresses they claim to be on, nothing more. Nothing a browser sends on another
+    site's behalf can carry it.
+    """
+    forwarded = request.headers.get("X-Forwarded-Host")
+    host = forwarded if forwarded is not None else getattr(request, "host", "")
+    host = host.strip().lower() if isinstance(host, str) else ""
+    if not host or len(host) > 253 or not HOST_RE.fullmatch(host):
+        return None
+    if host in PAGE_HOSTS:
+        return host
+    if OWN_RUN_HOST_RE is not None:
+        return host if OWN_RUN_HOST_RE.fullmatch(host) else None
+    return host if not _SERVICE and LOCAL_HOST_RE.fullmatch(host) else None
+
+
+def page_origin(request):
+    host = page_host(request)
+    if host is None:
+        return None
+    return ("http://" if LOCAL_HOST_RE.fullmatch(host) else "https://") + host
+
+
+def _flow_hash(what, value, host):
+    """state and nonce: hashes of the attempt's random value, tied to the address it began on."""
+    return hashlib.sha256(f"mc-signin:{what}:{host}:{value}".encode()).hexdigest()
 
 
 def _cookie(name, value, seconds, same_site):
@@ -991,13 +1046,18 @@ def request_cookie(request, name):
     return value if isinstance(value, str) else None
 
 
+def session_token(request):
+    """The Google ID token this browser is signed in with, or None (also while a sign-in is under way)."""
+    cookie = request_cookie(request, SESSION_COOKIE) or ""
+    return cookie[len(TOKEN_TAG):] if cookie.startswith(TOKEN_TAG) else None
+
+
 def signin_redirect_uri(request):
-    """Where Google sends the browser back: this page's own address + /signin (registered in
-    the OAuth client; Google refuses anything else, so a made-up Host header gets nowhere)."""
-    host = (getattr(request, "host", "") or "").lower()
-    if not HOST_RE.fullmatch(host):
-        return None
-    return ("http://" if LOCAL_HOST_RE.fullmatch(host) else "https://") + host + "/signin"
+    """Where Google sends the browser back: /signin at the address the page was reached on,
+    which must be one of ours (page_host) and registered in the OAuth client (Google refuses
+    anything else)."""
+    origin = page_origin(request)
+    return None if origin is None else origin + "/signin"
 
 
 def same_origin(request):
@@ -1007,8 +1067,8 @@ def same_origin(request):
     origin = request.headers.get("Origin")
     if origin is None:
         return True
-    own = signin_redirect_uri(request)
-    return own is not None and origin == own[:-len("/signin")]
+    own = page_origin(request)
+    return own is not None and origin == own
 
 
 def signin_start(request, signin):
@@ -1016,14 +1076,15 @@ def signin_start(request, signin):
     redirect_uri = signin_redirect_uri(request)
     if signin is None or not SIGNIN_READY or redirect_uri is None:
         return _json(409, {"error": "Google sign-in isn't set up."})
-    flow = secrets.token_urlsafe(32)
+    flow, host = secrets.token_urlsafe(32), page_host(request)
     query = urlencode({
         "client_id": GOOGLE_CLIENT_ID, "response_type": "id_token", "response_mode": "form_post",
         "scope": "openid email", "redirect_uri": redirect_uri, "prompt": "select_account",
-        "state": _flow_hash("state", flow), "nonce": _flow_hash("nonce", flow)})
+        "state": _flow_hash("state", flow, host), "nonce": _flow_hash("nonce", flow, host)})
     body, code, headers = _json(200, {"url": f"{GOOGLE_AUTH_URL}?{query}"})
     # SameSite=None: it has to come back with Google's cross-site POST. It is useless on its own.
-    headers["Set-Cookie"] = _cookie(FLOW_COOKIE, flow, FLOW_SECONDS, "None")
+    # It takes the place of the session, if there was one: there is only the one cookie.
+    headers["Set-Cookie"] = _cookie(SESSION_COOKIE, FLOW_TAG + flow, FLOW_SECONDS, "None")
     return body, code, headers
 
 
@@ -1032,28 +1093,37 @@ def signin_finish(request):
     straight from Google. Whatever arrives, the browser is sent on to the page and the attempt
     is over; it is signed in only if this browser started the attempt (the cookie matches the
     state) and the token is good. So a sign-in that took too long, or a made-up request, just
-    lands on the page, not signed in, and learns nothing."""
+    lands on the page, not signed in, and learns nothing.
+
+    At most one Set-Cookie leaves here. A request that didn't bring an attempt gets none: so a
+    form another site posts here can't sign anybody out (the session cookie is SameSite=Lax
+    and doesn't even arrive with such a POST)."""
     if not SIGNIN_READY:
         return not_found()
-    cookies = [_cookie(FLOW_COOKIE, "", 0, "None")]
-    flow = request_cookie(request, FLOW_COOKIE)
+    cookie, host = request_cookie(request, SESSION_COOKIE) or "", page_host(request)
+    flow = cookie[len(FLOW_TAG):] if cookie.startswith(FLOW_TAG) else ""
+    attempt = bool(FLOW_RE.fullmatch(flow)) and host is not None
+    set_cookie = _cookie(SESSION_COOKIE, "", 0, "Lax") if cookie.startswith(FLOW_TAG) else None   # single use
     size = request.content_length
     result = "no attempt"
     # The body is read only when its declared size is known and small (no chunked or oversized uploads).
-    if flow and FLOW_RE.fullmatch(flow) and isinstance(size, int) and 0 < size <= MAX_FORM:
+    if attempt and isinstance(size, int) and 0 < size <= MAX_FORM:
         raw = request.get_data(cache=False)[:MAX_FORM + 1]
         try:
             form = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=8) if len(raw) <= MAX_FORM else {}
         except ValueError:
             form = {}
         state, token = (form.get("state") or [""])[0], (form.get("id_token") or [""])[0]
-        if hmac.compare_digest(state.encode(), _flow_hash("state", flow).encode()):
-            result, _ = google_account(token, nonce=_flow_hash("nonce", flow))
+        if hmac.compare_digest(state.encode(), _flow_hash("state", flow, host).encode()):
+            result, _ = google_account(token, nonce=_flow_hash("nonce", flow, host))
             if result in ("ok", "denied"):   # a real Google sign-in for this page; who that is, caller_role() says on every request
-                cookies.append(_cookie(SESSION_COOKIE, token, SESSION_SECONDS, "Lax"))
-    if len(cookies) == 1:
+                set_cookie = _cookie(SESSION_COOKIE, TOKEN_TAG + token, SESSION_SECONDS, "Lax")
+                result = None
+    if result is not None:
         signin_rejected(result)
-    headers = [(k, v) for k, v in SECURITY_HEADERS.items()] + [("Location", "/")] + [("Set-Cookie", c) for c in cookies]
+    headers = [(k, v) for k, v in SECURITY_HEADERS.items()] + [("Location", "/")]
+    if set_cookie:
+        headers.append(("Set-Cookie", set_cookie))
     return "", 303, headers
 
 
@@ -1112,7 +1182,7 @@ def caller_role(request):
         return None, None
     if not SIGNIN_READY:
         return "friend", None
-    state, email = google_account(request_cookie(request, SESSION_COOKIE))
+    state, email = google_account(session_token(request))
     role = "friend"
     if state == "ok":
         if email in OWNER_EMAILS:
@@ -2187,7 +2257,15 @@ def _versioned(html):
 
 with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
     INDEX_HTML = _versioned(_f.read())
+# Caching. The page may sit behind Firebase Hosting's CDN (hosting.tf), which keeps a
+# response for everyone only if it says "public". So exactly one kind of answer says that:
+# a static file asked for by its current content hash, which is the same for every visitor
+# and gets a new address when it changes. Everything else (the page, every API answer,
+# every 404, the sign-in redirects) is "private, no-store": no shared cache may keep it and
+# no browser does. A static file asked for without a hash is kept by the browser only.
 STATIC_CACHE_FOREVER = "public, max-age=31536000, immutable"
+STATIC_CACHE_UNVERSIONED = "private, max-age=3600"
+NO_STORE = "private, no-store"
 
 # Same-origin only. 'data:' images: the page draws its fallback textures on a
 # canvas and uses them as CSS backgrounds. Google sign-in adds nothing here:
@@ -2197,7 +2275,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' 
        "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
        "frame-ancestors 'none'")
 SECURITY_HEADERS = {
-    "Cache-Control": "no-store",
+    "Cache-Control": NO_STORE,
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -2248,8 +2326,11 @@ def client_ip(request):
     """The caller's address, for rate limiting. Google's front end appends the address it saw to
     X-Forwarded-For, so only the LAST entry can be trusted; everything before it is caller-supplied.
 
-    This holds for the direct run.app address. If the page is ever put behind an external load
-    balancer, the last entry becomes the balancer's address and this must count back one more hop."""
+    This holds for the direct run.app address. Through Firebase Hosting (the web.app address)
+    the last entry is the address of Hosting's CDN node, so visitors who share a node share one
+    skin-lookup allowance. That is the price of not trusting anything a caller can write: there
+    is no way to tell a real Hosting request from one sent straight to run.app with made-up
+    headers, so counting back one hop would let anyone with the key pick their own bucket."""
     last = (request.headers.get("X-Forwarded-For") or "").rsplit(",", 1)[-1].strip()
     return last or getattr(request, "remote_addr", None) or "?"
 
@@ -2279,9 +2360,9 @@ def page(request):
         # Public, token-free assets. Asked for by its current content hash (which is how the page
         # asks): keep it for good, a change gives it a new address. With another version (a page
         # from before a deploy): never kept, so an old address can't pin a new file. Without
-        # one (an icon, a bookmark): a short cache.
+        # one (an icon, a bookmark): a short cache in that browser only, never in a CDN.
         asked = request.args.get("v")
-        cache = STATIC_CACHE_FOREVER if asked == STATIC_VERSIONS[path] else "public, max-age=3600" if asked is None else "no-store"
+        cache = STATIC_CACHE_FOREVER if asked == STATIC_VERSIONS[path] else STATIC_CACHE_UNVERSIONED if asked is None else NO_STORE
         return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": cache}
 
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.

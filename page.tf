@@ -279,6 +279,9 @@ resource "google_cloudfunctions2_function" "page" {
       // page deploys and works before the owner has added the token.
       DUCKDNS_DOMAINS = join(",", var.duckdns_domains)
       DUCKDNS_SECRET  = length(var.duckdns_domains) > 0 ? google_secret_manager_secret.duckdns_token[0].secret_id : ""
+      // The addresses the page answers on besides its own run.app one (which it
+      // recognises itself: see PAGE_HOSTS in main.py). Empty without hosting.tf.
+      PAGE_HOSTS = local.hosting ? local.hosting_host : ""
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.

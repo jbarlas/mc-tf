@@ -31,6 +31,7 @@ If you write a new browser test, import `launch` from `cdp.mjs`. Don't start a b
 | `node tests/skin.mjs` | `dev_server.py` on 8765 | your own skin, end to end |
 | `node tests/pack.mjs` | `dev_server.py` on 8765 | "use my Minecraft textures" |
 | `node tests/live.mjs` | `live_server.py` on 8813 | the live page with the character |
+| `node tests/hosting.mjs` | `hosting_server.py` on 8814 and 8815 | Google sign-in behind a stand-in for Firebase Hosting and on the page's own address: the one `__session` cookie, the way back, cache headers. Google is played by the test; no request leaves the machine |
 | `node tests/tooltip.mjs` | `LIVE_FIXED_NAME=1 live_server.py` on 8813 | the backup-address tooltip: first hover and focus, Escape, (i) |
 | `node tests/soak.mjs <name> <keys\|touch\|ambient> <query> [seconds]` | `dev_server.py` on 8765 | long runs |
 

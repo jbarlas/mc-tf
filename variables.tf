@@ -352,3 +352,14 @@ variable "export_max_gb" {
     error_message = "Use a whole number of GB between 1 and 500."
   }
 }
+
+variable "hosting_site_id" {
+  description = "Optional: serve the start page at https://<this>.web.app through Firebase Hosting (README \"A shorter address\"). null = off. The project must already have Firebase added (console, once), the name must be free across all of Firebase, and Google sign-in needs the new address added to the OAuth client."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.hosting_site_id == null || can(regex("^[a-z0-9][a-z0-9-]{4,28}[a-z0-9]$", var.hosting_site_id))
+    error_message = "hosting_site_id is 6 to 30 lowercase letters, digits and hyphens (it becomes <id>.web.app), or null."
+  }
+}

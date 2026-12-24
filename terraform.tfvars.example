@@ -14,6 +14,9 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # moderator_emails       = ["a-friend@gmail.com"]                             # optional helpers (README "Moderators")
 # owner_minecraft_name   = "YourMinecraftName"                                # moderators can't remove this player
 
+# A shorter address through Firebase Hosting (README "A shorter address"). Add Firebase to the project first.
+# hosting_site_id        = "myserver"   # the page is then at https://myserver.web.app
+
 # Optional overrides (defaults shown in variables.tf)
 # gcp_region            = "us-west1"
 # gcp_zone              = "us-west1-a"

@@ -12,6 +12,11 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 5.10"
     }
+    // Only for Firebase Hosting (hosting.tf): those resources exist in the beta provider alone.
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "~> 5.10"
+    }
     random = {
       source  = "hashicorp/random"
       version = "~> 3.6"
@@ -40,6 +45,17 @@ provider "google" {
   billing_project       = var.gcp_project
 }
 
+// Same credentials and project as above; used by hosting.tf only.
+provider "google-beta" {
+  access_token = var.google_access_token
+  project      = var.gcp_project
+  region       = var.gcp_region
+  zone         = var.gcp_zone
+
+  user_project_override = true
+  billing_project       = var.gcp_project
+}
+
 // Wrong-project guard: the project these credentials resolve must be the one
 // whose number you put in terraform.tfvars.
 data "google_project" "this" {
@@ -54,7 +70,7 @@ data "google_project" "this" {
 locals {
   network_tag = "minecraft-server"
 
-  services = toset([
+  services = toset(concat(local.hosting ? ["firebasehosting.googleapis.com"] : [], [
     "artifactregistry.googleapis.com",
     "billingbudgets.googleapis.com",
     "cloudbuild.googleapis.com",
@@ -71,7 +87,7 @@ locals {
     "run.googleapis.com",
     "secretmanager.googleapis.com",
     "storage.googleapis.com",
-  ])
+  ]))
 }
 
 // The README enables these once by hand too (so the first apply doesn't race

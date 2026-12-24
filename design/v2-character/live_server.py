@@ -40,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
         body, status, headers = main.page(req)
         body = body.encode() if isinstance(body, str) else body
         self.send_response(status)
-        for k, v in (headers.items() if isinstance(headers, dict) else headers):   # /signin answers with a list (two cookies)
+        for k, v in (headers.items() if isinstance(headers, dict) else headers):   # /signin answers with a list
             if k.lower() != "content-length":
                 self.send_header(k, str(v))
         self.send_header("Content-Length", str(len(body)))
