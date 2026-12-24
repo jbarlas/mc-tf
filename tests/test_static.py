@@ -234,5 +234,65 @@ class Dog(unittest.TestCase):
         self.assertNotIn("eggUntil", js)
 
 
+class ThemedControls(unittest.TestCase):
+    """controls.js: the themed select (the browser's own menu can't be styled), plus CSS-only checkbox and scrollbars."""
+
+    def test_wired_into_the_page(self):
+        html, js, css = (read(n).decode() for n in ("index.html", "app.js", "app.css"))
+        self.assertLess(html.index("/static/controls.js"), html.index("/static/app.js"))
+        self.assertIn("themeControls(document);", js)
+        _, code, h = load_main().page(FakeRequest("GET", "/static/controls.js"))
+        self.assertEqual((code, h["Content-Type"]), (200, "text/javascript; charset=utf-8"))
+        # Every select on the page is a plain <select class="inp"> that the component picks up.
+        selects = re.findall(r"<select\b[^>]*>", html)
+        self.assertGreaterEqual(len(selects), 3)
+        self.assertTrue(all('class="inp"' in s and "multiple" not in s for s in selects), selects)
+        for rule in ("select.tsel-native { display: none; }", ".tsel-box:focus-visible", ".tsel-opt.on",
+                     '.check input[type="checkbox"] { appearance: none;', '.check input[type="checkbox"]:focus-visible',
+                     "scrollbar-color:", "::-webkit-scrollbar-thumb", "::-webkit-inner-spin-button"):
+            self.assertIn(rule, css)
+        self.assertNotIn("accent-color", css)  # no control is left to the browser's default look
+
+    def test_component_is_accessible_and_inert(self):
+        js = read("controls.js").decode()
+        for needle in ('"role", "combobox"', '"aria-haspopup", "listbox"', '"aria-expanded"', '"aria-controls"',
+                       '"role", "listbox"', '"role", "option"', '"aria-selected"', '"aria-activedescendant"',
+                       '"aria-labelledby"', '"aria-disabled"', 'new Event("change", { bubbles: true })'):
+            self.assertIn(needle, js)
+        for key in ("ArrowDown", "ArrowUp", "Home", "End", "Enter", "Escape", "Tab"):
+            self.assertIn('"' + key + '"', js)
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "style=", "cssText", "http"):
+            self.assertNotIn(banned, js)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_keys_and_type_ahead(self):
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const R = (src) => vm.runInContext(src, ctx);
+const cases = JSON.parse(process.argv[2]);
+console.log(JSON.stringify({
+  keys: cases.keys.map(([k, a, n]) => R("selectKeyTarget")(k, a, n)),
+  typed: cases.typed.map(([t, a]) => R("typeAheadIndex")(cases.labels, t, a)),
+}));
+"""
+        labels = ["survival", "creative", "adventure", "spectator", "Sandbox"]
+        keys = [(("ArrowDown", 0, 3), 1), (("ArrowDown", 2, 3), 2), (("ArrowUp", 0, 3), 0), (("ArrowUp", 2, 3), 1),
+                (("Home", 2, 3), 0), (("End", 0, 3), 2), (("PageDown", 0, 3), 2), (("PageUp", 2, 3), 0),
+                (("x", 1, 3), -1), (("ArrowDown", 0, 0), -1), (("Enter", 0, 3), -1)]
+        typed = [(("c", 0), 1), (("a", 0), 2), (("s", 0), 3), (("s", 3), 4), (("s", 4), 0),   # one letter cycles
+                 (("ss", 0), 3), (("sp", 0), 3), (("sa", 0), 4), (("SU", 2), 0), (("su", 0), 0),
+                 (("z", 0), -1), (("", 0), -1), (("adv", -1), 2), (("c", -1), 1)]
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "controls.js"),
+                              json.dumps({"labels": labels, "keys": [k for k, _ in keys], "typed": [t for t, _ in typed]})],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        got = json.loads(out)
+        for (case, want), have in zip(keys, got["keys"]):
+            self.assertEqual(have, want, case)
+        for (case, want), have in zip(typed, got["typed"]):
+            self.assertEqual(have, want, case)
+
+
 if __name__ == "__main__":
     unittest.main()

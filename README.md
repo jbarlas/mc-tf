@@ -44,6 +44,11 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
   itself answered a status ping, not just that the VM is up.
   While people are playing, their heads show on the plaque (generated patterns for now; hover or
   long-press for the name).
+- **Controls:** dropdowns, checkboxes, text fields and scrollbars are all in the page's own style.
+  A browser's dropdown menu can't be styled, so `controls.js` shows its own list in front of the
+  real `<select>` (which stays as the source of truth). It works with the keyboard (arrows, Home/End,
+  Enter, Esc, type to jump), screen readers (combobox/listbox roles) and touch. Any `<select>` added
+  to the page later is themed automatically by `themeControls()`.
 - **Loading screen:** after Start (or a world switch) the page follows the real steps: settings
   saved and picked up by the VM, players warned in chat, world saved and stopped, VM waking, world
   generating or loading, then ready.
