@@ -179,11 +179,18 @@
       </div>
       <div class="row-actions gap-below">
         <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
+        <button class="btn" id="renBtn" type="button" data-can="world.rename">RENAME...</button>
         <button class="btn stop" id="delBtn" type="button" data-can="world.delete">DELETE...</button>
       </div>
+      <form class="warnbox calm" id="renBox" novalidate>
+        <label class="field"><span>DISPLAY NAME</span><input class="inp" id="renInput" maxlength="64" autocomplete="off" spellcheck="false"></label>
+        <p class="err" id="renErr" role="status"></p>
+        <p class="small">Shown on the title, the tab and in chat. Up to 32 characters; emoji are fine. Leave it empty for the default. The folder (<b id="renFolder"></b>) stays the same.</p>
+        <div class="row-actions gap-above"><button class="btn go" id="renSave" type="submit">SAVE NAME</button><button class="btn" id="renCancel" type="button">CANCEL</button></div>
+      </form>
       <div class="warnbox" id="delBox">
-        <p>Delete <b id="delName"></b> for good? Type its name to confirm. (The world disk is backed up first; see Backups.)</p>
-        <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world name to confirm">
+        <p>Delete <b id="delName"></b> for good? Type its folder name, <b id="delFolder"></b>, to confirm. (The world disk is backed up first; see Backups.)</p>
+        <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world's folder name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
       </div>
       <div class="disk" data-can="worlds.detail">
@@ -197,8 +204,10 @@
 
     <div class="pane" id="pane-create">
       <form id="createForm" novalidate>
-        <label class="field"><span>NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. spring-2027"></label>
+        <label class="field"><span>FOLDER NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. spring-2027"></label>
         <p class="err" id="wNameErr"></p>
+        <label class="field"><span>DISPLAY NAME (OPTIONAL)</span><input class="inp" id="wTitle" maxlength="64" autocomplete="off" spellcheck="false" placeholder="e.g. Spring 2027"></label>
+        <p class="err" id="wTitleErr"></p>
         <label class="field"><span>SEED (OPTIONAL)</span><input class="inp" id="wSeed" maxlength="32" autocomplete="off" spellcheck="false" placeholder="random"></label>
         <p class="err" id="wSeedErr"></p>
         <div class="grid2">
@@ -244,7 +253,7 @@
         <button class="btn" id="bZip" type="button" data-can="backup.export">DOWNLOAD WORLD (.ZIP)</button>
       </div>
       <div class="warnbox" id="bRestoreBox">
-        <p>Replace the <b>whole world disk</b> (every world) with the backup from <b id="bRestoreName"></b>? The server is stopped and the current disk is backed up first. Type the current world's name (<b id="bWorldName"></b>) to confirm.</p>
+        <p>Replace the <b>whole world disk</b> (every world) with the backup from <b id="bRestoreName"></b>? The server is stopped and the current disk is backed up first. Type the current world's folder name (<b id="bWorldName"></b>) to confirm.</p>
         <input class="inp" id="bRestoreInput" autocomplete="off" spellcheck="false" aria-label="Type the current world's name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="bRestoreConfirm" type="button" disabled>RESTORE</button><button class="btn" id="bRestoreCancel" type="button">CANCEL</button></div>
       </div>
@@ -307,7 +316,7 @@
       <h3>MODERATORS</h3>
       <ul class="players roles" id="modList"></ul>
       <p class="small" id="modNote"></p>
-      <p class="small">Moderators open the normal start link, press <b>Moderator sign-in</b> and sign in with Google. They can add players and remove ordinary players, switch worlds, start and stop, take a backup, and read Logs and Activity. They can't make or remove operators, remove an operator or your own player, create or delete worlds, restore a backup or download a world, see the budget or start past the budget lock, or see this list.</p>
+      <p class="small">Moderators open the normal start link, press <b>Moderator sign-in</b> and sign in with Google. They can add players and remove ordinary players, switch worlds, start and stop, take a backup, and read Logs and Activity. They can't make or remove operators, remove an operator or your own player, create, rename or delete worlds, restore a backup or download a world, see the budget or start past the budget lock, or see this list.</p>
       <p class="small">Read only here. To change it: edit <code>moderator_emails</code> in <code>terraform.tfvars</code>, add the person as a test user of the Google sign-in app, then apply (README, "Moderators").</p>
     </div>
   </div>

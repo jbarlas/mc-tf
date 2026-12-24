@@ -196,6 +196,7 @@ MATRIX = [
     ("switch to a folder on disk",  "N", "N", "Y"),
     ("create world",                "N", "N", "Y"),
     ("delete world",                "N", "N", "Y"),
+    ("rename world",                "N", "N", "Y"),
     ("add player",                  "N", "Y", "Y"),
     ("remove player",               "N", "Y", "Y"),
     ("remove an operator",          "N", "N", "Y"),
@@ -271,6 +272,9 @@ class Matrix(Base):
         if action == "delete world":
             code = self.as_role(role, "POST", "/api/world/delete", {"name": "second", "confirm": "second"})[0]
             return code, self.did("/setMetadata")
+        if action == "rename world":
+            code = self.as_role(role, "POST", "/api/world/rename", {"name": "second", "title": "Dragon Land"})[0]
+            return code, self.did("/setMetadata") and self.api.config()["worlds"]["second"].get("title") == "Dragon Land"
         players = {"add player": ("add", "NewPlayer"), "remove player": ("remove", "Friend_1"),
                    "remove an operator": ("remove", "OwnerName"), "remove the owner's player": ("remove", "TheOwner"),
                    "make operator": ("op", "Friend_1"), "remove operator": ("deop", "OwnerName")}
@@ -316,7 +320,7 @@ class Matrix(Base):
 
     def test_matrix_covers_every_route(self):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
-                   "/api/world/delete", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
+                   "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download",
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout"}  # any valid key; see test_signin.Redirect
@@ -364,7 +368,7 @@ class Fields(Base):
 
     def test_moderator_sees_world_names_only_and_no_roles_or_money(self):
         st = self.as_role("moderator", "GET", "/api/status")[1]
-        self.assertEqual(st["worlds"], [{"name": "world", "played": None}])
+        self.assertEqual(st["worlds"], [{"name": "world", "title": "World", "played": None}])
         text = json.dumps(st)
         for secret in ("seed", MOD_EMAIL, OWNER_EMAIL, "spent_cents", "amount"):
             self.assertNotIn(secret, text)
@@ -415,7 +419,7 @@ class Fields(Base):
         self.assertLess(can["moderator"], can["owner"])
         # What the brief says a moderator must never have.
         for perm in ("world.delete", "world.create", "backup.restore", "backup.export", "budget.override",
-                     "budget.view", "roles.view", "world.adopt", "worlds.detail", "players.ops"):
+                     "budget.view", "roles.view", "world.adopt", "world.rename", "worlds.detail", "players.ops"):
             self.assertEqual([r for r in ROLES if self.main.may(r, perm)], ["owner"], perm)
 
     def test_unknown_permission_or_role_is_refused(self):
@@ -449,7 +453,7 @@ class PageSource(unittest.TestCase):
         self.assertIn("[data-can]:not(.can) { display: none !important; }", self.css)
 
     def test_what_moderators_must_not_see_is_marked(self):
-        for element, perm in (('id="delBtn"', "world.delete"), ('data-tab="create"', "world.create"),
+        for element, perm in (('id="delBtn"', "world.delete"), ('id="renBtn"', "world.rename"), ('data-tab="create"', "world.create"),
                               ('data-tab="budget"', "budget.view"), ('data-tab="roles"', "roles.view"),
                               ('class="disk"', "worlds.detail"), ('id="stopBtn"', "stop"),
                               ('data-tab="players"', "players"), ('data-tab="logs"', "logs"),

@@ -580,14 +580,95 @@ const GLYPHS = {
   "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"], "9": ["01110", "10001", "10001", "01111", "00001", "00001", "01110"],
   "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"], "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
   "_": ["00000", "00000", "00000", "00000", "00000", "00000", "11111"], " ": ["000", "000", "000", "000", "000", "000", "000"],
+  ".": ["0", "0", "0", "0", "0", "0", "1"], ",": ["00", "00", "00", "00", "00", "01", "10"],
+  "'": ["1", "1", "0", "0", "0", "0", "0"], ":": ["0", "0", "1", "0", "0", "1", "0"], ";": ["00", "00", "01", "00", "00", "01", "10"],
+  "?": ["01110", "10001", "00001", "00110", "00100", "00000", "00100"], "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
+  "(": ["001", "010", "100", "100", "100", "010", "001"], ")": ["100", "010", "001", "001", "001", "010", "100"],
+  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"], "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
+  "#": ["01010", "01010", "11111", "01010", "11111", "01010", "01010"], "*": ["00000", "10101", "01110", "11111", "01110", "10101", "00000"],
+  "=": ["00000", "00000", "11111", "00000", "11111", "00000", "00000"], '"': ["101", "101", "000", "000", "000", "000", "000"],
+  "\u2019": ["1", "1", "0", "0", "0", "0", "0"],
 };
+// Letters with accents use the plain letter (É -> E); anything else without a glyph above
+// (other scripts, an all-emoji name) is drawn from the browser's own font at 7 px and turned
+// into blocks, so every name gets some lettering. A character the browser can't draw at all
+// leaves no blocks and is skipped.
+const TITLE_MAX_LINE = 96;   // cells: about 16 letters, the widest line that stays readable on a phone
+const TITLE_ONE_LINE = 66;   // cells: longer than this and the name has a space -> two lines
+function graphemes(s) {
+  try { return Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s), (x) => x.segment); }
+  catch (e) { return Array.from(s); }
+}
+let rasterCv = null;
+function rasterGlyph(ch) {
+  if (!rasterCv) rasterCv = document.createElement("canvas");
+  const S = 24; rasterCv.width = rasterCv.height = S;
+  const g = rasterCv.getContext("2d", { willReadFrequently: true });
+  g.clearRect(0, 0, S, S);
+  g.font = '8px "Press Start 2P", system-ui, sans-serif'; g.textBaseline = "middle"; g.textAlign = "left"; g.fillStyle = "#000";
+  g.fillText(ch, 2, S / 2);
+  const px = g.getImageData(0, 0, S, S).data, on = (x, y) => px[(y * S + x) * 4 + 3] > 100;
+  let x0 = S, x1 = -1, y0 = S, y1 = -1;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (on(x, y)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  if (x1 < 0) return null;
+  // Fit into 7 rows (keep the shape's proportions), sampling the middle of each cell.
+  const h = y1 - y0 + 1, w = x1 - x0 + 1, k = Math.max(1, h / 7), cols = Math.max(1, Math.min(7, Math.round(w / k)));
+  const rows = [], top = h < 7 ? Math.round((7 - h) / 2) : 0;
+  for (let r = 0; r < 7; r++) {
+    let row = "";
+    for (let c = 0; c < cols; c++) {
+      const sy = y0 + Math.floor((r - top + 0.5) * k), sx = x0 + Math.floor((c + 0.5) * w / cols);
+      row += sy >= y0 && sy <= y1 && on(sx, sy) ? "1" : "0";
+    }
+    rows.push(row);
+  }
+  return rows.some((r) => r.includes("1")) ? rows : null;
+}
+const glyphCache = new Map();
+function glyphFor(ch) {
+  if (GLYPHS[ch]) return GLYPHS[ch];
+  if (/^\s+$/.test(ch)) return GLYPHS[" "];
+  if (!glyphCache.has(ch)) {
+    const plain = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+    glyphCache.set(ch, GLYPHS[plain] || rasterGlyph(ch));
+  }
+  return glyphCache.get(ch);
+}
+const glyphsWidth = (gs) => gs.reduce((w, g) => w + g[0].length + 1, 0) - (gs.length ? 1 : 0);
+// One or two lines of glyphs. Two when the name is too wide for one: broken at the space that
+// balances the lines best, or, with no usable space, in the middle of the word.
+function titleLines(text) {
+  const gs = [];
+  // Emoji next to words would be lumps of stone: they are left to the tab title and the
+  // lists, unless the name is nothing but emoji (then the lumps are better than nothing).
+  let chars = graphemes(text.toUpperCase()), pict = (ch) => /\p{Extended_Pictographic}/u.test(ch);
+  if (chars.some((ch) => !pict(ch) && !/^\s+$/.test(ch) && glyphFor(ch))) chars = chars.filter((ch) => !pict(ch));
+  for (const ch of chars) { const g = glyphFor(ch); if (g && !(g === GLYPHS[" "] && (!gs.length || gs[gs.length - 1] === GLYPHS[" "]))) gs.push(g); }
+  while (gs.length && gs[gs.length - 1] === GLYPHS[" "]) gs.pop();
+  const total = glyphsWidth(gs);
+  if (total <= TITLE_ONE_LINE || gs.length < 2 || (total <= TITLE_MAX_LINE && !gs.includes(GLYPHS[" "]))) return gs.length ? [gs] : [];
+  let best = null;
+  gs.forEach((g, i) => { if (g === GLYPHS[" "]) { const a = gs.slice(0, i), b = gs.slice(i + 1), m = Math.max(glyphsWidth(a), glyphsWidth(b)); if (!best || m < best.m) best = { m, lines: [a, b] }; } });
+  if (!best || best.m > TITLE_MAX_LINE) {
+    let i = 1; while (i < gs.length - 1 && glyphsWidth(gs.slice(0, i + 1)) <= total / 2) i++;
+    best = { lines: [gs.slice(0, i), gs.slice(i)] };
+  }
+  return best.lines.map((l) => { while (l.length && l[0] === GLYPHS[" "]) l.shift(); return l; });
+}
 function drawTitle(name) {
-  const text = name.toUpperCase().replace(/[^A-Z0-9 _!-]/g, "").slice(0, 16) || "SERVER";
-  const C = 8, DEPTH = 5, PAD = 3, cells = [];   // cell size, extrusion depth (px), outline pad
-  let cx = 0;
-  for (const ch of text) { const g = GLYPHS[ch] || GLYPHS[" "]; g.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] === "1") cells.push([cx + x, y]); }); cx += g[0].length + 1; }
-  const wCells = cx - 1, cv = document.getElementById("titleArt");
-  cv.width = wCells * C + DEPTH + PAD * 2; cv.height = 7 * C + DEPTH + PAD * 2;
+  const label = String(name || "").trim();
+  let lines = titleLines(label);
+  if (!lines.length) lines = titleLines("SERVER");
+  const C = 8, DEPTH = 5, PAD = 3, GAP = 3, cells = [];   // cell size, extrusion depth (px), outline pad, rows between lines
+  const widths = lines.map(glyphsWidth), wCells = Math.max(...widths);
+  lines.forEach((gs, li) => {
+    let cx = Math.floor((wCells - widths[li]) / 2); const oy = li * (7 + GAP);
+    for (const g of gs) { g.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] === "1") cells.push([cx + x, oy + y]); }); cx += g[0].length + 1; }
+  });
+  const hCells = lines.length * 7 + (lines.length - 1) * GAP, cv = document.getElementById("titleArt");
+  cv.width = wCells * C + DEPTH + PAD * 2; cv.height = hCells * C + DEPTH + PAD * 2;
+  // Fill the width, but a short name doesn't get giant blocks (at most 1.6x, about the old "MINECRAFT").
+  cv.style.maxWidth = Math.round(cv.width * 1.6) + "px";
   const g = cv.getContext("2d"), set = new Set(cells.map(([x, y]) => x + "," + y)), r = rng(17);
   const at = (x, y) => set.has(x + "," + y);
   const X = (x) => PAD + x * C, Y = (y) => PAD + y * C;
@@ -599,12 +680,13 @@ function drawTitle(name) {
   // 3) faces: our grass-topped dirt texture, grass only on top edges
   cells.forEach(([x, y]) => {
     const ox = X(x), oy = Y(y), top = !at(x, y - 1), left = !at(x - 1, y), bot = !at(x, y + 1), right = !at(x + 1, y);
+    const ly = y % (7 + GAP);   // the same light-to-dark on each line
     for (let j = 0; j < C; j++) for (let i = 0; i < C; i++) {
-      let col = shade(pick(r, PAL.stone, [5, 3, 3, 1, 1]), 1.22 - (y * C + j) * 0.006);   // light top, slightly darker toward the base
+      let col = shade(pick(r, PAL.stone, [5, 3, 3, 1, 1]), 1.22 - (ly * C + j) * 0.006);   // light top, slightly darker toward the base
       if ((top && j === 0) || (left && i === 0)) col = shade(col, 1.25);
       if ((bot && j === C - 1) || (right && i === C - 1)) col = shade(col, 0.72);
       g.fillStyle = rgb(col); g.fillRect(ox + i, oy + j, 1, 1);
     }
   });
-  cv.setAttribute("aria-label", text);
+  cv.setAttribute("aria-label", label || "Minecraft server");
 }

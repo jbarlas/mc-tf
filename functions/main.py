@@ -57,6 +57,7 @@ import socket
 import struct
 import threading
 import time
+import unicodedata
 from datetime import datetime
 from urllib.parse import parse_qs, quote, urlencode
 
@@ -225,8 +226,44 @@ def valid_world_name(name):
     return isinstance(name, str) and bool(NAME_RE.fullmatch(name)) and name not in RESERVED
 
 
+# A world's display name ("title"): free text shown on the page and in the switch countdown,
+# separate from its folder (which never changes). 1-32 characters after trimming; letters,
+# digits, marks, punctuation, symbols (emoji) and plain spaces. No control or format characters
+# (the zero-width joiner inside emoji excepted), no line breaks, no "\u00a7" (Minecraft's
+# formatting code), no private-use or unassigned characters. The page only ever shows it with
+# textContent.
+MAX_TITLE = 32
+_TITLE_OK = frozenset(("L", "M", "N", "P", "S"))
+
+
+def clean_title(t):
+    """The normalised display name, or None if it isn't acceptable."""
+    if not isinstance(t, str) or len(t) > 4 * MAX_TITLE:
+        return None
+    t = unicodedata.normalize("NFC", t)
+    out = []
+    for ch in t:
+        cat = unicodedata.category(ch)
+        if cat == "Zs":
+            ch = " "
+        elif ch == "\u00a7" or (cat[0] not in _TITLE_OK and ch != "\u200d"):
+            return None
+        out.append(ch)
+    t = re.sub(" {2,}", " ", "".join(out)).strip(" ")
+    return t if 1 <= len(t) <= MAX_TITLE else None
+
+
+def default_title(name):
+    """A folder name made presentable: "my-world" -> "My World"."""
+    return " ".join(p[:1].upper() + p[1:] for p in name.split("-") if p) or name
+
+
+def world_title(cfg, name):
+    return (cfg["worlds"].get(name) or {}).get("title") or default_title(name)
+
+
 def clean_world(w):
-    """Normalise one world's settings; None if anything is invalid."""
+    """Normalise one world's settings; None if anything is invalid (a bad title is only dropped)."""
     if not isinstance(w, dict):
         return None
     seed = w.get("seed", "")
@@ -241,8 +278,12 @@ def clean_world(w):
         return None
     if not isinstance(hard, bool) or not isinstance(created, int) or isinstance(created, bool):
         return None
-    return {"seed": seed, "mode": mode, "difficulty": "hard" if hard else diff,
-            "level_type": ltype, "hardcore": hard, "created": created}
+    out = {"seed": seed, "mode": mode, "difficulty": "hard" if hard else diff,
+           "level_type": ltype, "hardcore": hard, "created": created}
+    title = clean_title(w.get("title"))
+    if title:
+        out["title"] = title
+    return out
 
 
 def clean_players(players):
@@ -1091,6 +1132,7 @@ PERMS = {
     "world.adopt": _OWNER,          # switch to a folder found on disk that isn't in the settings yet
     "world.create": _OWNER,
     "world.delete": _OWNER,
+    "world.rename": _OWNER,         # change a world's display name (its folder never changes)
     "worlds.detail": _OWNER,        # seeds, sizes, disk use
     "players": _STAFF,              # see the allowlist; add players, remove ordinary players
     "players.ops": _OWNER,          # make or unmake operators, remove an operator or the owner's own entry
@@ -1377,6 +1419,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "started": inst.get("lastStartTimestamp") if status in RUNNING_STATES else None,
         "role": role,
         "world": cfg["world"],
+        "world_title": world_title(cfg, cfg["world"]),
         "ready": bool(ping) and not (phase and phase["name"] in ("warn", "stopping")),
         "online": ping["online"] if ping else None,
         "max": ping["max"] if ping else None,
@@ -1389,6 +1432,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         "agent": fresh,
         "pending": bool(fresh and (gs["rev"] or 0) < cfg["rev"]),
         "running_world": gs["world"] if fresh else None,
+        "running_world_title": world_title(cfg, gs["world"]) if fresh and gs["world"] else None,
         "friends_can_switch": FRIENDS_CAN_SWITCH,
     }
     # Who is online, for the heads on the title screen: names only, and only
@@ -1407,16 +1451,18 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         worlds = []
         for name, w in cfg["worlds"].items():
             d = on_disk.get(name, {})
-            worlds.append({"name": name, **{k: w[k] for k in ("seed", "mode", "difficulty", "level_type", "hardcore")},
+            worlds.append({"name": name, "title": world_title(cfg, name),
+                           **{k: w[k] for k in ("seed", "mode", "difficulty", "level_type", "hardcore")},
                            "mb": d.get("mb"), "played": d.get("played")})
         for name, d in on_disk.items():
             if name not in cfg["worlds"] and name not in cfg["delete"]:
-                worlds.append({"name": name, "seed": "", "mode": "survival", "difficulty": "normal",
+                worlds.append({"name": name, "title": default_title(name), "seed": "", "mode": "survival", "difficulty": "normal",
                                "level_type": "normal", "hardcore": False, "mb": d["mb"], "played": d["played"],
                                "found_on_disk": True})
         out.update({"worlds": worlds, "disk": gs["disk"] if gs else None})
     elif may(role, "world.switch"):
-        out["worlds"] = [{"name": n, "played": on_disk.get(n, {}).get("played")} for n in cfg["worlds"]]
+        out["worlds"] = [{"name": n, "title": world_title(cfg, n), "played": on_disk.get(n, {}).get("played")}
+                         for n in cfg["worlds"]]
     if may(role, "players"):
         # "protected": this caller can't remove or change the entry (an operator, or the owner's own).
         out["players"] = [dict(p, protected=True) if player_protected(role, p) else p for p in cfg["players"]]
@@ -1611,7 +1657,7 @@ def world_switch(role, body):
             return _bad("There's no world with that name.", 404)
         if name == cfg["world"]:
             if inst.get("status") in RUNNING_STATES:
-                return 200, {"message": f"Already playing {name}.", **describe(inst, role, gs=gs, cfg=cfg)}
+                return 200, {"message": f"Already playing {world_title(cfg, name)}.", **describe(inst, role, gs=gs, cfg=cfg)}
             if inst.get("status") in BUSY_STATES:
                 return _bad(f"Server is {inst.get('status').lower()}; try again in a minute.", 409)
             err = start_checks(inst, role)
@@ -1624,7 +1670,7 @@ def world_switch(role, body):
             worlds[name] = {"seed": "", "mode": "survival", "difficulty": defaults["difficulty"],
                             "level_type": "normal", "hardcore": False, "created": 0}
         return apply_world_change(inst, role, _prune_deletes(dict(cfg, world=name, worlds=worlds), gs),
-                                  f"Switching to {name}.")
+                                  f"Switching to {world_title(cfg, name)}.")
 
 
 def world_create(role, body):
@@ -1634,9 +1680,12 @@ def world_create(role, body):
     name = body.get("name")
     if not valid_world_name(name):
         return _bad("World names are 2-32 lowercase letters, digits and dashes, and can't be a reserved folder name.")
+    title = body.get("title") if body.get("title") is not None else ""
+    if not isinstance(title, str) or (title.strip() and not clean_title(title)):
+        return _bad(TITLE_RULES)
     w = clean_world({"seed": body.get("seed", ""), "mode": body.get("mode"), "difficulty": body.get("difficulty"),
                      "level_type": body.get("level_type"), "hardcore": body.get("hardcore", False),
-                     "created": int(time.time())})
+                     "created": int(time.time()), "title": clean_title(title) or default_title(name)})
     if not w:
         return _bad("Check the seed (a number, or up to 32 letters, digits, - and _), mode, difficulty and type.")
     with _action_lock:
@@ -1652,7 +1701,38 @@ def world_create(role, body):
             return _bad(f"That's the maximum of {MAX_WORLDS} worlds. Delete one first.", 409)
         worlds = dict(cfg["worlds"], **{name: w})
         return apply_world_change(inst, role, _prune_deletes(dict(cfg, world=name, worlds=worlds), gs),
-                                  f"Creating {name}.")
+                                  f"Creating {w['title']}.")
+
+
+TITLE_RULES = ("Display names are 1-32 characters: letters, digits, spaces, punctuation and emoji "
+               "(no line breaks, control characters or \u00a7).")
+
+
+def world_rename(role, body):
+    """Change a world's display name. Only the settings change: no restart, no folder rename.
+
+    An empty title goes back to the default (the folder name, capitalised)."""
+    no = denied(role, "world.rename", "rename worlds")
+    if no:
+        return no
+    name, title = body.get("name"), body.get("title")
+    if not valid_world_name(name):
+        return _bad("That's not a valid world name.")
+    if not isinstance(title, str) or (title.strip() and not clean_title(title)):
+        return _bad(TITLE_RULES)
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        if name not in cfg["worlds"]:
+            return _bad("There's no world with that name.", 404)
+        w = {k: v for k, v in cfg["worlds"][name].items() if k != "title"}
+        new = clean_title(title)
+        if new:
+            w["title"] = new
+        if w == cfg["worlds"][name]:
+            return 200, {"message": "No change.", **describe(inst, role, cfg=cfg)}
+        cfg = save_config(inst, dict(cfg, worlds=dict(cfg["worlds"], **{name: w})))
+        return 200, {"message": f"Renamed to {world_title(cfg, name)}.", **describe(get_instance(), role, cfg=cfg)}
 
 
 def world_delete(role, body):
@@ -1678,10 +1758,11 @@ def world_delete(role, body):
         except BackupError as exc:
             print(f"backup before delete: {exc}")
             return _bad("Couldn't back the world disk up first, so nothing was deleted. Try again in a minute.", 502)
+        title = world_title(cfg, name)
         worlds = {k: v for k, v in cfg["worlds"].items() if k != name}
         cfg = save_config(inst, dict(cfg, worlds=worlds, delete=cfg["delete"] + [name]))
         when = "now" if inst.get("status") == "RUNNING" else "the next time the server starts"
-        return 200, {"message": f"Deleted {name}. Its files are removed {when}." + note,
+        return 200, {"message": f"Deleted {title}. Its files are removed {when}." + note,
                      **describe(get_instance(), role, gs=gs, cfg=cfg)}
 
 
@@ -2144,6 +2225,7 @@ ACTIONS = {
     "/api/world/switch": world_switch,
     "/api/world/create": world_create,
     "/api/world/delete": world_delete,
+    "/api/world/rename": world_rename,
     "/api/players": players_change,
     "/api/backups/now": backup_now,
     "/api/backups/restore": backup_restore,

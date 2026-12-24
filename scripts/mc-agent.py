@@ -66,6 +66,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import zipfile
 import urllib.error
 import urllib.request
@@ -133,6 +134,30 @@ def valid_world_name(name):
     return isinstance(name, str) and bool(NAME_RE.fullmatch(name)) and name not in RESERVED
 
 
+MAX_TITLE = 32
+_TITLE_OK = frozenset(("L", "M", "N", "P", "S"))
+
+
+def clean_title(t):
+    if not isinstance(t, str) or len(t) > 4 * MAX_TITLE:
+        return None
+    t = unicodedata.normalize("NFC", t)
+    out = []
+    for ch in t:
+        cat = unicodedata.category(ch)
+        if cat == "Zs":
+            ch = " "
+        elif ch == "\u00a7" or (cat[0] not in _TITLE_OK and ch != "\u200d"):
+            return None
+        out.append(ch)
+    t = re.sub(" {2,}", " ", "".join(out)).strip(" ")
+    return t if 1 <= len(t) <= MAX_TITLE else None
+
+
+def default_title(name):
+    return " ".join(p[:1].upper() + p[1:] for p in name.split("-") if p) or name
+
+
 def clean_world(w):
     if not isinstance(w, dict):
         return None
@@ -148,8 +173,12 @@ def clean_world(w):
         return None
     if not isinstance(hard, bool) or not isinstance(created, int) or isinstance(created, bool):
         return None
-    return {"seed": seed, "mode": mode, "difficulty": "hard" if hard else diff,
-            "level_type": ltype, "hardcore": hard, "created": created}
+    out = {"seed": seed, "mode": mode, "difficulty": "hard" if hard else diff,
+           "level_type": ltype, "hardcore": hard, "created": created}
+    title = clean_title(w.get("title"))
+    if title:
+        out["title"] = title
+    return out
 
 
 def clean_players(players):
@@ -1295,6 +1324,15 @@ def apply_players(old, new):
     return ok
 
 
+def chat_title(cfg, name):
+    """The world's display name for a chat line: validated already (no control characters, no
+    section sign); this makes sure again, since `say` would turn a "\u00a7" into a colour code."""
+    t = (cfg["worlds"].get(name) or {}).get("title") or default_title(name)
+    t = "".join("" if ch == "\u00a7" else " " if unicodedata.category(ch)[0] in "CZ" and ch != "\u200d" else ch
+                for ch in t)
+    return " ".join(t.split()) or name
+
+
 def switch_world(applied, cfg, target):
     """Countdown (if players are online), save & stop, restart on target.
 
@@ -1307,10 +1345,11 @@ def switch_world(applied, cfg, target):
     open(BUSY, "w").close()
     try:
         online = online_players() if container_running() else 0
+        title = chat_title(cfg, target)
         if online is None or online > 0:
             for i, n in enumerate(COUNTDOWN):
                 report(picked, "warn", n, rescan=False)
-                rcon("say", f"Switching to world {target} in {n} second{'s' if n != 1 else ''}")
+                rcon("say", f"Switching to {title} in {n} second{'s' if n != 1 else ''}")
                 time.sleep(n - (COUNTDOWN[i + 1] if i + 1 < len(COUNTDOWN) else 0))
             rcon("say", "Saving the world. Rejoin in a few minutes!")
         report(picked, "stopping", rescan=False)

@@ -60,7 +60,7 @@ const hourNow = () => Math.floor(Date.now() / 3600000);   // for "played today",
 // reload can draw it at once instead of "LOADING...". No player names, no
 // budget, no roles, nothing of the key: only what a friend sees too, plus
 // which tools to show. Used only when this very page is reloaded.
-const SNAP_KEYS = ["status", "ready", "world", "running_world", "budget_locked", "address", "version", "profile",
+const SNAP_KEYS = ["status", "ready", "world", "world_title", "running_world", "running_world_title", "budget_locked", "address", "version", "profile",
   "autostop_minutes", "online", "role", "can", "friends_can_switch", "phase", "pending", "backups", "fixed_name", "ip_address"];
 function reloaded() { try { return performance.getEntriesByType("navigation")[0].type === "reload"; } catch (e) { return false; } }
 function saveSnap() {
@@ -116,7 +116,7 @@ function plaqueState() {
   if (s === "RUNNING") {
     if (st.phase && st.phase.name === "warn") return ["SWITCHING SOON", "Players are being warned in chat.", "starting"];
     if (st.phase && st.phase.name === "stopping") return ["SAVING", "Saving the world before switching...", "stopping"];
-    if (st.running_world && st.running_world !== st.world && !st.agent_error) return ["SWITCHING WORLDS", "Loading " + st.world + "...", "booting"];
+    if (st.running_world && st.running_world !== st.world && !st.agent_error) return ["SWITCHING WORLDS", "Loading " + worldTitle(st, st.world) + "...", "booting"];
     if (st.ready && !busyPhase()) return ["READY!", null, "ready"];
     return ["LOADING WORLD", null, "booting"];
   }
@@ -134,11 +134,11 @@ function render() {
   // A tab this visitor can no longer use (signed out, or a moderator): back to Worlds.
   const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
   if (tab && tab.dataset.can && !can(tab.dataset.can)) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
-  const shown = st && (st.running_world || st.world);
-  if (st && titleFor !== shown) {
+  const shown = shownTitle(st);
+  if (st && shown && titleFor !== shown) {
     titleFor = shown; drawTitle(shown);
-    // Remembered (the world's name only) so the next visit can draw the same title before the server answers.
-    try { if (NAME_RE.test(shown)) localStorage.setItem("mc-title", shown); } catch (e) { /* private mode */ }
+    // Remembered (the world's display name only) so the next visit can draw the same title before the server answers.
+    try { if (okTitle(shown)) localStorage.setItem("mc-title", shown); } catch (e) { /* private mode */ }
   }
   setTab(st);
   const [label, line, cls] = plaqueState();
@@ -266,13 +266,13 @@ function showScreen(id) {
   const loading = id === "loadingScreen";
   if (document.body.classList.contains("loading") !== loading) { document.body.classList.toggle("loading", loading); restartLoop(); }
 }
-function beginSeq(kind, world, generate) {
+function beginSeq(kind, world, generate, title) {
   const wasRunning = running(), online = st && st.ready ? (st.online || 0) : 0;
   let steps;
   if (kind === "start") steps = ["wake", "load", "ready"];
   else if (wasRunning) steps = ["save", ...(online > 0 ? ["warn"] : []), "stop", generate ? "gen" : "load", "ready"];
   else steps = ["save", "wake", generate ? "gen" : "load", "ready"];
-  seq = { kind, steps, at: 0, world, began: Date.now(), error: null };
+  seq = { kind, steps, at: 0, world, title: title || worldTitle(st, world), began: Date.now(), error: null };
   $("loadErr").textContent = ""; $("loadErr").classList.add("hide");
   showScreen("loadingScreen"); paintSeq();
 }
@@ -317,7 +317,7 @@ function paintSeq() {
   if (!seq) return;
   const k = seq.steps[seq.at], [t, sub] = STEP_TEXT[k], pct = Math.round((seq.at + 0.5) / seq.steps.length * 100);
   $("loadTitle").textContent = t;
-  $("loadSub").textContent = (k === "gen" || k === "load") ? sub + " (" + seq.world + ")" : sub;
+  $("loadSub").textContent = (k === "gen" || k === "load") ? sub + " (" + seq.title + ")" : sub;
   $("pfill").style.width = pct + "%";
   $("pbar").setAttribute("aria-valuenow", String(pct));
   $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
@@ -327,7 +327,7 @@ function paintSeq() {
   paintIpFallback();
   const warn = k === "warn" && st && st.phase && st.phase.name === "warn";
   $("chatLine").classList.toggle("hide", !warn);
-  if (warn) $("chatLine").textContent = "[Server] Switching to " + seq.world + " in " + (st.phase.seconds || 0) + " seconds";
+  if (warn) $("chatLine").textContent = "[Server] Switching to " + seq.title + " in " + (st.phase.seconds || 0) + " seconds";
 }
 function failSeq(msg) {
   if (!seq) return;
@@ -335,8 +335,8 @@ function failSeq(msg) {
 }
 $("loadBack").onclick = () => { seq = null; showScreen("titleScreen"); refresh(); };
 
-async function act(kind, world, generate, path, body) {
-  beginSeq(kind, world, generate);
+async function act(kind, world, generate, path, body, title) {
+  beginSeq(kind, world, generate, title);
   try { st = await call("POST", path, body); render(); followSeq(); }
   catch (e) { failSeq(e.message); }
   refresh();
@@ -500,15 +500,15 @@ function renderWorlds() {
     const li = document.createElement("li");
     li.className = "world"; li.tabIndex = 0;
     li.setAttribute("aria-selected", w.name === selected ? "true" : "false");
-    const n = document.createElement("span"); n.className = "wn"; n.textContent = w.name;
+    const n = document.createElement("span"); n.className = "wn"; n.textContent = worldTitle(st, w.name);
     const b = document.createElement("span");
     if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
     const m = document.createElement("span"); m.className = "wm";
     m.textContent = can("worlds.detail")
-      ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played), fmtSize(w.mb), w.seed ? "seed " + w.seed : ""].filter(Boolean).join(" \u00b7 ")
-      : fmtAgo(w.played);
+      ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played), fmtSize(w.mb), w.seed ? "seed " + w.seed : "", "folder " + w.name].filter(Boolean).join(" \u00b7 ")
+      : [fmtAgo(w.played), "folder " + w.name].join(" \u00b7 ");
     li.append(n, b, m);
-    const choose = () => { selected = w.name; $("switchWarn").classList.remove("on"); $("delBox").classList.remove("on"); renderWorlds(); };
+    const choose = () => { selected = w.name; ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
     ul.appendChild(li);
   });
@@ -516,6 +516,7 @@ function renderWorlds() {
   setText($("switchBtn"), isCur ? (running() ? "PLAYING NOW" : "START IT") : (running() ? "SWITCH" : "SWITCH & START"));
   setDis($("switchBtn"), !st || (isCur && running()) || !!seq);
   setDis($("delBtn"), !st || isCur);
+  setDis($("renBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk));
   setAttr($("delBtn"), "title", isCur ? "Switch to another world before deleting this one" : "");
   const disk = st && st.disk;
   setText($("diskText"), disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "unknown until the server runs");
@@ -524,11 +525,11 @@ function renderWorlds() {
 function doSwitch() {
   $("switchWarn").classList.remove("on");
   if (selected === st.world) { closeScreen(); act("start", st.world, false, "/api/start"); return; }
-  closeScreen(); act("switch", selected, false, "/api/world/switch", { name: selected });
+  closeScreen(); act("switch", selected, false, "/api/world/switch", { name: selected }, worldTitle(st, selected));
 }
 $("switchBtn").onclick = () => {
   if (selected !== st.world && st.status === "RUNNING" && st.ready && (st.online || 0) > 0) {
-    $("switchWarnText").textContent = st.online + (st.online === 1 ? " player is" : " players are") + " online on " + st.world +
+    $("switchWarnText").textContent = st.online + (st.online === 1 ? " player is" : " players are") + " online on " + worldTitle(st, st.world) +
       ". They get a 30-second warning in chat, then the world is saved and they're disconnected.";
     $("switchWarn").classList.add("on"); return;
   }
@@ -536,9 +537,27 @@ $("switchBtn").onclick = () => {
 };
 $("switchConfirm").onclick = doSwitch;
 $("switchCancel").onclick = () => $("switchWarn").classList.remove("on");
-$("delBtn").onclick = () => { $("delName").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
+$("delBtn").onclick = () => { $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delFolder").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
 $("delInput").oninput = () => { $("delConfirm").disabled = $("delInput").value !== selected; };
 $("delCancel").onclick = () => $("delBox").classList.remove("on");
+// Rename: the display name only (the folder never changes). Empty = back to the default.
+$("renBtn").onclick = () => {
+  $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on");
+  const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w) return;
+  $("renFolder").textContent = selected; $("renInput").value = worldTitle(st, selected);
+  $("renInput").placeholder = defaultTitle(selected); $("renErr").textContent = "";
+  $("renBox").classList.add("on"); $("renInput").focus(); $("renInput").select();
+};
+$("renCancel").onclick = () => $("renBox").classList.remove("on");
+$("renBox").onsubmit = async (e) => {
+  e.preventDefault();
+  const title = $("renInput").value, err = titleProblem(title);
+  $("renErr").textContent = err; if (err) return;
+  $("renSave").disabled = true;
+  try { st = await call("POST", "/api/world/rename", { name: selected, title }); $("renBox").classList.remove("on"); render(); toast(st.message || "Renamed."); }
+  catch (ex) { $("renErr").textContent = ex.message; }
+  $("renSave").disabled = false;
+};
 $("delConfirm").onclick = async () => {
   $("delConfirm").disabled = true;
   try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value }); $("delBox").classList.remove("on"); selected = st.world; render(); toast(st.message || "Deleted."); }
@@ -546,20 +565,31 @@ $("delConfirm").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- create (same rules the server enforces)
+// Display names: the server is the judge (clean_title in main.py); this only catches the obvious.
+function titleProblem(t) {
+  const s = String(t).trim();
+  if (!s) return "";   // empty: the default (the folder name, capitalised)
+  if (/[\u0000-\u001f\u007f-\u009f\u00a7\u2028\u2029]/.test(s)) return "No line breaks, control characters or \u00a7.";
+  if (Array.from(s.replace(/\s+/g, " ")).length > 32) return "At most 32 characters.";
+  return "";
+}
+$("wName").addEventListener("input", () => { $("wTitle").placeholder = defaultTitle($("wName").value.trim()) || "e.g. Spring 2027"; });
 $("wHard").onchange = () => { $("wDiff").disabled = $("wHard").checked; if ($("wHard").checked) $("wDiff").value = "hard"; };
 $("createForm").onsubmit = (e) => {
   e.preventDefault();
   const name = $("wName").value.trim(), seed = $("wSeed").value.trim();
   let ok = true;
-  $("wNameErr").textContent = ""; $("wSeedErr").textContent = "";
+  const title = $("wTitle").value, titleErr = titleProblem(title);
+  $("wNameErr").textContent = ""; $("wSeedErr").textContent = ""; $("wTitleErr").textContent = titleErr;
+  if (titleErr) ok = false;
   if (!NAME_RE.test(name)) { $("wNameErr").textContent = "2-32 characters: lowercase letters, digits and dashes; start with a letter or digit."; ok = false; }
   else if (st && st.worlds && st.worlds.some((w) => w.name === name)) { $("wNameErr").textContent = "A world with that name already exists."; ok = false; }
   if (seed && !SEED_RE.test(seed)) { $("wSeedErr").textContent = "A number, or up to 32 letters, digits, - and _."; ok = false; }
   if (!ok) return;
-  const body = { name, seed, mode: $("wMode").value, difficulty: $("wHard").checked ? "hard" : $("wDiff").value, level_type: $("wType").value, hardcore: $("wHard").checked };
-  $("createForm").reset(); $("wDiff").disabled = false;
+  const body = { name, title: title.trim(), seed, mode: $("wMode").value, difficulty: $("wHard").checked ? "hard" : $("wDiff").value, level_type: $("wType").value, hardcore: $("wHard").checked };
+  $("createForm").reset(); $("wDiff").disabled = false; $("wTitle").placeholder = "e.g. Spring 2027";
   document.querySelector('.tabs .btn[data-tab="worlds"]').click();
-  closeScreen(); act("create", name, true, "/api/world/create", body);
+  closeScreen(); act("create", name, true, "/api/world/create", body, title.trim().replace(/\s+/g, " ") || defaultTitle(name));
 };
 
 // ---------------------------------------------------------------- players (owner)
@@ -740,7 +770,7 @@ function renderBackups() {
   const ul = $("backupList");
   const list = (bk && bk.backups) || [];
   if (!list.some((b) => b.name === bkSel)) { bkSel = null; $("bRestoreBox").classList.remove("on"); }
-  const fresh = changed("backups", [list, bkSel]);
+  const fresh = changed("backups", [list, bkSel, ((st && st.worlds) || []).map((w) => w.title)]);
   if (fresh) ul.textContent = "";
   if (fresh && !list.length) { const li = document.createElement("li"); li.className = "small"; li.textContent = "No backups yet. The first one is taken after someone plays."; ul.appendChild(li); }
   if (fresh) list.forEach((b) => {
@@ -750,7 +780,7 @@ function renderBackups() {
     const n = document.createElement("span"); n.className = "wn"; n.textContent = new Date(b.at * 1000).toLocaleString();
     const r = document.createElement("span"); r.className = "badge reason"; r.textContent = REASON_TEXT[b.reason] || "BACKUP";
     const m = document.createElement("span"); m.className = "wm";
-    m.textContent = [b.world ? "world " + b.world : "", b.mb == null ? "" : fmtSize(b.mb) + " stored",
+    m.textContent = [b.world ? "world " + worldTitle(st, b.world) : "", b.mb == null ? "" : fmtSize(b.mb) + " stored",
       b.live ? "taken while running" : "taken while off (exact)", b.ready ? "" : "still saving..."].filter(Boolean).join(" \u00b7 ");
     li.append(n, r, m);
     const choose = () => { bkSel = b.name; $("bRestoreBox").classList.remove("on"); renderBackups(); };
@@ -865,7 +895,7 @@ function renderActivity() {
   if (!can("activity")) return;
   const a = st.activity, b = st.budget, ul = $("actList"), sp = $("aSpark");
   // `at` moves with every report from the server; it is only shown when the server is off.
-  if (!changed("activity", [a && { ...a, at: a.live ? 0 : a.at }, b, hourNow()])) return;
+  if (!changed("activity", [a && { ...a, at: a.live ? 0 : a.at }, b, hourNow(), shownTitle(st)])) return;
   if (b) { const v = budgetView(b); $("aCost").textContent = v.spent; $("aLock").textContent = v.chip; $("aLock").classList.toggle("locked", b.locked); }
   ul.textContent = ""; sp.textContent = "";
   if (!a) {
@@ -896,7 +926,7 @@ function renderActivity() {
     li.append(headFor(p.name), n, badge, m); ul.appendChild(li);
   });
   if (!a.players.length) { const li = document.createElement("li"); li.className = "player act"; const m = document.createElement("span"); m.className = "pm"; m.textContent = "Nobody has joined yet."; li.append(m); ul.appendChild(li); }
-  $("aNote").textContent = (a.live ? "Live from the server log" : "Last report " + new Date(a.at * 1000).toLocaleString() + " (the server is off)") +
+  $("aNote").textContent = "World: " + shownTitle(st) + ". " + (a.live ? "Live from the server log" : "Last report " + new Date(a.at * 1000).toLocaleString() + " (the server is off)") +
     ". This week is the last 7 days; days and months are counted in UTC. Server hours count from the end of each boot, so a few minutes less per start than Google bills.";
 }
 
@@ -1045,7 +1075,7 @@ function reveal() {
   if (!document.body.classList.contains("boot")) return;
   if (titleFor === null) {   // no answer yet: the title from last time, so it doesn't change size when the answer comes
     let last = ""; try { last = localStorage.getItem("mc-title") || ""; } catch (e) { /* private mode */ }
-    drawTitle(NAME_RE.test(last) ? last : "minecraft");
+    drawTitle(okTitle(last) ? last : "minecraft");
   }
   document.body.classList.remove("boot");
 }

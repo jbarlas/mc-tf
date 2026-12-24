@@ -66,9 +66,14 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
   generating or loading, then ready.
 - **Owner tools** (after signing in with the owner's Google account; see
   [Owner sign-in](#4-owner-sign-in-google)):
-  - **Worlds:** switch, create (name, seed, mode, difficulty, type, hardcore) and delete worlds,
-    plus disk use. New worlds use the server's configured type and version (`mc_type`/`mc_version`).
-    Switching while people are playing sends a **30-second countdown in chat**, then saves.
+  - **Worlds:** switch, create (folder name, display name, seed, mode, difficulty, type, hardcore),
+    rename and delete worlds, plus disk use. New worlds use the server's configured type and version
+    (`mc_type`/`mc_version`). Switching while people are playing sends a **30-second countdown in chat**, then saves.
+  - **Display names:** each world has a display name, separate from its folder (which never changes):
+    1-32 characters, emoji welcome, no line breaks, control characters or `§`. It is shown in the stone
+    title (two lines when long; emoji are left out of the lettering unless the name is only emoji),
+    the browser tab, the world lists, the chat countdown and Activity. Worlds made before this have
+    none and show the folder name capitalised (`my-world` → "My World") until renamed.
   - **Players:** the allowlist and operators, applied live while the server runs (and at every
     start). Adding a name can check with Mojang that the account exists. Heads are the players' skin faces
     (a generated pattern when there is no skin).
@@ -312,7 +317,7 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
 | Logs and Activity | | yes | yes |
 | Backups: see the list, **Back up now** | | yes | yes |
-| Create or delete worlds, world sizes and seeds | | | yes |
+| Create, rename or delete worlds, world sizes and seeds | | | yes |
 | Backups: restore one, download a world (.zip) | | | yes |
 | Budget: see spend, start past the budget lock | | | yes |
 | See who the moderators are | | | yes |

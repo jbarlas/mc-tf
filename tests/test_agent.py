@@ -148,8 +148,8 @@ class AgentCommands(unittest.TestCase):
         new, err = self.a.apply(cfg, applied)
         self.assertEqual((new["world"], new["rev"], err), ("two", 2, None))
         says = [c[5] for c in self.cmds if c[4:5] == ["say"]]
-        self.assertEqual(says[0], "Switching to world two in 30 seconds")
-        self.assertIn("Switching to world two in 1 second", says)
+        self.assertEqual(says[0], "Switching to Two in 30 seconds")
+        self.assertIn("Switching to Two in 1 second", says)
         compose = [c[4] for c in self.cmds if c[:2] == ["docker", "compose"]]
         self.assertEqual(compose, ["stop", "up"])
         self.assertIn("LEVEL=two\n", open(self.a.WORLD_ENV).read())
