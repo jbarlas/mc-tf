@@ -205,6 +205,35 @@ class Footer(unittest.TestCase):
         self.assertIn('setText($("versionText")', js)                          # bottom-left version stays
 
 
+class ToolsTabs(unittest.TestCase):
+    """Owner/moderator tools tab bar: never wider than the panel, labels never on two lines."""
+
+    def test_grid_with_no_wrapping_labels(self):
+        css = read("app.css").decode()
+        self.assertIn(".tabs { display: grid; grid-template-columns: repeat(var(--tab-cols, 4), minmax(0, 1fr));", css)
+        self.assertRegex(css, r"\.tabs \.btn \{[^}]*white-space: nowrap;")
+        self.assertRegex(css, r"@media \(max-width: 520px\) \{ \.tabs \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}")
+
+    def test_columns_one_row_up_to_five_then_two_even_rows(self):
+        js = read("app.js").decode()
+        body = re.search(r"function layoutTabs\(\) \{.*?\n\}", js, re.S).group(0)
+        script = body + """
+const out = [1, 4, 5, 6, 7, 8].map((n) => {
+  const btns = Array.from({ length: n }, () => ({ classList: { contains: () => false }, dataset: {} }));
+  let cols = null;
+  const tabs = { querySelectorAll: () => btns, style: { getPropertyValue: () => cols, setProperty: (k, v) => { cols = v; } } };
+  global.document = { querySelector: () => tabs };
+  layoutTabs(); return Number(cols);
+});
+console.log(JSON.stringify(out));
+"""
+        got = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout)
+        self.assertEqual(got, [1, 4, 5, 3, 4, 4])
+        # Called after every tab's visibility is decided (the Backups tab is last), and only writes on a change.
+        self.assertLess(js.index('setCls($("backupsTab"), "hide"'), js.index("  layoutTabs();"))
+        self.assertIn('if (tabs.style.getPropertyValue("--tab-cols") !== cols)', body)
+
+
 class Serving(unittest.TestCase):
     def setUp(self):
         self.main = load_main()
