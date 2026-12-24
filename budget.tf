@@ -1,6 +1,7 @@
 // Monthly billing budget for this project: e-mail alerts at 50% and 90%, and at
-// 100% a Pub/Sub message makes the budget-stop function force-stop the VM and
-// lock it (only the owner link can start it again that month).
+// 100% a Pub/Sub message makes the budget-stop function force-stop the VM,
+// close the start page to everyone (owner included) and label the VM locked.
+// Under budget again (new month, or a raised budget + apply) it undoes that.
 
 resource "google_pubsub_topic" "budget" {
   name       = "mc-budget-alerts"
@@ -95,6 +96,7 @@ resource "google_cloudfunctions2_function" "budget_stop" {
     runtime           = "python312"
     entry_point       = "budget_stop"
     docker_repository = google_artifact_registry_repository.functions.id
+    service_account   = google_service_account.build.id
     source {
       storage_source {
         bucket = google_storage_bucket.functions_src.name
@@ -128,6 +130,12 @@ resource "google_cloudfunctions2_function" "budget_stop" {
     retry_policy          = "RETRY_POLICY_DO_NOT_RETRY" // notifications repeat anyway
     service_account_email = google_service_account.budget.email
   }
+
+  depends_on = [
+    google_project_iam_member.build_logs,
+    google_artifact_registry_repository_iam_member.build_push,
+    google_project_iam_member.build_source,
+  ]
 }
 
 // At 100% the kill switch also removes the page's public (allUsers) invoker

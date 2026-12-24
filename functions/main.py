@@ -6,9 +6,12 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
   with the ``X-Key`` header, which the page reads from the URL *fragment*
   (``#k=...``). Fragments are never sent to the server, so the token does not
   appear in request logs. START_TOKEN may view and start; OWNER_TOKEN may also
-  stop and clear the budget lock.
+  stop, and start despite the budget-lock label (once the page is reachable
+  again after an apply).
 * ``budget_stop``: Pub/Sub (billing budget notifications). Once actual spend
-  reaches the budget it labels the VM as budget-locked and stops it.
+  reaches the budget it stops the VM, closes the page to everyone (owner
+  included) and labels the VM budget-locked; under budget it undoes both.
+  Each step is attempted even if an earlier one fails.
 
 Both talk to the Compute Engine REST API with their own service accounts, which
 hold only instance-level permissions on this one VM (see page.tf / budget.tf).
@@ -417,27 +420,57 @@ def budget_stop(cloud_event):
     if budget <= 0:
         return
 
-    inst = get_instance()
+    failures = []
+    try:
+        inst = get_instance()
+    except Exception as exc:  # noqa: BLE001 - still try the other steps
+        failures.append("read VM")
+        print(f"budget step 'read VM' failed: {exc}")
+        inst = {}  # stop() then requests a stop anyway; label steps will fail and be logged
     labels = dict(inst.get("labels") or {})
-    if cost < budget:
-        # Under budget again: a new month started, or the owner raised the
-        # budget. Lift a lock left over from earlier.
+
+    def step(name, fn):
+        # One failing step must not skip the rest (there are no retries).
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - log and continue
+            failures.append(name)
+            print(f"budget step '{name}' failed: {exc}")
+
+    def unlock():
         if labels.get(LOCK_LABEL) == "true":
-            labels.pop(LOCK_LABEL)
-            set_labels(inst, labels)
+            set_labels(inst, {k: v for k, v in labels.items() if k != LOCK_LABEL})
             print("under budget: VM lock cleared")
+
+    def reopen():
         if set_page_public(True):
             print("under budget: start page reopened")
-        return
 
-    # Most important first: stop the VM, then shut the page to the public (caps
-    # what anonymous traffic can cost), then label the lock.
-    if inst.get("status") not in ("TERMINATED", "STOPPING"):
-        _api("POST", f"{INSTANCE_URL}/stop")
-        print("budget reached: VM stop requested")
-    if set_page_public(False):
-        print("budget reached: start page closed to the public")
-    if labels.get(LOCK_LABEL) != "true":
-        labels[LOCK_LABEL] = "true"
-        set_labels(inst, labels)
-        print("budget reached: VM locked")
+    def stop():
+        if inst.get("status") not in ("TERMINATED", "STOPPING"):
+            _api("POST", f"{INSTANCE_URL}/stop")
+            print("budget reached: VM stop requested")
+
+    def close():
+        if set_page_public(False):
+            print("budget reached: start page closed to everyone")
+
+    def lock():
+        if labels.get(LOCK_LABEL) != "true":
+            set_labels(inst, {**labels, LOCK_LABEL: "true"})
+            print("budget reached: VM locked")
+
+    if cost < budget:
+        # Under budget again: a new month started, or the budget was raised.
+        step("unlock", unlock)
+        step("reopen page", reopen)
+    else:
+        # Most important first: stop the VM, then close the page (caps what
+        # anonymous traffic can cost), then label the lock.
+        step("stop VM", stop)
+        step("close page", close)
+        step("lock VM", lock)
+
+    if failures:
+        # Surface it as an error in the logs; the next notification retries.
+        raise RuntimeError(f"budget_stop: failed steps: {', '.join(failures)}")

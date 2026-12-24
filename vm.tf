@@ -22,6 +22,7 @@ locals {
       // mc-autooff watcher on the VM then powers the VM off (scripts/autooff.sh).
       // The init timer only starts once the server is listening, so a long Forge
       // install does not count against it.
+      SERVER_PORT           = "25565" // in-container port; mc_port maps to it, health checks use it
       ENABLE_AUTOSTOP       = "TRUE"
       AUTOSTOP_TIMEOUT_EST  = tostring(var.autostop_idle_minutes * 60)
       AUTOSTOP_TIMEOUT_INIT = tostring(var.autostop_init_minutes * 60)

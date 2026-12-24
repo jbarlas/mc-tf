@@ -1,0 +1,4 @@
+# Direct dependencies of the functions (see requirements.txt for the pinned, hashed lock).
+functions-framework==3.*
+google-auth==2.*
+requests==2.*

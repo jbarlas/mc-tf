@@ -180,6 +180,43 @@ resource "google_artifact_registry_repository" "functions" {
   depends_on = [google_project_service.apis]
 }
 
+// Dedicated build identity for both functions instead of the default compute
+// service account (which has Editor in a project without an organization).
+// It can write build logs, push to our repository, and read function source:
+// our source bucket and the gcf-v2-sources-* bucket Cloud Functions copies it
+// into. It cannot read any other bucket (such as the Terraform state bucket).
+resource "google_service_account" "build" {
+  account_id   = "mc-functions-build"
+  display_name = "Minecraft functions build"
+  depends_on   = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "build_logs" {
+  project = var.gcp_project
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.build.email}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "build_push" {
+  project    = var.gcp_project
+  location   = var.gcp_region
+  repository = google_artifact_registry_repository.functions.name
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.build.email}"
+}
+
+resource "google_project_iam_member" "build_source" {
+  project = var.gcp_project
+  role    = "roles/storage.objectViewer"
+  member  = "serviceAccount:${google_service_account.build.email}"
+
+  condition {
+    title       = "function-source-buckets-only"
+    description = "Only the function source bucket and Cloud Functions' gcf-v2-sources-* buckets."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.functions_src.name}\") || resource.name.startsWith(\"projects/_/buckets/gcf-v2-sources-\")"
+  }
+}
+
 // ---- The page itself -------------------------------------------------------
 
 resource "google_cloudfunctions2_function" "page" {
@@ -190,6 +227,7 @@ resource "google_cloudfunctions2_function" "page" {
     runtime           = "python312"
     entry_point       = "page"
     docker_repository = google_artifact_registry_repository.functions.id
+    service_account   = google_service_account.build.id
     source {
       storage_source {
         bucket = google_storage_bucket.functions_src.name
@@ -241,6 +279,9 @@ resource "google_cloudfunctions2_function" "page" {
   }
 
   depends_on = [
+    google_project_iam_member.build_logs,
+    google_artifact_registry_repository_iam_member.build_push,
+    google_project_iam_member.build_source,
     google_secret_manager_secret_version.start_token,
     google_secret_manager_secret_version.owner_token,
     google_secret_manager_secret_iam_member.page_start_token,

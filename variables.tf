@@ -96,9 +96,9 @@ variable "snapshot_retention_days" {
 }
 
 variable "mc_image" {
-  description = "Container image. Match the Java tag to mc_version: java17 for 1.17-1.20.4, java21 for 1.20.5+."
+  description = "Container image, pinned to an exact release and digest (mc-monitor ships inside it). Match the Java tag to mc_version: java17 for 1.17-1.20.4, java21 for 1.20.5+. To upgrade, pick a dated tag from Docker Hub and its digest."
   type        = string
-  default     = "itzg/minecraft-server:java17"
+  default     = "itzg/minecraft-server:2026.12.1-java17@sha256:62c1dec57d1f530ba0974ca60ee621e9e6a56137fe8aef02deee7399ccfd12e1"
 }
 
 variable "mc_type" {
