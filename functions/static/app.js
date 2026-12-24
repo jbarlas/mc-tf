@@ -125,6 +125,13 @@ function plaqueState() {
 // What this visitor may do, as the server's last status said (see PERMS in main.py).
 function can(perm) { return !!(st && Array.isArray(st.can) && st.can.includes(perm)); }
 const staff = () => !!st && (st.role === "owner" || st.role === "moderator");
+// Owner/mod tools tabs: one row for up to 5, otherwise two even rows (see .tabs in app.css).
+function layoutTabs() {
+  const tabs = document.querySelector("#ownerScreen .tabs"); if (!tabs) return;
+  const n = [...tabs.querySelectorAll(".btn")].filter((b) => !b.classList.contains("hide") && (!b.dataset.can || b.classList.contains("can"))).length;
+  const cols = String(n <= 5 ? Math.max(n, 1) : Math.ceil(n / 2));
+  if (tabs.style.getPropertyValue("--tab-cols") !== cols) tabs.style.setProperty("--tab-cols", cols);   // no DOM change when unchanged
+}
 function render() {
   const owner = st && st.role === "owner", override = can("budget.override");
   setCls(document.body, "owner", owner);
@@ -181,6 +188,7 @@ function render() {
   if (st && st.dns_error && !st.agent_error && !seq && !$("msgLine").textContent) say(st.dns_error, true);
   if (st && st.profile) setText($("profileNote"), "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.");
   setCls($("backupsTab"), "hide", !(can("backup.list") && st.backups));
+  layoutTabs();
   renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
 }
 function renderRoles() {
