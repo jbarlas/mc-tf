@@ -412,9 +412,9 @@ function tint(sk, weather) {
 // white chest/legs/tail tip, red collar. Facing right; origin = feet centre.
 const DOGC = { t: "#c98a45", T: "#a86c32", e: "#6e4420", k: "#1b1410", w: "#f3ede2", W: "#d9d1c3", s: "#2a2420", r: "#c8302c", n: "#2b1b14", g: "#f2c94c" };
 // ---- breeds (Scene settings; the walk-around scene has the same list in design/v2-character/src/actors.js).
-//   L leg length   bl, bh body length and height   hs head size   sn snout length   ear: [kind, length, width]
-//   tail: up (short, tip raised), plume (long and thick), curl (over the back), stub, thin, pom
-//   c colours over DOGC (also m muzzle, l and L legs, a tail, p tail tip, c chest)   marks: saddle, chest, blaze, mask, ruff, tuft
+//   L leg length   bl, bh body length and height   hs head size   sn snout length   ear: [kind, length, width] (flop, prick, or bat: short and broad, pink inside: colour i)
+//   tail: up (short, tip raised), plume (long and thick), curl (over the back), bushy (thick, over the back), stub, thin, pom
+//   c colours over DOGC (also m muzzle, l and L legs, a tail, p tail tip, c chest)   marks: saddle, chest, blaze, mask, ruff, tuft, fur (about a pixel of fluff all round, and a neck ruff)
 const DOG_BASE = { L: 4, bl: 11, bh: 5, hs: 6, sn: 3, ear: ["flop", 6, 2], tail: "up", c: {}, marks: "" };
 const DOG_BREEDS = {
   beagle:    { name: "Beagle", c: { m: "#f3ede2", l: "#f3ede2", L: "#d9d1c3", a: "#c98a45", p: "#f3ede2", c: "#f3ede2" }, marks: "saddle chest" },
@@ -422,8 +422,8 @@ const DOG_BREEDS = {
                c: { t: "#22201f", T: "#33302e", e: "#151413", m: "#f3ede2", l: "#f3ede2", L: "#d9d1c3", a: "#22201f", p: "#f3ede2", c: "#f3ede2", k: "#c08a3e", n: "#0e0c0b", r: "#2f6fb3" }, marks: "chest blaze ruff" },
   golden:    { name: "Golden Retriever", L: 5, bl: 13, bh: 6, hs: 7, ear: ["flop", 7, 2], tail: "plume",
                c: { t: "#d9a441", T: "#c48f33", e: "#b47c27", m: "#e6bd62", l: "#d9a441", L: "#c48f33", a: "#d9a441", p: "#f0d58c", c: "#f0d58c", W: "#f0d58c", n: "#3a2a1c", r: "#2e8a57" }, marks: "chest" },
-  chihuahua: { name: "Chihuahua", L: 3, bl: 7, bh: 3, hs: 5, sn: 2, ear: ["prick", 4, 3], tail: "thin",
-               c: { t: "#dcb37c", T: "#cfa069", e: "#c48f5c", m: "#f1e2c6", l: "#dcb37c", L: "#cfa069", a: "#dcb37c", p: "#dcb37c", c: "#f1e2c6", W: "#f1e2c6", r: "#d6589a" }, marks: "chest" },
+  chihuahua: { name: "Chihuahua", L: 3, bl: 7, bh: 3, hs: 5, sn: 2, ear: ["bat", 3, 4], tail: "thin",
+               c: { t: "#dcb37c", T: "#cfa069", e: "#c48f5c", m: "#f1e2c6", l: "#dcb37c", L: "#cfa069", a: "#dcb37c", p: "#dcb37c", c: "#f1e2c6", W: "#f1e2c6", r: "#d6589a", i: "#e9b9a0" }, marks: "chest" },
   corgi:     { name: "Corgi", L: 2, bl: 12, ear: ["prick", 3, 2], tail: "stub",
                c: { t: "#d98a3d", T: "#c57a30", e: "#c57a30", m: "#f3ede2", l: "#f3ede2", L: "#d9d1c3", a: "#d98a3d", p: "#f3ede2", c: "#f3ede2", r: "#2f6fb3" }, marks: "chest blaze" },
   husky:     { name: "Husky", L: 5, bl: 12, ear: ["prick", 3, 2], tail: "curl",
@@ -434,6 +434,8 @@ const DOG_BREEDS = {
                c: { t: "#2a2624", T: "#383331", e: "#1c1917", m: "#2a2624", l: "#2a2624", L: "#1c1917", a: "#2a2624", p: "#2a2624", c: "#2a2624", W: "#1c1917", k: "#c08a3e", n: "#0b0a09", r: "#3aa0c8" }, marks: "" },
   poodle:    { name: "Poodle", L: 5, bl: 10, bh: 4, ear: ["flop", 6, 3], tail: "pom",
                c: { t: "#f4efe8", T: "#ffffff", e: "#e2d9cc", m: "#f4efe8", l: "#f4efe8", L: "#dcd3c6", a: "#f4efe8", p: "#ffffff", c: "#f4efe8", W: "#dcd3c6", r: "#d6589a" }, marks: "tuft" },
+  samoyed:   { name: "Samoyed", ear: ["prick", 3, 2], tail: "bushy",
+               c: { t: "#f4efe4", T: "#fffdf8", e: "#e9e1d2", m: "#fffdf8", l: "#f4efe4", L: "#d2ccc0", a: "#f4efe4", p: "#fffdf8", c: "#fffdf8", W: "#d2ccc0", k: "#1b1410", n: "#16110e" }, marks: "chest fur" },
 };
 function dogBreed(id) { const b = Object.prototype.hasOwnProperty.call(DOG_BREEDS, id) ? DOG_BREEDS[id] : DOG_BREEDS.beagle; return { ...DOG_BASE, ...b }; }
 function dogRects(mode, frame, wag, tilt, breed) {   // tilt: the sitting dog's head one pixel up (-1) or down (1)
@@ -442,7 +444,8 @@ function dogRects(mode, frame, wag, tilt, breed) {   // tilt: the sitting dog's 
   const x0 = -Math.ceil(bl / 2), xf = x0 + bl, top = -(L + bh);
   const tail = (bx, by) => {
     const up = wag ? 1 : 0;
-    if (B.tail === "stub") R.push([bx - 1, by - 1 - up, 1, 2, "p"]);
+    if (B.tail === "bushy") R.push([bx - 2, by - 4 - up, 3, 5, "a"], [bx - 1, by - 6 - up, 4, 3, "a"], [bx + 2, by - 6 - up, 2, 3, "p"], [bx - 1, by - 1, 2, 1, "W"]);
+    else if (B.tail === "stub") R.push([bx - 1, by - 1 - up, 1, 2, "p"]);
     else if (B.tail === "plume" && by > -3) R.push([bx - 3, by - 1, 3, 2, "a"], [bx - 5, by - up, 2, 1, "p"]);   // sitting: it lies on the ground and sweeps
     else if (B.tail === "plume") R.push([bx - 2, by - 1 - up, 2, 2, "a"], [bx - 4, by - up * 2, 2, 2, "a"], [bx - 5, by + 1 - up * 2, 2, 2, "p"]);
     else if (B.tail === "curl") R.push([bx - 1, by - 3 - up, 2, 3, "a"], [bx, by - 5 - up, 2, 2, "a"], [bx + 2, by - 5 - up, 1, 2, "p"]);
@@ -451,12 +454,15 @@ function dogRects(mode, frame, wag, tilt, breed) {   // tilt: the sitting dog's 
     else R.push([bx - 1, by - 2 - up, 1, 2 + up, "a"], [bx - 2, by - 3 - up, 1, 2, "a"], [bx - 2 - (wag ? 0 : 1), by - 4 - up, 1, 1, "p"]);
   };
   // the head: its box's top-left corner at (hx, hy); nose: lifted a pixel when looking up
+  const fur = has("fur"), dither = (x, y, w) => { for (let i = 0; i < w; i += 2) R.push([x + i, y, 1, 1, "W"]); };
   const head = (hx, hy, nose) => {
+    if (fur) R.push([hx - 2, hy + hs - 4, 4, 5, "c"], [hx - 1, hy + hs, hs - 1, 2, "c"], [hx - 1, hy + hs + 1, hs - 2, 1, "W"]);   // the ruff, behind and under the head
     R.push([hx, hy, hs, hs, "t"]);
     if (has("mask")) R.push([hx + 2, hy + 3, hs - 2, hs - 3, "m"]);
     R.push([hx + hs - 1, hy + hs - 3 + nose, sn, 3, "m"], [hx + hs - 2 + sn, hy + hs - 3 + nose, 1, 1, "n"], [hx + hs - 2, hy + 1, 1, 1, "k"]);
     if (has("blaze")) R.push([hx + hs - 1, hy, 1, hs - 3, "m"]);
-    if (ek === "prick") R.push([hx + 1, hy - el, ew, el, "e"], [hx + 1, hy - el, 1, 1, "t"]);
+    if (ek === "bat") R.push([hx, hy - 2, 4, 2, "e"], [hx, hy - 3, 3, 1, "e"], [hx + 1, hy - 1, 2, 1, "i"]);
+    else if (ek === "prick") R.push([hx + 1, hy - el, ew, el, "e"], [hx + 1, hy - el, 1, 1, "t"]);
     else R.push([hx, hy + 1, ew, el, "e"]);
     R.push([hx + 2, hy, 3, 1, "T"]);
     if (has("tuft")) R.push([hx + 1, hy - 2, hs - 2, 3, "T"]);
@@ -467,7 +473,8 @@ function dogRects(mode, frame, wag, tilt, breed) {   // tilt: the sitting dog's 
     if (has("saddle")) R.push([x0 + 1, -bz, bl - 4, 2, "s"]);
     R.push([x0 + 2, -1, bl - 3, 1, "W"]);
     R.push([xf - 1, -hs + 1, hs - 1, hs - 2, "t"], [xf + hs - 3, -3, 2, 2, "m"], [xf + hs - 2, -3, 1, 1, "n"], [xf + 2, -hs + 2, 1, 1, "k"], [xf - 2, -bz, 1, bz - 1, "r"]);
-    if (ek === "prick") R.push([xf, -hs + 1 - Math.min(2, el), ew, Math.min(2, el), "e"]); else R.push([xf, -hs + 1, ew, hs - 1, "e"]);
+    if (ek === "bat") R.push([xf, -hs - 1, 3, 2, "e"]);
+    else if (ek === "prick") R.push([xf, -hs + 1 - Math.min(2, el), ew, Math.min(2, el), "e"]); else R.push([xf, -hs + 1, ew, hs - 1, "e"]);
     if (has("tuft")) R.push([xf + 1, -hs, hs - 3, 2, "T"]);
     R.push([x0 - 2, -2, 2, 1, "a"], [x0 - 3, -2, 1, 1, "p"]);
     return R;
@@ -477,6 +484,7 @@ function dogRects(mode, frame, wag, tilt, breed) {   // tilt: the sitting dog's 
     R.push([-5, -hh, hh, hh, "t"]);                                                       // haunch
     if (has("saddle")) R.push([-5, -hh, hh - 2, 3, "s"]);
     R.push([-4, -1, hh - 1, 1, "W"]);
+    if (fur) { R.push([-6, -hh + 1, 1, hh - 2, "t"], [-4, -hh - 1, hh - 2, 1, "t"], [-1, ct + 2, 1, -ct - 4, "c"], [1, -3, 4, 3, "l"]); dither(-4, -2, hh); }
     R.push([0, ct, 5, -ct - 3, has("chest") || has("ruff") ? "c" : "t"], [1, ct, 3, 2, has("ruff") ? "c" : "t"]);   // chest
     R.push([2, -3, 2, 3, "l"], [4, -3, 1, 3, "L"]);                                       // front legs
     const h = tilt || 0;
@@ -491,6 +499,7 @@ function dogRects(mode, frame, wag, tilt, breed) {   // tilt: the sitting dog's 
   if (has("ruff")) R.push([xf - 4, top, 3, bh, "c"]);
   R.push([x0 + 2, -L - 1, bl - 3, 1, "W"]);
   R.push([x0 + 1, -L, 2, L - lift, "l"], [x0 + 3, -L, 2, L - (1 - lift), "L"], [xf - 3, -L, 2, L - (1 - lift), "l"], [xf - 1, -L, 1, L - lift, "L"]);
+  if (fur) { R.push([x0 - 1, top + 1, 1, bh - 2, "t"], [x0 + 1, top - 1, bl - 4, 1, "t"], [x0, -L, 5, 1, "l"], [xf - 4, -L, 5, 1, "l"]); dither(x0 + 2, -L - 2, bl - 4); }
   head(xf - 1, top - hs + 1, 0);
   R.push([xf - 2, top, 2, 4, "r"], [xf - 1, top + 3, 1, 1, "g"]);
   tail(x0, top + 2);

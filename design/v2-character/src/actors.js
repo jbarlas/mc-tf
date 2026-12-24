@@ -197,7 +197,10 @@ const DOG_POSE = {
 //   sc size on screen   L leg length   bl, bh, bw body: length behind the shoulders, half height, half width
 //   hs head size   sn, sw, sh snout: length, half width, height   ear: [kind, length, width, half depth] (flop hangs, prick stands)
 //   tail: [length, half thickness, extra lift]   lt half leg thickness   tuft, pom: the poodle's topknot and tail end
-//   c colours over DOGC (also m muzzle, l legs, a tail, p tail tip, c chest)   marks: saddle, chest, blaze, mask, socks
+//   tailPose: its own tail angles for stand, sit, sleep   parts: extra boxes that ride on the head, neck, body or tail
+//   ({ on, f, y, r, col }; pair: one on each side; soft: shaded like fluff; inner: the colour inside an ear). With
+//   ear: ["parts"] the ears are among them.
+//   c colours over DOGC (also m muzzle, l legs, a tail, p tail tip, c chest)   marks: saddle, chest, blaze, mask, ruff, feather, fluff (i inside of an ear)
 const DOG_BASE = { sc: 1, L: 4.5, bl: 9, bh: 2.5, bw: 2.75, hs: 6, sn: 3, sw: 1.5, sh: 3, ear: ["flop", 5.5, 1.5], tail: [5, 0.75, 0], lt: 1, c: {}, marks: "" };
 const DOG_BREEDS = {
   beagle:    { c: { m: "#f3ede2", l: "#f3ede2", a: "#c98a45", p: "#f3ede2", c: "#f3ede2" }, marks: "saddle chest" },
@@ -205,8 +208,11 @@ const DOG_BREEDS = {
                c: { t: "#22201f", T: "#33302e", e: "#151413", m: "#f3ede2", l: "#f3ede2", a: "#22201f", p: "#f3ede2", c: "#f3ede2", W: "#d9d1c3", k: "#c08a3e", n: "#0e0c0b", r: "#2f6fb3" }, marks: "chest blaze ruff" },
   golden:    { sc: 1.16, bl: 9.5, bh: 3, bw: 3, sn: 3.5, ear: ["flop", 6, 1.5], tail: [6.5, 1.25, -0.5],
                c: { t: "#d9a441", T: "#c48f33", e: "#b47c27", m: "#e6bd62", l: "#d9a441", a: "#d9a441", p: "#f0d58c", c: "#f0d58c", W: "#f0d58c", n: "#3a2a1c", r: "#2e8a57" }, marks: "chest feather" },
-  chihuahua: { sc: 0.8, L: 3.5, bl: 6.5, bh: 2, bw: 2.25, sn: 2, sw: 1.25, sh: 2.5, ear: ["prick", 4.5, 3, 1.5], tail: [4, 0.5, 0.25], lt: 0.75,
-               c: { t: "#dcb37c", T: "#cfa069", e: "#c48f5c", m: "#f1e2c6", l: "#dcb37c", a: "#dcb37c", p: "#dcb37c", c: "#f1e2c6", W: "#f1e2c6", n: "#2b1b14", r: "#d6589a" }, marks: "chest" },
+  chihuahua: { sc: 0.8, L: 3.5, bl: 6.5, bh: 2, bw: 2.25, sn: 2, sw: 1.25, sh: 2.5, ear: ["parts"], tail: [4, 0.5, 0.25], lt: 0.75,
+               // big ears, upright from the front and pink inside, with a thin folded lip at the tip
+               parts: [{ on: "head", pair: true, f: [0.5, 2], y: [-3.5, 0.5], r: [0.5, 3.5], col: "e", inner: "i" },
+                       { on: "head", pair: true, f: [2, 2.5], y: [-3.5, -2], r: [1, 3.5], col: "e", inner: "i" }],
+               c: { t: "#dcb37c", T: "#cfa069", e: "#c48f5c", m: "#f1e2c6", l: "#dcb37c", a: "#dcb37c", p: "#dcb37c", c: "#f1e2c6", W: "#f1e2c6", n: "#2b1b14", r: "#d6589a", i: "#e9b9a0" }, marks: "chest" },
   corgi:     { L: 2, bl: 9.5, bw: 3, ear: ["prick", 3.5, 2], tail: [1.5, 1, 0],
                c: { t: "#d98a3d", T: "#c57a30", e: "#c57a30", m: "#f3ede2", l: "#f3ede2", a: "#d98a3d", p: "#f3ede2", c: "#f3ede2", n: "#2b1b14", r: "#2f6fb3" }, marks: "chest blaze" },
   husky:     { sc: 1.1, bh: 2.75, sn: 3.5, ear: ["prick", 3, 2], tail: [5.5, 1.25, 0.75],
@@ -217,8 +223,14 @@ const DOG_BREEDS = {
                c: { t: "#2a2624", T: "#383331", e: "#1c1917", m: "#2a2624", l: "#2a2624", a: "#2a2624", p: "#2a2624", c: "#2a2624", W: "#1c1917", k: "#c08a3e", n: "#0b0a09", r: "#3aa0c8" }, marks: "" },
   poodle:    { L: 5.5, bl: 8, bw: 2.5, sn: 3.5, sw: 1.25, sh: 2.5, ear: ["flop", 5.5, 2], tail: [3.5, 0.5, 0.35], lt: 0.75, tuft: 2, pom: 1.5,
                c: { t: "#f4efe8", T: "#ffffff", e: "#e2d9cc", m: "#f4efe8", l: "#f4efe8", a: "#f4efe8", p: "#ffffff", c: "#f4efe8", W: "#dcd3c6", n: "#2b1b14", r: "#d6589a" }, marks: "" },
+  // the beagle's and the husky's build, white and fluffy: a ruff round the neck, a chest puff, a bushy tail over the back
+  samoyed:   { bl: 9.5, bh: 3, bw: 3.25, lt: 1.25, ear: ["prick", 3, 2], tail: [5, 1.5, 0], tailPose: [0.55, 0.3, -1.5],
+               c: { t: "#f4efe4", T: "#fffdf8", e: "#e9e1d2", m: "#fffdf8", l: "#f4efe4", a: "#f4efe4", p: "#fffdf8", c: "#fffdf8", W: "#d2ccc0", k: "#1b1410", n: "#16110e", r: "#c8302c" }, marks: "fluff",
+               parts: [{ on: "neck", f: [-1.5, 3.5], y: [4, 8], r: [-4, 4], col: "c", soft: true },
+                       { on: "body", f: [0.5, 2.5], y: [-2, 4], r: [-3.75, 3.75], col: "c", soft: true },
+                       { on: "tail", f: [0.5, 4], y: [-6, -2.5], r: [-2, 2], col: "p", soft: true }] },
 };
-const DOG_BREED_NAMES = { beagle: "Beagle", collie: "Border Collie", golden: "Golden Retriever", chihuahua: "Chihuahua", corgi: "Corgi", husky: "Husky", dachshund: "Dachshund", lab: "Black Lab", poodle: "Poodle" };
+const DOG_BREED_NAMES = { beagle: "Beagle", collie: "Border Collie", golden: "Golden Retriever", chihuahua: "Chihuahua", corgi: "Corgi", husky: "Husky", dachshund: "Dachshund", lab: "Black Lab", poodle: "Poodle", samoyed: "Samoyed" };
 // The breed chosen in Scene settings (app.js keeps it in S.breed); the prototype has no such setting and shows the beagle.
 function breedNow() { const b = typeof S === "object" && S ? S.breed : ""; return Object.prototype.hasOwnProperty.call(DOG_BREEDS, b) ? b : "beagle"; }
 // A breed's three poses, worked out from the beagle's: longer or shorter legs lift or lower everything, a longer
@@ -233,6 +245,7 @@ function breedPoses(B) {
   const sit = { ...T0, by, br: -a, hx: T0.bx - B.bl * Math.cos(a) + 0.97, hl: T0.hl * k, fx: T0.fx + flat * 2, fy: -fl, fl, kx: T0.kx + flat * 3,
     ky: by - 2 * Math.sin(a) - B.bh * Math.cos(a) - B.hs, tx: T0.bx - B.bl * Math.cos(a) + 0.77 };
   const sleep = { ...Z0, by: Z0.by - dbh, hx: Z0.hx - dbl, hl: Z0.hl * k, fl: Z0.fl * k, ky: Z0.ky - dhs, tx: Z0.tx - dbl };
+  if (B.tailPose) { stand.tr = B.tailPose[0]; sit.tr = B.tailPose[1]; sleep.tr = B.tailPose[2]; }   // a tail carried its own way
   return { stand, sit, sleep };
 }
 function dogPoseStep(dog, mode, dt) {
@@ -256,12 +269,18 @@ function breedBoxes(B) {
     legR:   { f: [-lt, lt], y: [0, 4.5], r: [B.bw - 2 * lt, B.bw] },
     legL:   { f: [-lt, lt], y: [0, 4.5], r: [-B.bw, -B.bw + 2 * lt] },
   };
+  if (ek === "parts") { delete raw.earR; delete raw.earL; }
+  (B.parts || []).forEach((e, i) => {
+    raw["x" + i] = { f: e.f, y: e.y, r: e.r, part: e };
+    if (e.pair) raw["x" + i + "m"] = { f: e.f, y: e.y, r: [-e.r[1], -e.r[0]], part: e, twin: "x" + i };
+  });
   if (B.tuft) raw.tuft = { f: [0.5, B.hs - 0.5], y: [-B.tuft, 0], r: [-hw + 0.5, hw - 0.5] };
   if (B.pom) raw.pom = { f: [-B.pom, B.pom], y: [-tl - B.pom, -tl + B.pom], r: [-B.pom, B.pom] };
   let x = 0, y = 0, row = 0;   // lay the boxes' nets out on the texture, left to right in rows
   for (const k in raw) {
     const b = raw[k], d = b.f[1] - b.f[0], w = b.r[1] - b.r[0], h = b.y[1] - b.y[0];
     const pw = Math.ceil(2 * (d + w) * DOG_TS) + 2, ph = Math.ceil((d + h) * DOG_TS) + 2;
+    if (b.twin) { b.uv = raw[b.twin].uv; boxFaces(b, DOG_TS); continue; }   // (and so do the two of a pair)
     if (k === "earL" || k === "legL") { b.uv = raw[k.slice(0, -1) + "R"].uv; boxFaces(b, DOG_TS); continue; }   // both sides share one net
     if (x + pw > 256) { x = 0; y += row; row = 0; }
     b.uv = [x, y]; x += pw; row = Math.max(row, ph); boxFaces(b, DOG_TS);
@@ -297,12 +316,23 @@ function paintDog(B, boxes, asleep) {
   else { n.side(n.d - 1, 1.5, 1, 1, "k"); n.front(0, 1.5, 1, 1, "k"); n.front(n.w - 1, 1.5, 1, 1, "k"); }
   n = net(boxes.snout); n.fill("m"); n.front(n.w / 2 - 0.5, 0, 1, 1, "n"); n.side(n.d - 1, 0, 1, 1, "n"); n.top(n.w / 2 - 0.5, n.d - 1, 1, 1, "n");
   n = net(boxes.collar); n.fill("r"); n.front(n.w / 2 - 0.5, 0.5, 1, 1, "g"); n.side(n.d - 1, 0.5, 1, 1, "g");
-  n = net(boxes.earR); n.fill("e");
-  if (B.ear[0] === "prick" && n.w >= 2) n.front(0.5, 1, n.w - 1, n.h - 1, "T");   // the inside of a standing ear
+  if (boxes.earR) { n = net(boxes.earR); n.fill("e"); }
+  if (boxes.earR && B.ear[0] === "prick" && n.w >= 2) n.front(0.5, 1, n.w - 1, n.h - 1, "T");   // the inside of a standing ear
   n = net(boxes.tail); n.fill("a"); n.side(0, 0, n.d, 1.5, "p"); n.front(0, 0, n.w, 1.5, "p"); n.back(0, 0, n.w, 1.5, "p"); n.top(0, 0, n.w, n.d, "p"); R(boxes.tail.uv[0] / S + n.d + n.w, boxes.tail.uv[1] / S, n.w, n.d, "p");
   n = net(boxes.legR); n.fill("l");
   if (boxes.tuft) net(boxes.tuft).fill("T");
   if (boxes.pom) net(boxes.pom).fill("p");
+  const soft = (m) => {   // fluff: a shaded underside with a broken edge, and a lighter top
+    m.side(0, m.h - 1, m.d, 1, "W"); m.front(0, m.h - 1, m.w, 1, "W"); m.back(0, m.h - 1, m.w, 1, "W"); m.bottom("W");
+    for (let x = 0; x + 0.5 <= m.d; x += 1) m.side(x, m.h - 1.5, 0.5, 0.5, "W");
+    for (let x = 0.5; x + 0.5 <= m.w; x += 1) { m.front(x, m.h - 1.5, 0.5, 0.5, "W"); m.back(x, m.h - 1.5, 0.5, 0.5, "W"); }
+    m.top(0, 0, m.w, m.d, "T"); m.side(0, 0, m.d, 0.5, "T"); m.front(0, 0, m.w, 0.5, "T"); m.back(0, 0, m.w, 0.5, "T");
+  };
+  if (has("fluff")) { soft(net(boxes.body)); net(boxes.legR).side(0, 3.5, 2 * B.lt, 1, "W"); }
+  for (const k in boxes) {
+    const e = boxes[k].part; if (!e || boxes[k].twin) continue;
+    const m = net(boxes[k]); m.fill(e.col); if (e.soft) soft(m); if (e.inner) m.front(0.5, 0.5, m.w - 1, m.h - 0.5, e.inner);
+  }
   return { tex: c, dark: darkCopy(c) };
 }
 // Everything drawn for a breed is worked out once, the first time that breed is shown.
@@ -341,8 +371,13 @@ function drawDog(g, x, y, dog, t) {
     { b: B.collar, ...neck, pf: P.kx, py: P.ky + hb },
     { b: B.head, ...neck, ...tip },
     { b: B.snout, ...neck, ...tip },
-    ...[B.earR, B.earL].map((b) => ({ b, ...neck, ...ear })),
+    ...(B.earR ? [B.earR, B.earL].map((b) => ({ b, ...neck, ...ear })) : []),
   ];
+  for (const k in B) {   // the breed's extra parts, each moving with what it sits on
+    const e = B[k].part; if (!e) continue;
+    items.push(e.on === "body" ? { b: B[k], yaw, th: -P.br, pf: P.bx, py: P.by + bob } : e.on === "tail" ? { b: B[k], ...tail }
+      : e.on === "neck" ? { b: B[k], ...neck, pf: P.kx, py: P.ky + hb } : { b: B[k], ...neck, ...tip });
+  }
   if (B.tuft) items.push({ b: B.tuft, ...neck, ...tip });
   if (B.pom) items.push({ b: B.pom, ...tail });
   if (Bd.sc === 1) { drawBoxes(g, art.tex, art.dark, items, x, y); return; }
