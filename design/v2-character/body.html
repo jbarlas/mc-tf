@@ -1,0 +1,215 @@
+<canvas id="bg" aria-hidden="true"></canvas>
+<canvas id="fg" tabindex="0" aria-label="Scene with your character. Click, then use W A S D or the arrow keys to walk and Space to jump. Tap the dog for a surprise."></canvas>
+
+<!-- ================= TITLE SCREEN ================= -->
+<main class="screen title-screen on" id="titleScreen">
+  <div class="title-wrap">
+    <canvas id="titleArt" role="img" aria-label="survival"></canvas>
+  </div>
+
+  <section class="plaque st-off" id="plaque" aria-live="polite">
+    <p class="status"><span class="dot"></span><span id="statusText">ASLEEP</span></p>
+    <p class="addrline" id="addrLine">Press Start, then copy the address here.</p>
+  </section>
+
+  <nav class="menu-stack" aria-label="Main menu">
+    <button class="btn wide go" id="startBtn" type="button">START SERVER</button>
+    <button class="btn wide" id="copyBtn" type="button" disabled>COPY ADDRESS</button>
+    <div class="half">
+      <button class="btn" id="helpBtn" type="button">HOW TO JOIN</button>
+      <button class="btn" id="sceneBtn" type="button">SCENE...</button>
+    </div>
+    <div class="half owner-only">
+      <button class="btn" id="ownerBtn" type="button">OWNER TOOLS</button>
+      <button class="btn stop" id="stopBtn" type="button">STOP SERVER</button>
+    </div>
+  </nav>
+
+  <p class="corner left" id="versionText">Forge 1.20.1</p>
+  <p class="corner top" id="playHint">Click the scene · A/D or arrows walk · Space jumps</p>
+  <p class="corner right" id="cornerStatus">Auto-off 15 min after the last player leaves</p>
+</main>
+
+<!-- ================= LOADING SCREEN ================= -->
+<section class="screen loading-screen" id="loadingScreen" aria-live="polite">
+  <div class="load-inner">
+    <p class="load-title" id="loadTitle">Waking up...</p>
+    <p class="load-sub" id="loadSub">Starting the machine</p>
+    <p class="chatline hide" id="chatLine"></p>
+    <div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="pbar"><i id="pfill"></i></div>
+    <p class="load-step" id="loadStep">Step 1 of 3</p>
+    <div class="load-addr hide" id="loadAddr">
+      <p>Address is ready: <code id="loadAddrText">203.0.113.7</code></p>
+      <button class="btn" id="loadCopy" type="button">COPY ADDRESS</button>
+    </div>
+    <p class="load-tip" id="loadTip">Tip: the address changes every session.</p>
+    <button class="linkbtn" id="loadBack" type="button">BACK TO TITLE</button>
+  </div>
+</section>
+
+<!-- ================= MENU SCREENS ================= -->
+<section class="screen menu-screen" id="helpScreen" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+  <h2 class="screen-title" id="helpTitle">HOW TO JOIN</h2>
+  <div class="menu-panel">
+    <h3>JOINING</h3>
+    <ol>
+      <li>If the title screen says ASLEEP, press <b>Start server</b> and wait for <b>READY</b> (about 3 minutes).</li>
+      <li>Press <b>Copy address</b>.</li>
+      <li>Open Minecraft: <b>Java Edition</b>, the version shown at the bottom left. Go to <b>Multiplayer</b>.</li>
+      <li><b>Direct Connection</b>: paste the address and press Join. Quickest, nothing saved.</li>
+      <li>Or <b>Add Server</b>: saves it in your list. Handy, but edit the address each time (see below).</li>
+    </ol>
+    <p class="tipbox"><b>The address changes every session.</b> The server gets a new address each time it wakes up, so copy it from this page every time, even if you saved it before.</p>
+    <p>Console and phone editions (Bedrock) can't join this server. If you see "not whitelisted", ask the owner to add your username.</p>
+    <h3>IN-GAME BASICS</h3>
+    <ul>
+      <li>Press <kbd>T</kbd> to chat, or <kbd>/</kbd> to start a command.</li>
+      <li>Type <kbd>/</kbd> and press <kbd>Tab</kbd>: the game suggests and completes commands and names.</li>
+      <li><code>/help</code> lists every command you're allowed to use.</li>
+    </ul>
+    <details class="ops" id="opsBox">
+      <summary>OPERATOR COMMANDS</summary>
+      <p>These need operator rights (the owner gives them in Owner tools &gt; Players). Fill in the &lt;angle brackets&gt;; [square brackets] are optional.</p>
+      <ul class="cmds" id="cmdList"></ul>
+    </details>
+  </div>
+  <button class="btn wide done" type="button" data-done>DONE</button>
+  <p class="credit">Textures: Pixel Perfection by XSSheep, CC BY-SA 4.0 (<a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noreferrer noopener" target="_blank">license</a>). Dog, lettering, buttons and characters: our own.</p>
+</section>
+
+<section class="screen menu-screen" id="sceneScreen" role="dialog" aria-modal="true" aria-labelledby="sceneTitle">
+  <h2 class="screen-title" id="sceneTitle">SCENE SETTINGS</h2>
+  <div class="menu-panel narrow">
+    <div class="grp"><span>LOCATION</span><div class="opts" data-key="loc">
+      <button class="btn" data-v="meadow">MEADOW</button><button class="btn" data-v="island">SKY ISLAND</button>
+      <button class="btn" data-v="camp">NIGHT CAMP</button><button class="btn" data-v="field">GOLDEN FIELD</button></div></div>
+    <div class="grp"><span>TIME OF DAY</span><div class="opts" data-key="tod">
+      <button class="btn" data-v="cycle">CYCLE</button><button class="btn" data-v="day">DAY</button>
+      <button class="btn" data-v="sunset">SUNSET</button><button class="btn" data-v="night">NIGHT</button></div>
+      <p class="note" id="todNote"></p></div>
+    <div class="grp"><span>WEATHER</span><div class="opts three" data-key="weather">
+      <button class="btn" data-v="clear">CLEAR</button><button class="btn" data-v="rain">RAIN</button><button class="btn" data-v="snow">SNOW</button></div></div>
+    <div class="grp"><span>MOTION</span><div class="opts" data-key="motion">
+      <button class="btn" data-v="animate">ANIMATE</button><button class="btn" data-v="reduced">REDUCED</button></div>
+      <p class="note" id="motionNote"></p></div>
+    <div class="grp" id="meGrp"><span>YOUR CHARACTER</span>
+      <form class="addrow" id="meForm" novalidate>
+        <input class="inp" id="meName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your Minecraft username" aria-label="Your Minecraft username">
+        <button class="btn go" type="submit">USE</button>
+      </form>
+      <p class="note" id="meNote">Type your username to walk around as your own skin.</p></div>
+    <p class="small">Saved in this browser only.</p>
+  </div>
+  <button class="btn wide done" type="button" data-done>DONE</button>
+</section>
+
+<section class="screen menu-screen" id="ownerScreen" role="dialog" aria-modal="true" aria-labelledby="ownerTitle">
+  <h2 class="screen-title" id="ownerTitle">OWNER TOOLS</h2>
+  <div class="menu-panel tools">
+    <div class="tabs" role="tablist">
+      <button class="btn" role="tab" aria-pressed="true" data-tab="worlds">WORLDS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="create">NEW WORLD</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="players">PLAYERS</button>
+      <button class="btn" role="tab" aria-pressed="false" data-tab="budget">BUDGET</button>
+    </div>
+
+    <div class="pane on" id="pane-worlds">
+      <ul class="worlds" id="worldList"></ul>
+      <div class="warnbox" id="switchWarn">
+        <p id="switchWarnText"></p>
+        <div class="row-actions"><button class="btn warn" id="switchConfirm" type="button">SWITCH ANYWAY</button><button class="btn" id="switchCancel" type="button">CANCEL</button></div>
+      </div>
+      <div class="row-actions" style="margin-bottom:12px">
+        <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
+        <button class="btn stop" id="delBtn" type="button">DELETE...</button>
+      </div>
+      <div class="warnbox" id="delBox">
+        <p>Delete <b id="delName"></b> for good? Type its name to confirm. (Daily snapshots, kept 3 days, can still bring it back.)</p>
+        <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world name to confirm">
+        <div class="row-actions" style="margin-top:8px"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
+      </div>
+      <div class="disk">
+        <div class="brow" style="font:9px/1.6 var(--pix)"><span>WORLD DISK</span><span id="diskText"></span></div>
+        <div class="bar"><i id="diskFill"></i></div>
+        <p class="small">Grow it with <code>world_disk_gb</code> and an apply when it passes about 80%.</p>
+      </div>
+      <p class="small">Friends can start the current world only. (Setting: <code>friends_can_switch_worlds = false</code>.)</p>
+    </div>
+
+    <div class="pane" id="pane-create">
+      <form id="createForm" novalidate>
+        <label class="field"><span>NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. spring-2027"></label>
+        <p class="err" id="wNameErr"></p>
+        <label class="field"><span>SEED (OPTIONAL)</span><input class="inp" id="wSeed" maxlength="32" autocomplete="off" spellcheck="false" placeholder="random"></label>
+        <p class="err" id="wSeedErr"></p>
+        <div class="grid2">
+          <label class="field"><span>GAME MODE</span><select class="inp" id="wMode"><option>survival</option><option>creative</option><option>adventure</option></select></label>
+          <label class="field"><span>DIFFICULTY</span><select class="inp" id="wDiff"><option>peaceful</option><option>easy</option><option selected>normal</option><option>hard</option></select></label>
+        </div>
+        <label class="field"><span>WORLD TYPE</span><select class="inp" id="wType"><option value="normal">normal</option><option value="flat">flat</option><option value="amplified">amplified</option><option value="large_biomes">large biomes</option></select></label>
+        <label class="check"><input type="checkbox" id="wHard"> Hardcore (one life; difficulty locked to hard)</label>
+        <fieldset class="soon" disabled>
+          <legend>PROFILE &amp; MODS (COMING SOON)</legend>
+          <div class="grid2">
+            <label class="field"><span>SERVER TYPE</span><select class="inp"><option>VANILLA</option><option>FABRIC</option><option>FORGE</option><option>NEOFORGE</option></select></label>
+            <label class="field"><span>VERSION</span><select class="inp"><option>1.21.4</option></select></label>
+          </div>
+          <label class="field"><span>MODS (MODRINTH / CURSEFORGE IDS)</span><input class="inp" placeholder="e.g. fabric-api, lithium"></label>
+          <p class="small">New worlds use Vanilla 1.21.4 for now. A world's type and version are fixed when it's created (version upgrades only), so it never opens with the wrong loader.</p>
+        </fieldset>
+        <button class="btn wide go" id="createBtn" type="submit">CREATE &amp; START</button>
+        <p class="small">One tap: saves the settings, starts the server (or restarts it), generates the world, then lands on READY with the address.</p>
+      </form>
+    </div>
+
+    <div class="pane" id="pane-players">
+      <p class="muted" style="margin:0 0 10px">Who may join (allowlist). OP = operator commands.</p>
+      <ul class="players" id="playerList"></ul>
+      <form class="addrow" id="addForm" novalidate>
+        <input class="inp" id="pName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Minecraft username" aria-label="Minecraft username">
+        <button class="btn go" type="submit">ADD</button>
+      </form>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="pVerify" checked> Check the account exists (Mojang)</label>
+      <p class="err" id="pErr"></p>
+      <p class="toast" id="pToast"></p>
+      <p class="small">Changes apply right away while the server is running, and at every start.</p>
+    </div>
+
+    <div class="pane" id="pane-budget">
+      <div class="brow"><span>THIS MONTH</span><span class="chip" id="lockChip">UNLOCKED</span></div>
+      <div class="brow"><span id="bSpent"></span><span id="bPct"></span></div>
+      <div class="bar" id="bar"><i id="barFill"></i>
+        <span class="tick" style="left:50%"><span>50%</span></span>
+        <span class="tick" style="left:90%"><span>90%</span></span>
+      </div>
+      <p class="bnote" id="bNote"></p>
+    </div>
+  </div>
+  <button class="btn wide done" type="button" data-done>DONE</button>
+</section>
+
+<div class="egg" id="egg" hidden></div>
+
+<details class="mock" id="mock">
+  <summary>Mockup controls</summary>
+  <div class="panel">
+    <div class="row"><b>State</b>
+      <button data-st="off" aria-pressed="true">off</button><button data-st="starting">starting</button>
+      <button data-st="booting">booting</button><button data-st="ready">ready</button>
+      <button data-st="stopping">stopping</button><button data-st="locked">budget locked</button></div>
+    <div class="row"><b>Viewer</b>
+      <button data-who="friend" aria-pressed="true">friend</button><button data-who="owner">owner</button></div>
+    <div class="row"><b>Spend</b>
+      <button data-sp="28" aria-pressed="true">28%</button><button data-sp="63">63%</button>
+      <button data-sp="94">94%</button><button data-sp="102">102%</button><button data-sp="none">no data yet</button></div>
+    <ul class="notes">
+      <li>Title screen, loading screen and menu screens are all original: our own block textures, dog and stone block lettering. The title is the CURRENT WORLD's name and changes on switch. Font: Press Start 2P (OFL 1.1).</li>
+      <li>Your character is drawn from your own skin (/api/skin, allowlisted names only, generic answer otherwise). Demo skins here are made up. No skin or not on the list: our original explorer. Try typing BlockFan_42 or pixel_pal in Scene settings as a friend.</li>
+      <li>Scene settings (everyone) persist in localStorage; motion follows prefers-reduced-motion until you pick.</li>
+      <li>Block textures: Pixel Perfection by XSSheep (CC BY-SA 4.0), unmodified files from textures/; leaves and grass tufts are tinted at runtime. Procedural textures remain as the fallback.</li>
+      <li>Tap the dog for a surprise. It follows you and sits when you stop.</li>
+      <li>Loading screen progress comes from the real steps (/api/status), and READY from a real status ping.</li>
+      <li>Owner tools and Help are game-style menu screens with DONE. Demo data only.</li>
+    </ul>
+  </div>
+</details>
