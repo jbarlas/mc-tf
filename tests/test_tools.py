@@ -107,5 +107,37 @@ class WorldsStatusLine(unittest.TestCase):
         self.assertGreaterEqual(worlds.count('wSay("")'), 4)              # cleared by the next action: pick, play, rename, delete
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class WorldsList(unittest.TestCase):
+    """#16: the rows say they are for picking, and the main button keeps one verb."""
+
+    def test_one_verb_whatever_the_state(self):
+        got = js('[playButton("Creative Build", false, true), playButton("Creative Build", false, false), '
+                 'playButton("World", true, false), playButton("World", true, true)]')
+        self.assertEqual(got, [{"text": "PLAY Creative Build", "off": False}, {"text": "PLAY Creative Build", "off": False},
+                               {"text": "PLAY World", "off": False}, {"text": "World IS RUNNING", "off": True}])
+        app = read("app.js")
+        for old in ("PLAYING NOW", "START IT", "SWITCH & START", '"SWITCH"'):
+            self.assertNotIn(old, app)
+
+    def test_rows_are_marked_as_choices(self):
+        app, html, css = read("app.js"), read("index.html"), read("app.css")
+        self.assertIn('<p class="muted lead" id="worldsLead">Pick a world, then press the button.</p>', html)
+        self.assertIn('<ul class="worlds" id="worldList" role="listbox" aria-labelledby="worldsLead">', html)
+        fn = section(app, "function renderWorlds()", "\n}\n")
+        self.assertIn('li.setAttribute("role", "option");', fn)
+        self.assertIn('b.textContent = "FOUND ON DISK";', fn)
+        # chosen = a filled mark and the yellow frame, not only a brighter border
+        self.assertIn('.world.pick .wn::before {', css)
+        self.assertIn('.world.pick[aria-selected="true"] .wn::before {', css)
+        self.assertIn(".world:focus-visible { outline:", css)
+
+    def test_disabled_delete_says_why_and_a_single_tab_has_no_tab_bar(self):
+        app, html = read("app.js"), read("index.html")
+        self.assertIn('<p class="small hide" id="delNote" data-can="world.delete">Switch to another world before deleting this one.</p>', html)
+        self.assertIn('setCls($("delNote"), "hide", !(st && isCur));', app)
+        self.assertIn('setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);', app)
+
+
 if __name__ == "__main__":
     unittest.main()

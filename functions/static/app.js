@@ -260,6 +260,9 @@ function render() {
   if (st && st.profile) setText($("profileNote"), "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.");
   setCls($("backupsTab"), "hide", !(can("backup.list") && st.backups));
   layoutTabs();
+  // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
+  const tabs = Array.from(document.querySelectorAll(".tabs .btn")).filter((t) => (!t.dataset.can || can(t.dataset.can)) && !t.classList.contains("hide"));
+  setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
   renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
   layoutScene();
 }
@@ -652,11 +655,12 @@ function renderWorlds() {
   if (fresh) ul.textContent = "";
   if (fresh) list.forEach((w) => {
     const li = document.createElement("li");
-    li.className = "world"; li.tabIndex = 0;
+    li.className = "world pick"; li.tabIndex = 0; li.setAttribute("role", "option");
     li.setAttribute("aria-selected", w.name === selected ? "true" : "false");
     const n = document.createElement("span"); n.className = "wn"; n.textContent = worldTitle(st, w.name);
     const b = document.createElement("span");
     if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
+    else if (w.found_on_disk) { b.className = "badge legacy"; b.textContent = "FOUND ON DISK"; }   // a folder on the disk that isn't in the settings yet
     const m = document.createElement("span"); m.className = "wm";
     m.textContent = worldMeta(w, can("worlds.detail"), known);
     li.append(n, b, m);
@@ -665,9 +669,12 @@ function renderWorlds() {
     ul.appendChild(li);
   });
   const isCur = st && selected === st.world;
-  setText($("switchBtn"), isCur ? (running() ? "PLAYING NOW" : "START IT") : (running() ? "SWITCH" : "SWITCH & START"));
-  setDis($("switchBtn"), !st || (isCur && running()) || !!seq);
+  // One verb whatever the state: PLAY <world>. (It starts the server, or switches worlds, as needed.)
+  const play = playButton(st && selected ? worldTitle(st, selected) : "", isCur, running());
+  setText($("switchBtn"), st && selected ? play.text : "PLAY THIS WORLD");
+  setDis($("switchBtn"), !st || play.off || !!seq);
   setDis($("delBtn"), !st || isCur);
+  setCls($("delNote"), "hide", !(st && isCur));
   setDis($("renBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk));
   setAttr($("delBtn"), "title", isCur ? "Switch to another world before deleting this one" : "");
   const disk = st && st.disk;

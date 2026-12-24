@@ -118,7 +118,17 @@ fieldset.soon legend { font: 9px/1 var(--pix); padding: 0 6px; color: #ffd36b; }
 .worlds, .players { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
 .world { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; padding: 8px 10px; background: rgba(0,0,0,.45); box-shadow: inset 0 0 0 2px #555; cursor: pointer; }
 .world[aria-selected="true"] { box-shadow: inset 0 0 0 2px #fff; }
+.world:hover { box-shadow: inset 0 0 0 2px #9a9a9a; } .world[aria-selected="true"]:hover { box-shadow: inset 0 0 0 2px #fff; }
+.world:focus-visible { outline: 3px solid #fff3b0; outline-offset: 2px; }
 .world .wn { font: 10px/1.5 var(--pix); overflow-wrap: anywhere; }
+/* Rows you pick from (Worlds): a pixel radio mark in front of the name, filled on the chosen row,
+   which also gets the buttons' yellow. So "chosen" is a shape as well as a colour. */
+.world.pick .wn { display: flex; align-items: center; gap: 8px; }
+.world.pick .wn::before { content: ""; flex: none; width: 10px; height: 10px; background: #000; box-shadow: inset 0 0 0 2px #9a9a9a; }
+.world.pick[aria-selected="true"] { box-shadow: inset 0 0 0 2px #ffffa0; background: rgba(60,60,20,.55); }
+.world.pick[aria-selected="true"]:hover { box-shadow: inset 0 0 0 2px #ffffa0; }
+.world.pick[aria-selected="true"] .wn { color: #ffffa0; }
+.world.pick[aria-selected="true"] .wn::before { background: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset 0 0 0 4px #000; }
 .world .wm { grid-column: 1 / -1; font: 12px/1.4 var(--body); color: var(--light-soft); }
 .badge { font: 7px/1 var(--pix); padding: 4px 5px; background: #3f7a2a; color: #fff; }
 .badge.legacy { background: #6a4a98; }

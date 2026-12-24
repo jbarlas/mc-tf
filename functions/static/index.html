@@ -171,7 +171,8 @@
     </div>
 
     <div class="pane on" id="pane-worlds">
-      <ul class="worlds" id="worldList"></ul>
+      <p class="muted lead" id="worldsLead">Pick a world, then press the button.</p>
+      <ul class="worlds" id="worldList" role="listbox" aria-labelledby="worldsLead"></ul>
       <p class="small asof" id="worldsNote"></p>
       <div class="warnbox" id="switchWarn">
         <p id="switchWarnText"></p>
@@ -182,6 +183,7 @@
         <button class="btn" id="renBtn" type="button" data-can="world.rename">RENAME...</button>
         <button class="btn stop" id="delBtn" type="button" data-can="world.delete">DELETE...</button>
       </div>
+      <p class="small hide" id="delNote" data-can="world.delete">Switch to another world before deleting this one.</p>
       <p class="toast pane-say" id="wToast" role="status"></p>
       <form class="warnbox calm" id="renBox" novalidate>
         <label class="field"><span>DISPLAY NAME</span><input class="inp" id="renInput" maxlength="64" autocomplete="off" spellcheck="false"></label>

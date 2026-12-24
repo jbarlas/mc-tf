@@ -38,3 +38,9 @@ function worldsNote(report, now) {
 function diskText(disk) {
   return disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "shows while the server is running";
 }
+
+// The Worlds pane's main button: one verb whatever the state. The world that is running
+// can't be played "again", so the button says so instead of offering it.
+function playButton(title, isCurrent, isRunning) {
+  return isCurrent && isRunning ? { text: title + " IS RUNNING", off: true } : { text: "PLAY " + title, off: false };
+}
