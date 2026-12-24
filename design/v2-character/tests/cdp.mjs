@@ -49,7 +49,7 @@ export async function launch({ width = 1280, height = 800, dpr = 1, mobile = fal
   const key = (type, k) => { const [code, vk] = KEYS[k] || [k, 0]; return send("Input.dispatchKeyEvent", { type, key: k, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, text: type === "keyDown" && k.length === 1 ? k : undefined }); };
   const page = {
     errors, send,
-    async goto(url) { await send("Page.navigate", { url }); await page.waitFor("document.readyState === 'complete' && typeof probe === 'function' && !!layer"); },
+    async goto(url, ready = "typeof probe === 'function' && !!layer") { await send("Page.navigate", { url }); await page.waitFor("document.readyState === 'complete' && " + ready); },
     async eval(expr) { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error("eval failed: " + (r.exceptionDetails.exception?.description || r.exceptionDetails.text) + "\n" + expr.slice(0, 200)); return r.result.value; },
     async waitFor(expr, ms = 15000) { const t0 = Date.now(); for (;;) { try { if (await page.eval("!!(" + expr + ")")) return; } catch (e) { /* not ready */ } if (Date.now() - t0 > ms) throw new Error("timeout waiting for " + expr); await sleep(50); } },
     keyDown: (k) => key("keyDown", k), keyUp: (k) => key("keyUp", k),

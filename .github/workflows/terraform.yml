@@ -25,9 +25,11 @@ jobs:
       - name: Check scripts and function source
         run: |
           bash -n scripts/autooff.sh scripts/shutdown.sh scripts/tf.sh
-          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py scripts/mc-agent.py scripts/make-favicon.py design/v2-character/build.py design/v2-character/dev_server.py
+          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py scripts/mc-agent.py scripts/make-favicon.py scripts/make-character.py design/v2-character/build.py design/v2-character/dev_server.py design/v2-character/live_server.py
           node --check functions/static/title.js
           node --check functions/static/hearts.js
+          node --check functions/static/character.js
+          python3 scripts/make-character.py --check
           for f in design/v2-character/src/*.js; do node --check "$f"; done
           node --check functions/static/controls.js
           node --check functions/static/app.js

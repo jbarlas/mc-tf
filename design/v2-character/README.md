@@ -104,10 +104,11 @@ Tests: `python3 -m unittest discover -s tests` (offline), including upstream ans
 exact format and the route through `main.page`. `node tests/skin.mjs` drives the whole path in a
 browser: type a name once, the skin shows, and a later visit remembers it.
 
-**Not yet on the live page:** the route is live once deployed, but the page in `functions/static/`
-has no character yet. Moving this scene there means separate script and style files under the
-live page's strict policy (`script-src 'self'`); the prototype's single-file policy, which allows
-inline script and style, must not be carried over.
+**On the live page:** `scripts/make-character.py` joins `src/core.js`, `src/actors.js`,
+`src/game.js` and the adapter in `live/` into `functions/static/character.js`, one script inside
+one function, served under the live page's strict policy (no inline script or style). It is on by
+default, with a *Character* switch in Scene settings. `python3 live_server.py` serves the real page
+here with the cloud stubbed, and `node tests/live.mjs` checks it in a browser.
 
 ## Tests (headless Chrome, nothing on screen, no downloads)
 
@@ -122,6 +123,7 @@ WebSocket. Start `MOCK_FAST=1 python3 dev_server.py` first.
   3 blocks and on screen; every 0.4 s it renders the player and the dog alone and checks each
   is one connected shape (no loose limbs); at the end, frame pacing and console errors.
 - `tests/soak-all.sh <dir>`: the 3-minute matrix: 4 locations x keyboard, touch and hands-off.
+- `node tests/live.mjs`: the live page with the character wired in (needs `live_server.py`).
 - `node tests/skin.mjs`: your own skin, end to end (type the name once, it shows, it is remembered).
 - `node tests/pack.mjs`: the own-textures feature, with a synthetic pack.
 - `node tests/demo.mjs <dir>`: short scripted recordings to watch.

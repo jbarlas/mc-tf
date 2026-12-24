@@ -340,5 +340,39 @@ console.log(JSON.stringify([started.length, worst, skinWait([now - 61000, now - 
         self.assertNotIn("blob:", csp)
 
 
+class Character(unittest.TestCase):
+    """The walkable character (character.js): generated from the prototype, served like the other scripts."""
+
+    def test_committed_file_matches_its_sources(self):
+        out = subprocess.run(["python3", os.path.join(ROOT, "scripts", "make-character.py"), "--check"],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_served_and_loaded_last(self):
+        main = load_main()
+        body, code, h = main.page(FakeRequest("GET", "/static/character.js"))
+        self.assertEqual((code, h["Content-Type"]), (200, "text/javascript; charset=utf-8"))
+        html = read("index.html").decode()
+        self.assertLess(html.index("/static/app.js"), html.index("/static/character.js"))  # it reads app.js's S and KEY
+        self.assertLess(html.index("/static/hearts.js"), html.index("/static/character.js"))
+        self.assertIn('class="grp hide" id="charGrp"', html)   # hidden until character.js runs
+        for needed in ('id="scene"', 'data-key="character"', 'id="meForm"', 'id="meName"', 'id="playHint"'):
+            self.assertIn(needed, html)
+
+    def test_stylesheet_has_no_merge_leftovers(self):
+        css = read("app.css").decode()
+        self.assertFalse(re.search(r"^(<{7}|={7}|>{7})", css, re.M))
+        self.assertIn("canvas#scene { display: none;", css)
+
+    def test_one_function_no_inline_code_no_eval(self):
+        js = read("character.js").decode()
+        self.assertTrue(js.rstrip().endswith("})();"))
+        self.assertIn("\n(function () {\n", js)
+        for banned in ("eval(", "new Function", "innerHTML", "document.write", "http://", "https://"):
+            self.assertNotIn(banned, js, banned)
+        self.assertIn('"X-Key": KEY', js)       # the skin request carries the page key
+        self.assertIn('method: "POST"', js)    # and the name goes in the body
+
+
 if __name__ == "__main__":
     unittest.main()
