@@ -1,0 +1,40 @@
+"use strict";
+// Words and small decisions for the tools screens (Owner tools, Moderator tools, Worlds).
+// Plain functions of their arguments: no page, no network, so tests can run them as they are
+// (tests/test_tools.py). app.js puts what they return on the page with textContent.
+
+function fmtSize(mb) { return mb == null ? "" : mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : mb + " MB"; }
+
+// "today 23:15", "yesterday 23:15", or the date and time: when a kept report was made.
+function fmtAsOf(ts, now) {
+  const d = new Date(ts * 1000), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(new Date(now || Date.now())) - day(d)) / 86400000);
+  return (days === 0 ? "today " : days === 1 ? "yesterday " : d.toLocaleDateString() + " ") + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+// Last played and sizes come from the running server. `known`: there is a report (live, or
+// kept from before it stopped). Without one the row says nothing about it, rather than something false.
+function fmtAgo(ts, known, now) {
+  if (!ts) return known ? "not played yet" : "";
+  const d = ((now || Date.now()) / 1000 - ts) / 86400;
+  return d < 1 ? "played today" : d < 2 ? "played yesterday" : d < 30 ? "played " + Math.floor(d) + " days ago" : "played " + new Date(ts * 1000).toLocaleDateString();
+}
+
+// The small line under a world's name. `detail`: this visitor sees seeds and sizes (the owner).
+function worldMeta(w, detail, known, now) {
+  const parts = detail
+    ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played, known, now), fmtSize(w.mb), w.seed ? "seed " + w.seed : "", "folder " + w.name]
+    : [fmtAgo(w.played, known, now), "folder " + w.name];
+  return parts.filter(Boolean).join(" \u00b7 ");
+}
+
+// Under the list: a kept report says when it was made; no report at all says why the figures are missing.
+function worldsNote(report, now) {
+  if (report && report.live) return "";
+  return report ? "Last played and sizes as of " + fmtAsOf(report.at, now) + " (the server is off)."
+    : "Last played and sizes show while the server is running.";
+}
+
+function diskText(disk) {
+  return disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "shows while the server is running";
+}

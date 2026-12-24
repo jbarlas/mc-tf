@@ -635,17 +635,12 @@ document.querySelectorAll(".tabs .btn").forEach((t) => t.addEventListener("click
 }));
 
 // ---------------------------------------------------------------- worlds
-function fmtSize(mb) { return mb == null ? "size unknown" : mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : mb + " MB"; }
-function fmtAgo(ts) {
-  if (!ts) return "never played";
-  const d = (Date.now() / 1000 - ts) / 86400;
-  return d < 1 ? "played today" : d < 2 ? "played yesterday" : d < 30 ? "played " + Math.floor(d) + " days ago" : "played " + new Date(ts * 1000).toLocaleDateString();
-}
 function renderWorlds() {
   const ul = $("worldList");
   const list = (st && st.worlds) || [];
   if (!selected || !list.some((w) => w.name === selected)) selected = st ? st.world : null;
-  const fresh = changed("worlds", [list, selected, st && (st.running_world || st.world), can("worlds.detail"), hourNow()]);
+  const report = (st && st.worlds_report) || null, known = !!report;
+  const fresh = changed("worlds", [list, selected, st && (st.running_world || st.world), can("worlds.detail"), hourNow(), known]);
   if (fresh) ul.textContent = "";
   if (fresh) list.forEach((w) => {
     const li = document.createElement("li");
@@ -655,9 +650,7 @@ function renderWorlds() {
     const b = document.createElement("span");
     if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
     const m = document.createElement("span"); m.className = "wm";
-    m.textContent = can("worlds.detail")
-      ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played), fmtSize(w.mb), w.seed ? "seed " + w.seed : "", "folder " + w.name].filter(Boolean).join(" \u00b7 ")
-      : [fmtAgo(w.played), "folder " + w.name].join(" \u00b7 ");
+    m.textContent = worldMeta(w, can("worlds.detail"), known);
     li.append(n, b, m);
     const choose = () => { selected = w.name; ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
@@ -670,7 +663,8 @@ function renderWorlds() {
   setDis($("renBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk));
   setAttr($("delBtn"), "title", isCur ? "Switch to another world before deleting this one" : "");
   const disk = st && st.disk;
-  setText($("diskText"), disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "unknown until the server runs");
+  setText($("diskText"), diskText(disk));
+  setText($("worldsNote"), st ? worldsNote(report) : "");
   setWidth($("diskFill"), disk ? Math.max(2, disk.used_mb / disk.total_mb * 100) + "%" : "0%");
 }
 function doSwitch() {

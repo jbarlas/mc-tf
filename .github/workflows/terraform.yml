@@ -34,6 +34,7 @@ jobs:
           for f in design/v2-character/tests/*.mjs; do node --check "$f"; done
           node --check functions/static/controls.js
           node --check functions/static/progress.js
+          node --check functions/static/tools.js
           node --check functions/static/app.js
           node --check functions/static/scene.js
       - name: Unit tests (no cloud access; Google modules are stubbed)

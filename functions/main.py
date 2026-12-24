@@ -502,6 +502,10 @@ _guest_lock = threading.Lock()
 # this is what the owner's Activity tab shows while the server is off (until
 # this function instance is recycled).
 _stats_cache = [None]
+# The last report that listed the worlds (sizes, last played, disk use), kept
+# the same way and for the same reason: while the server is off the Worlds tab
+# shows it with its time ("as of ...") instead of "never played".
+_world_report = [None]
 
 
 # Start-up progress (guest attribute mc/boot, written by mc-agent): fixed
@@ -594,9 +598,17 @@ def guest_state():
         _guest_cache[:] = [time.time(), state]
         if stats:
             _stats_cache[0] = stats
+        if state and state["at"] and (state["worlds"] or state["disk"]):
+            _world_report[0] = {"at": state["at"], "worlds": state["worlds"], "disk": state["disk"]}
         if logs:
             _logs_cache[1] = logs
         return _guest_cache[1]
+
+
+def last_world_report():
+    """The last world report seen (possibly from before the VM stopped), or None."""
+    with _guest_lock:
+        return _world_report[0]
 
 
 def guest_stats():
@@ -1572,7 +1584,13 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     names = [n for n in stats["online"] if n.lower() in allowed] if live and ping and ping["online"] else []
     out["online_players"] = names if may(role, "online.names") or SHOW_ONLINE_NAMES else []
     out["can"] = permissions(role)
-    on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
+    # Sizes and last-played come from the VM. With no report from this boot, the last one
+    # seen is shown with its time: only for those figures, never to list or act on a world.
+    kept = None if gs else last_world_report()
+    rep = gs or kept
+    on_disk = {w["name"]: w for w in (rep["worlds"] if rep else [])}
+    if may(role, "worlds.detail") or may(role, "world.switch"):
+        out["worlds_report"] = {"at": rep["at"], "live": not kept} if rep and rep["at"] else None
     if may(role, "worlds.detail"):
         worlds = []
         for name, w in cfg["worlds"].items():
@@ -1580,12 +1598,12 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
             worlds.append({"name": name, "title": world_title(cfg, name),
                            **{k: w[k] for k in ("seed", "mode", "difficulty", "level_type", "hardcore")},
                            "mb": d.get("mb"), "played": d.get("played")})
-        for name, d in on_disk.items():
+        for name, d in ({} if kept else on_disk).items():
             if name not in cfg["worlds"] and name not in cfg["delete"]:
                 worlds.append({"name": name, "title": default_title(name), "seed": "", "mode": "survival", "difficulty": "normal",
                                "level_type": "normal", "hardcore": False, "mb": d["mb"], "played": d["played"],
                                "found_on_disk": True})
-        out.update({"worlds": worlds, "disk": gs["disk"] if gs else None})
+        out.update({"worlds": worlds, "disk": rep["disk"] if rep else None})
     elif may(role, "world.switch"):
         out["worlds"] = [{"name": n, "title": world_title(cfg, n), "played": on_disk.get(n, {}).get("played")}
                          for n in cfg["worlds"]]
@@ -2194,6 +2212,8 @@ def backup_restore(role, body):
             # the backup function and removes it if no restore is pending.
             return _backup_fail(exc)
     _backup_cache[0] = 0.0
+    with _guest_lock:
+        _world_report[0] = None  # the disk is being replaced: the kept sizes no longer describe it
     kick_backup()
     return 200, {"message": "Restoring. The server is stopped, the current disk is backed up first, then the "
                             "world disk is replaced. This takes a few minutes; then press Start."}
