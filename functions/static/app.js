@@ -549,6 +549,53 @@ function renderActivity() {
     ". This week is the last 7 days; days and months are counted in UTC. Server hours count from the end of each boot, so a few minutes less per start than Google bills.";
 }
 
+// ---------------------------------------------------------------- logs (owner, read only)
+// Lines arrive already cleaned by the server (no control characters, IPs
+// redacted, capped) and are only ever put on the page with textContent.
+const LOG_REFRESH = 10000, LOG_MAX_ROWS = 800;
+const LG = { data: null, src: "mc", levels: { info: true, warn: true, error: true }, busy: false, err: "" };
+const logsOpen = () => !!(st && st.role === "owner" && $("ownerScreen").classList.contains("on") && $("pane-logs").classList.contains("on") && !document.hidden);
+function renderLogs(toEnd) {
+  const box = $("logBox"), atEnd = toEnd || box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+  const q = $("logSearch").value.trim().toLowerCase();
+  const all = ((LG.data && LG.data.lines) || []).filter((r) => Array.isArray(r) && r[0] === LG.src).slice(-LOG_MAX_ROWS);
+  const rows = all.filter((r) => LG.levels[r[1]] && (!q || String(r[2]).toLowerCase().includes(q)));
+  const frag = document.createDocumentFragment();
+  rows.forEach((r) => { const d = document.createElement("div"); d.className = "lv-" + (r[1] === "warn" || r[1] === "error" ? r[1] : "info"); d.textContent = String(r[2]); frag.appendChild(d); });
+  if (!rows.length) {
+    const d = document.createElement("div"); d.className = "none";
+    d.textContent = !LG.data ? "Loading..." : all.length ? "No lines match the filters." :
+      LG.src === "page" ? "The page has had no problems since it last woke up." :
+      LG.data.running ? "Nothing from the server yet. Lines appear within about 30 seconds." : "Nothing to show. Logs arrive while the server is running.";
+    frag.appendChild(d);
+  }
+  box.textContent = ""; box.appendChild(frag);
+  if (atEnd) box.scrollTop = box.scrollHeight;
+  const d = LG.data;
+  $("logNote").textContent = LG.err ? LG.err : !d ? "" : rows.length + " of " + all.length + " lines \u00b7 " +
+    (LG.src === "page" ? "kept in memory by the page" : d.live ? "live, updates about every 20 seconds" :
+      d.at ? "last received " + new Date(d.at * 1000).toLocaleString() + (d.running ? "" : " (the server is off)") : "no report from the server yet");
+}
+async function loadLogs(toEnd) {
+  if (LG.busy || !logsOpen()) return;
+  LG.busy = true;
+  try { LG.data = await call("GET", "/api/logs"); LG.err = ""; } catch (e) { LG.err = e.message; }
+  LG.busy = false; renderLogs(toEnd);
+}
+document.querySelectorAll("#pane-logs [data-src]").forEach((b) => (b.onclick = () => {
+  LG.src = b.dataset.src;
+  document.querySelectorAll("#pane-logs [data-src]").forEach((x) => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+  renderLogs(true);
+}));
+document.querySelectorAll("#pane-logs [data-level]").forEach((b) => (b.onclick = () => {
+  LG.levels[b.dataset.level] = !LG.levels[b.dataset.level];
+  b.setAttribute("aria-pressed", LG.levels[b.dataset.level] ? "true" : "false"); renderLogs(true);
+}));
+$("logSearch").oninput = () => renderLogs(true);
+$("logLatest").onclick = () => { const box = $("logBox"); box.scrollTop = box.scrollHeight; loadLogs(true); };
+document.querySelector('.tabs .btn[data-tab="logs"]').addEventListener("click", () => { renderLogs(true); loadLogs(true); });
+setInterval(loadLogs, LOG_REFRESH);
+
 // ---------------------------------------------------------------- help
 const CMDS = [
   ["/gamemode <survival|creative|adventure|spectator> [player]", "Change how you (or someone else) plays: survive, build freely, adventure-map rules, or fly around as a ghost.", "/gamemode creative <player>"],

@@ -18,6 +18,9 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                     lines, keeps a small ledger of play time on the world disk
                     (mc-stats.json) and reports a bounded summary in guest
                     attribute mc/stats.
+                    For the owner's read-only log viewer it also publishes the
+                    last ~500 lines of the server log and its own recent
+                    events in guest attribute mclog/tail (cleaned, capped).
 
 Security notes
   * mc-config is written by the start page's service account (setMetadata) and
@@ -36,6 +39,11 @@ Security notes
     thing taken from a line is the player name (USER_RE) and "joined"/"left".
     Times are this agent's own clock. The ledger and the summary have fixed
     size limits; the page validates the summary again.
+  * Log viewer: lines leave the VM only as text that has had escape sequences
+    and control characters removed and IP addresses replaced with [ip], cut to
+    MAX_LOG_TEXT characters, and at most MAX_LOG_DOC bytes in total. The page
+    cleans it the same way again and shows it as plain text. This channel is
+    one way: nothing in it is ever run, here or on the page.
 """
 
 import gzip
@@ -320,6 +328,19 @@ def scan_worlds(data=None):
 
 def log(msg):
     print(f"mc-agent: {msg}", flush=True)
+    # Also kept (this boot only) for the owner's log viewer.
+    try:
+        path = os.path.join(RUN_DIR, "events.log")
+        os.makedirs(RUN_DIR, exist_ok=True)
+        if os.path.exists(path) and os.path.getsize(path) > 64_000:
+            with open(path) as f:
+                keep = f.read()[-32_000:]
+            write_atomic(path, keep[keep.find("\n") + 1:], 0o600)
+        with open(path, "a") as f:
+            f.write(f"{int(time.time())} {' '.join(str(msg).split())[:1000]}\n")
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def get_attributes(etag=None, wait=55):
@@ -667,6 +688,97 @@ def stats_step():
         log(f"stats: {exc}")
 
 
+# ---- log viewer (server log tail + agent events -> mclog/tail) --------------------
+# Keep clean_text identical to functions/main.py (a test compares them).
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
+CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]")
+# "/203.0.113.9:51234", "/[2001:db8::1]:51234", "/2001:db8:0:0:0:0:0:1:51234" (how the server writes peers)
+IP_PEER_RE = re.compile(r"/\[[0-9A-Fa-f:.%]{2,60}\](?::[0-9]{1,5})?|/(?=[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]{2,59}[0-9A-Fa-f]")
+IP4_RE = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])")
+IP6_RE = re.compile(r"(?<![0-9A-Za-z:])(?:(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}"
+                    r"|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)")
+LEVEL_RE = re.compile(r"[/ ](INFO|WARN|ERROR|FATAL)\]")
+LOG_LEVELS = ("info", "warn", "error")
+LOG_TAIL_LINES = 500
+AGENT_EVENT_LINES = 100
+MAX_LOG_TEXT = 300
+MAX_LOG_DOC = 200_000      # bytes of JSON; a guest attribute value may be up to 256 KiB
+TAIL_READ = 400_000        # bytes read from the end of the server log
+LOG_EVERY = 20
+
+
+def clean_text(s):
+    """Plain, single-line text: no escape sequences or control characters, IPs redacted, capped."""
+    s = ANSI_RE.sub("", s.replace("\t", " "))
+    s = CTRL_RE.sub("", s)[:MAX_LOG_TEXT * 4]
+    s = IP4_RE.sub("[ip]", IP6_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", s)))
+    return s if len(s) <= MAX_LOG_TEXT else s[:MAX_LOG_TEXT - 1] + "\u2026"
+
+
+def tail_lines(path, n, limit=TAIL_READ):
+    """The last n complete lines of a regular file (never through a symlinked file or folder), as text."""
+    fd = open_log(path)
+    if fd is None:
+        return []
+    with os.fdopen(fd, "rb") as f:
+        start = max(0, os.fstat(f.fileno()).st_size - limit)
+        f.seek(start)
+        data = f.read(limit)
+    end = data.rfind(b"\n")
+    if end < 0:
+        return []
+    lines = data[:end].split(b"\n")
+    if start:
+        lines = lines[1:]  # probably cut in the middle
+    return [ln.decode("utf-8", "replace") for ln in lines[-n:]]
+
+
+def log_doc(now, log_path=None, events_path=None):
+    """What the owner's log viewer gets: [source, level, text] rows, oldest first."""
+    rows, level = [], "info"
+    for raw in tail_lines(log_path or SERVER_LOG, LOG_TAIL_LINES):
+        m = LEVEL_RE.search(raw[:160]) if raw.startswith("[") else None
+        if m:  # other lines (stack traces) keep the level of the line they belong to
+            level = {"INFO": "info", "WARN": "warn"}.get(m.group(1), "error")
+        text = clean_text(raw.rstrip("\r"))
+        if text.strip():
+            rows.append(["mc", level, text])
+    for raw in tail_lines(events_path or os.path.join(RUN_DIR, "events.log"), AGENT_EVENT_LINES):
+        ts, _, msg = raw.partition(" ")
+        if not ts.isdigit() or len(ts) > 12 or not msg.strip():
+            continue
+        low = msg.lower()
+        lvl = "error" if "failed" in low or "error" in low else \
+            "warn" if "refus" in low or "unavailable" in low or "not deleting" in low or "can't" in low else "info"
+        rows.append(["agent", lvl, clean_text(time.strftime("[%H:%M:%S] ", time.gmtime(int(ts))) + msg)])
+    size = sum(len(json.dumps(r, separators=(",", ":"))) + 1 for r in rows)
+    while rows and size > MAX_LOG_DOC - 200:  # too big: the oldest rows go first
+        size -= len(json.dumps(rows.pop(0), separators=(",", ":"))) + 1
+    return {"v": 1, "at": int(now), "lines": rows}
+
+
+_logs = {"mono": None, "sent": 0.0, "digest": ""}
+
+
+def logs_step():
+    """Publish the log tail when it changed (and at least every REPORT_EVERY s). Never raises."""
+    try:
+        mono, now = int(time.monotonic()), time.time()
+        if _logs["mono"] is not None and mono - _logs["mono"] < LOG_EVERY - 5:
+            return
+        _logs["mono"] = mono
+        doc = log_doc(now)
+        digest = hashlib.sha256(json.dumps(doc["lines"]).encode()).hexdigest()
+        if digest == _logs["digest"] and now - _logs["sent"] < REPORT_EVERY:
+            return
+        body = json.dumps(doc, separators=(",", ":")).encode()
+        req = urllib.request.Request(MD + "/guest-attributes/mclog/tail", data=body, headers=HDR, method="PUT")
+        urllib.request.urlopen(req, timeout=10).read()
+        _logs["digest"], _logs["sent"] = digest, now
+    except Exception as exc:  # noqa: BLE001 - print only: logging here would change the log being published
+        print(f"mc-agent: logs: {exc}", flush=True)
+
+
 # ---- the container ---------------------------------------------------------------
 
 def run(args, timeout=120):
@@ -897,6 +1009,7 @@ def do_run():
     last = time.time()
     while True:
         stats_step()
+        logs_step()
         try:
             # A short long-poll, so the log is looked at every STATS_EVERY seconds.
             attrs, etag = get_attributes(etag, wait=STATS_EVERY)

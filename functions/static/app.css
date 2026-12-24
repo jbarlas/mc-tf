@@ -256,3 +256,16 @@ body:not(.owner) #friendsNote, body:not(.owner) .tabs .btn:not([data-tab="worlds
 .gbtn [role="button"] { display: none; }
 .gbtn iframe { color-scheme: light; }
 .owner-signout { display: block; margin: 10px auto 0; color: #ddd; }
+
+/* ---------- Owner tools > Logs (read only) ---------- */
+.logbar { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 8px; }
+.logopts { display: flex; gap: 4px; }
+.tools .logopts .btn { font-size: 8px; padding: 9px 8px; }
+#pane-logs .addrow { margin: 0 0 8px; }
+.logbox { height: min(52vh, 420px); overflow: auto; padding: 6px 8px; background: #000; box-shadow: inset 0 0 0 2px #555;
+  font: 12px/1.45 var(--body); color: #d8d2c4; overflow-wrap: anywhere; white-space: pre-wrap; }
+.logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; outline: none; }
+.logbox div { padding-left: 8px; border-left: 3px solid transparent; }
+.logbox .lv-warn { color: #ffd36b; border-left-color: #e3b23c; }
+.logbox .lv-error { color: #ffb4a8; border-left-color: #d9453b; }
+.logbox .none { color: var(--light-soft); }

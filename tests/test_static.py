@@ -210,6 +210,19 @@ class Activity(unittest.TestCase):
         self.assertIn('body:not(.owner) .tabs .btn:not([data-tab="worlds"]) { display: none; }', css)
 
 
+class Logs(unittest.TestCase):
+    def test_viewer_is_read_only_plain_text(self):
+        html, js = read("index.html").decode(), read("app.js").decode()
+        pane = html[html.index('id="pane-logs"'):html.index("</section>", html.index('id="pane-logs"'))]
+        self.assertEqual(re.findall(r"<(?:input|textarea|select|form)\b[^>]*>", pane),
+                         [m for m in re.findall(r"<input\b[^>]*>", pane) if 'id="logSearch"' in m])  # search only
+        self.assertEqual(len(re.findall(r"<input\b", pane)), 1)
+        block = js[js.index("logs (owner, read only)"):js.index("---- help")]
+        self.assertEqual(re.findall(r'call\("(\w+)", "([^"]+)"', block), [("GET", "/api/logs")])
+        for banned in ("innerHTML", "RegExp(", "POST"):
+            self.assertNotIn(banned, block)
+
+
 class Dog(unittest.TestCase):
     def test_tapping_the_dog_leaves_the_scene_alone(self):
         js = read("scene.js").decode()

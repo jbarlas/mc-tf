@@ -34,6 +34,7 @@ page.tf / budget.tf).
 """
 
 import base64
+import collections
 import hmac
 import json
 import os
@@ -425,9 +426,9 @@ _guest_lock = threading.Lock()
 _stats_cache = [None]
 
 
-def _guest_json(items, key, clean):
+def _guest_json(items, key, clean, limit=MAX_GUEST_VALUE):
     raw = items.get(key)
-    if not isinstance(raw, str) or len(raw) > MAX_GUEST_VALUE:
+    if not isinstance(raw, str) or len(raw) > limit:
         return None
     try:
         return clean(json.loads(raw))
@@ -435,29 +436,37 @@ def _guest_json(items, key, clean):
         return None
 
 
-def _read_guest():
-    """(state, stats) from one API call; (None, None) if the VM hasn't reported."""
+def _read_guest(with_logs=False):
+    """(state, stats, logs) from one API call; Nones if the VM hasn't reported.
+
+    Without a queryPath the API returns every namespace, so the log tail
+    (mclog/) rides along with the same call while the owner's viewer is open.
+    """
     try:
-        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?queryPath=mc%2F", timeout=8)
+        r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes" + ("" if with_logs else "?queryPath=mc%2F"), timeout=8)
     except NotFound:
-        return None, None
+        return None, None, None
     except ComputeError as exc:
-        print(f"guest attributes: {exc}")
-        return None, None
+        note("warn", f"guest attributes: {exc}")
+        return None, None, None
     found = (r.get("queryValue") or {}).get("items") if isinstance(r, dict) else None
-    items = {i.get("key"): i.get("value") for i in (found if isinstance(found, list) else [])
-             if isinstance(i, dict) and i.get("namespace") == "mc"}
-    return _guest_json(items, "state", clean_state), _guest_json(items, "stats", clean_stats)
+    items = {(i.get("namespace"), i.get("key")): i.get("value") for i in (found if isinstance(found, list) else [])
+             if isinstance(i, dict)}
+    return (_guest_json(items, ("mc", "state"), clean_state), _guest_json(items, ("mc", "stats"), clean_stats),
+            _guest_json(items, ("mclog", "tail"), clean_logs, MAX_GUEST_LOG) if with_logs else None)
 
 
 def guest_state():
     with _guest_lock:
         if time.time() - _guest_cache[0] < GUEST_CACHE_SECONDS:
             return _guest_cache[1]
-        state, stats = _read_guest()
+        with_logs = time.time() - _logs_cache[0] < LOGS_WANTED_SECONDS
+        state, stats, logs = _read_guest(with_logs)
         _guest_cache[:] = [time.time(), state]
         if stats:
             _stats_cache[0] = stats
+        if logs:
+            _logs_cache[1] = logs
         return _guest_cache[1]
 
 
@@ -465,6 +474,91 @@ def guest_stats():
     """The last stats report seen (possibly from before the VM stopped), or None."""
     with _guest_lock:
         return _stats_cache[0]
+
+
+# --------------------------------------------------------------------------
+# Log viewer (owner only, read only)
+# --------------------------------------------------------------------------
+# The agent publishes the tail of the server log and its own events in guest
+# attribute mclog/tail. The VM is not trusted with what the page shows: the
+# value is size-capped before parsing, every row must be [source, level, text]
+# with a known source and level, and the text is cleaned again here (escape
+# sequences and control characters removed, IPs redacted, length capped). The
+# page renders it with textContent. There is no way to send anything back.
+# Keep clean_text identical to scripts/mc-agent.py (a test compares them).
+
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
+CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]")
+IP_PEER_RE = re.compile(r"/\[[0-9A-Fa-f:.%]{2,60}\](?::[0-9]{1,5})?|/(?=[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]{2,59}[0-9A-Fa-f]")
+IP4_RE = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])")
+IP6_RE = re.compile(r"(?<![0-9A-Za-z:])(?:(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}"
+                    r"|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)")
+LOG_LEVELS = ("info", "warn", "error")
+LOG_SOURCES = ("mc", "agent")
+MAX_LOG_TEXT = 300
+MAX_LOG_ROWS = 700
+MAX_LOG_CHARS = 200_000
+MAX_GUEST_LOG = 262144       # the most a guest attribute value can hold
+LOGS_WANTED_SECONDS = 60     # how long after the owner's last look the log tail keeps being read
+PAGE_EVENTS = 50
+# [time of the owner's last look, last valid log tail]. Like the stats, the
+# tail is kept after the VM stops, until this function instance is recycled.
+_logs_cache = [0.0, None]
+# This function's own recent warnings and errors (in memory only), shown in
+# the viewer as source "page". Reading them back from Cloud Logging would need
+# a project-level logging role; this needs none.
+_events = collections.deque(maxlen=PAGE_EVENTS)
+
+
+def clean_text(s):
+    """Plain, single-line text: no escape sequences or control characters, IPs redacted, capped."""
+    s = ANSI_RE.sub("", s.replace("\t", " "))
+    s = CTRL_RE.sub("", s)[:MAX_LOG_TEXT * 4]
+    s = IP4_RE.sub("[ip]", IP6_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", s)))
+    return s if len(s) <= MAX_LOG_TEXT else s[:MAX_LOG_TEXT - 1] + "\u2026"
+
+
+def note(level, msg):
+    """Log a problem (Cloud Logging, as before) and keep it for the owner's log viewer."""
+    print(msg)
+    _events.append(["page", level if level in LOG_LEVELS else "error",
+                    clean_text(time.strftime("[%H:%M:%S] ", time.gmtime()) + str(msg))])
+
+
+def clean_logs(v):
+    if not isinstance(v, dict) or v.get("v") != 1 or not _int(v.get("at"), 1, 2**40):
+        return None
+    rows, chars = [], 0
+    lines = v.get("lines") if isinstance(v.get("lines"), list) else []
+    for row in lines[-MAX_LOG_ROWS:]:
+        if not (isinstance(row, list) and len(row) == 3 and row[0] in LOG_SOURCES and row[1] in LOG_LEVELS
+                and isinstance(row[2], str)):
+            continue
+        text = clean_text(row[2])
+        if not text.strip():
+            continue
+        chars += len(text)
+        if chars > MAX_LOG_CHARS:
+            break
+        rows.append([row[0], row[1], text])
+    return {"at": v["at"], "lines": rows}
+
+
+def logs_view(role):
+    if role != "owner":
+        return _bad("Only the owner can read the logs.", 403)
+    inst = get_instance()
+    running = inst.get("status") == "RUNNING"
+    with _guest_lock:
+        _logs_cache[0] = time.time()  # the next guest read (at most one per 10 s) brings the log tail too
+    if running:
+        guest_state()
+    with _guest_lock:
+        logs = _logs_cache[1]
+    live = bool(logs and running and time.time() - logs["at"] < STATE_FRESH
+                and logs["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
+    return 200, {"at": logs["at"] if logs else None, "live": live, "running": running,
+                 "lines": (logs["lines"] if logs else []) + list(_events)}
 
 
 # --------------------------------------------------------------------------
@@ -1035,7 +1129,7 @@ def players_change(role, body):
         try:
             canonical = mojang_lookup(name)
         except (requests.RequestException, ValueError) as exc:
-            print(f"mojang lookup: {exc}")
+            note("warn", f"mojang lookup: {exc}")
             canonical, note = name, " (Couldn't reach Mojang to check the name.)"
         if canonical is None:
             return _bad("Mojang has no account with that name.", 404)
@@ -1152,7 +1246,7 @@ ACTIONS = {
     "/api/world/delete": world_delete,
     "/api/players": players_change,
 }
-ROUTES = ({("GET", "/api/status"), ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin")}
+ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin")}
           | {("POST", p) for p in ACTIONS})
 
 
@@ -1210,6 +1304,8 @@ def _dispatch(request, path, role):
     try:
         if path == "/api/status":
             return 200, describe(get_instance(), role)
+        if path == "/api/logs":
+            return logs_view(role)
         if path == "/api/start":
             return start_vm(role)
         if path == "/api/stop":
@@ -1221,10 +1317,10 @@ def _dispatch(request, path, role):
             return 400, {"error": "Bad request."}
         return ACTIONS[path](role, body)
     except OpTimeout as exc:
-        print(f"operation timeout: {exc}")
+        note("error", f"operation timeout: {exc}")
         return 504, {"error": "Google Cloud is still working on it. Refresh in a minute."}
     except ComputeError as exc:
-        print(f"compute error: {exc}")
+        note("error", f"compute error: {exc}")
         return 502, {"error": "Google Cloud refused the request; check the function logs."}
 
 
