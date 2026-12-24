@@ -355,6 +355,7 @@ class Character(unittest.TestCase):
         html = read("index.html").decode()
         self.assertLess(html.index("/static/app.js"), html.index("/static/character.js"))  # it reads app.js's S and KEY
         self.assertLess(html.index("/static/hearts.js"), html.index("/static/character.js"))
+        self.assertIn('class="grp hide" id="charGrp"', html)   # hidden until character.js runs
         for needed in ('id="scene"', 'data-key="character"', 'id="meForm"', 'id="meName"', 'id="playHint"'):
             self.assertIn(needed, html)
 

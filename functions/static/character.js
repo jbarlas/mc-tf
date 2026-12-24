@@ -815,8 +815,8 @@ function placeDog(quiet) {
 const input = { keys: new Set(), jumpHeld: false, jumpTap: false, goal: null, hold: false, goalT: 0, sneak: false, last: -12 };   // starts in ambient mode
 const auto = { dir: 1, t: 0, pause: 0, nextPause: 9, stuckT: 0, stuckX: 0, tries: 0 };
 let hearts = [];
-let clock = 0, flash = 0, restFrames = 0;
-const AMBIENT_AFTER = 12, REST_AFTER = 300;   // seconds without input: stroll on its own; later, stand still and redraw slowly
+let clock = 0, flash = 0, restFrames = 0, draws = 0;
+const AMBIENT_AFTER = 12, REST_AFTER = 300, IDLE_FPS = 30;   // seconds without input: stroll on its own; later, stand still and redraw slowly
 function titleShown() { return document.getElementById("titleScreen").classList.contains("on"); }
 function typingTarget(a) { return a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable); }
 function sceneOn() { return typeof sceneActive !== "function" || sceneActive(); }   // the live page can switch this scene off
@@ -825,6 +825,7 @@ const WALK_KEYS = { a: -1, arrowleft: -1, d: 1, arrowright: 1 }, SNEAK_KEYS = { 
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || !controlsAllowed()) return;
   const k = e.key.toLowerCase(), a = document.activeElement, onScene = !a || a === document.body || a === cv;
+  if (k.startsWith("arrow") && !onScene) return;   // with a button focused the arrow keys keep scrolling the page; letters still walk
   if (k in WALK_KEYS) { input.keys.add(k); input.goal = null; }
   else if (k === "w" || k === "arrowup" || (k === " " && onScene)) { if (!e.repeat) input.jumpTap = true; input.jumpHeld = true; input.keys.add(k); }
   else if (k in SNEAK_KEYS) { input.keys.add(k); input.sneak = false; }   // held = sneak (a key also ends a sneak switched on by a swipe)
@@ -1047,9 +1048,11 @@ function frame(now) {
   raf = requestAnimationFrame(frame);
   const resting = clock - input.last > REST_AFTER;
   if (resting && ++restFrames % 6) return;                      // nothing scrolls while resting: about 10 redraws a second
+  const idle = clock - input.last > AMBIENT_AFTER;              // strolling on its own: 30 frames a second is plenty, and kinder to batteries
+  if (idle && !resting && lastNow && now - lastNow < 1000 / IDLE_FPS - 3) return;
   const raw = lastNow ? (now - lastNow) / 1000 : 1 / 60; lastNow = now;
-  if (!resting && raw < 0.25) { stats.frames++; stats.sum += raw; if (raw > 0.034) stats.slow++; if (raw > stats.worst) stats.worst = raw; }
-  advance(raw > 0.25 ? 1 / 60 : Math.min(raw, 0.05));
+  if (!idle && raw < 0.25) { stats.frames++; stats.sum += raw; if (raw > 0.034) stats.slow++; if (raw > stats.worst) stats.worst = raw; }
+  draws++; advance(raw > 0.25 ? 1 / 60 : Math.min(raw, 0.05));
 }
 function restartLoop() {
   cancelAnimationFrame(raf); raf = 0; lastNow = 0;
@@ -1177,12 +1180,13 @@ el("meForm").addEventListener("submit", (e) => {
 });
 try { const me = localStorage.getItem("mc-me") || ""; if (NAME_OK.test(me)) myName = me; } catch (e) { /* private mode */ }
 el("meName").value = myName;
+el("charGrp").classList.remove("hide");   // the switch only shows once this script is running
 // On unless this browser chose otherwise; with the device's reduce-motion setting, off unless chosen.
 const choice = storedChoice();
 setCharacter(choice ? choice === "on" : !reduceMQ.matches);
 if (typeof syncScene === "function") syncScene();
 // For the browser tests (read-only views of the scene's state, and a manual step).
 window.Character = { probe, isOn: () => characterOn, name: () => myName, hasSkin: () => partsFor(myName) !== explorerParts,
-  test: { player, dog, cam, input, advance, surfaceRow, placeDog, snapCamera, wake, hearts: () => hearts.length } };
+  test: { player, dog, cam, input, advance, surfaceRow, placeDog, snapCamera, wake, hearts: () => hearts.length, draws: () => { const n = draws; draws = 0; return n; } } };
 
 })();

@@ -37,10 +37,11 @@ el("meForm").addEventListener("submit", (e) => {
 });
 try { const me = localStorage.getItem("mc-me") || ""; if (NAME_OK.test(me)) myName = me; } catch (e) { /* private mode */ }
 el("meName").value = myName;
+el("charGrp").classList.remove("hide");   // the switch only shows once this script is running
 // On unless this browser chose otherwise; with the device's reduce-motion setting, off unless chosen.
 const choice = storedChoice();
 setCharacter(choice ? choice === "on" : !reduceMQ.matches);
 if (typeof syncScene === "function") syncScene();
 // For the browser tests (read-only views of the scene's state, and a manual step).
 window.Character = { probe, isOn: () => characterOn, name: () => myName, hasSkin: () => partsFor(myName) !== explorerParts,
-  test: { player, dog, cam, input, advance, surfaceRow, placeDog, snapCamera, wake, hearts: () => hearts.length } };
+  test: { player, dog, cam, input, advance, surfaceRow, placeDog, snapCamera, wake, hearts: () => hearts.length, draws: () => { const n = draws; draws = 0; return n; } } };

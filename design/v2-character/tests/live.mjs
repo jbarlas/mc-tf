@@ -14,10 +14,13 @@ const typeName = (p, n) => p.eval(`(() => { document.getElementById("sceneBtn").
 { const p = await launch({ width: 1280, height: 800 }); await p.goto(KEYED, READY); await sleep(600);
   ok("on by default: the character scene shows and the first scene rests", (await p.eval("Character.isOn() && document.body.classList.contains('character')")) && (await shown(p, "scene")) && !(await shown(p, "bg")) && !(await shown(p, "fg")) && (await p.eval("raf")) === 0);
   ok("the page itself still works (status arrived)", await p.waitFor("document.getElementById('statusText').textContent !== 'LOADING...'").then(() => true, () => false), await p.eval("document.getElementById('statusText').textContent"));
-  ok("settings show WALK AROUND pressed and the name field", await p.eval(`(document.getElementById("sceneBtn").click(), document.querySelector('[data-key="character"] [data-v="on"]').getAttribute("aria-pressed") === "true" && !document.getElementById("meGrp").classList.contains("hide"))`));
+  ok("settings show WALK AROUND pressed and the name field", await p.eval(`(document.getElementById("sceneBtn").click(), !document.getElementById("charGrp").classList.contains("hide") && document.getElementById("scene").getAttribute("role") === "img" && document.querySelector('[data-key="character"] [data-v="on"]').getAttribute("aria-pressed") === "true" && !document.getElementById("meGrp").classList.contains("hide"))`));
   await p.eval(`document.querySelector("#sceneScreen [data-done]").click(); 0`);
   const x0 = await px(p); await p.keyDown("d"); await sleep(700); await p.keyUp("d"); const x1 = await px(p);
   ok("keys walk the character", x1 > x0 + 25, (x1 - x0).toFixed(1) + " px");
+  await p.eval("document.getElementById('sceneBtn').focus()"); await sleep(500); const b0 = await px(p); await p.keyDown("ArrowRight"); await sleep(300); await p.keyUp("ArrowRight"); const b1 = await px(p);
+  await p.keyDown("d"); await sleep(500); await p.keyUp("d"); const b2 = await px(p); await p.eval("document.activeElement.blur()");
+  ok("with a button focused, arrow keys are left to the page; letters still walk", b1 === b0 && b2 > b1 + 8, (b1 - b0).toFixed(1) + " / " + (b2 - b1).toFixed(1));
   await p.keyDown("Shift"); await sleep(250); const sneaking = await p.eval("Character.test.player.crouch"); await p.keyUp("Shift");
   ok("Shift sneaks", sneaking);
   const fps = await p.eval("(() => { const s = Character.probe().stats; return s.frames / s.sum; })()");
@@ -33,6 +36,11 @@ const typeName = (p, n) => p.eval(`(() => { document.getElementById("sceneBtn").
   await p.goto(KEYED, READY); await p.waitFor("Character.hasSkin()");
   ok("a later visit remembers the name, the skin and the scene", (await p.eval("Character.name()")) === "Lefty_Lou" && (await p.eval("Character.probe().kind")) === "island");
 
+  await p.eval("Character.test.input.last = -100"); await sleep(300);
+  await p.eval("Character.test.draws()"); await p.eval("(window.__n = 0, requestAnimationFrame(function f() { window.__n++; requestAnimationFrame(f); }), 0)"); await sleep(1000);
+  const strolled = await p.eval("Character.probe().auto"), shownFrames = await p.eval("window.__n"), drawn = await p.eval("Character.test.draws()");
+  ok("left alone it strolls at about 30 frames a second, not the display rate", strolled && drawn > 20 && drawn < 40 && shownFrames > 50, drawn + " draws in " + shownFrames + " display frames");
+  await p.eval("Character.test.wake()");
   await setting(p, "character", "off"); await sleep(300);
   const o0 = await px(p); await p.keyDown("d"); await sleep(400); await p.keyUp("d");
   ok("OFF: the first scene is back and running, the character is gone and still", !(await p.eval("Character.isOn()")) && !(await shown(p, "scene")) && (await shown(p, "bg")) && (await shown(p, "fg")) && (await p.eval("raf")) !== 0 && (await px(p)) === o0 && (await p.eval("document.getElementById('meGrp').classList.contains('hide')")));

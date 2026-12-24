@@ -19,7 +19,7 @@
 <body>
 <canvas id="bg" aria-hidden="true"></canvas>
 <canvas id="fg" aria-label="A little dog sits in the scene. Tap it for a surprise."></canvas>
-<canvas id="scene" tabindex="0" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>
+<canvas id="scene" tabindex="0" role="img" aria-label="A little world you can walk around in. Arrow keys or A and D walk, Space jumps, Shift sneaks. Tap the dog for a surprise."></canvas>
 
 <!-- ================= TITLE SCREEN ================= -->
 <main class="screen title-screen on" id="titleScreen">
@@ -125,7 +125,7 @@
     <div class="grp"><span>MOTION</span><div class="opts" data-key="motion">
       <button class="btn" data-v="animate">ANIMATE</button><button class="btn" data-v="reduced">REDUCED</button></div>
       <p class="note" id="motionNote"></p></div>
-    <div class="grp"><span>CHARACTER</span><div class="opts" data-key="character">
+    <div class="grp hide" id="charGrp"><span>CHARACTER</span><div class="opts" data-key="character">
       <button class="btn" data-v="on">WALK AROUND</button><button class="btn" data-v="off">OFF</button></div></div>
     <div class="grp" id="meGrp"><span>YOUR CHARACTER</span>
       <form class="addrow" id="meForm" novalidate>
