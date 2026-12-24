@@ -150,8 +150,10 @@ class AgentDoc(unittest.TestCase):
         try:
             a.logs_step()
             a.logs_step()  # too soon: nothing sent
+            # urlopen is patched for the whole process, so another test's leftover thread can show up
+            # here (a backup report did): count only this channel's requests.
+            sent = [r for r in sent if r.full_url.endswith("/guest-attributes/mclog/tail")]
             self.assertEqual(len(sent), 1)
-            self.assertTrue(sent[0].full_url.endswith("/guest-attributes/mclog/tail"))
             self.assertEqual(sent[0].get_method(), "PUT")
             self.assertEqual(json.loads(sent[0].data)["lines"], [["mc", "info", V + "hello"]])
             a._logs["mono"] = None
