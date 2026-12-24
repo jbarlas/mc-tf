@@ -4,13 +4,13 @@ This is a small, private start page for a friends-only Minecraft server ("milkbu
 
 ## Google sign-in
 
-Signing in with Google is optional and only used to check whether you are the server's owner or a moderator. The page asks Google only for your basic profile (email address and name). It compares your email with the owner and moderator lists and then keeps a signed session cookie for about an hour. Your Google account details are not stored in any database, sold or shared with anyone.
+Signing in with Google is optional and only used to check whether you are the server's owner or a moderator. The page asks Google only for your email address. It compares your email with the owner and moderator lists, then keeps the sign-in Google returns (which contains your email address) in a cookie for about an hour. The server itself stores nothing about your Google account, and nothing is sold or shared with anyone.
 
 ## What the page keeps
 
-- **Cookie:** one session cookie (`__session`) that lasts about an hour, used for sign-in and to protect the sign-in step.
-- **Your browser's local storage:** your scene and character choices, the page link if you choose to have this device remember it, and timings used to estimate startup progress. These never leave your browser, and "Forget this link on this device" or clearing site data removes them.
-- **Server records:** the Minecraft server keeps its usual game data (your Minecraft name, world data and server logs). The page shows recent activity, such as who started or stopped the server, to the owner and moderators.
+- **Cookie:** one cookie (`__session`) that lasts about an hour. During a sign-in it briefly holds a random value to protect that step; after sign-in it holds Google's sign-in.
+- **Your browser's local storage:** your scene and character choices, your Minecraft name (if you enter one), the page link (kept automatically once it works; "Forget this link on this device" removes it), and timings used to estimate startup progress. Clearing this site's data removes all of it. Your Minecraft name is sent to the server, which looks up your skin with Mojang.
+- **Server records:** the Minecraft server keeps its usual game data (your Minecraft name, world data and server logs). The page shows the owner and moderators per-player activity (online now, last seen, play time) and recent server logs, with IP addresses hidden.
 - **Hosting logs:** Google Cloud and Firebase keep standard request logs (such as IP addresses and times) for security and troubleshooting, under Google's own retention rules.
 
 ## Questions or removal
