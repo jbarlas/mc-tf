@@ -425,7 +425,7 @@ function drawDog(g, x, y, facing, mode, frame, wag) {
   for (const [rx, ry, w, h, k] of dogRects(mode, frame, wag)) { g.fillStyle = DOGC[k] || k; g.fillRect(rx, ry, w, h); }
   g.restore();
 }
-function drawHeart(g, x, y, a) { g.globalAlpha = a; g.fillStyle = "#ff6b8a"; [[1, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [1, 2], [2, 2], [3, 2], [2, 3]].forEach(([i, j]) => g.fillRect(Math.round(x) + i, Math.round(y) + j, 1, 1)); g.globalAlpha = 1; }
+// Hearts: sprite, timing and drawing live in hearts.js (shared with the v2 prototype).
 
 // ---------------------------------------------------------------- loop
 let clock = 0, camX = 0, raf = 0, lastFrame = 0, lastStep = 0, hearts = [];
@@ -450,7 +450,7 @@ function update(dt) {
   dog.facing = (clock % 9) > 7.6 ? -1 : 1;
   const t = clock - dog.hopT;   // tap: one happy hop
   dog.hopY = t >= 0 && t < 0.5 ? -Math.round(Math.sin(t / 0.5 * Math.PI) * 10) : 0;
-  hearts = hearts.filter((h) => (h.t += dt) < 1.6);
+  hearts = stepHearts(hearts, dt);
 }
 
 function paint(dt) {
@@ -474,7 +474,7 @@ function paint(dt) {
   const mode = night && S.motion && !happy && (clock % 40) > 12 ? "sleep" : "sit";
   drawDog(fx, dog.x - camX, dog.y + dog.hopY, dog.facing, mode, 0, S.motion && Math.floor(clock * (happy ? 12 : 4)) % 2 === 1);
   if (mode === "sleep") { const zt = (clock % 3) / 3; fx.globalAlpha = 1 - zt; fx.fillStyle = "#e6ecff"; const zx = Math.round(dog.x - camX + 6 + zt * 4), zy = Math.round(dog.y - 10 - zt * 10); fx.fillRect(zx, zy, 3, 1); fx.fillRect(zx + 1, zy + 1, 1, 1); fx.fillRect(zx, zy + 2, 3, 1); fx.globalAlpha = 1; }
-  hearts.forEach((h) => drawHeart(fx, h.x - camX + Math.sin(h.t * 6 + h.p) * 3, h.y - h.t * 26, 1 - h.t / 1.6));
+  drawHearts(fx, hearts, camX);
 }
 function drawFire(x, y) {
   bx.fillStyle = "#5a3a1e"; bx.fillRect(x + 2, y - 3, 12, 3); bx.fillStyle = "#6b4626"; bx.fillRect(x + 4, y - 5, 8, 2);
@@ -533,11 +533,16 @@ fgc.addEventListener("pointermove", (ev) => { const [x, y] = toLow(ev); fgc.styl
 fgc.addEventListener("pointerdown", (ev) => { const [x, y] = toLow(ev); if (onDog(x, y)) egg(); });
 function egg() {
   dog.hopT = clock;
-  for (let i = 0; i < 5; i++) hearts.push({ x: dog.x - 7 + i * 3, y: dog.y - 16, t: -i * 0.12, p: i });
+  hearts = hearts.concat(heartBurst(dog.x, dog.y - 15, Math.random));
   const toast = document.getElementById("egg");
   toast.textContent = "Good dog!";
   toast.hidden = false; setTimeout(() => (toast.hidden = true), 2200);
-  if (!animating()) { update(0); paint(0); }
+  if (!animating()) {
+    // Reduced motion / paused: one still frame with the hearts shown, then clear them.
+    hearts.forEach((h) => (h.t = 0.1));
+    update(0); paint(0);
+    setTimeout(() => { hearts = []; if (!animating()) paint(0); }, HEART_BURST.life * 1000);
+  }
 }
 
 // ---------------------------------------------------------------- title art: our own block lettering

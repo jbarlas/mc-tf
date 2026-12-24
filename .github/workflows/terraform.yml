@@ -22,6 +22,7 @@ jobs:
           bash -n scripts/autooff.sh scripts/shutdown.sh scripts/tf.sh
           python3 -m py_compile functions/main.py scripts/mc-agent.py scripts/make-favicon.py
           node --check functions/static/title.js
+          node --check functions/static/hearts.js
           node --check functions/static/app.js
           node --check functions/static/scene.js
       - name: Unit tests (no cloud access; Google modules are stubbed)
