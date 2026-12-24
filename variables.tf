@@ -1,6 +1,44 @@
 variable "gcp_project" {
-  description = "The GCP project ID"
+  description = "ID of the dedicated personal GCP project for this server."
   type        = string
+}
+
+variable "expected_project_number" {
+  description = "Numeric project number of gcp_project (`gcloud projects describe ID --format='value(projectNumber)'`). Terraform refuses to run if the credentials resolve a different project."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.expected_project_number))
+    error_message = "expected_project_number is the numeric project number, not the ID."
+  }
+}
+
+variable "google_access_token" {
+  description = "OAuth access token from the `personal` gcloud configuration. Set by scripts/tf.sh (TF_VAR_google_access_token); never put it in a file."
+  type        = string
+  sensitive   = true
+  nullable    = false
+
+  validation {
+    condition     = length(var.google_access_token) > 0
+    error_message = "Run Terraform through ./scripts/tf.sh so it uses the `personal` gcloud configuration."
+  }
+}
+
+variable "billing_account" {
+  description = "Billing account ID the budget is attached to (XXXXXX-XXXXXX-XXXXXX). Keep it in terraform.tfvars."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9A-Fa-f]{6}-[0-9A-Fa-f]{6}-[0-9A-Fa-f]{6}$", var.billing_account))
+    error_message = "billing_account looks like 012345-6789AB-CDEF01."
+  }
+}
+
+variable "gcloud_configuration" {
+  description = "gcloud configuration name used in the helper command outputs."
+  type        = string
+  default     = "personal"
 }
 
 variable "gcp_region" {
@@ -22,15 +60,21 @@ variable "machine_type" {
 }
 
 variable "spot" {
-  description = "Use a Spot VM (much cheaper, but GCP may stop it at any time)."
+  description = "Run as a Spot VM (about 60-70% cheaper; GCP may stop it). The start page falls back to standard for a session when Spot capacity is unavailable."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "boot_disk_gb" {
   description = "Boot disk size (OS + Docker images only; the world is on its own disk)."
   type        = number
-  default     = 20
+  default     = 10
+}
+
+variable "boot_disk_type" {
+  description = "Boot disk type. pd-standard is cheapest; it only holds the OS and Docker images."
+  type        = string
+  default     = "pd-standard"
 }
 
 variable "world_disk_gb" {
@@ -48,13 +92,13 @@ variable "enable_snapshots" {
 variable "snapshot_retention_days" {
   description = "How many days of daily world snapshots to keep."
   type        = number
-  default     = 7
+  default     = 3
 }
 
 variable "mc_image" {
-  description = "Container image. Match the Java tag to mc_version: java17 for 1.17-1.20.4, java21 for 1.20.5+."
+  description = "Container image, pinned to an exact release and digest (mc-monitor ships inside it). Match the Java tag to mc_version: java17 for 1.17-1.20.4, java21 for 1.20.5+. To upgrade, pick a dated tag from Docker Hub and its digest."
   type        = string
-  default     = "itzg/minecraft-server:java17"
+  default     = "itzg/minecraft-server:2026.12.1-java17@sha256:62c1dec57d1f530ba0974ca60ee621e9e6a56137fe8aef02deee7399ccfd12e1"
 }
 
 variable "mc_type" {
@@ -88,7 +132,99 @@ variable "mc_difficulty" {
 }
 
 variable "whitelist" {
-  description = "Minecraft usernames allowed to join. Empty list = anyone can join."
+  description = "Minecraft usernames allowed to join (enforced; synced to the server on each boot). Keep real names in terraform.tfvars only."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.whitelist) > 0
+    error_message = "Set at least one username: the server always enforces its whitelist."
+  }
+
+  validation {
+    condition     = alltrue([for u in var.whitelist : can(regex("^[A-Za-z0-9_]{3,16}$", u))])
+    error_message = "Minecraft usernames are 3-16 characters of letters, digits and underscores."
+  }
+}
+
+variable "subnet_cidr" {
+  description = "IP range of the dedicated minecraft-subnet."
+  type        = string
+  default     = "10.10.0.0/24"
+}
+
+variable "mc_port" {
+  description = "Public game port. 25565 is the default; a random high port dodges most internet-wide scanners."
+  type        = number
+  default     = 25565
+
+  validation {
+    condition     = var.mc_port >= 1024 && var.mc_port <= 65535 && var.mc_port != 25575
+    error_message = "Use a port in 1024-65535 other than 25575 (RCON)."
+  }
+}
+
+variable "autostop_idle_minutes" {
+  description = "Stop the server (and power the VM off) after this many minutes with nobody online."
+  type        = number
+  default     = 15
+}
+
+variable "autostop_init_minutes" {
+  description = "After a start, how long to wait for the first player before stopping. Counted from when the server is listening, so Forge installs don't eat into it."
+  type        = number
+  default     = 30
+}
+
+variable "start_cooldown_minutes" {
+  description = "Minimum minutes between starts from the friend link."
+  type        = number
+  default     = 5
+}
+
+variable "max_starts_per_hour" {
+  description = "Maximum starts per hour from the friend link (the owner link is exempt)."
+  type        = number
+  default     = 4
+}
+
+variable "start_token" {
+  description = "Optional: your own secret for the start link. Empty = generated by Terraform."
+  type        = string
+  default     = ""
+  sensitive   = true
+
+  validation {
+    condition     = length(var.start_token) == 0 || length(var.start_token) >= 24
+    error_message = "Use at least 24 random characters (or leave empty to generate one)."
+  }
+}
+
+variable "owner_token" {
+  description = "Optional: your own secret for the owner link. Empty = generated by Terraform."
+  type        = string
+  default     = ""
+  sensitive   = true
+
+  validation {
+    condition     = length(var.owner_token) == 0 || length(var.owner_token) >= 24
+    error_message = "Use at least 24 random characters (or leave empty to generate one)."
+  }
+}
+
+variable "budget_amount" {
+  description = "Monthly budget (whole units of budget_currency). Alerts at 50% and 90%; at 100% the VM is force-stopped."
+  type        = number
+  default     = 15
+}
+
+variable "budget_currency" {
+  description = "Currency of the billing account."
+  type        = string
+  default     = "USD"
+}
+
+variable "budget_alert_emails" {
+  description = "Extra e-mail addresses for budget alerts (billing account admins always get them). Keep in terraform.tfvars."
   type        = list(string)
   default     = []
 }

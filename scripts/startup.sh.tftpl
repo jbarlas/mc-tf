@@ -1,10 +1,38 @@
 #!/bin/bash
 # Runs as root on EVERY boot (GCE startup-script). Safe to re-run.
 # Rendered by terraform's templatefile(): only $${...} is terraform syntax here,
-# so shell variables are written as $NAME (no braces).
+# so shell variables are written as $NAME (no braces). Compose env values are
+# JSON-quoted (valid YAML) with "$" doubled so compose doesn't interpolate them.
 set -euo pipefail
 exec > >(tee -a /var/log/mc-startup.log) 2>&1
 echo "=== mc startup $(date -Is) ==="
+
+# --- 0. Auto-off watcher (installed first, so a failure below still ends -----
+# with the VM powering itself off instead of billing forever). See autooff.sh.
+rm -f /run/mc-autooff.armed
+cat > /usr/local/sbin/mc-autooff <<'MC_AUTOOFF_SCRIPT'
+${autooff_script}
+MC_AUTOOFF_SCRIPT
+chmod 0755 /usr/local/sbin/mc-autooff
+cat > /etc/systemd/system/mc-autooff.service <<'EOF'
+[Unit]
+Description=Power the VM off when the Minecraft server has stopped
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/mc-autooff
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+# Enabled at boot as a backstop (if this script never ran, the 30-min safety
+# net still applies); restarted here to load the fresh copy. The "armed"
+# marker lives in /run, so it is always absent at boot.
+systemctl enable mc-autooff
+systemctl restart mc-autooff
 
 # --- 1. Mount the persistent world disk -----------------------------------
 DEV=/dev/disk/by-id/google-world
@@ -49,14 +77,16 @@ services:
   mc:
     image: ${mc_image}
     container_name: mc
-    restart: unless-stopped
+    # on-failure: crashes are retried, but autostop's clean exit is not (which
+    # is what lets mc-autooff power the VM off).
+    restart: on-failure:3
     ports:
-      - "25565:25565"
+      - "${mc_port}:25565"   # game port only; RCON (25575) is never published
     tty: true
     stdin_open: true
     environment:
 %{ for k, v in mc_env ~}
-      ${k}: "${v}"
+      ${k}: ${jsonencode(replace(v, "$", "$$"))}
 %{ endfor ~}
     volumes:
       - /mnt/world/data:/data
@@ -66,4 +96,6 @@ EOF
 # --- 4. Start the server ---------------------------------------------------
 docker compose -f "$MNT/compose.yml" pull
 docker compose -f "$MNT/compose.yml" up -d
-echo "=== mc server started ==="
+# Arm the fast auto-off path now that this boot's container is running.
+touch /run/mc-autooff.armed
+echo "=== mc server started; auto-off armed ==="

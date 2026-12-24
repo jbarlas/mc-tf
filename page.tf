@@ -1,0 +1,299 @@
+// Start page: a tiny 2nd-gen Cloud Function (a Cloud Run service underneath)
+// that shows the VM's status and address and can start it. See functions/main.py.
+
+// ---- Tokens (Secret Manager) -----------------------------------------------
+// Generated here unless you supply your own. They end up in Terraform state,
+// which is why state lives in a private bucket (README "Security model").
+
+resource "random_password" "start_token" {
+  length  = 32
+  special = false
+}
+
+resource "random_password" "owner_token" {
+  length  = 32
+  special = false
+}
+
+locals {
+  start_token = var.start_token != "" ? var.start_token : random_password.start_token.result
+  owner_token = var.owner_token != "" ? var.owner_token : random_password.owner_token.result
+}
+
+resource "google_secret_manager_secret" "start_token" {
+  secret_id = "mc-start-token"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "start_token" {
+  secret      = google_secret_manager_secret.start_token.id
+  secret_data = local.start_token
+
+  lifecycle {
+    precondition {
+      condition     = local.start_token != local.owner_token
+      error_message = "start_token and owner_token must differ, or every friend would be the owner."
+    }
+  }
+}
+
+resource "google_secret_manager_secret" "owner_token" {
+  secret_id = "mc-owner-token"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "owner_token" {
+  secret      = google_secret_manager_secret.owner_token.id
+  secret_data = local.owner_token
+}
+
+// ---- Least-privilege identity ----------------------------------------------
+
+resource "google_service_account" "page" {
+  account_id   = "mc-start-page"
+  display_name = "Minecraft start page"
+  depends_on   = [google_project_service.apis]
+}
+
+// Granted on the one VM only (instance-level IAM), not the project.
+// setScheduling: switch Spot/standard before a start (Spot fallback).
+// setLabels: clear the budget lock when the owner starts the server.
+resource "google_project_iam_custom_role" "instance_control" {
+  role_id     = "minecraftInstanceControl"
+  title       = "Minecraft VM start/stop"
+  description = "Get, start, stop and reschedule the Minecraft VM (bound on that instance only)."
+  permissions = [
+    "compute.instances.get",
+    "compute.instances.setLabels",
+    "compute.instances.setScheduling",
+    "compute.instances.start",
+    "compute.instances.stop",
+  ]
+}
+
+resource "google_compute_instance_iam_member" "page" {
+  instance_name = google_compute_instance.minecraft_server_instance.name
+  zone          = var.gcp_zone
+  role          = google_project_iam_custom_role.instance_control.id
+  member        = "serviceAccount:${google_service_account.page.email}"
+}
+
+// Operations cannot carry their own IAM policy, so reading them is the one
+// project-level grant: it lets the page wait for a start to finish and see
+// whether it failed for lack of Spot capacity. It reveals operation status only.
+resource "google_project_iam_custom_role" "operations_read" {
+  role_id     = "minecraftOperationsRead"
+  title       = "Read zonal operations"
+  description = "Lets the Minecraft start page poll the result of its own start/stop requests."
+  permissions = ["compute.zoneOperations.get"]
+}
+
+resource "google_project_iam_member" "page_operations" {
+  project = var.gcp_project
+  role    = google_project_iam_custom_role.operations_read.id
+  member  = "serviceAccount:${google_service_account.page.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "page_start_token" {
+  secret_id = google_secret_manager_secret.start_token.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.page.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "page_owner_token" {
+  secret_id = google_secret_manager_secret.owner_token.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.page.email}"
+}
+
+// ---- Function source (shared with budget.tf) -------------------------------
+
+data "archive_file" "functions" {
+  type        = "zip"
+  source_dir  = "${path.module}/functions"
+  output_path = "${path.module}/.build/functions.zip" // gitignored
+  excludes    = ["__pycache__", ".venv"]
+}
+
+resource "random_id" "functions_src" {
+  byte_length = 4
+}
+
+resource "google_storage_bucket" "functions_src" {
+  // Random suffix: the bucket name doesn't reveal the project ID.
+  name                        = "mc-functions-src-${random_id.functions_src.hex}"
+  location                    = var.gcp_region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = true
+
+  lifecycle_rule {
+    condition {
+      age = 30
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_storage_bucket_object" "functions" {
+  // Content-addressed, so a code change redeploys the functions.
+  name   = "functions-${data.archive_file.functions.output_md5}.zip"
+  bucket = google_storage_bucket.functions_src.name
+  source = data.archive_file.functions.output_path
+}
+
+// Our own image repository for the two functions, with a cleanup policy, so
+// old builds don't pile up past the 0.5 GB free tier (the auto-created
+// gcf-artifacts repository has none).
+resource "google_artifact_registry_repository" "functions" {
+  repository_id = "mc-functions"
+  location      = var.gcp_region
+  format        = "DOCKER"
+  description   = "Images built for the Minecraft start page and budget functions"
+
+  cleanup_policy_dry_run = false
+  cleanup_policies {
+    id     = "keep-latest"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 2
+    }
+  }
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+    condition {
+      older_than = "604800s" // 7 days; the KEEP rule always protects the newest 2
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+// Dedicated build identity for both functions instead of the default compute
+// service account (which has Editor in a project without an organization).
+// It can write build logs, push to our repository, and read function source:
+// our source bucket and the gcf-v2-sources-* bucket Cloud Functions copies it
+// into. It cannot read any other bucket (such as the Terraform state bucket).
+resource "google_service_account" "build" {
+  account_id   = "mc-functions-build"
+  display_name = "Minecraft functions build"
+  depends_on   = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "build_logs" {
+  project = var.gcp_project
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.build.email}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "build_push" {
+  project    = var.gcp_project
+  location   = var.gcp_region
+  repository = google_artifact_registry_repository.functions.name
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.build.email}"
+}
+
+resource "google_project_iam_member" "build_source" {
+  project = var.gcp_project
+  role    = "roles/storage.objectViewer"
+  member  = "serviceAccount:${google_service_account.build.email}"
+
+  condition {
+    title       = "function-source-buckets-only"
+    description = "Only the function source bucket and Cloud Functions' gcf-v2-sources-* buckets."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.functions_src.name}\") || resource.name.startsWith(\"projects/_/buckets/gcf-v2-sources-\")"
+  }
+}
+
+// ---- The page itself -------------------------------------------------------
+
+resource "google_cloudfunctions2_function" "page" {
+  name     = "mc-start-page"
+  location = var.gcp_region
+
+  build_config {
+    runtime           = "python312"
+    entry_point       = "page"
+    docker_repository = google_artifact_registry_repository.functions.id
+    service_account   = google_service_account.build.id
+    source {
+      storage_source {
+        bucket = google_storage_bucket.functions_src.name
+        object = google_storage_bucket_object.functions.name
+      }
+    }
+  }
+
+  service_config {
+    // One instance keeps the in-memory start limiter global; the VM's own
+    // lastStartTimestamp provides the cooldown across cold starts.
+    min_instance_count = 0
+    max_instance_count = 1
+    // Concurrency > 1 (needs a full vCPU) so status polls and a flood of 404s
+    // can't block each other or a running start. Still $0 idle at 0 instances.
+    max_instance_request_concurrency = 8
+    available_cpu                    = "1"
+    available_memory                 = "512M"
+    // Worst-case start chain in main.py is ~6 min of operation polling.
+    timeout_seconds                = 540
+    ingress_settings               = "ALLOW_ALL"
+    all_traffic_on_latest_revision = true
+    service_account_email          = google_service_account.page.email
+
+    environment_variables = {
+      PROJECT                = var.gcp_project
+      ZONE                   = var.gcp_zone
+      INSTANCE               = google_compute_instance.minecraft_server_instance.name
+      SPOT                   = tostring(var.spot)
+      MC_PORT                = tostring(var.mc_port)
+      START_COOLDOWN_SECONDS = tostring(var.start_cooldown_minutes * 60)
+      MAX_STARTS_PER_HOUR    = tostring(var.max_starts_per_hour)
+    }
+
+    // Read from Secret Manager when an instance starts; never in plain env.
+    // Pinned to the current version so rotating a token rolls out a new revision.
+    secret_environment_variables {
+      key        = "START_TOKEN"
+      project_id = var.gcp_project
+      secret     = google_secret_manager_secret.start_token.secret_id
+      version    = google_secret_manager_secret_version.start_token.version // new token => new revision
+    }
+    secret_environment_variables {
+      key        = "OWNER_TOKEN"
+      project_id = var.gcp_project
+      secret     = google_secret_manager_secret.owner_token.secret_id
+      version    = google_secret_manager_secret_version.owner_token.version
+    }
+  }
+
+  depends_on = [
+    google_project_iam_member.build_logs,
+    google_artifact_registry_repository_iam_member.build_push,
+    google_project_iam_member.build_source,
+    google_secret_manager_secret_version.start_token,
+    google_secret_manager_secret_version.owner_token,
+    google_secret_manager_secret_iam_member.page_start_token,
+    google_secret_manager_secret_iam_member.page_owner_token,
+  ]
+}
+
+// Anyone may load the page; the API answers only to a valid token.
+resource "google_cloud_run_v2_service_iam_member" "page_public" {
+  project  = var.gcp_project
+  location = var.gcp_region
+  name     = google_cloudfunctions2_function.page.service_config[0].service
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}

@@ -1,14 +1,21 @@
-# Copy to terraform.tfvars (gitignored) and fill in.
-gcp_project = "your-gcp-project-id"
-gcp_region  = "us-west1"
-gcp_zone    = "us-west1-a"
+# Copy to terraform.tfvars (gitignored) and fill in. Never commit the real file.
+gcp_project             = "your-minecraft-project-id"
+expected_project_number = "000000000000" # gcloud projects describe ID --format='value(projectNumber)'
+billing_account         = "000000-000000-000000"
+whitelist               = ["YourMinecraftName", "AFriend"]
 
 # Optional overrides (defaults shown in variables.tf)
-# machine_type  = "e2-standard-2"   # 8 GB RAM; e2-medium (4 GB) is tight for Forge
-# spot          = false             # true = ~60-70% cheaper, but can be stopped by GCP
-# mc_type       = "FORGE"
-# mc_version    = "1.20.1"
-# forge_version = ""                # empty = recommended build for mc_version
-# mc_memory     = "6G"              # ~75% of VM RAM
-# world_disk_gb = 20
-# whitelist     = ["YourMinecraftName", "AFriend"]
+# gcp_region            = "us-west1"
+# gcp_zone              = "us-west1-a"
+# machine_type          = "e2-standard-2"   # 8 GB RAM; e2-medium (4 GB) is tight for Forge
+# spot                  = true              # false = always a standard VM
+# mc_type               = "FORGE"
+# mc_version            = "1.20.1"
+# forge_version         = ""                # empty = recommended build for mc_version
+# mc_memory             = "6G"              # ~75% of VM RAM
+# mc_port               = 25565             # a random high port dodges most scanners
+# autostop_idle_minutes = 15
+# autostop_init_minutes = 30
+# world_disk_gb         = 20
+# budget_amount         = 15
+# budget_alert_emails   = ["you@example.com"]

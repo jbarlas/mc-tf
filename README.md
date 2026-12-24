@@ -1,119 +1,347 @@
 # Minecraft Terraform
 
-One-command Minecraft (Forge by default) server on **Google Cloud**, provisioned with Terraform.
-It started as a winter-2023 project to learn Terraform; this version keeps the world on its own
-persistent disk so it survives VM rebuilds, stop/start and image updates.
+An on-demand Minecraft server (Forge by default) on **Google Cloud**, provisioned with Terraform.
+It's off most of the time. Anyone with the secret **start link** can turn it on, and it powers
+itself off about 15 minutes after the last player leaves. At ~40 hours of play a month it costs
+**about $3–4**.
 
 ```
-players ──TCP 25565──▶ static IP ──▶ firewall ──▶ GCE VM (Debian 12)
-                                                   └─ Docker: itzg/minecraft-server
-                                                        └─ /data ──▶ /mnt/world ──▶ PD "minecraft-world" (daily snapshots)
+friend ──start link──▶ Cloud Run start page ──start/get──▶ GCE Spot VM (Debian 12, ephemeral IP)
+                       (status + current address)            └─ Docker: itzg/minecraft-server  (autostop)
+players ──TCP 25565──▶ firewall ─────────────────────────────▶   └─ /data ─▶ PD "minecraft-world" (snapshots, 3 days)
+                                                              mc-autooff: container stopped ─▶ VM powers off
+billing budget ─100%─▶ Pub/Sub ─▶ budget-stop function ─▶ force-stop + lock the VM
 ```
+
+## How it works for players
+
+1. **Start:** open the start link (`https://…run.app/#k=…`) and press **Start server**. The VM
+   boots in under a minute; Minecraft is ready 2–5 minutes later (longer on the very first boot
+   while Forge installs).
+2. **Join:** the page shows the address, e.g. `34.x.y.z`. In Minecraft, go to **Multiplayer › Direct
+   Connection** (or Add Server) and paste it. **The address changes every start**, so check the page each time.
+3. **Auto-off:** the server stops after 15 minutes with nobody online, or 30 minutes after a start if nobody
+   joins. The VM then powers itself off, so leaving it alone is all you need to do.
+4. If the page says *standard VM*, Spot capacity was unavailable that time. The server works the same, it
+   just costs a bit more per hour for that session.
+
+Only usernames on the whitelist can join (online mode, so real Mojang/Microsoft accounts only).
 
 ## What it creates
 
-| Resource | Purpose |
-|---|---|
-| `google_compute_address.minecraft_server_ip` | Static IP, so the server address never changes |
-| `google_compute_firewall.minecraft_firewall` | TCP 25565 open to players |
-| `google_compute_firewall.minecraft_ssh_iap` | SSH only through Identity-Aware Proxy |
-| `google_compute_disk.world` | **The world.** 20 GB pd-balanced, `prevent_destroy` |
-| `google_compute_resource_policy.world_snapshots` | Daily snapshots, 7 kept (toggle with `enable_snapshots`) |
-| `google_compute_instance.minecraft_server_instance` | e2-standard-2 VM; startup script mounts the disk, installs Docker, runs the server |
+| File | Resources | Purpose |
+|---|---|---|
+| `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP, no service account |
+| | `google_compute_disk.world` | **The world.** 20 GB pd-balanced, `prevent_destroy` |
+| | `google_compute_resource_policy.world_snapshots` | Daily snapshots, kept 3 days |
+| | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
+| | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
+| `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
+| `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
+| `main.tf` | providers, GCS backend, API enablement | |
 
-The startup script (`scripts/startup.sh.tftpl`) runs on **every boot** and is idempotent:
+On the VM, the startup script (`scripts/startup.sh.tftpl`) runs on **every boot** and is idempotent:
 
-1. It mounts the world disk, formatting it only if it's blank.
-2. It installs Docker on first boot.
-3. It regenerates `compose.yml` from your Terraform variables.
-4. It runs `docker compose up -d`.
+1. It installs and starts the **mc-autooff** watcher (`scripts/autooff.sh`).
+2. It mounts the world disk, formatting it only if it's blank.
+3. It installs Docker on first boot.
+4. It regenerates `compose.yml` from your Terraform variables.
+5. It runs `docker compose up -d`.
+6. It **arms** auto-off.
 
-A shutdown script stops the server cleanly so the world is saved before the VM powers off.
+The shutdown script stops the container cleanly so the world is saved on every power-off,
+including Spot preemption.
 
-## Prerequisites
+### Auto-off in detail
 
-- [Terraform](https://developer.hashicorp.com/terraform/install) ≥ 1.5 and the [gcloud CLI](https://cloud.google.com/sdk/docs/install)
-- A GCP project with billing enabled
+- The itzg image's `ENABLE_AUTOSTOP` stops the server when nobody is online. Its first timer
+  (`autostop_init_minutes`, 30) starts only once the server is listening, so a long Forge install
+  doesn't count against it.
+- When the container has exited cleanly and stayed down for 2 minutes, mc-autooff runs
+  `systemctl poweroff`, and the VM ends up `TERMINATED` (no compute billing).
+- **No loops and no early power-offs:**
+  - Auto-off is armed through a marker in `/run`, which is empty on every boot. The startup script creates
+    it only after this boot's container is up, so the exited container left over from the previous
+    session can't trigger a power-off.
+  - Nothing restarts the VM after a power-off except the start page.
+- **Safety net:** if the container hasn't run for 30 minutes for any reason (failed startup, crash
+  loop), the VM powers off anyway.
+- **Hung server:** if the container is running but the server hasn't answered a status ping for 60
+  minutes (a stuck Forge install, a frozen server), the VM powers off. Autostop never starts counting
+  in that state, so this rule covers it.
+- The watcher is also enabled at boot, as a backstop in case the startup script never runs.
+- **Hold it for maintenance:** `sudo touch /mnt/world/data/.skip-stop` (this also pauses autostop).
+  Remove the file when you're done.
 
-## Quick start
+## Setup
+
+### 1. Credentials: a separate `personal` gcloud configuration
+
+The stack lives in a **dedicated personal project**. Keep its credentials apart from any
+work/business gcloud login. Terraform never reads application-default credentials here.
+`scripts/tf.sh` takes a short-lived access token from the `personal` configuration. It passes the
+token to the provider as `TF_VAR_google_access_token` (set as the provider's `access_token`, so it
+never falls back to ADC) and to the state backend as `GOOGLE_OAUTH_ACCESS_TOKEN`. The two accounts
+never mix:
 
 ```bash
-gcloud auth login
-gcloud auth application-default login        # credentials Terraform uses
+gcloud config configurations create personal      # does not change other configurations' logins
+gcloud auth login --configuration personal         # your personal Google account
+```
+
+After you create the project in step 2, set it on the configuration:
+
+```bash
+gcloud config set project YOUR_PROJECT_ID --configuration personal
+```
+
+Use `--configuration personal` (or `CLOUDSDK_ACTIVE_CONFIG_NAME=personal`) on every gcloud
+command below. **Don't** run `gcloud auth application-default login` for this. Always run
+Terraform as `./scripts/tf.sh …`.
+
+**Wrong-project guards.** Three checks keep Terraform off any other project:
+- **The wrapper:** `tf.sh` refuses to run unless the `personal` configuration exists and has an
+  account and a project. That project must equal `gcp_project` in `terraform.tfvars`. It prints the
+  account and project before every run.
+- **The variable:** plain `terraform plan`, without the wrapper, has no `google_access_token`, so it
+  stops before calling any API. It never silently uses business ADC.
+- **The project number:** a postcondition checks that the project the credentials resolve has
+  `expected_project_number`. A wrong project or wrong credentials fails the run.
+
+Commands that only touch state, like plain `terraform init`, `state` or `output`, bypass these guards and
+reach the GCS backend with whatever ADC is set. That can only read or write your personal state bucket,
+and the business account normally has no access to it. Still, use the wrapper for those commands too.
+
+Saved plan files (`*.tfplan`, gitignored) would contain the short-lived token, so don't share them.
+
+### 2. A new project, APIs and the state bucket
+
+```bash
+export CLOUDSDK_ACTIVE_CONFIG_NAME=personal         # this shell only
+gcloud projects create YOUR_PROJECT_ID
+gcloud billing projects link YOUR_PROJECT_ID --billing-account=YOUR_BILLING_ACCOUNT_ID
 gcloud config set project YOUR_PROJECT_ID
-gcloud services enable compute.googleapis.com iap.googleapis.com
 
-cp terraform.tfvars.example terraform.tfvars  # set gcp_project (and optionally whitelist, version...)
-terraform init
-terraform plan                                # review what will be created
-terraform apply
-terraform output server_address              # → Minecraft: Multiplayer › Add Server
+gcloud services enable compute.googleapis.com run.googleapis.com secretmanager.googleapis.com \
+  cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
+  eventarc.googleapis.com pubsub.googleapis.com billingbudgets.googleapis.com iap.googleapis.com \
+  monitoring.googleapis.com cloudresourcemanager.googleapis.com storage.googleapis.com \
+  iam.googleapis.com
+
+# Private, versioned bucket for Terraform state (state contains the generated tokens!)
+gcloud storage buckets create gs://YOUR_STATE_BUCKET --location=us-west1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update gs://YOUR_STATE_BUCKET --versioning
 ```
 
-The first boot takes about 3–6 minutes (Docker install, Forge install, world generation). Watch it:
+`billingbudgets` needs you to be a billing account administrator. `gcloud billing accounts list`
+shows the billing account ID. `gcloud projects describe YOUR_PROJECT_ID --format='value(projectNumber)'`
+gives the `expected_project_number` for tfvars.
+
+### 3. Configure and apply
 
 ```bash
-$(terraform output -raw logs_cmd)
-# or, without SSH:
-gcloud compute instances get-serial-port-output minecraft-server-instance --zone us-west1-a
+cp terraform.tfvars.example terraform.tfvars   # gcp_project, expected_project_number, billing_account, whitelist (gitignored)
+cp backend.hcl.example backend.hcl             # your state bucket name (gitignored)
+
+./scripts/tf.sh init -backend-config=backend.hcl
+./scripts/tf.sh plan
+./scripts/tf.sh apply
+
+./scripts/tf.sh output -raw start_link   # share with friends
+./scripts/tf.sh output -raw owner_link   # keep to yourself
 ```
+
+`apply` creates the VM running, so the first boot (Docker and Forge install, world generation)
+starts right away. It powers off by itself 30 minutes after the server is up if nobody joins. To
+watch it, run `$(./scripts/tf.sh output -raw logs_cmd)`.
+
+Nothing in this repo contains your project ID, billing account, usernames, tokens or IPs. They
+live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and Secret Manager.
 
 ## Day-to-day
 
-| Task | Command |
+| Task | How |
 |---|---|
-| **Stop** (stops compute billing; disk + IP still bill) | `$(terraform output -raw stop_cmd)` |
-| **Start** | `$(terraform output -raw start_cmd)` |
-| Shell on the VM | `$(terraform output -raw ssh_cmd)` |
-| Server console (`/op`, `/say`, …) | on the VM: `sudo docker exec -it mc rcon-cli` |
-| Add a mod | `gcloud compute scp --tunnel-through-iap mod.jar minecraft-server-instance:/tmp --zone us-west1-a`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc` |
-| Change settings (version, memory, whitelist) | edit `terraform.tfvars` → `terraform apply` → stop + start the VM (the startup script reruns) |
-| Snapshot now | `gcloud compute disks snapshot minecraft-world --zone us-west1-a` |
-| Remove the VM, keep the world | `terraform destroy -target=google_compute_instance.minecraft_server_instance` |
-| Delete everything | snapshot first, remove `prevent_destroy` from `google_compute_disk.world`, then `terraform destroy` |
+| **Start** | the start link (or owner link) |
+| **Stop now** | owner link › Stop. Otherwise just leave it: it powers off by itself |
+| Current address | the start page, or `$(./scripts/tf.sh output -raw address_cmd)` |
+| **Add a friend** | add their username to `whitelist` in `terraform.tfvars`, run `./scripts/tf.sh apply`, then send them the start link. Takes effect on the next start (the list is synced at boot). For a running server right now, also run `/whitelist add NAME` in the console |
+| **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
+| Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
+| Server console (`/op`, `/say`, `/whitelist`) | on the VM: `sudo docker exec -it mc rcon-cli` |
+| Change version, memory or settings | edit `terraform.tfvars`, run `./scripts/tf.sh apply`, then start the VM again (the startup script reruns on boot) |
+| Upgrade the server image | pick a newer dated tag (e.g. `2027.1.0-java17`) and its digest from Docker Hub, set `mc_image = "itzg/minecraft-server:TAG@sha256:DIGEST"`, then apply and start. Snapshot first |
+| Snapshot now | `gcloud compute disks snapshot minecraft-world --zone us-west1-a --configuration personal` |
+| Rotate the start link | `./scripts/tf.sh apply -replace=random_password.start_token`, then share the new link. The page rolls out a new revision with the new secret version, and the old link stops working |
+| Always use standard VMs | `spot = false` in tfvars, then apply. The page applies it on the next start |
+| Remove the VM, keep the world | `./scripts/tf.sh destroy -target=google_compute_instance.minecraft_server_instance` |
+| Delete everything | snapshot first, remove `prevent_destroy` from `google_compute_disk.world`, then `./scripts/tf.sh destroy`. Custom IAM role IDs stay reserved for about 7–37 days after deletion |
 
-## Cost (rough, us-west1 list prices; check the [pricing calculator](https://cloud.google.com/products/calculator))
+**Budget lock:** when spend reaches `budget_amount`, the budget function:
+1. stops the VM;
+2. **closes the start page to everyone, owner included** (it removes the `allUsers` invoker, so
+   both links get Google's 403 and anonymous traffic stops costing anything);
+3. labels the VM `mc-budget-lock=true`.
 
-| | Always on | Stopped all month | ~40 h of play / month |
-|---|---|---|---|
-| e2-standard-2 VM (default) | ~$49 | $0 | ~$2.70 |
-| e2-standard-2 Spot (`spot = true`) | ~$15–20 | $0 | ~$1 |
-| 20 GB boot + 20 GB world disk (pd-balanced) | ~$4 | ~$4 | ~$4 |
-| Static IP (in use / idle) | ~$3.65 | ~$7.30 | ~$7.20 |
-| Snapshots + egress | ~$1–3 | <$1 | ~$1 |
-| **Total** | **~$55–60** | **~$11** | **~$13–15** |
+Each step is attempted even if an earlier one fails, and failures are logged. Budget notifications
+arrive several times a day, so a failed step is retried by the next one.
 
-The cheapest pattern is to **start the VM only when you play**. `e2-medium` (4 GB) costs about half as much, but it's tight for Forge: set `mc_memory = "3G"` if you use it.
+**Getting back in:**
+- **Wait for the new month.** The first notification under budget reopens the page and lifts the
+  lock by itself.
+- **Raise the budget:** set a higher `budget_amount` and run `./scripts/tf.sh apply`. The apply
+  restores the page's public access and the budget goes up, so the next notification (now under
+  budget) clears the label too. In the meantime, the label makes the start link refuse to start the
+  VM, but the owner link can start it (and clears the label).
+- An apply **without** raising the budget also reopens the page, but the next notification (within
+  hours) closes it again.
+- From the CLI, `$(./scripts/tf.sh output -raw start_cmd)` always works for you.
+
+## Cost
+
+Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](https://cloud.google.com/products/calculator).
+
+| | ~40 h of play / month | Stopped all month |
+|---|---|---|
+| e2-standard-2 **Spot** (~$0.02–0.03/h) | ~$1.00 | $0 |
+| Ephemeral IP while running (Spot: $0.0025/h) | ~$0.10 | $0 |
+| 10 GB pd-standard boot disk | ~$0.40 | ~$0.40 |
+| 20 GB pd-balanced world disk | ~$2.00 | ~$2.00 |
+| Snapshots (3 days, incremental) | ~$0.10–0.30 | ~$0.10 |
+| Egress (a few players) | ~$0.10–0.50 | $0 |
+| Start page, budget function, Secret Manager, Pub/Sub | $0 (free tier) | $0 |
+| **Total** | **~$3–4** | **~$2.50** |
+
+**Worst case for the public page.** Only people with the link know its URL. Still, someone who has it
+could flood it. The page runs at most 1 instance (1 vCPU, 512 MB), and bad requests get a cheap 404 before
+any Google API call. The costs beyond the free tier (2M requests, 180k vCPU-s and 360k GiB-s a month) are:
+- **Instance time:** about $0.08 an hour, or $2.20 a day, while kept 100% busy.
+- **Requests:** $0.40 per million. At a few hundred 404s a second, that's about $10–17 a day.
+
+So a sustained flood costs roughly **$15–20 a day**. The budget (alerts at 50% and 90%) catches it, and at
+100% the page is closed to the public. Budget notifications can lag by up to about a day, so the worst
+month is about `budget_amount` plus one day of flood. The budget counts the whole project, not just the VM.
+
+The budget is measured after credits (free-trial credits included), so while credits cover the
+spend, the kill switch doesn't fire.
+
+A session that falls back to a standard VM costs about $0.07/h instead of ~$0.025/h. Forgetting
+the server is impossible: it powers off by itself, and the budget kill switch backs that up.
+The function images go to the stack's own Artifact Registry repository. A cleanup policy keeps
+the 2 newest builds, so storage stays within or near its free 0.5 GB.
+
+## Security model
+
+- **Two secret links.** The start link can view status and start the server. The owner link can
+  also stop it, and start it despite the budget-lock label. That only applies while the page is
+  reachable: over budget, the page is closed to both links (see Budget lock).
+  - Both tokens are 32 random characters, generated by Terraform (or supplied by you in tfvars), stored in
+    **Secret Manager**, and read by the function at runtime.
+  - Terraform shows them only as sensitive outputs.
+  - The token sits in the URL **fragment** (`#k=…`), which browsers never send to the server, so it
+    doesn't end up in request logs. The page passes it in a header instead.
+  - A missing or wrong token gets the same 404 as an unknown path. The page sets `no-referrer`,
+    `no-store` and a strict CSP.
+- **Rate limiting.** The start link allows one start per 5 minutes, based on the VM's own
+  `lastStartTimestamp`, so that limit holds even across cold starts. There's also a cap of 4 starts an
+  hour, but it lives in memory (one function instance), so it resets whenever the function scales
+  to zero. Treat it as a soft limit. Starting a running server is a no-op. Worst case, someone
+  with the link keeps the server running until the budget stops it.
+- **Least privilege.**
+  - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
+    setScheduling (Spot fallback) and setLabels (budget lock).
+  - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
+    succeeded. Operations can't have their own IAM policy.
+  - The budget function's account gets get, stop and setLabels on the instance, plus read/change of
+    the IAM policy on the start page's service only, so it can close and reopen the page.
+  - The VM itself has no service account.
+- **Minecraft.**
+  - Whitelist is enforced, and `online-mode=true` lets in only authenticated accounts. Both are merged
+    after `extra_env`, so it can't turn them off.
+  - `hide-online-players=true` and query are off. The IP changes every start, and `mc_port` lets you move
+    off 25565, which most scanners probe.
+  - The status ping itself stays on, because autostop counts players through it. With
+    `enable-status=false` the server would never auto-stop.
+  - RCON runs only inside the container. Its port is never published by Docker or opened in the firewall.
+  - The VM sits in a dedicated VPC. Its only ingress rules are the game port and SSH from IAP's
+    range (`35.235.240.0/20`), so SSH works only through IAP (with OS Login), and the VM doesn't
+    answer ping.
+  - The start page runs at most one instance but serves 8 requests at a time, so a flood of bad
+    requests or a slow start can't block status checks for everyone.
+- **Supply chain.**
+  - The game server image is pinned to an exact release and digest (`mc_image`); `mc-monitor`
+    ships inside it.
+  - The functions' Python dependencies are exact versions with hashes (`functions/requirements.txt`,
+    generated from `requirements.in`), so pip installs in hash-checking mode.
+  - Builds run as a dedicated `mc-functions-build` account. It can write logs, push to the stack's own
+    repository, and read only the function-source buckets.
+  - The Python runtime base image is Google-managed and auto-patched. It is deliberately not frozen,
+    so it keeps getting security fixes.
+  - CI actions are pinned by commit, and the gitleaks download is checksum-verified.
+- **State contains the generated tokens** (and all resource details). It lives in a private,
+  versioned GCS bucket in your project and is never committed. Anyone who can read the bucket can
+  read the links.
+- **CI** (`.github/workflows/terraform.yml`) has no cloud credentials. It runs `fmt`, `validate`,
+  syntax checks and a **gitleaks** scan of the full history.
+
+### Applying from CI (optional, not set up)
+
+If you ever want GitHub Actions to apply, use **Workload Identity Federation**, never a JSON key:
+
+1. Create a workload identity pool and an OIDC provider for `token.actions.githubusercontent.com`.
+   Restrict the provider to this repository and the `main` branch with an attribute condition.
+2. Let that principal impersonate a dedicated deployer service account.
+3. In the workflow, use `google-github-actions/auth` with `workload_identity_provider` and
+   `service_account`, and `permissions: id-token: write`.
+
+Keep tfvars values in GitHub environment secrets, and protect the environment with required reviewers.
 
 ## Troubleshooting
 
+- **Page says "This link is not valid":** the link is missing its `#k=…` part, or the token was rotated.
+- **Page returns 403 / "Forbidden" from Google:** the monthly budget was reached and the page closed
+  itself (see Budget lock).
 - **Can't connect:**
-  - Check the VM is `RUNNING`: `gcloud compute instances list`.
-  - Check the container is up: `sudo docker ps` on the VM.
-  - Check you're using `terraform output server_address`.
-- **Container keeps restarting:** run `sudo docker logs mc`.
+  - Check the page says *on* and that a few minutes have passed since it started.
+  - Use the address the page shows **now**, because it changes every start.
+  - Make sure your username is on the whitelist.
+- **It shut down while we were playing:**
+  - It may have been Spot preemption. The world is saved; press Start again.
+  - The budget may have been reached. The page says so.
+- **Container keeps restarting:** check `sudo docker logs mc`.
   - A Forge or Java mismatch means `mc_version`, `forge_version` and `mc_image` (the Java tag) need to agree.
   - OOM means you should lower `mc_memory` or raise `machine_type`.
-- **Startup problems:** check `sudo cat /var/log/mc-startup.log` on the VM.
-- **Disk full:** raise `world_disk_gb`, run `terraform apply`, then restart the VM. The startup script runs `resize2fs`.
+  - After 3 failed restarts, the safety net powers the VM off after 30 minutes. Hold it with `.skip-stop` to debug.
+- **First boot check (once):** on the VM, while the server is up, run
+  `sudo timeout 30 docker exec mc mc-monitor status --host localhost --port 25565 --timeout 10s`.
+  It should print the server status. That is the hung-server rule's ping. If it fails on a healthy
+  server, the VM would power off 60 minutes after each start, so check `journalctl -u mc-autooff`.
+- **Startup or auto-off problems:** check `sudo cat /var/log/mc-startup.log` and `journalctl -u mc-autooff` on the VM.
+- **Disk full:** raise `world_disk_gb`, run `./scripts/tf.sh apply`, then restart the VM. The startup script runs `resize2fs`.
 
-## Upgrading from the original (pre-2026) version
+## Upgrading from the previous (always-on, static IP) version
 
-The old version kept the world in a Docker volume **on the boot disk**, so applying this version **replaces the VM and deletes that disk**. If you have a world worth keeping, back it up **before** `terraform apply`:
+Apply this version in your **new personal project** and move the world over:
 
-```bash
-gcloud compute ssh minecraft-server-instance --zone us-west1-a -- \
-  'cd /minecraft && sudo docker-compose stop && sudo tar czf /tmp/world.tgz -C /var/lib/docker/volumes/minecraft_mc_forge/_data .'
-gcloud compute scp minecraft-server-instance:/tmp/world.tgz . --zone us-west1-a
-```
+1. On the old server, run `sudo docker compose -f /mnt/world/compose.yml stop`.
+2. Run `sudo tar czf /tmp/world.tgz -C /mnt/world/data .`, then copy the archive out with `gcloud compute scp`.
+3. In the new stack, start the server, then hold auto-off (`sudo touch /mnt/world/data/.skip-stop`).
+4. Stop the container, extract the archive into `/mnt/world/data`, and remove `.skip-stop`.
+5. Start the container again.
 
-After the new stack is up:
+If you apply this over an existing state instead:
 
-1. Stop the container: `sudo docker compose -f /mnt/world/compose.yml stop`.
-2. Copy `world.tgz` to the VM.
-3. Run `sudo tar xzf world.tgz -C /mnt/world/data`.
-4. Start the container again.
-
-The static IP was also renamed (`my-static-ip` → `minecraft-ip`), so the server address changes once.
-
-`terraform.tfvars` is no longer committed. After pulling, recreate it from `terraform.tfvars.example`.
+- **New required variables:** `expected_project_number`, `billing_account` and `whitelist`.
+  Terraform now runs only through `./scripts/tf.sh` (see Credentials).
+- **State moves to GCS:** `./scripts/tf.sh init -backend-config=backend.hcl -migrate-state`.
+- **The VM is replaced.** The boot disk type changes and it moves to the new VPC. The world disk is kept.
+- **The firewall rules are recreated** on the dedicated `minecraft-vpc`. The old rules on `default`
+  are destroyed. The project's own `default-allow-*` rules don't affect the VM any more, and you can
+  delete them.
+- **The reserved static IP is deleted.** The address now changes every start.
+- **Existing world:** the startup script mounts the same disk, and `EXISTING_WHITELIST_FILE=SYNCHRONIZE`
+  makes `whitelist` in tfvars the only whitelist. Anyone added with `/whitelist add` and missing from
+  tfvars loses access.
+- **New pinned image** (`mc_image`): the first boot pulls the pinned release. Back up the world first,
+  as for any image update.

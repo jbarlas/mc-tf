@@ -1,0 +1,203 @@
+locals {
+  // Environment for the itzg/minecraft-server container.
+  // See https://docker-minecraft-server.readthedocs.io/
+  mc_env = merge(
+    {
+      EULA                       = "TRUE"
+      TYPE                       = var.mc_type
+      VERSION                    = var.mc_version
+      MEMORY                     = var.mc_memory
+      DIFFICULTY                 = var.mc_difficulty
+      OVERRIDE_SERVER_PROPERTIES = "true"
+      MAX_TICK_TIME              = "-1"
+      ALLOW_FLIGHT               = "true"
+      ENABLE_COMMAND_BLOCK       = "true"
+      MOTD                       = "A Minecraft Server"
+    },
+    var.mc_type == "FORGE" && var.forge_version != "" ? { FORGE_VERSION = var.forge_version } : {},
+    var.extra_env,
+    // Merged last so extra_env cannot weaken them.
+    {
+      // Auto-off: the container exits after this long with nobody online; the
+      // mc-autooff watcher on the VM then powers the VM off (scripts/autooff.sh).
+      // The init timer only starts once the server is listening, so a long Forge
+      // install does not count against it.
+      SERVER_PORT           = "25565" // in-container port; mc_port maps to it, health checks use it
+      ENABLE_AUTOSTOP       = "TRUE"
+      AUTOSTOP_TIMEOUT_EST  = tostring(var.autostop_idle_minutes * 60)
+      AUTOSTOP_TIMEOUT_INIT = tostring(var.autostop_init_minutes * 60)
+
+      // Access control: Mojang-authenticated accounts on the whitelist only.
+      ONLINE_MODE             = "TRUE"
+      ENABLE_WHITELIST        = "TRUE"
+      ENFORCE_WHITELIST       = "TRUE"
+      WHITELIST               = join(",", var.whitelist)
+      EXISTING_WHITELIST_FILE = "SYNCHRONIZE" // terraform.tfvars is the source of truth
+
+      // Keep a low profile. The status ping itself stays on: autostop counts
+      // players through it, so ENABLE_STATUS=false would stop auto-off working.
+      HIDE_ONLINE_PLAYERS = "true"
+      ENABLE_QUERY        = "false"
+      // RCON stays enabled for `rcon-cli` inside the container (random password
+      // each start). Its port is never published by Docker or opened in the firewall.
+    },
+  )
+}
+
+// Dedicated VPC: unlike the project's `default` network it has no pre-made
+// default-allow-ssh/rdp/icmp rules, so the two rules below are the ONLY ingress.
+// Everything else (including ping) is dropped by the implied deny-all ingress.
+resource "google_compute_network" "minecraft" {
+  name                    = "minecraft-vpc"
+  auto_create_subnetworks = false
+  depends_on              = [google_project_service.apis]
+}
+
+resource "google_compute_subnetwork" "minecraft" {
+  name          = "minecraft-subnet"
+  region        = var.gcp_region
+  network       = google_compute_network.minecraft.id
+  ip_cidr_range = var.subnet_cidr
+}
+
+// Minecraft traffic on var.mc_port only. No RCON, no query port.
+resource "google_compute_firewall" "minecraft_firewall" {
+  name    = "minecraft-firewall"
+  network = google_compute_network.minecraft.id
+
+  allow {
+    protocol = "tcp"
+    ports    = [tostring(var.mc_port)]
+  }
+
+  target_tags   = [local.network_tag]
+  source_ranges = ["0.0.0.0/0"]
+
+  depends_on = [google_project_service.apis]
+}
+
+// SSH only through Identity-Aware Proxy (`gcloud compute ssh --tunnel-through-iap`).
+resource "google_compute_firewall" "minecraft_ssh_iap" {
+  name    = "minecraft-ssh-iap"
+  network = google_compute_network.minecraft.id
+
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+
+  target_tags   = [local.network_tag]
+  source_ranges = ["35.235.240.0/20"]
+
+  depends_on = [google_project_service.apis]
+}
+
+// The world lives on its own persistent disk, NOT the boot disk, so it survives
+// VM replacement, `terraform destroy -target` of the VM, and stop/start.
+resource "google_compute_disk" "world" {
+  name = "minecraft-world"
+  type = "pd-balanced"
+  size = var.world_disk_gb
+  zone = var.gcp_zone
+
+  lifecycle {
+    // Deleting this disk deletes the world. Remove this line deliberately if you
+    // really want `terraform destroy` to take it (snapshot first).
+    prevent_destroy = true
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+// Daily snapshots of the world disk, kept for var.snapshot_retention_days.
+resource "google_compute_resource_policy" "world_snapshots" {
+  count  = var.enable_snapshots ? 1 : 0
+  name   = "minecraft-world-daily"
+  region = var.gcp_region
+
+  snapshot_schedule_policy {
+    schedule {
+      daily_schedule {
+        days_in_cycle = 1
+        start_time    = "10:00" // UTC
+      }
+    }
+    retention_policy {
+      max_retention_days    = var.snapshot_retention_days
+      on_source_disk_delete = "KEEP_AUTO_SNAPSHOTS"
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_compute_disk_resource_policy_attachment" "world_snapshots" {
+  count = var.enable_snapshots ? 1 : 0
+  name  = google_compute_resource_policy.world_snapshots[0].name
+  disk  = google_compute_disk.world.name
+  zone  = var.gcp_zone
+}
+
+resource "google_compute_instance" "minecraft_server_instance" {
+  name         = "minecraft-server-instance"
+  machine_type = var.machine_type
+  zone         = var.gcp_zone
+
+  // Lets terraform change machine_type by stopping the VM instead of failing.
+  allow_stopping_for_update = true
+
+  boot_disk {
+    initialize_params {
+      image = "debian-cloud/debian-12"
+      size  = var.boot_disk_gb
+      type  = var.boot_disk_type
+    }
+  }
+
+  attached_disk {
+    source      = google_compute_disk.world.id
+    device_name = "world" // appears in the VM as /dev/disk/by-id/google-world
+  }
+
+  network_interface {
+    subnetwork = google_compute_subnetwork.minecraft.id
+    // Ephemeral external IP: it changes on every start; the start page shows
+    // the current one. (No reserved address, so nothing bills while stopped.)
+    access_config {}
+  }
+
+  tags = [local.network_tag]
+
+  // No service_account block: the VM needs no Google API access at all.
+
+  // `metadata.startup-script` (unlike `metadata_startup_script`) updates in place:
+  // editing the script does not destroy and recreate the VM. Changes apply on next boot.
+  metadata = {
+    enable-oslogin = "TRUE"
+    startup-script = templatefile("${path.module}/scripts/startup.sh.tftpl", {
+      mc_image       = var.mc_image
+      mc_env         = local.mc_env
+      mc_port        = var.mc_port
+      autooff_script = file("${path.module}/scripts/autooff.sh")
+    })
+    shutdown-script = file("${path.module}/scripts/shutdown.sh")
+  }
+
+  // Initial scheduling only. After creation the start page owns it: before each
+  // start it sets Spot (or standard, if var.spot = false) and falls back to
+  // standard for that session if Spot capacity is unavailable. Terraform ignores
+  // the drift so an apply never stops a running VM just to flip it back.
+  scheduling {
+    provisioning_model          = var.spot ? "SPOT" : "STANDARD"
+    preemptible                 = var.spot
+    automatic_restart           = !var.spot
+    on_host_maintenance         = var.spot ? "TERMINATE" : "MIGRATE"
+    instance_termination_action = var.spot ? "STOP" : null
+  }
+
+  lifecycle {
+    ignore_changes = [scheduling]
+  }
+
+  depends_on = [google_project_service.apis]
+}
