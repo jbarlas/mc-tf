@@ -1250,9 +1250,9 @@ def not_found():
 
 def wrong_method():
     """The 405 for a public address (the page, the privacy note, a static file) asked for with
-    anything but GET. Those addresses are no secret, so saying they exist tells nobody anything;
+    anything but GET or HEAD. Those addresses are no secret, so saying they exist tells nobody anything;
     the API and the sign-in callback keep their plain 404 for a wrong method."""
-    return WRONG_METHOD_PAGE, 405, {**ERROR_HEADERS, "Allow": "GET"}
+    return WRONG_METHOD_PAGE, 405, {**ERROR_HEADERS, "Allow": "GET, HEAD"}
 
 
 def signout():
@@ -2746,11 +2746,13 @@ def _page(request):
     # Nothing here may live under /__/ : Firebase Hosting keeps that prefix for itself and never
     # passes it on (tests/test_hosting.py checks the routes and the static files).
     path = request.path.rstrip("/") or "/"
-    if request.method == "GET" and path == "/":
+    # HEAD is answered like GET (same status and headers; the web server leaves the body off).
+    get = request.method in ("GET", "HEAD")
+    if get and path == "/":
         return INDEX_HTML, 200, dict(INDEX_HEADERS)
-    if request.method == "GET" and path == "/privacy":   # public: the same for everyone, no key
+    if get and path == "/privacy":   # public: the same for everyone, no key
         return PRIVACY_HTML, 200, dict(PRIVACY_HEADERS)
-    if request.method == "GET" and path in STATIC:
+    if get and path in STATIC:
         body, ctype = STATIC[path]
         # Public, token-free assets. Asked for by its current content hash (which is how the page
         # asks): keep it for good, a change gives it a new address. With another version (a page
@@ -2760,7 +2762,7 @@ def _page(request):
         cache = STATIC_CACHE_FOREVER if asked == STATIC_VERSIONS[path] else STATIC_CACHE_UNVERSIONED if asked is None else NO_STORE
         return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": cache}
 
-    if path in ("/", "/privacy") or path in STATIC:   # public addresses, but GET only
+    if path in ("/", "/privacy") or path in STATIC:   # public addresses, but GET (or HEAD) only
         return wrong_method()
 
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.

@@ -55,7 +55,7 @@ class Route(unittest.TestCase):
 
     def test_only_get(self):
         body, code, headers = self.main.page(FakeRequest("POST", "/privacy"))
-        self.assertEqual((code, headers["Allow"], body), (405, "GET", self.main.WRONG_METHOD_PAGE))
+        self.assertEqual((code, headers["Allow"], body), (405, "GET, HEAD", self.main.WRONG_METHOD_PAGE))
 
     def test_static_and_strict(self):
         html = self.get()[0].decode()

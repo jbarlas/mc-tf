@@ -47,11 +47,29 @@ class Pages(unittest.TestCase):
             self.check_headers(headers)
 
     def test_wrong_method_on_a_public_address(self):
-        for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"):
+        for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
             for path in ("/", "/privacy", "/privacy/", "/static/app.css", "/static/favicon.svg"):
                 body, code, headers = self.main.page(FakeRequest(method, path))
                 self.assertEqual((code, body), (405, self.main.WRONG_METHOD_PAGE), (method, path))
-                self.check_headers(headers, {"Allow": "GET"})
+                self.check_headers(headers, {"Allow": "GET, HEAD"})
+
+    def test_head_is_answered_like_get(self):
+        version = self.main.STATIC_VERSIONS["/static/app.css"]
+        for path, args in (("/", None), ("/privacy", None), ("/privacy/", None), ("/static/favicon.svg", None),
+                           ("/static/app.css", {"v": version}), ("/static/app.css", {"v": "0" * 10})):
+            got = self.main.page(FakeRequest("GET", path, args=args))
+            head = self.main.page(FakeRequest("HEAD", path, args=args))
+            self.assertEqual(head, got, path)          # same status, same headers (caching included)
+            self.assertEqual(got[1], 200, path)
+            self.assertNotIn("Allow", head[2])
+        # Everywhere else HEAD gets what any other method gets: nothing new answers to it.
+        body, code, _ = self.main.page(FakeRequest("HEAD", "/foo"))
+        self.assertEqual((code, body), (404, self.main.NOT_FOUND_PAGE))
+        body, code, _ = self.main.page(FakeRequest("HEAD", "/signin"))
+        self.assertEqual((code, body), (404, self.main.NOT_FOUND_PAGE))
+        for path in ("/api/status", "/api/logs", "/api/start"):
+            body, code, headers = self.main.page(FakeRequest("HEAD", path, FRIEND))
+            self.assertEqual((code, json.loads(body)), (404, {"error": "Not found."}), path)
 
     def test_a_wrong_method_elsewhere_stays_the_plain_404(self):
         # The API and the sign-in callback: a 405 there would say which addresses exist.
