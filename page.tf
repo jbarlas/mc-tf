@@ -31,6 +31,13 @@ resource "google_secret_manager_secret" "start_token" {
 resource "google_secret_manager_secret_version" "start_token" {
   secret      = google_secret_manager_secret.start_token.id
   secret_data = local.start_token
+
+  lifecycle {
+    precondition {
+      condition     = local.start_token != local.owner_token
+      error_message = "start_token and owner_token must differ, or every friend would be the owner."
+    }
+  }
 }
 
 resource "google_secret_manager_secret" "owner_token" {
@@ -114,8 +121,13 @@ data "archive_file" "functions" {
   excludes    = ["__pycache__", ".venv"]
 }
 
+resource "random_id" "functions_src" {
+  byte_length = 4
+}
+
 resource "google_storage_bucket" "functions_src" {
-  name                        = "${var.gcp_project}-mc-functions-src"
+  // Random suffix: the bucket name doesn't reveal the project ID.
+  name                        = "mc-functions-src-${random_id.functions_src.hex}"
   location                    = var.gcp_region
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"

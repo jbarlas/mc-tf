@@ -66,6 +66,10 @@ including Spot preemption.
   - Nothing restarts the VM after a power-off except the start page.
 - **Safety net:** if the container hasn't run for 30 minutes for any reason (failed startup, crash
   loop), the VM powers off anyway.
+- **Hung server:** if the container is running but the server hasn't answered a status ping for 60
+  minutes (a stuck Forge install, a frozen server), the VM powers off. Autostop never starts counting
+  in that state, so this rule covers it.
+- The watcher is also enabled at boot, as a backstop in case the startup script never runs.
 - **Hold it for maintenance:** `sudo touch /mnt/world/data/.skip-stop` (this also pauses autostop).
   Remove the file when you're done.
 
@@ -75,8 +79,10 @@ including Spot preemption.
 
 The stack lives in a **dedicated personal project**. Keep its credentials apart from any
 work/business gcloud login. Terraform never reads application-default credentials here.
-`scripts/tf.sh` takes a short-lived access token from the `personal` configuration and passes
-it to Terraform as `GOOGLE_OAUTH_ACCESS_TOKEN`, so the two accounts never mix:
+`scripts/tf.sh` takes a short-lived access token from the `personal` configuration. It passes the
+token to the provider as `TF_VAR_google_access_token` (set as the provider's `access_token`, so it
+never falls back to ADC) and to the state backend as `GOOGLE_OAUTH_ACCESS_TOKEN`. The two accounts
+never mix:
 
 ```bash
 gcloud config configurations create personal      # does not change other configurations' logins
@@ -91,7 +97,18 @@ gcloud config set project YOUR_PROJECT_ID --configuration personal
 
 Use `--configuration personal` (or `CLOUDSDK_ACTIVE_CONFIG_NAME=personal`) on every gcloud
 command below. **Don't** run `gcloud auth application-default login` for this. Always run
-Terraform as `./scripts/tf.sh …`. It prints which account and project it's using before every run.
+Terraform as `./scripts/tf.sh …`.
+
+**Wrong-project guards.** Three checks keep Terraform off any other project:
+- **The wrapper:** `tf.sh` refuses to run unless the `personal` configuration exists and has an
+  account and a project. That project must equal `gcp_project` in `terraform.tfvars`. It prints the
+  account and project before every run.
+- **The variable:** plain `terraform plan`, without the wrapper, has no `google_access_token`, so it
+  stops before calling any API. It never silently uses business ADC.
+- **The project number:** a postcondition checks that the project the credentials resolve has
+  `expected_project_number`. A wrong project or wrong credentials fails the run.
+
+Saved plan files (`*.tfplan`, gitignored) would contain the short-lived token, so don't share them.
 
 ### 2. A new project, APIs and the state bucket
 
@@ -114,12 +131,13 @@ gcloud storage buckets update gs://YOUR_STATE_BUCKET --versioning
 ```
 
 `billingbudgets` needs you to be a billing account administrator. `gcloud billing accounts list`
-shows the billing account ID.
+shows the billing account ID. `gcloud projects describe YOUR_PROJECT_ID --format='value(projectNumber)'`
+gives the `expected_project_number` for tfvars.
 
 ### 3. Configure and apply
 
 ```bash
-cp terraform.tfvars.example terraform.tfvars   # gcp_project, billing_account, whitelist (gitignored)
+cp terraform.tfvars.example terraform.tfvars   # gcp_project, expected_project_number, billing_account, whitelist (gitignored)
 cp backend.hcl.example backend.hcl             # your state bucket name (gitignored)
 
 ./scripts/tf.sh init -backend-config=backend.hcl
@@ -155,11 +173,17 @@ live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and Secr
 | Remove the VM, keep the world | `./scripts/tf.sh destroy -target=google_compute_instance.minecraft_server_instance` |
 | Delete everything | snapshot first, remove `prevent_destroy` from `google_compute_disk.world`, then `./scripts/tf.sh destroy`. Custom IAM role IDs stay reserved for about 7–37 days after deletion |
 
-**Budget lock:** when spend reaches `budget_amount`, the VM is stopped and labelled
-`mc-budget-lock=true`. The start link refuses to start it, but the owner link still can (and clears
-the label). Budget notifications arrive several times a day. While spend is still over, the lock
-comes back; once spend is under the budget again (a new month, or a raised `budget_amount`),
-the budget function lifts the lock by itself.
+**Budget lock:** when spend reaches `budget_amount`, the budget function:
+1. stops the VM;
+2. **closes the start page to the public** (removes its `allUsers` invoker), so anonymous traffic
+   stops costing anything;
+3. labels the VM `mc-budget-lock=true`.
+
+Budget notifications arrive several times a day. Once spend is under the budget again (a new month,
+or a raised `budget_amount`), the function reopens the page and lifts the lock by itself. To play
+again sooner, raise `budget_amount` and run `./scripts/tf.sh apply`. That also restores the page's
+public access. While the label is set, the start link refuses to start the VM, but the owner link
+can (and clears the label).
 
 ## Cost
 
@@ -175,6 +199,19 @@ Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](htt
 | Egress (a few players) | ~$0.10–0.50 | $0 |
 | Start page, budget function, Secret Manager, Pub/Sub | $0 (free tier) | $0 |
 | **Total** | **~$3–4** | **~$2.50** |
+
+**Worst case for the public page.** Only people with the link know its URL. Still, someone who has it
+could flood it. The page runs at most 1 instance (1 vCPU, 512 MB), and bad requests get a cheap 404 before
+any Google API call. The costs beyond the free tier (2M requests, 180k vCPU-s and 360k GiB-s a month) are:
+- **Instance time:** about $0.08 an hour, or $2.20 a day, while kept 100% busy.
+- **Requests:** $0.40 per million. At a few hundred 404s a second, that's about $10–17 a day.
+
+So a sustained flood costs roughly **$15–20 a day**. The budget (alerts at 50% and 90%) catches it, and at
+100% the page is closed to the public. Budget notifications can lag by up to about a day, so the worst
+month is about `budget_amount` plus one day of flood. The budget counts the whole project, not just the VM.
+
+The budget is measured after credits (free-trial credits included), so while credits cover the
+spend, the kill switch doesn't fire.
 
 A session that falls back to a standard VM costs about $0.07/h instead of ~$0.025/h. Forgetting
 the server is impossible: it powers off by itself, and the budget kill switch backs that up.
@@ -202,7 +239,8 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     setScheduling (Spot fallback) and setLabels (budget lock).
   - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
     succeeded. Operations can't have their own IAM policy.
-  - The budget function's account gets get, stop and setLabels on the instance.
+  - The budget function's account gets get, stop and setLabels on the instance, plus read/change of
+    the IAM policy on the start page's service only, so it can close and reopen the page.
   - The VM itself has no service account.
 - **Minecraft.**
   - Whitelist is enforced, and `online-mode=true` lets in only authenticated accounts. Both are merged
@@ -238,6 +276,8 @@ Keep tfvars values in GitHub environment secrets, and protect the environment wi
 ## Troubleshooting
 
 - **Page says "This link is not valid":** the link is missing its `#k=…` part, or the token was rotated.
+- **Page returns 403 / "Forbidden" from Google:** the monthly budget was reached and the page closed
+  itself (see Budget lock).
 - **Can't connect:**
   - Check the page says *on* and that a few minutes have passed since it started.
   - Use the address the page shows **now**, because it changes every start.

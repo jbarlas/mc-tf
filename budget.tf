@@ -113,9 +113,11 @@ resource "google_cloudfunctions2_function" "budget_stop" {
     service_account_email          = google_service_account.budget.email
 
     environment_variables = {
-      PROJECT  = var.gcp_project
-      ZONE     = var.gcp_zone
-      INSTANCE = google_compute_instance.minecraft_server_instance.name
+      PROJECT      = var.gcp_project
+      ZONE         = var.gcp_zone
+      INSTANCE     = google_compute_instance.minecraft_server_instance.name
+      REGION       = var.gcp_region
+      PAGE_SERVICE = google_cloudfunctions2_function.page.service_config[0].service
     }
   }
 
@@ -126,6 +128,27 @@ resource "google_cloudfunctions2_function" "budget_stop" {
     retry_policy          = "RETRY_POLICY_DO_NOT_RETRY" // notifications repeat anyway
     service_account_email = google_service_account.budget.email
   }
+}
+
+// At 100% the kill switch also removes the page's public (allUsers) invoker
+// binding, so anonymous traffic stops reaching the container; under budget it
+// adds it back. Bound on the page's Cloud Run service only.
+resource "google_project_iam_custom_role" "page_access" {
+  role_id     = "minecraftPageAccess"
+  title       = "Minecraft start page public access"
+  description = "Read and change who may invoke the Minecraft start page (bound on that service only)."
+  permissions = [
+    "run.services.getIamPolicy",
+    "run.services.setIamPolicy",
+  ]
+}
+
+resource "google_cloud_run_v2_service_iam_member" "budget_page_access" {
+  project  = var.gcp_project
+  location = var.gcp_region
+  name     = google_cloudfunctions2_function.page.service_config[0].service
+  role     = google_project_iam_custom_role.page_access.id
+  member   = "serviceAccount:${google_service_account.budget.email}"
 }
 
 // The trigger delivers events as the budget service account.

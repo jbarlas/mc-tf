@@ -22,3 +22,6 @@ backend.hcl
 __pycache__/
 *.pyc
 .venv/
+
+# Saved plans can contain the short-lived access token
+*.tfplan

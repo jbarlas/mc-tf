@@ -64,7 +64,11 @@ class ComputeError(Exception):
     pass
 
 
-def _api(method, url, **kwargs):
+class OpTimeout(ComputeError):
+    """An operation was still running when its wait budget ran out."""
+
+
+def _api(method, url, timeout=15, **kwargs):
     global _session
     with _session_lock:
         if _session is None:
@@ -72,7 +76,7 @@ def _api(method, url, **kwargs):
                 scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
             _session = AuthorizedSession(creds)
-    resp = _session.request(method, url, timeout=30, **kwargs)
+    resp = _session.request(method, url, timeout=timeout, **kwargs)
     if resp.status_code >= 400:
         raise ComputeError(f"{method} {url.rsplit('/', 1)[-1]}: HTTP {resp.status_code}: {resp.text[:500]}")
     return resp.json()
@@ -86,25 +90,30 @@ def _op_errors(op):
     return (op.get("error") or {}).get("errors") or []
 
 
-# Per-operation wait budgets (seconds). The worst start chain is setLabels +
-# setScheduling + start + setScheduling + start = 60+60+90+60+90 = 360 s,
-# inside the function's 540 s request timeout (page.tf).
-QUICK_OP = 60
-START_OP = 90
+# Per-operation wait budgets (seconds). The longest start chain is setLabels +
+# setScheduling + start + setScheduling + start: 45+45+75+45+75 = 285 s of
+# waiting, plus at most 10 s of HTTP overshoot per wait and 15 s per request
+# (3 gets + 5 posts) = 285 + 50 + 120 = 455 s, inside the 540 s request
+# timeout in page.tf. A wait that runs out raises OpTimeout; nothing carries
+# on with a step still pending.
+QUICK_OP = 45
+START_OP = 75
 
 
-def wait_op(op, timeout=QUICK_OP):
-    """Poll a zonal operation until DONE (or timeout). Returns the final op."""
+def wait_op(op, timeout, what):
+    """Poll a zonal operation until DONE; raise OpTimeout if it takes too long."""
     deadline = time.time() + timeout
-    while op.get("status") != "DONE" and time.time() < deadline:
+    while op.get("status") != "DONE":
+        if time.time() >= deadline:
+            raise OpTimeout(f"{what} still {op.get('status')} after {timeout}s")
         time.sleep(2)
-        op = _api("GET", f"{ZONE_URL}/operations/{op['name']}")
+        op = _api("GET", f"{ZONE_URL}/operations/{op['name']}", timeout=10)
     return op
 
 
 def run_op(method, suffix, body=None, timeout=QUICK_OP):
     op = _api(method, f"{INSTANCE_URL}/{suffix}", json=body)
-    return wait_op(op, timeout)
+    return wait_op(op, timeout, suffix)
 
 
 def is_capacity_error(op):
@@ -155,7 +164,9 @@ BUSY_STATES = {"STOPPING", "SUSPENDING", "SUSPENDED"}
 
 
 def role_for(key):
-    key = (key or "").encode()
+    if not key or len(key) > 256:  # cheap reject before any comparison
+        return None
+    key = key.encode()
     if OWNER_TOKEN and hmac.compare_digest(key, OWNER_TOKEN.encode()):
         return "owner"
     if START_TOKEN and hmac.compare_digest(key, START_TOKEN.encode()):
@@ -349,6 +360,9 @@ def page(request):
         if role != "owner":
             return _json(403, {"error": "Only the owner can stop the server."})
         return _json(*stop_vm(role))
+    except OpTimeout as exc:
+        print(f"operation timeout: {exc}")
+        return _json(504, {"error": "Google Cloud is still working on it. Refresh in a minute."})
     except ComputeError as exc:
         print(f"compute error: {exc}")
         return _json(502, {"error": "Google Cloud refused the request; check the function logs."})
@@ -357,6 +371,40 @@ def page(request):
 # --------------------------------------------------------------------------
 # Budget kill switch
 # --------------------------------------------------------------------------
+
+REGION = os.environ.get("REGION", "")
+PAGE_SERVICE = os.environ.get("PAGE_SERVICE", "")
+PUBLIC_MEMBER = "allUsers"
+INVOKER_ROLE = "roles/run.invoker"
+
+
+def set_page_public(public):
+    """Add or remove the page's public invoker binding. Returns True if changed.
+
+    With it removed, Cloud Run rejects anonymous requests at its front end, so
+    they no longer reach (or bill) the container.
+    """
+    if not (REGION and PAGE_SERVICE):
+        return False
+    url = f"https://run.googleapis.com/v2/projects/{PROJECT}/locations/{REGION}/services/{PAGE_SERVICE}"
+    policy = _api("GET", f"{url}:getIamPolicy")
+    bindings = policy.setdefault("bindings", [])
+    binding = next((b for b in bindings if b.get("role") == INVOKER_ROLE and not b.get("condition")), None)
+    members = set(binding.get("members", [])) if binding else set()
+    if (PUBLIC_MEMBER in members) == public:
+        return False
+    if public:
+        members.add(PUBLIC_MEMBER)
+    else:
+        members.discard(PUBLIC_MEMBER)
+    if binding is None:
+        binding = {"role": INVOKER_ROLE}
+        bindings.append(binding)
+    binding["members"] = sorted(members)
+    policy["bindings"] = [b for b in bindings if b.get("members")]
+    _api("POST", f"{url}:setIamPolicy", json={"policy": policy})
+    return True
+
 
 @functions_framework.cloud_event
 def budget_stop(cloud_event):
@@ -378,12 +426,18 @@ def budget_stop(cloud_event):
             labels.pop(LOCK_LABEL)
             set_labels(inst, labels)
             print("under budget: VM lock cleared")
+        if set_page_public(True):
+            print("under budget: start page reopened")
         return
 
-    if labels.get(LOCK_LABEL) != "true":
-        labels[LOCK_LABEL] = "true"
-        set_labels(inst, labels)
-        print("budget reached: VM locked (only the owner link can start it)")
+    # Most important first: stop the VM, then shut the page to the public (caps
+    # what anonymous traffic can cost), then label the lock.
     if inst.get("status") not in ("TERMINATED", "STOPPING"):
         _api("POST", f"{INSTANCE_URL}/stop")
         print("budget reached: VM stop requested")
+    if set_page_public(False):
+        print("budget reached: start page closed to the public")
+    if labels.get(LOCK_LABEL) != "true":
+        labels[LOCK_LABEL] = "true"
+        set_labels(inst, labels)
+        print("budget reached: VM locked")

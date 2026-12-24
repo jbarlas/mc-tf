@@ -1,7 +1,8 @@
 # Copy to terraform.tfvars (gitignored) and fill in. Never commit the real file.
-gcp_project     = "your-minecraft-project-id"
-billing_account = "000000-000000-000000"
-whitelist       = ["YourMinecraftName", "AFriend"]
+gcp_project             = "your-minecraft-project-id"
+expected_project_number = "000000000000" # gcloud projects describe ID --format='value(projectNumber)'
+billing_account         = "000000-000000-000000"
+whitelist               = ["YourMinecraftName", "AFriend"]
 
 # Optional overrides (defaults shown in variables.tf)
 # gcp_region            = "us-west1"

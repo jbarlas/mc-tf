@@ -23,10 +23,15 @@ After=network-online.target
 ExecStart=/usr/local/sbin/mc-autooff
 Restart=on-failure
 RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-# Not enabled at boot on purpose: only this script starts it, after clearing
-# the "armed" marker above.
+# Enabled at boot as a backstop (if this script never ran, the 30-min safety
+# net still applies); restarted here to load the fresh copy. The "armed"
+# marker lives in /run, so it is always absent at boot.
+systemctl enable mc-autooff
 systemctl restart mc-autooff
 
 # --- 1. Mount the persistent world disk -----------------------------------

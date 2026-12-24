@@ -23,13 +23,16 @@ terraform {
   }
 }
 
-// Credentials come from GOOGLE_OAUTH_ACCESS_TOKEN, which scripts/tf.sh sets from
-// the dedicated `personal` gcloud configuration. Nothing here reads
-// application-default credentials on purpose (see README "Credentials").
+// Credentials: ONLY the access token scripts/tf.sh takes from the `personal`
+// gcloud configuration (TF_VAR_google_access_token). Setting access_token
+// explicitly means the provider never falls back to application-default
+// credentials, so a work/business ADC login can't be picked up by accident:
+// plain `terraform plan` without the wrapper stops at the missing variable.
 provider "google" {
-  project = var.gcp_project
-  region  = var.gcp_region
-  zone    = var.gcp_zone
+  access_token = var.google_access_token
+  project      = var.gcp_project
+  region       = var.gcp_region
+  zone         = var.gcp_zone
 
   // Bill API quota to this project. Required for the Billing Budgets API when
   // Terraform runs with user (not service account) credentials.
@@ -37,7 +40,16 @@ provider "google" {
   billing_project       = var.gcp_project
 }
 
-data "google_project" "this" {}
+// Wrong-project guard: the project these credentials resolve must be the one
+// whose number you put in terraform.tfvars.
+data "google_project" "this" {
+  lifecycle {
+    postcondition {
+      condition     = self.number == var.expected_project_number
+      error_message = "Project ${var.gcp_project} has number ${self.number}, not expected_project_number. Wrong project or wrong credentials: refusing to continue."
+    }
+  }
+}
 
 locals {
   network_tag = "minecraft-server"

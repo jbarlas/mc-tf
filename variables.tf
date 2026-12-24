@@ -3,6 +3,28 @@ variable "gcp_project" {
   type        = string
 }
 
+variable "expected_project_number" {
+  description = "Numeric project number of gcp_project (`gcloud projects describe ID --format='value(projectNumber)'`). Terraform refuses to run if the credentials resolve a different project."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.expected_project_number))
+    error_message = "expected_project_number is the numeric project number, not the ID."
+  }
+}
+
+variable "google_access_token" {
+  description = "OAuth access token from the `personal` gcloud configuration. Set by scripts/tf.sh (TF_VAR_google_access_token); never put it in a file."
+  type        = string
+  sensitive   = true
+  nullable    = false
+
+  validation {
+    condition     = length(var.google_access_token) > 0
+    error_message = "Run Terraform through ./scripts/tf.sh so it uses the `personal` gcloud configuration."
+  }
+}
+
 variable "billing_account" {
   description = "Billing account ID the budget is attached to (XXXXXX-XXXXXX-XXXXXX). Keep it in terraform.tfvars."
   type        = string
@@ -116,6 +138,11 @@ variable "whitelist" {
   validation {
     condition     = length(var.whitelist) > 0
     error_message = "Set at least one username: the server always enforces its whitelist."
+  }
+
+  validation {
+    condition     = alltrue([for u in var.whitelist : can(regex("^[A-Za-z0-9_]{3,16}$", u))])
+    error_message = "Minecraft usernames are 3-16 characters of letters, digits and underscores."
   }
 }
 
