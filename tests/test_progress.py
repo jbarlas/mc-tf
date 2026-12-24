@@ -314,6 +314,12 @@ console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: boot
         self.assertIn('<div class="load-addr ghost" id="loadAddr">', html)        # space kept from the start
         self.assertIn(".load-addr.ghost { visibility: hidden; }", css)
         self.assertIn('setCls($("loadAddr"), "ghost", !showAddr)', js)
+        # With a fixed name configured, the "or + IP" row's space is kept too, before the name works.
+        self.assertIn('const rowLoading = row || !!(st && st.fixed_name_set);', js)
+        self.assertIn('const want = p.closest("#loadAddr") ? rowLoading : row;', js)
+        self.assertIn(".ipfb.empty { visibility: hidden; }", css)
+        self.assertIn(".load-addr.named > p:first-child { min-height: 3em; }", css)
+        self.assertIn('setCls($("loadAddr"), "named", !!(st && (st.fixed_name_set || st.fixed_name)))', js)
         self.assertEqual(js.count('localStorage.setItem("mc-boot-usual"'), 1)
         self.assertIn("usual !== seq.usualSaved", js)
         for banned in ("innerHTML", "document.", "window.", "fetch(", "localStorage"):

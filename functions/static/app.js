@@ -380,6 +380,7 @@ function paintSeq() {
   $("pbar").setAttribute("aria-valuenow", String(pct));
   $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
   const showAddr = (k === "load" || k === "gen") && st && st.address;
+  setCls($("loadAddr"), "named", !!(st && (st.fixed_name_set || st.fixed_name)));   // layout with a fixed name: see app.css
   setCls($("loadAddr"), "ghost", !showAddr);   // keeps its space, so the bar above never moves
   if (showAddr) { $("loadAddrText").textContent = st.address; $("loadAddrText").setAttribute("aria-label", "Copy address " + st.address); }
   paintIpFallback();
@@ -421,8 +422,12 @@ async function copyText(text) {
 // The raw-IP fallback rows (title plaque and loading screen): see ipFallback() in title.js.
 function paintIpFallback() {
   const ip = ipFallback(st), row = ipFallbackRow(st);
+  // On the loading screen the row's space is kept from the first frame whenever a fixed name is
+  // configured (it fills in once the name works), so nothing above it moves mid-start.
+  const rowLoading = row || !!(st && st.fixed_name_set);
   document.querySelectorAll(".ipfb").forEach((p) => {
-    if (p.hidden !== !row) p.hidden = !row;
+    const want = p.closest("#loadAddr") ? rowLoading : row;
+    if (p.hidden !== !want) p.hidden = !want;
     setCls(p, "empty", !ip);   // keeps its height, shows nothing
     const t = p.querySelector(".ipfbText");
     setText(t, ip);
