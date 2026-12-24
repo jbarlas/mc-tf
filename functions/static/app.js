@@ -493,6 +493,10 @@ function paintFace(c, img) {
 }
 // Skins already fetched are kept for this tab (sessionStorage, at most SKIN_KEEP
 // of them), so a reload shows them at once and spends no lookups on them.
+// What is stored: the skin image under a key that contains the player's name
+// (lowercase), plus the list of those names. Names and skins are public, and
+// the page shows both anyway; they stay in this tab and go when it closes.
+// (localStorage, which outlives the tab, gets lookup times only: see above.)
 const SKIN_KEEP = 40;
 async function skinImage(blob) {
   const img = await createImageBitmap(blob);

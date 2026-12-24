@@ -44,7 +44,8 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
   itself answered a status ping, not just that the VM is up.
   While people are playing, their heads show on the plaque: each player's own skin face, from the
   page's skin proxy, or a generated pattern if they have no skin of their own (hover or long-press
-  for the name).
+  for the name). Skins the page has fetched are kept in the browser tab until it closes (player
+  name and skin image, both public), so a reload doesn't fetch them again.
 - **Controls:** dropdowns, checkboxes, text fields and scrollbars are all in the page's own style.
   A browser's dropdown menu can't be styled, so `controls.js` shows its own list in front of the
   real `<select>` (which stays as the source of truth). It works with the keyboard (arrows, Home/End,
