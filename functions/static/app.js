@@ -84,8 +84,8 @@ function render() {
   $("friendsNote").textContent = st && st.friends_can_switch
     ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
     : "Friends can start the current world only (friends_can_switch_worlds = false).";
-  $("agentErr").textContent = owner && st.agent_error ? "Server: " + st.agent_error : "";
-  if (owner && st.agent_error && !seq && !$("msgLine").textContent) say("Server: " + st.agent_error, true);
+  $("agentErr").textContent = owner && st.agent_error ? st.agent_error : "";
+  if (owner && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
   renderWorlds(); renderPlayers(); renderBudget();
 }
@@ -138,7 +138,7 @@ function stepNow() {
 function followSeq() {
   if (seq.error) return;
   if (seq.kind !== "start" && st.agent && !st.pending && st.phase && st.phase.name === "error" && st.running_world !== seq.world) {
-    failSeq(st.agent_error ? "The server couldn't do that: " + st.agent_error : "The server couldn't switch worlds. The owner can check the VM's mc-agent log.");
+    failSeq(st.agent_error ? st.agent_error : "The server couldn't switch worlds. The owner can check the VM's mc-agent log.");
     paintSeq(); return;
   }
   const k = stepNow(), idx = seq.steps.indexOf(k);

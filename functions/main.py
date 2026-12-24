@@ -314,6 +314,14 @@ def save_config(inst, cfg):
 # --------------------------------------------------------------------------
 
 PHASES = ("idle", "warn", "stopping", "starting", "error")
+# The agent reports problems as fixed codes; the owner sees only this text,
+# never anything the VM wrote ({world} is the requested, validated world name).
+AGENT_ERRORS = {
+    "world_refused": "World {world} wasn't started: the server already has a folder with that name that "
+                     "isn't a world (a mod's data, for example). Switch to another world or pick a new name.",
+    "players_later": "Some player changes couldn't be applied live; they apply at the next start.",
+    "apply_failed": "The server couldn't apply the last change. Details: journalctl -u mc-agent on the VM.",
+}
 STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
 
 
@@ -332,12 +340,12 @@ def clean_state(v):
               if isinstance(n, str) and NAME_RE.fullmatch(n)]
     disk = v.get("disk") if isinstance(v.get("disk"), dict) else {}
     world = v.get("world")
-    error = v.get("error") if isinstance(v.get("error"), str) else ""
+    error = v.get("error") if v.get("error") in AGENT_ERRORS else ""
     return {
         # Folders on the world disk that aren't worlds (a new world can't take their name).
         "others": others,
-        # Plain text from the agent, shown to the owner only (textContent on the page).
-        "error": "".join(c for c in error[:200] if c.isprintable()),
+        # One of AGENT_ERRORS' codes (or ""); mapped to fixed text in describe().
+        "error": error,
         "at": _int(v.get("at")) or 0,
         "rev": _int(v.get("rev")),
         "world": world if isinstance(world, str) and NAME_RE.fullmatch(world) else None,
@@ -580,7 +588,7 @@ def describe(inst, role, gs=None, cfg=None):
             "worlds": worlds,
             "disk": gs["disk"] if gs else None,
             "players": cfg["players"],
-            "agent_error": gs["error"] if fresh and gs["error"] else None,
+            "agent_error": AGENT_ERRORS[gs["error"]].format(world=cfg["world"]) if fresh and gs["error"] else None,
             "budget": {"amount": BUDGET_AMOUNT, "currency": BUDGET_CURRENCY,
                        "spent_cents": spent if spent_at else None, "at": spent_at,
                        "locked": out["budget_locked"]},

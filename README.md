@@ -366,7 +366,8 @@ Keep tfvars values in GitHub environment secrets, and protect the environment wi
   you apply, stop it and start it again** from the page: until then there is no agent, so world
   switches, live player changes and deletions wait (a plain start still works).
 - If the agent hits a problem (for example a world folder that isn't a world), the owner sees its
-  message in Owner tools and on the title screen; details are in `journalctl -u mc-agent` on the VM.
+  message in Owner tools and on the title screen (fixed messages from the page, never text written
+  by the VM, including when a world is refused at boot); details are in `journalctl -u mc-agent` on the VM.
 
 ## Troubleshooting
 

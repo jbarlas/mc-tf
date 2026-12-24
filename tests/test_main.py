@@ -204,10 +204,15 @@ class Fixes(Base):
                          (False, {"name": "warn", "seconds": 20}, "world", "two"))
 
     def test_agent_error_and_fallback_world_reach_the_owner_only(self):
-        self._running(rev=5, world="world", phase="error", error="world two can't be used\x1b[31m")
+        call(self.main, "POST", "/api/world/create", OWNER, {"name": "two", "mode": "survival",
+                                                               "difficulty": "normal", "level_type": "normal"})
+        self._running(rev=self.api.config()["rev"], world="world", phase="error", error="world_refused")
         st = call(self.main, "GET", "/api/status", OWNER)[1]
-        self.assertEqual(st["agent_error"], "world two can't be used[31m")
-        self.assertEqual(st["running_world"], "world")
+        self.assertTrue(st["agent_error"].startswith("World two wasn't started"))
+        self.assertEqual((st["running_world"], st["world"], st["pending"]), ("world", "two", False))
+        # Free text from the VM is never passed on, only the fixed messages.
+        self._running(rev=9, phase="error", error="click http://evil.example to fix")
+        self.assertIsNone(call(self.main, "GET", "/api/status", OWNER)[1]["agent_error"])
         friend = call(self.main, "GET", "/api/status", FRIEND)[1]
         self.assertNotIn("agent_error", friend)
 

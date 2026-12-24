@@ -204,6 +204,48 @@ class Render(unittest.TestCase):
         self.assertEqual((applied["rev"], applied["world"]), (-1, "keep"))
         self.assertEqual(applied["players"], [{"name": "Abc", "op": True}, {"name": "Def", "op": False}])
 
+    def test_world_refused_at_boot_is_reported(self):
+        import json
+        os.makedirs(os.path.join(self.a.DATA, "journeymap"))  # a mod's folder, no level.dat, no marker
+        attrs = {"mc-defaults": json.dumps({"world": "world", "players": []}),
+                 "mc-config": json.dumps({"v": 1, "rev": 4, "world": "journeymap",
+                                          "worlds": {"journeymap": {}, "world": {}}})}
+        self.a.get_attributes = lambda *a, **k: (attrs, "e")
+        self.a.do_render()
+        self.assertIn("LEVEL=world\n", open(self.a.WORLD_ENV).read())
+        applied = self.a.load_applied()
+        self.assertEqual((applied["rev"], applied["world"], applied["error"]), (4, "world", "world_refused"))
+        # The running agent reports it straight away, as an error phase.
+        reports = []
+        self.a.report = lambda ap, phase="idle", seconds=0, error=None, rescan=True: reports.append((phase, error))
+        self.a.ARMED = self.a.WORLD_ENV  # exists
+
+        class Stop(Exception):
+            pass
+
+        def stop(*a, **k):
+            raise Stop()
+        self.a.get_attributes = stop
+        with self.assertRaises(Stop):
+            self.a.do_run()
+        self.assertEqual(reports, [("error", "world_refused")])
+
+    def test_report_sends_only_fixed_codes(self):
+        sent = []
+
+        class Resp:
+            def read(self):
+                return b""
+        real = self.a.urllib.request.urlopen
+        self.a.urllib.request.urlopen = lambda req, timeout=10: sent.append(req.data) or Resp()
+        self.a.MNT = self.tmp.name
+        try:
+            self.a.report({"rev": 1, "world": "w"}, "error", error="free text <b>")
+        finally:
+            self.a.urllib.request.urlopen = real
+        import json
+        self.assertEqual(json.loads(sent[0])["error"], "apply_failed")
+
     def test_metadata_failure_on_first_boot_refuses_to_guess(self):
         self.a.get_attributes = self.fail_metadata
         with self.assertRaises(SystemExit):

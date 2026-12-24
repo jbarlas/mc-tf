@@ -52,6 +52,9 @@ MD = "http://metadata.google.internal/computeMetadata/v1/instance"
 HDR = {"Metadata-Flavor": "Google"}
 REPORT_EVERY = 60
 COUNTDOWN = (30, 20, 10, 5, 4, 3, 2, 1)
+# Problems are reported to the page as one of these fixed codes (the page shows
+# its own text for each); details go to the journal (journalctl -u mc-agent).
+ERROR_CODES = ("world_refused", "players_later", "apply_failed")
 
 # ---- validation (keep identical to functions/main.py) -----------------------
 # Used with fullmatch; \Z (not $) as well, since "$" would accept a trailing newline.
@@ -316,6 +319,9 @@ _scan = [0.0, [], []]  # time, worlds, others: walking big worlds is slow, so at
 
 
 def report(applied, phase="idle", seconds=0, error=None, rescan=True):
+    """Write mc/state. error is one of ERROR_CODES (anything else is sent as apply_failed)."""
+    if error and error not in ERROR_CODES:
+        error = "apply_failed"
     if rescan or time.time() - _scan[0] > REPORT_EVERY:
         _scan[:] = [time.time(), scan_worlds(), scan_others()]
     try:
@@ -326,7 +332,7 @@ def report(applied, phase="idle", seconds=0, error=None, rescan=True):
         disk = None
     state = {"v": 1, "at": int(time.time()), "rev": applied.get("rev", 0), "world": applied.get("world"),
              "phase": phase, "seconds": seconds, "worlds": _scan[1], "others": _scan[2], "disk": disk,
-             "error": (error or "")[:200]}
+             "error": error or ""}
     try:
         req = urllib.request.Request(MD + "/guest-attributes/mc/state", data=json.dumps(state).encode(),
                                      headers=HDR, method="PUT")
@@ -389,7 +395,8 @@ def load_applied():
             a = json.load(f)
         if isinstance(a, dict) and valid_world_name(a.get("world")):
             return {"rev": a.get("rev", 0) if isinstance(a.get("rev"), int) else 0, "world": a["world"],
-                    "players": clean_players(a.get("players"))}
+                    "players": clean_players(a.get("players")),
+                    "error": a.get("error") if a.get("error") in ERROR_CODES else None}
     except (OSError, ValueError):
         pass
     return None
@@ -455,14 +462,17 @@ def do_render(tries=10):
         return
     cfg = load_cfg(attrs)
     world = choose_world(cfg, None) or parse_defaults(attrs.get("mc-defaults"))["world"]
+    # The requested world's folder isn't a world (e.g. a mod's folder): boot
+    # the default instead and tell the page (via applied.json -> do_run).
+    error = None if world == cfg["world"] else "world_refused"
     if not usable_target(world):
         raise SystemExit(f"mc-agent: world folder {world!r} isn't a world; not starting")
     for name in cfg["delete"]:
         delete_world(name, {world})
     prepare_world_dir(world)
     write_atomic(WORLD_ENV, render_env(world, world_settings(cfg, world), cfg["players"]))
-    save_applied({"rev": cfg["rev"], "world": world, "players": cfg["players"]})
-    log(f"rendered world.env for {world} (rev {cfg['rev']})")
+    save_applied({"rev": cfg["rev"], "world": world, "players": cfg["players"], "error": error})
+    log(f"rendered world.env for {world} (rev {cfg['rev']})" + (f"; refused {cfg['world']!r}" if error else ""))
 
 
 def apply_players(old, new):
@@ -525,12 +535,13 @@ def apply(cfg, applied):
         if [p for p in cfg["players"]] != applied["players"]:
             write_atomic(WORLD_ENV, render_env(target, world_settings(cfg, target), cfg["players"]))
             if container_running() and not apply_players(applied["players"], cfg["players"]):
-                error = "some player changes apply at the next restart"
+                error = "players_later"
     for name in cfg["delete"]:
         delete_world(name, {target, cfg["world"]})
     if target != cfg["world"]:
-        error = f"world {cfg['world']} can't be used: its folder isn't a world"
-    new = {"rev": cfg["rev"], "world": target, "players": cfg["players"]}
+        log(f"world {cfg['world']!r} can't be used: its folder isn't a world")
+        error = "world_refused"
+    new = {"rev": cfg["rev"], "world": target, "players": cfg["players"], "error": error}
     save_applied(new)
     return new, error
 
@@ -542,8 +553,8 @@ def do_run():
     if applied is None:  # render didn't run this boot (shouldn't happen)
         do_render()
         applied = load_applied() or {"rev": 0, "world": "world", "players": []}
-    etag, error = None, None
-    report(applied)
+    etag, error = None, applied.get("error")  # e.g. a world refused at boot by render
+    report(applied, "error" if error else "idle", error=error)
     last = time.time()
     while True:
         try:
@@ -559,8 +570,8 @@ def do_run():
                 applied, error = apply(cfg, applied)
             except Exception as exc:  # noqa: BLE001 - report, keep running
                 log(f"apply failed: {exc}")
-                error = str(exc)
-                applied = dict(applied, rev=cfg["rev"])
+                error = "apply_failed"
+                applied = dict(applied, rev=cfg["rev"], error=error)
                 report(applied, "error", error=error)
                 last = time.time()
                 continue
