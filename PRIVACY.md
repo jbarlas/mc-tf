@@ -1,0 +1,18 @@
+# Privacy
+
+This is a small, private start page for a friends-only Minecraft server ("milkbucket"). It is not a business and has no ads, analytics or trackers.
+
+## Google sign-in
+
+Signing in with Google is optional and only used to check whether you are the server's owner or a moderator. The page asks Google only for your email address. It compares your email with the owner and moderator lists, then keeps the sign-in Google returns (which contains your email address) in a cookie for about an hour. The server itself stores nothing about your Google account, and nothing is sold or shared with anyone.
+
+## What the page keeps
+
+- **Cookie:** one cookie (`__session`) that lasts about an hour. During a sign-in it briefly holds a random value to protect that step; after sign-in it holds Google's sign-in.
+- **Your browser's local storage:** your scene and character choices, your Minecraft name (if you enter one), the page link (kept automatically once it works; "Forget this link on this device" removes it), and timings used to estimate startup progress. Clearing this site's data removes all of it. Your Minecraft name is sent to the server, which looks up your skin with Mojang.
+- **Server records:** the Minecraft server keeps its usual game data (your Minecraft name, world data and server logs). The page shows the owner and moderators per-player activity (online now, last seen, play time) and recent server logs, with IP addresses hidden.
+- **Hosting logs:** Google Cloud and Firebase keep standard request logs (such as IP addresses and times) for security and troubleshooting, under Google's own retention rules.
+
+## Questions or removal
+
+Ask the server owner directly to have your name or any record removed.
