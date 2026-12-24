@@ -8,10 +8,13 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
   server, so the token does not appear in request logs.
   - START_TOKEN ("friend") may view status and start the current world, and
     switch worlds only if FRIENDS_CAN_SWITCH is on.
-  - OWNER_TOKEN may also stop, start despite the budget lock, create, switch
-    and delete worlds, and edit the allowlist and operators. Owner-only data
-    (worlds, seeds, disk, players, budget, activity) is only ever returned to the
-    owner.
+  - OWNER_TOKEN *plus* a Google ID token for an account in OWNER_EMAILS (the
+    ``X-Google-Token`` header) is the owner, who may also stop, start despite
+    the budget lock, create, switch and delete worlds, and edit the allowlist
+    and operators. Owner-only data (worlds, seeds, disk, players, budget,
+    activity) is only ever returned to the owner. OWNER_TOKEN without a valid sign-in is
+    treated exactly like START_TOKEN. caller_role() is the one place that
+    decides this; every action receives the role it returns.
 * ``budget_stop``: Pub/Sub (billing budget notifications). Records the latest
   spend as VM labels. Once actual spend reaches the budget it stops the VM,
   closes the page to everyone (owner included) and labels the VM budget-locked;
@@ -44,6 +47,7 @@ from datetime import datetime
 import functions_framework
 import google.auth
 import requests
+from google.auth import jwt as google_jwt
 from google.auth.transport.requests import AuthorizedSession
 
 import skin
@@ -578,8 +582,9 @@ RUNNING_STATES = {"PROVISIONING", "STAGING", "RUNNING", "REPAIRING"}
 BUSY_STATES = {"STOPPING", "SUSPENDING", "SUSPENDED"}
 
 
-def role_for(key):
-    if not key or len(key) > 256:  # cheap reject before any comparison
+def _key_role(key):
+    """Which link's key this is. NOT the caller's role: see caller_role()."""
+    if not isinstance(key, str) or not key or len(key) > 256:  # cheap reject before any comparison
         return None
     key = key.encode()
     if OWNER_TOKEN and hmac.compare_digest(key, OWNER_TOKEN.encode()):
@@ -587,6 +592,124 @@ def role_for(key):
     if START_TOKEN and hmac.compare_digest(key, START_TOKEN.encode()):
         return "friend"
     return None
+
+
+# ---- Google sign-in for the owner ---------------------------------------------
+# The owner link's key is not enough for owner actions: the caller must also
+# send a Google ID token (from Google Identity Services on the page) for an
+# account in OWNER_EMAILS. If sign-in isn't configured, nobody is the owner.
+
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+OWNER_EMAILS = frozenset(e.strip().lower() for e in os.environ.get("OWNER_EMAILS", "").split(",") if e.strip())
+CLIENT_ID_RE = re.compile(r"[0-9]{6,30}-[a-z0-9]{16,64}\.apps\.googleusercontent\.com\Z")
+SIGNIN_READY = bool(CLIENT_ID_RE.fullmatch(GOOGLE_CLIENT_ID)) and bool(OWNER_EMAILS)
+# A compact JWT: three base64url parts. Google's ID tokens are about 1.2 kB.
+ID_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{1,3072}\.[A-Za-z0-9_-]{1,512}\Z")
+GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v1/certs"  # x509 PEM by key id
+GOOGLE_ISSUERS = ("accounts.google.com", "https://accounts.google.com")
+CERTS_MAX_AGE = 3600     # Google rotates signing keys every few days
+CERTS_MIN_REFETCH = 300  # at most one fetch per 5 min, whatever tokens arrive
+CLOCK_SKEW = 10
+
+_certs = {"at": 0.0, "tried": 0.0, "certs": None}
+_certs_lock = threading.Lock()
+
+
+def _fetch_google_certs():
+    r = requests.get(GOOGLE_CERTS_URL, timeout=5, allow_redirects=False)
+    if r.status_code != 200:
+        raise ValueError(f"HTTP {r.status_code}")
+    certs = r.json()
+    if not isinstance(certs, dict) or not certs or len(certs) > 16 or not all(
+            isinstance(k, str) and isinstance(v, str) and len(v) < 8192 for k, v in certs.items()):
+        raise ValueError("unexpected certificate list")
+    return certs
+
+
+def google_certs(refresh=False):
+    """Google's signing certificates, cached. None if they were never fetched.
+
+    `refresh` asks for newer ones (a token named a key we don't have); that is
+    still limited to one fetch per CERTS_MIN_REFETCH.
+    """
+    with _certs_lock:
+        now = time.time()
+        stale = refresh or _certs["certs"] is None or now - _certs["at"] >= CERTS_MAX_AGE
+        if stale and now - _certs["tried"] >= (CERTS_MIN_REFETCH if _certs["certs"] else 30):
+            _certs["tried"] = now
+            try:
+                _certs.update(certs=_fetch_google_certs(), at=now)
+            except (requests.RequestException, ValueError) as exc:
+                print(f"google certs: {exc}")  # keep the old ones: they only ever verify Google's signatures
+        return _certs["certs"]
+
+
+def _verified_claims(token, certs):
+    """The token's claims if Google signed it for this page and it hasn't expired, else None."""
+    try:
+        if google_jwt.decode_header(token).get("alg") != "RS256":
+            return None
+        # Checks the RS256 signature against the certificate for the token's key id, exp/iat and aud.
+        claims = google_jwt.decode(token, certs=certs, audience=GOOGLE_CLIENT_ID, clock_skew_in_seconds=CLOCK_SKEW)
+    except Exception:  # noqa: BLE001 - malformed, bad signature, unknown key, expired, wrong audience
+        return None
+    return claims if isinstance(claims, dict) else None
+
+
+def google_signin(token):
+    """Is this ID token a current sign-in by an owner account? Returns a fixed state:
+
+    ok       valid and the account is in OWNER_EMAILS
+    off      sign-in isn't configured (no client ID or no owner e-mails)
+    needed   no token sent
+    invalid  not a valid, unexpired Google ID token for this page (sign in again)
+    denied   a valid sign-in, but not an owner account
+    error    Google's certificates couldn't be fetched
+    """
+    if not SIGNIN_READY:
+        return "off"
+    if not token:
+        return "needed"
+    if not isinstance(token, str) or len(token) > 4096 or not ID_TOKEN_RE.fullmatch(token):
+        return "invalid"
+    certs = google_certs()
+    if certs is None:
+        return "error"
+    claims = _verified_claims(token, certs)
+    if claims is None:
+        newer = google_certs(refresh=True)  # Google may have rotated to a key we haven't seen
+        if newer is not certs:
+            claims = _verified_claims(token, newer)
+    if claims is None:
+        return "invalid"
+    # Don't rely on the library alone for the claims that matter.
+    exp = claims.get("exp")
+    if claims.get("aud") != GOOGLE_CLIENT_ID or claims.get("iss") not in GOOGLE_ISSUERS:
+        return "invalid"
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp + CLOCK_SKEW <= time.time():
+        return "invalid"
+    email = claims.get("email")
+    if claims.get("email_verified") is not True or not isinstance(email, str) or email.lower() not in OWNER_EMAILS:
+        return "denied"
+    return "ok"
+
+
+def caller_role(request):
+    """THE authorisation check: (role, sign-in state) for a request.
+
+    role is "owner" only with the owner key AND a valid Google sign-in by an
+    owner account. The owner key alone is a "friend", exactly like the friend
+    key; no key is None. Every owner-only action and field tests
+    `role == "owner"` on the role returned here, so new owner actions need
+    nothing else. The sign-in state (see google_signin) is None unless the
+    owner key was sent: only that link is ever told about sign-in, and tokens
+    from anyone else are never even looked at.
+    """
+    role = _key_role(request.headers.get("X-Key"))
+    if role != "owner":
+        return role, None
+    state = google_signin(request.headers.get("X-Google-Token"))
+    return ("owner" if state == "ok" else "friend"), state
 
 
 def _parse_ts(ts):
@@ -977,8 +1100,17 @@ with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
 
 # Same-origin only. 'data:' images: the page draws its fallback textures on a
 # canvas and uses them as CSS backgrounds.
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
-       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# With owner sign-in configured, exactly the four sources Google documents for
+# Google Identity Services are added (its script, button frame, style sheet
+# and endpoints); still no inline script or style, and nothing else. (Google's
+# script tries two inline styles for a placeholder button. They stay blocked:
+# app.css hides the placeholder, and the real button is Google's own frame.)
+_GSI = "https://accounts.google.com/gsi/"
+CSP = ("default-src 'none'; script-src 'self'{script}; style-src 'self'{style}; img-src 'self' data:; "
+       "font-src 'self'; connect-src 'self'{gsi}; {frame}base-uri 'none'; form-action 'none'; "
+       "frame-ancestors 'none'").format(
+    script=f" {_GSI}client" if SIGNIN_READY else "", style=f" {_GSI}style" if SIGNIN_READY else "",
+    gsi=f" {_GSI}" if SIGNIN_READY else "", frame=f"frame-src {_GSI}; " if SIGNIN_READY else "")
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -987,6 +1119,13 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": CSP,
 }
+# The page itself, when sign-in is on. Google's button needs to see which site
+# it is on (origin only: never the path, and the key is in the fragment, which
+# is never part of a referrer) and its pop-up must be able to answer the page.
+INDEX_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+if SIGNIN_READY:
+    INDEX_HEADERS.update({"Referrer-Policy": "strict-origin-when-cross-origin",
+                          "Cross-Origin-Opener-Policy": "same-origin-allow-popups"})
 MAX_BODY = 4096
 
 
@@ -1027,8 +1166,8 @@ def client_ip(request):
 def skin_response(request):
     """POST /api/skin {"name": ...}: that player's skin as a PNG, for the page's character.
 
-    Reached only with a valid page key (friend or owner). The name travels in the body, never in
-    the URL, so it stays out of request logs. It answers for any real account, not just players on
+    Reached only with a valid page key (friend or owner), as decided by caller_role() in page().
+    The name travels in the body, never in the URL, so it stays out of request logs. It answers for any real account, not just players on
     the allowlist, so an answer says nothing about who is on the list. skin.py does the rest:
     rate limits, fixed upstream hosts, strict image checks, one identical response for every miss.
     """
@@ -1043,38 +1182,50 @@ def skin_response(request):
 def page(request):
     path = request.path.rstrip("/") or "/"
     if request.method == "GET" and path == "/":
-        return INDEX_HTML, 200, {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+        return INDEX_HTML, 200, dict(INDEX_HEADERS)
     if request.method == "GET" and path in STATIC:
         body, ctype = STATIC[path]
         # Public, token-free assets; short cache so a deploy shows up quickly.
         return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": "public, max-age=3600"}
 
-    role = role_for(request.headers.get("X-Key"))
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.
-    if (request.method, path) not in ROUTES or role is None:
+    # (The route is checked first: nothing but a real route reads any header.)
+    if (request.method, path) not in ROUTES:
         return _json(404, {"error": "Not found."})
+    role, signin = caller_role(request)
+    if role is None:
+        return _json(404, {"error": "Not found."})
+    if path == "/api/skin":  # any valid key (friend or owner); answers with an image, not JSON
+        return skin_response(request)
 
+    code, out = _dispatch(request, path, role)
+    if signin is not None:
+        # Owner link only: lets the page offer (or re-offer) Google sign-in.
+        # The client ID is public; the owner e-mails are never sent.
+        out["signin"] = {"state": signin, "client_id": GOOGLE_CLIENT_ID if SIGNIN_READY else None}
+    return _json(code, out)
+
+
+def _dispatch(request, path, role):
     try:
-        if path == "/api/skin":
-            return skin_response(request)
         if path == "/api/status":
-            return _json(200, describe(get_instance(), role))
+            return 200, describe(get_instance(), role)
         if path == "/api/start":
-            return _json(*start_vm(role))
+            return start_vm(role)
         if path == "/api/stop":
             if role != "owner":
-                return _json(403, {"error": "Only the owner can stop the server."})
-            return _json(*stop_vm(role))
+                return 403, {"error": "Only the owner can stop the server."}
+            return stop_vm(role)
         body = _body(request)
         if body is None:
-            return _json(400, {"error": "Bad request."})
-        return _json(*ACTIONS[path](role, body))
+            return 400, {"error": "Bad request."}
+        return ACTIONS[path](role, body)
     except OpTimeout as exc:
         print(f"operation timeout: {exc}")
-        return _json(504, {"error": "Google Cloud is still working on it. Refresh in a minute."})
+        return 504, {"error": "Google Cloud is still working on it. Refresh in a minute."}
     except ComputeError as exc:
         print(f"compute error: {exc}")
-        return _json(502, {"error": "Google Cloud refused the request; check the function logs."})
+        return 502, {"error": "Google Cloud refused the request; check the function logs."}
 
 
 # --------------------------------------------------------------------------

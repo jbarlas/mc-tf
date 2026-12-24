@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex,nofollow">
 <link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" id="iconSvg">
@@ -44,6 +43,12 @@
       <button class="btn stop" id="stopBtn" type="button">STOP SERVER</button>
     </div>
   </nav>
+
+  <!-- Owner link only: Google sign-in unlocks Owner tools (see app.js "owner sign-in"). -->
+  <section class="signin hide" id="signinBox" aria-label="Owner sign-in">
+    <p class="signin-note" id="signinNote" role="status"></p>
+    <div class="gbtn" id="gbtn"></div>
+  </section>
 
   <p class="corner left" id="versionText"></p>
   <p class="corner right" id="cornerStatus"></p>
@@ -216,6 +221,7 @@
     </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>
+  <button class="linkbtn owner-signout" id="signOutBtn" type="button">SIGN OUT OF OWNER TOOLS</button>
 </section>
 
 <div class="egg" id="egg" hidden></div>

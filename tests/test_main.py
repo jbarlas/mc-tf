@@ -4,13 +4,17 @@ import struct
 import threading
 import unittest
 
-from helpers import FakeCompute, FakeRequest, load_agent, load_main
+from helpers import FakeCompute, FakeRequest, id_token, load_agent, load_main
 
 OWNER, FRIEND = "owner-token", "friend-token"
+SIGNED_IN = object()
 
 
-def call(main, method, path, key=None, body=None, raw=None):
-    out, code, headers = main.page(FakeRequest(method, path, key, body, raw))
+def call(main, method, path, key=None, body=None, raw=None, gtoken=SIGNED_IN):
+    """One request. The owner key comes with a valid Google sign-in unless `gtoken` says otherwise."""
+    if gtoken is SIGNED_IN:
+        gtoken = id_token() if key == OWNER else None
+    out, code, headers = main.page(FakeRequest(method, path, key, body, raw, gtoken=gtoken))
     return code, (json.loads(out) if headers.get("Content-Type") == "application/json" else out), headers
 
 
@@ -31,8 +35,8 @@ class Routing(Base):
         self.assertIn(b"/static/app.js", body)
         self.assertIn("script-src 'self'", h["Content-Security-Policy"])
         self.assertNotIn("unsafe", h["Content-Security-Policy"])
-        self.assertEqual(h["Referrer-Policy"], "no-referrer")
         code, _, h = call(self.main, "GET", "/static/textures/stone.png")
+        self.assertEqual(h["Referrer-Policy"], "no-referrer")
         self.assertEqual((code, h["Content-Type"]), (200, "image/png"))
         code, _, h = call(self.main, "GET", "/static/textures/CREDITS.md")
         self.assertEqual(h["Content-Type"], "text/plain; charset=utf-8")

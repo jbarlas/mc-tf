@@ -275,6 +275,9 @@ resource "google_cloudfunctions2_function" "page" {
       AUTOSTOP_MINUTES             = tostring(var.autostop_idle_minutes)
       BUDGET_AMOUNT                = tostring(var.budget_amount)
       BUDGET_CURRENCY              = var.budget_currency
+      // Owner sign-in: both empty = no one is the owner (Owner tools off).
+      GOOGLE_CLIENT_ID = var.google_oauth_client_id
+      OWNER_EMAILS     = join(",", [for e in var.owner_emails : lower(e)])
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.
@@ -290,6 +293,13 @@ resource "google_cloudfunctions2_function" "page" {
       project_id = var.gcp_project
       secret     = google_secret_manager_secret.owner_token.secret_id
       version    = google_secret_manager_secret_version.owner_token.version
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = (var.google_oauth_client_id == "") == (length(var.owner_emails) == 0)
+      error_message = "Set google_oauth_client_id and owner_emails together (README \"Owner sign-in\"), or leave both empty (Owner tools stay off)."
     }
   }
 
