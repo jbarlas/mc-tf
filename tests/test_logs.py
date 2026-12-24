@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from helpers import FakeCompute, FakeRequest, load_agent, load_main
+from helpers import FakeCompute, FakeRequest, id_token, load_agent, load_main
 
 OWNER, FRIEND = "owner-token", "friend-token"
 V = "[12:00:00] [Server thread/INFO]: "
@@ -206,8 +206,10 @@ class Endpoint(unittest.TestCase):
         self.api = FakeCompute(self.main, status="RUNNING", logs=tail(time.time()))
         self.main._api = self.api
 
-    def get(self, path, key):
-        out, code, _ = self.main.page(FakeRequest("GET", path, key))
+    def get(self, path, key, signed_in=True):
+        """The owner key comes with a valid Google sign-in unless `signed_in` is False."""
+        gtoken = id_token() if key == OWNER and signed_in else None
+        out, code, _ = self.main.page(FakeRequest("GET", path, key, gtoken=gtoken))
         return code, json.loads(out)
 
     def reads(self):
@@ -217,10 +219,18 @@ class Endpoint(unittest.TestCase):
         code, body = self.get("/api/logs", FRIEND)
         self.assertEqual(code, 403)
         self.assertNotIn("lines", body)
+        # The owner key alone is not the owner: without the Google sign-in it is treated as a friend.
+        code, body = self.get("/api/logs", OWNER, signed_in=False)
+        self.assertEqual(code, 403)
+        self.assertNotIn("lines", body)
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/logs", OWNER, gtoken=id_token(sig="bad")))
+        self.assertEqual((code, "lines" in json.loads(out)), (403, False))
+        out, code, _ = self.main.page(FakeRequest("GET", "/api/logs", FRIEND, gtoken=id_token()))
+        self.assertEqual(code, 403)  # a sign-in without the owner key is nothing
         self.assertEqual(self.get("/api/logs", None)[0], 404)
         self.assertEqual(self.get("/api/logs", "wrong")[0], 404)
         self.assertEqual(self.reads(), [])
-        out, code, _ = self.main.page(FakeRequest("POST", "/api/logs", OWNER, body={"cmd": "op Steve"}))
+        out, code, _ = self.main.page(FakeRequest("POST", "/api/logs", OWNER, body={"cmd": "op Steve"}, gtoken=id_token()))
         self.assertEqual(code, 404)  # there is nothing to send to
         self.get("/api/status", FRIEND)
         self.assertNotIn("Done (3.2s)", json.dumps(self.get("/api/status", FRIEND)[1]))
@@ -275,7 +285,7 @@ class Endpoint(unittest.TestCase):
         def down(*a, **k):
             raise self.main.requests.RequestException("mojang unreachable")
         self.main.requests.get = down
-        out, code, _ = self.main.page(FakeRequest("POST", "/api/players", OWNER,
+        out, code, _ = self.main.page(FakeRequest("POST", "/api/players", OWNER, gtoken=id_token(),
                                                   body={"action": "add", "name": "NewFriend", "verify": True}))
         self.assertEqual(code, 200, out)
         self.assertIn("Couldn't reach Mojang", json.loads(out)["message"])
