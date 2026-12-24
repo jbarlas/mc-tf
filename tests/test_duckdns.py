@@ -314,9 +314,10 @@ class Page(unittest.TestCase):
         self.assertNotIn("Tip:", loading)
         self.assertNotIn("changes every session", loading)
         self.assertNotIn("load-tip", html)
-        # The IP fallback row is on the title plaque and on the "Address is ready" box.
+        # The IP fallback row is on the title plaque only: the starting screen shows no address.
         plaque = html[html.index('id="plaque"'):html.index("</section>", html.index('id="plaque"'))]
-        for part in (plaque, loading):
+        self.assertNotIn("ipfb", loading)
+        for part in (plaque,):
             self.assertIn('class="ipfb" hidden', part)
             self.assertNotIn("If that doesn't connect", part)        # replaced by a small "or" divider
             self.assertIn('<p class="ipfb-or">or</p>', part)
@@ -326,7 +327,6 @@ class Page(unittest.TestCase):
             self.assertEqual(tip.group(2), "Backup address: changes every time the server starts")
             self.assertRegex(part, r'<code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="%s">' % tip.group(1))
             self.assertRegex(part, r'<button class="infobtn" type="button" aria-label="[^"]+" aria-describedby="%s" aria-expanded="false">' % tip.group(1))
-        self.assertIn('id="loadAddrText" class="copyable" role="button" tabindex="0" title="Click to copy"', loading)
 
 
 if __name__ == "__main__":

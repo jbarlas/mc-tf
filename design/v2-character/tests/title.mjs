@@ -65,6 +65,19 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     await p.click(...(await centre("#ownerBtn"))); await sleep(150);
     ok(w + "owner: the corner button opens the server settings", (await p.eval("document.querySelector('.screen.on').id")) === "ownerScreen");
     await p.eval("closeScreen(), 0");
+
+    // Starting screen: no address while it starts, the bar holds still, one title-width button.
+    const [bl, , br] = await box("#helpBtn");
+    await p.eval("(clearTimeout(pollTimer), st = { ...st, status: 'STAGING', ready: false, address: null }, beginSeq('start', st.world, false), clearTimeout(pollTimer), 0)"); await sleep(200);
+    const barAt = [(await box("#pbar"))[1]];
+    await p.eval("(st = { ...st, status: 'RUNNING', ready: false, address: '203.0.113.7:25565', ip_address: '203.0.113.7' }, seq.at = 1, paintSeq(), clearTimeout(pollTimer), 0)"); await sleep(200);
+    barAt.push((await box("#pbar"))[1]);
+    ok(w + "starting: no address on the screen", !(await p.eval("document.getElementById('loadingScreen').textContent.includes('203.0.113.7')")));
+    ok(w + "starting: the bar doesn't move between steps", barAt[0] === barAt[1], barAt.join(" -> "));
+    const [ll, , lr] = await box("#loadBack");
+    ok(w + "starting: the button is a stone button as wide as HOW TO JOIN", Math.abs((lr - ll) - (br - bl)) <= 2 && Math.abs((ll + lr) / 2 - width / 2) <= 2, [ll, lr, bl, br].join(","));
+    await p.eval("(st = { ...st, ready: true }, followSeq(), clearTimeout(pollTimer), 0)"); await sleep(900);
+    ok(w + "READY: back on the title, the sign shows the address", (await p.eval("document.querySelector('.screen.on').id")) === "titleScreen" && (await p.eval("addrLine.textContent")).includes("203.0.113.7"));
     ok(w + "no page errors", !p.errors.filter((e) => !/404 \(Not Found\)|api\/skin/.test(e)).length, p.errors.join(" | "));
   } finally { await p.close(); }
 }

@@ -191,7 +191,6 @@ body.owner .owner-only { display: grid; }
 .pbar i { display: block; height: 100%; width: 0; background: #6fcf3a; transition: width .6s steps(12);
   background-image: repeating-linear-gradient(90deg, transparent 0 14px, rgba(0,0,0,.35) 14px 16px); }
 .load-step { font: 9px/1.4 var(--pix); color: #ccc; margin: 10px 0 18px; }
-.load-addr p { font: 13px/1.5 var(--body); margin: 0 0 8px; } .load-addr code { font: 13px/1 var(--pix); color: #ffef3a; }
 .loading-screen .linkbtn { color: #ccc; }
 
 /* menu screens */
@@ -415,10 +414,8 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
   font: 12px/1.5 var(--body); color: #2b1a0c; background: rgba(255, 238, 205, .82); box-shadow: inset 0 0 0 2px rgba(43,26,12,.45); }
 .plaque .ipfb code { font-size: 12px; color: #2b1a0c; background: none; padding: 1px 2px; }
 /* Starting screen: same size and near-white like "Address is ready". */
-.load-addr .ipfb { font: 13px/1.5 var(--body); color: #e6e0d4; margin: 0 0 8px; } .load-addr .ipfb code { font-size: 12px; color: #ffef3a; background: none; }
-.load-addr .infobtn { color: #1b120a; background: #e6d3b0; }
 @media (max-width: 400px) { .plaque .addrline code { font-size: 12px; } }   /* the name fits inside the sign on phones */
-@media (max-width: 400px) { .ipfb code, .plaque .ipfb code, .load-addr .ipfb code { font-size: 9px; } }   /* IP + port + (i) on one line (after the rules above) */
+@media (max-width: 400px) { .ipfb code, .plaque .ipfb code { font-size: 9px; } }   /* IP + port + (i) on one line (after the rules above) */
 @media (max-width: 340px) { .plaque .ipfb { padding: 4px 5px; gap: 4px 4px; } .plaque .ipfb code { padding: 1px 0; } }
 .minibtn { font: 8px/1 var(--pix); padding: 6px 7px; cursor: pointer; color: var(--light, #fff); background: #555; border: 0;
   box-shadow: inset 0 0 0 2px #1b1b1b, inset 2px 2px 0 rgba(255,255,255,.3); text-shadow: 1px 1px 0 #000; }
@@ -455,11 +452,13 @@ body.loading canvas#scene { visibility: hidden; }
 /* Room for two lines always, so the bar above never moves as the text changes. */
 .load-detail { margin: -8px 0 16px; font: 10px/1.5 var(--body); color: #c9c2b3; }
 .load-detail p { margin: 0; min-height: 3em; }
-/* The "Address is ready" box keeps its space before it has anything to show (and can't be tabbed to). */
-.load-addr.ghost { visibility: hidden; }
-/* With a fixed name the line shows the IP first and the (longer) name later, which can take a
-   second line on a phone: keep room for two from the start. */
-.load-addr.named > p:first-child { min-height: 3em; }
+/* Empty, the line still keeps its space (and nothing is read out), so the bar above never moves. */
+.load-detail.ghost { visibility: hidden; }
+/* The line over the bar stays one line (a long world name ends in "..."), so it can't push the bar down. */
+.load-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The one button under the bar: a stone button as wide as the title screen's. */
+.load-actions { margin: 4px auto 0; }
+.load-actions .btn.wide { font-size: 10px; line-height: 1.5; }
 
 /* Title screen: the sign holds the one thing to do (START SERVER asleep, the address with its COPY
    when there is one); HOW TO JOIN is the one stone button under it; scene settings and the account

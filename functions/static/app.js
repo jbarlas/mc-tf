@@ -349,7 +349,7 @@ function beginSeq(kind, world, generate, title) {
   else steps = ["save", "wake", generate ? "gen" : "load", "ready"];
   seq = { kind, steps, at: 0, world, title: title || worldTitle(st, world), began: Date.now(), error: null };
   $("loadErr").textContent = ""; $("loadErr").classList.add("hide");
-  ["pbar", "loadStep", "loadAddr"].forEach((id) => $(id).classList.remove("hide"));
+  ["pbar", "loadStep", "loadDetail"].forEach((id) => $(id).classList.remove("hide"));
   $("loadBack").textContent = HIDE_LABEL[kind] || "HIDE THIS (IT KEEPS GOING)";
   showScreen("loadingScreen"); paintSeq();
   $("loadBack").focus({ preventScroll: true });   // the button that opened it is hidden now
@@ -419,8 +419,9 @@ function seqFine() {
     from: seq.steps.includes("wake") ? "wake" : "files", gen: seq.steps.includes("gen") });
 }
 function paintDetail(fine) {
-  // One line, updated in place; app.css keeps its height so the bar above never moves.
-  setCls($("loadDetail"), "hide", !fine);
+  // One line, updated in place; it keeps its height even when empty (visibility, not display),
+  // so nothing under the bar changes size and the bar never moves.
+  setCls($("loadDetail"), "ghost", !fine);
   if (fine) setText($("loadNow"), bootLine(fine, (Date.now() - seq.began) / 1000));
 }
 setInterval(() => { if (seq && !seq.error && $("loadingScreen").classList.contains("on")) paintSeq(); }, 1000);
@@ -439,11 +440,8 @@ function paintSeq() {
   $("pfill").style.width = pct + "%";
   $("pbar").setAttribute("aria-valuenow", String(pct));
   $("loadStep").textContent = "Step " + (seq.at + 1) + " of " + seq.steps.length;
-  const showAddr = (k === "load" || k === "gen") && st && st.address;
-  setCls($("loadAddr"), "named", !!(st && (st.fixed_name_set || st.fixed_name)));   // layout with a fixed name: see app.css
-  setCls($("loadAddr"), "ghost", !showAddr);   // keeps its space, so the bar above never moves
-  if (showAddr) { $("loadAddrText").textContent = st.address; $("loadAddrText").setAttribute("aria-label", "Copy address " + st.address); }
-  paintIpFallback();
+  // No address here: it only works once the server is READY, and then this screen closes and the
+  // sign on the title shows it (tap to copy).
   const warn = k === "warn" && st && st.phase && st.phase.name === "warn";
   $("chatLine").classList.toggle("hide", !warn);
   if (warn) $("chatLine").textContent = "[Server] Switching to " + seq.title + " in " + (st.phase.seconds || 0) + " seconds";
@@ -455,7 +453,7 @@ function failSeq(msg) {
   if (!seq) return;
   seq.error = msg; $("loadErr").textContent = msg; $("loadErr").classList.remove("hide");
   $("loadTitle").textContent = FAIL_TITLE[seq.kind] || "That didn't work"; $("loadSub").textContent = "";
-  ["pbar", "loadStep", "loadDetail", "loadAddr", "chatLine"].forEach((id) => $(id).classList.add("hide"));
+  ["pbar", "loadStep", "loadDetail", "chatLine"].forEach((id) => $(id).classList.add("hide"));
   $("loadBack").textContent = "BACK";
 }
 // Hiding the loading screen doesn't cancel anything; the label says so.
@@ -499,14 +497,11 @@ async function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) { try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back */ } }
   return fallbackCopy(text);
 }
-// The raw-IP fallback rows (title plaque and loading screen): see ipFallback() in title.js.
+// The raw-IP fallback row on the title plaque: see ipFallback() in title.js.
 function paintIpFallback() {
   const ip = ipFallback(st), row = ipFallbackRow(st);
-  // On the loading screen the row's space is kept from the first frame whenever a fixed name is
-  // configured (it fills in once the name works), so nothing above it moves mid-start.
-  const rowLoading = row || !!(st && st.fixed_name_set);
   document.querySelectorAll(".ipfb").forEach((p) => {
-    const want = p.closest("#loadAddr") ? rowLoading : row;
+    const want = row;
     if (p.hidden !== !want) p.hidden = !want;
     setCls(p, "empty", !ip);   // keeps its height, shows nothing
     const t = p.querySelector(".ipfbText");

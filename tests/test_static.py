@@ -198,7 +198,7 @@ class TitleLayout(unittest.TestCase):
             self.assertNotIn(gone, self.html + self.js, gone)
         # No small COPY buttons either, on the sign or the starting screen: the address text copies.
         sign = self.html[self.html.index('<section class="plaque'):self.html.index("</section>")]
-        load = self.html[self.html.index('id="loadAddr"'):self.html.index('id="loadBack"')]
+        load = self.html[self.html.index('id="loadingScreen"'):self.html.index('id="loadBack"')]
         self.assertNotIn("minibtn", sign + load)
         for gone in ("addrCopy", "loadCopy", "data-copy-btn", "dataset.copyBtn"):
             self.assertNotIn(gone, self.html + self.js, gone)
@@ -285,7 +285,7 @@ class StartFlowText(unittest.TestCase):
         # The hourly cap's time in the visitor's own clock.
         self.assertIn('return e.message.replace(/Try again after .*$/, "Try again after " + t + ".");', self.js)
         fail = self.fn("function failSeq(msg)")
-        for text in ('["pbar", "loadStep", "loadDetail", "loadAddr", "chatLine"].forEach((id) => $(id).classList.add("hide"));', '$("loadBack").textContent = "BACK";'):
+        for text in ('["pbar", "loadStep", "loadDetail", "chatLine"].forEach((id) => $(id).classList.add("hide"));', '$("loadBack").textContent = "BACK";'):
             self.assertIn(text, fail)
         self.assertIn('start: "Couldn\'t start"', self.js)
 
@@ -308,12 +308,14 @@ class StartFlowText(unittest.TestCase):
 
     def test_address_wording_and_hide_button(self):
         self.assertNotIn("Address is ready", self.html + self.js)
-        self.assertIn("Your address (works when this says READY): <code id=\"loadAddrText\"", self.html)
+        self.assertNotIn('id="loadAddrText"', self.html)   # the starting screen shows no address at all
         self.assertIn('"Your address (works when this says READY): "', self.js)
         self.assertIn('"Minecraft is starting " + seq.title', self.js)
         self.assertIn('start: "HIDE THIS (THE SERVER KEEPS STARTING)"', self.js)
         self.assertIn('$("loadBack").focus({ preventScroll: true });', self.js)
         self.assertNotIn("BACK TO TITLE", self.html)
+        # The one button there is a stone button as wide as the title screen's.
+        self.assertIn('<div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button">HIDE THIS (THE SERVER KEEPS STARTING)</button></div>', self.html)
 
     def test_sign_wording_with_a_fixed_name(self):
         self.assertIn('"Press Start. When this says READY, join at " + st.fixed_name + "."', self.js)
@@ -332,15 +334,6 @@ class IpFallbackContrast(unittest.TestCase):
                     for wood in palette("oak_planks") + [(0xc0, 0x90, 0x5a)])   # + the colour under the texture
         self.assertGreaterEqual(worst, 4.5)
 
-    def test_starting_screen_label_on_dirt(self):
-        css = read("app.css").decode()
-        ink, _ = css_color(css, ".load-addr .ipfb", "color")
-        # The screen darkens the dirt with a black overlay; the last rule for it wins.
-        shade = float(re.findall(r"\.loading-screen::before \{[^}]*background: rgba\(0,\s*0,\s*0,\s*([\d.]+)\)", css)[-1])
-        worst = min(contrast(ink, tuple(round((1 - shade) * v) for v in c))
-                    for c in palette("dirt") + [(0x1a, 0x12, 0x0c)])
-        self.assertGreaterEqual(worst, 4.5)
-
     def test_tooltip_text(self):
         css = read("app.css").decode()
         ink, _ = css_color(css, ".ipfb-tip", "color")
@@ -350,7 +343,6 @@ class IpFallbackContrast(unittest.TestCase):
     def test_label_size_close_to_join_at(self):
         css = read("app.css").decode()
         self.assertRegex(re.search(r"\.plaque \.ipfb \{([^}]*)\}", css).group(1), r"font: 12px")
-        self.assertRegex(re.search(r"\.load-addr \.ipfb \{([^}]*)\}", css).group(1), r"font: 13px")
 
 
 class Footer(unittest.TestCase):

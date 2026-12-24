@@ -303,7 +303,7 @@ console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: boot
                 return f.read()
         html, js, css, prog = read("index.html"), read("app.js"), read("app.css"), read("progress.js")
         self.assertLess(html.index("/static/progress.js"), html.index("/static/app.js"))
-        self.assertIn('<div class="load-detail hide" id="loadDetail" aria-live="off">', html)   # not read out every second
+        self.assertIn('<div class="load-detail ghost" id="loadDetail" aria-live="off">', html)   # not read out every second
         self.assertIn('<div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="pbar"><i id="pfill"></i></div>', html)
         self.assertIn("seq.pct = Math.round(Math.max(seq.pct || 0, pct))", js)                   # never backwards
         self.assertIn(".pbar { height: 18px; background: #000; box-shadow: inset 0 0 0 2px #8a8a8a; padding: 4px; }", css)
@@ -316,15 +316,14 @@ console.log(JSON.stringify({ now: v.now.id, left: Math.round(v.left), line: boot
         for gone in ("loadSteps", "createElement"):
             self.assertNotIn(gone, fn)
         self.assertNotIn(".load-detail li", css)
-        self.assertIn('<div class="load-addr ghost" id="loadAddr">', html)        # space kept from the start
-        self.assertIn(".load-addr.ghost { visibility: hidden; }", css)
-        self.assertIn('setCls($("loadAddr"), "ghost", !showAddr)', js)
-        # With a fixed name configured, the "or + IP" row's space is kept too, before the name works.
-        self.assertIn('const rowLoading = row || !!(st && st.fixed_name_set);', js)
-        self.assertIn('const want = p.closest("#loadAddr") ? rowLoading : row;', js)
+        # Empty, the line keeps its space (visibility, not display), so the bar never moves.
+        self.assertIn(".load-detail.ghost { visibility: hidden; }", css)
+        self.assertIn('setCls($("loadDetail"), "ghost", !fine)', js)
+        self.assertIn(".load-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", css)
+        # No address on this screen (it only works at READY, and then the title's sign shows it).
+        for gone in ('id="loadAddr"', "loadAddrText", "ipTip2", "load-addr"):
+            self.assertNotIn(gone, html + css + js, gone)
         self.assertIn(".ipfb.empty { visibility: hidden; }", css)
-        self.assertIn(".load-addr.named > p:first-child { min-height: 3em; }", css)
-        self.assertIn('setCls($("loadAddr"), "named", !!(st && (st.fixed_name_set || st.fixed_name)))', js)
         self.assertEqual(js.count('localStorage.setItem("mc-boot-usual"'), 1)
         self.assertIn("usual !== seq.usualSaved", js)
         for banned in ("innerHTML", "document.", "window.", "fetch(", "localStorage"):

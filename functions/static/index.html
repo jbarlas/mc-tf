@@ -81,19 +81,11 @@
     <p class="chatline hide" id="chatLine"></p>
     <div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="pbar"><i id="pfill"></i></div>
     <p class="load-step" id="loadStep">Step 1 of 3</p>
-    <div class="load-detail hide" id="loadDetail" aria-live="off">
+    <div class="load-detail ghost" id="loadDetail" aria-live="off">
       <p id="loadNow"></p>
     </div>
     <p class="load-err hide" id="loadErr" role="alert"></p>
-    <div class="load-addr ghost" id="loadAddr">
-      <p>Your address (works when this says READY): <code id="loadAddrText" class="copyable" role="button" tabindex="0" title="Click to copy"></code></p>
-      <div class="ipfb" hidden>
-        <p class="ipfb-or">or</p>
-        <p class="ipfb-ip"><code class="ipfbText copyable" role="button" tabindex="0" aria-describedby="ipTip2"></code><button class="infobtn" type="button" aria-label="About the backup address" aria-describedby="ipTip2" aria-expanded="false">i</button></p>
-        <span class="ipfb-tip" role="tooltip" id="ipTip2">Backup address: changes every time the server starts</span>
-      </div>
-    </div>
-    <button class="linkbtn" id="loadBack" type="button">HIDE THIS (THE SERVER KEEPS STARTING)</button>
+    <div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button">HIDE THIS (THE SERVER KEEPS STARTING)</button></div>
   </div>
 </section>
 
