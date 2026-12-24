@@ -30,6 +30,8 @@
   <section class="plaque st-off" id="plaque" aria-live="polite">
     <p class="status"><span class="dot"></span><span id="statusText">LOADING...</span></p>
     <p class="addrline" id="addrLine">Checking the server...</p>
+    <!-- With a fixed name: the raw IP as a fallback (space kept all session, so nothing jumps). -->
+    <p class="ipfb" hidden><span>If that doesn't connect:</span> <code class="ipfbText"></code> <button class="minibtn" type="button">COPY</button></p>
     <ul class="heads hide" id="onlineHeads" aria-label="Players online"></ul>
     <p class="msg" id="msgLine" role="status"></p>
   </section>
@@ -70,10 +72,9 @@
     <p class="load-err hide" id="loadErr" role="alert"></p>
     <div class="load-addr hide" id="loadAddr">
       <p>Address is ready: <code id="loadAddrText"></code></p>
+      <p class="ipfb" hidden><span>If that doesn't connect:</span> <code class="ipfbText"></code> <button class="minibtn" type="button">COPY</button></p>
       <button class="btn" id="loadCopy" type="button">COPY ADDRESS</button>
     </div>
-    <p class="load-tip ip-only" id="loadTip">Tip: the address changes every session.</p>
-    <p class="load-tip name-only">Tip: save <code class="fixedName"></code> in Minecraft once; it always finds the server.</p>
     <button class="linkbtn" id="loadBack" type="button">BACK TO TITLE</button>
   </div>
 </section>

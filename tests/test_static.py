@@ -1,5 +1,6 @@
 """Static assets: the generated icons, how they're served, the tab title, the dog."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -74,6 +75,37 @@ class Icons(unittest.TestCase):
             self.assertNotRegex(text.lower(), r"<script|javascript:|url\(|@import|<style")
 
 
+class IpFallback(unittest.TestCase):
+    """title.js ipFallback/ipFallbackRow: the raw IP under the fixed name (DuckDNS)."""
+    NAME, IP = "myserver.duckdns.org", "203.0.113.7"
+    CASES = [
+        # (status, fallback text, row kept)
+        ({"address": IP, "ip_address": IP, "fixed_name": None}, "", False),          # no fixed name: the IP is the address
+        ({"address": NAME, "ip_address": IP, "fixed_name": NAME}, IP, True),         # name confirmed: IP underneath
+        ({"address": IP, "ip_address": IP, "fixed_name": NAME}, "", True),           # name not updated yet: row kept, empty
+        ({"address": None, "ip_address": None, "fixed_name": NAME}, "", True),       # asleep
+        (None, "", False),
+    ]
+
+    def test_cases(self):
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const f = vm.runInContext("ipFallback", ctx), r = vm.runInContext("ipFallbackRow", ctx);
+console.log(JSON.stringify(JSON.parse(process.argv[2]).map((c) => [f(c), r(c)])));
+"""
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "title.js"), json.dumps([c[0] for c in self.CASES])],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        for (st, text, row), got in zip(self.CASES, json.loads(out)):
+            self.assertEqual(got, [text, row], st)
+
+    def test_layout_does_not_jump(self):
+        css = read("app.css").decode()
+        self.assertIn(".ipfb.empty { visibility: hidden; }", css)   # keeps its height when empty
+        self.assertRegex(css, r"\.ipfb \{[^}]*min-height:")
+
+
 class Serving(unittest.TestCase):
     def setUp(self):
         self.main = load_main()
@@ -98,6 +130,18 @@ class Serving(unittest.TestCase):
             self.assertIn(ref, html)
         self.assertNotIn("data:,", html)
         self.assertLess(html.index("/static/title.js"), html.index("/static/app.js"))
+
+    def test_page_asset_urls_carry_a_content_version(self):
+        # A deploy must reach browsers at once: assets are cached for an hour, the page isn't.
+        page = self.main.page(FakeRequest("GET", "/"))[0].decode()
+        refs = re.findall(r'(?:href|src)="(/static/[^"]+)"', page)
+        self.assertTrue(refs)
+        for ref in refs:
+            path, _, query = ref.partition("?")
+            want = hashlib.sha256(self.main.STATIC[path][0]).hexdigest()[:10]
+            self.assertEqual(query, "v=" + want, ref)
+            code, _, _ = self.get(path)                 # the server ignores the query string
+            self.assertEqual(code, 200, path)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

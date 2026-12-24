@@ -204,6 +204,14 @@ class WhatPeopleSee(DuckBase):
         self.api.inst["status"] = "TERMINATED"
         self.assertIsNone(self.status(FRIEND)["fixed_name"])
 
+    def test_name_stays_usable_for_the_session_once_it_worked(self):
+        self.status(FRIEND)                             # update OK
+        self.api.inst["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = "203.0.113.99"
+        self.replies = [Resp(503, "x")]                 # new IP, DuckDNS not updated yet
+        st = self.status(FRIEND)
+        # The address is the IP until DuckDNS has it, but the help keeps "save the name once".
+        self.assertEqual((st["address"], st["fixed_name"]), ("203.0.113.99", "myserver.duckdns.org"))
+
     def test_no_stale_error_while_off(self):
         self.replies = [Resp(503, "x")]
         self.assertIsNotNone(self.status()["dns_error"])
@@ -288,7 +296,21 @@ class Page(unittest.TestCase):
             html = f.read()
         self.assertIn('class="tipbox name-only"', html)
         self.assertIn('class="tipbox ip-only"', html)
-        self.assertGreaterEqual(html.count('class="fixedName"'), 3)
+        self.assertEqual(html.count('class="fixedName"'), 2)
+
+    def test_no_address_changes_tip_on_the_loading_screen(self):
+        with open(os.path.join(ROOT, "functions", "static", "index.html")) as f:
+            html = f.read()
+        loading = html[html.index('id="loadingScreen"'):html.index("MENU SCREENS")]
+        self.assertNotIn("Tip:", loading)
+        self.assertNotIn("changes every session", loading)
+        self.assertNotIn("load-tip", html)
+        # The IP fallback row is on the title plaque and on the "Address is ready" box.
+        plaque = html[html.index('id="plaque"'):html.index("</section>", html.index('id="plaque"'))]
+        for part in (plaque, loading):
+            self.assertIn('class="ipfb" hidden', part)
+            self.assertIn("If that doesn't connect:", part)
+            self.assertIn('<button class="minibtn" type="button">COPY</button>', part)
 
 
 if __name__ == "__main__":
