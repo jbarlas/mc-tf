@@ -119,6 +119,7 @@ function buildTextures() {
   // CSS textures for the UI (planks sign, dirt panels, stone buttons)
   const css = (c) => "url(" + c.toDataURL() + ")";
   const root = document.documentElement.style;
+  if (typeof liveTile === "function") return;   // the live page's style sheet and scene.js already look after these
   root.setProperty("--tex-planks", css(tPlanks()));
   root.setProperty("--tex-dirt", css(tDirt(9, 0.42)));
   root.setProperty("--tex-stone", css(tStone(35)));
@@ -151,6 +152,7 @@ const TEXTURE_MAP = {
 const TEXTURE_BASE = typeof LIVE_TEXTURE_BASE === "string" ? LIVE_TEXTURE_BASE : "textures/";
 function loadImg(name) {
   if (typeof userTextures !== "undefined" && userTextures && userTextures[name]) return Promise.resolve(userTextures[name]);   // the viewer's own pack
+  if (typeof liveTile === "function") return liveTile(name);   // the live page: every tile comes out of one image
   return new Promise((ok, fail) => {
     const src = (typeof TEXTURE_FILES !== "undefined" && TEXTURE_FILES[name]) || TEXTURE_BASE + name + ".png";
     const im = new Image(); im.onload = () => ok(im); im.onerror = fail; im.src = src;
@@ -183,6 +185,7 @@ async function loadTexturePack() {
       const names = m.files || [m.file];
       const imgs = await Promise.all(names.map(loadImg));
       if (imgs.some((im) => im.width !== TS || im.height % TS)) throw new Error("not 16px");
+      if (m.css && typeof liveTile === "function") return true;   // live page: app.css points at the files itself
       if (m.css) { document.documentElement.style.setProperty(m.css, cssUrl(imgs[0])); return true; }
       TEX[key] = m.frames ? Array.from({ length: Math.min(m.frames, imgs[0].height / TS) }, (_, i) => cut(imgs[0], i * TS, imgs[0] instanceof ImageBitmap ? m.tint : null))
                           : imgs.map((im) => cut(im, 0, m.tint, m.snow));

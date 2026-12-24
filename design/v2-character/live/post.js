@@ -9,7 +9,11 @@ function setCharacter(on) {
   characterOn = on; S.character = on ? "on" : "off";
   document.body.classList.toggle("character", on);
   if (on) {
-    if (!builtOnce) { builtOnce = true; buildTextures(); loadTexturePack(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (characterOn && !animating()) paint(0); }); }
+    if (!builtOnce) {
+      builtOnce = true; buildTextures();
+      // app.js keeps the page hidden until these are done (at most its BOOT_MAX), so the built-in textures never flash.
+      (window.bootWaits = window.bootWaits || []).push(loadTexturePack().catch(() => {}));
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (characterOn && !animating()) paint(0); }); }
     buildWorld(S.loc, S.weather === "snow"); resizeCanvas(); applyScene(); partsFor(myName);
     first.restartLoop();                       // scene.js sees body.character and stops
   } else { cancelAnimationFrame(raf); raf = 0; input.keys.clear(); input.sneak = false; first.applyScene(); }

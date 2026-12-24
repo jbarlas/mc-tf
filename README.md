@@ -609,7 +609,9 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     `no-store` and a strict CSP: scripts, styles, fonts, images and requests only from the page
     itself (plus `data:` images drawn on its own canvas, and the Google sign-in sources above), no
     inline script or style, no framing. All text from the server is set with `textContent`. Static files (page, scripts,
-    textures, font) come from a fixed list read at deploy time; nothing else is served.
+    textures, font) come from a fixed list read at deploy time; nothing else is served. The page itself is never
+    cached; it asks for every other file by a hash of its content (`?v=…`), so browsers keep them for a year and
+    a changed file gets a new address. A request with an outdated hash is never cached.
   - Request bodies are capped at 4 KB, and every field is checked against a strict pattern (world
     names `a-z0-9-`, usernames `A-Za-z0-9_` 3–16, seeds digits or `A-Za-z0-9_-`).
 - **Rate limiting.** The start link allows one start per 5 minutes, based on the VM's own

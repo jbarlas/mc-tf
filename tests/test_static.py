@@ -418,5 +418,136 @@ class Character(unittest.TestCase):
         self.assertIn('method: "POST"', js)    # and the name goes in the body
 
 
+class FirstPaint(unittest.TestCase):
+    """No flash on load: one texture sheet, versioned addresses cached for good, one fade-in."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.main = load_main()
+
+    def get(self, path, v=None):
+        return self.main.page(FakeRequest("GET", path, args={"v": v} if v else None))
+
+    def test_sheet_matches_the_generator_and_the_page(self):
+        spec = importlib.util.spec_from_file_location("sheet", os.path.join(ROOT, "scripts", "make-texture-sheet.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.build(), read("textures/sheet.png"), "re-run scripts/make-texture-sheet.py")
+        scene = read("scene.js").decode()
+        names = re.search(r"const SHEET_TILES = \[(.*?)\];", scene, re.S).group(1)
+        self.assertEqual(re.findall(r'"([a-z0-9_]+)"', names), mod.TILES)
+        self.assertIn(f"SHEET_COLS = {mod.COLS}, WATER_FRAMES = {mod.FRAMES}", scene)
+        # every tile is the original, pixel for pixel
+        w, h, rows = mod.decode(read("textures/sheet.png"))
+        self.assertEqual((w, h), (256, 48))
+        for i, name in enumerate(mod.TILES):
+            _, _, tile = mod.decode(read(f"textures/{name}.png"))
+            x, y = (i % 16) * 16, (i // 16) * 16
+            self.assertEqual([bytes(r[x * 4:(x + 16) * 4]) for r in rows[y:y + 16]], [bytes(r) for r in tile], name)
+        tmap = scene[scene.index("const TEXTURE_MAP = {"):scene.index("const SHEET_SRC")]
+        used = re.findall(r'"([a-z][a-z0-9_]+)"', tmap)
+        self.assertGreater(len(used), 15)
+        for name in used:
+            self.assertIn(name, mod.TILES)
+
+    def test_every_static_reference_is_versioned(self):
+        versions = self.main.STATIC_VERSIONS
+        self.assertEqual(set(versions), set(self.main.STATIC))
+        html = self.get("/")[0].decode()
+        texts = {"/": html, **{p: self.main.STATIC[p][0].decode() for p in self.main.STATIC if p.endswith((".js", ".css"))}}
+        seen = set()
+        for where, text in texts.items():
+            for ref in re.findall(r"/static/[A-Za-z0-9_./-]+\.(?:js|css|png|svg|ttf)[^\s\"')]*", text):
+                path, _, query = ref.partition("?")
+                self.assertIn(path, self.main.STATIC, ref)
+                self.assertEqual(query, "v=" + versions[path], (where, ref))
+                # a script or style sheet may only point at files that are not rewritten themselves
+                self.assertTrue(where == "/" or not path.endswith((".js", ".css")), (where, ref))
+                seen.add(path)
+        for needed in ("/static/app.js", "/static/app.css", "/static/character.js", "/static/ps2p.ttf", "/static/textures/sheet.png",
+                       "/static/textures/oak_planks.png", "/static/textures/dirt.png", "/static/favicon-online.svg"):
+            self.assertIn(needed, seen)
+        # files on disk are untouched: only what is served carries the version
+        self.assertNotIn(b"?v=", read("index.html") + read("app.css") + read("scene.js"))
+
+    def test_a_changed_file_changes_its_address_and_that_of_what_uses_it(self):
+        files = {"/static/a.css": (b"x{background:url(/static/b.png)} /static/nope.png /static/c.js", "t"),
+                 "/static/b.png": (b"1", "t"), "/static/c.js": (b"", "t")}
+        out, v1 = self.main._version_assets(files)
+        self.assertEqual(out["/static/a.css"][0],
+                         f"x{{background:url(/static/b.png?v={v1['/static/b.png']})}} /static/nope.png /static/c.js".encode())
+        self.assertEqual(out["/static/b.png"][0], b"1")
+        _, v2 = self.main._version_assets(dict(files, **{"/static/b.png": (b"2", "t")}))
+        self.assertNotEqual(v1["/static/b.png"], v2["/static/b.png"])
+        self.assertNotEqual(v1["/static/a.css"], v2["/static/a.css"])   # it names b.png's new address
+        self.assertEqual(v1["/static/c.js"], v2["/static/c.js"])        # untouched files keep theirs (and stay cached)
+        for v in v1.values():
+            self.assertRegex(v, r"^[0-9a-f]{10}$")
+
+    def test_caching(self):
+        for path in ("/static/app.js", "/static/textures/sheet.png", "/static/ps2p.ttf"):
+            v = self.main.STATIC_VERSIONS[path]
+            body, code, headers = self.get(path, v)
+            self.assertEqual((code, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"), path)
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            for other, cache in ((None, "public, max-age=3600"), ("0" * 10, "no-store"), (v + "x", "no-store"),
+                                 (self.main.STATIC_VERSIONS["/static/app.css"], "no-store")):
+                body2, code, headers = self.get(path, other)   # not the current version: never kept for long
+                self.assertEqual((code, headers["Cache-Control"], body2), (200, cache, body), (path, other))
+            body2, code, headers = self.main.page(FakeRequest("GET", path, args={"v": ""}))
+            self.assertEqual(headers["Cache-Control"], "no-store")
+        _, code, headers = self.get("/", v)
+        self.assertEqual((code, headers["Cache-Control"]), (200, "no-store"))   # the page itself: never cached
+        _, code, headers = self.main.page(FakeRequest("GET", "/api/status", "wrong-key", args={"v": v}))
+        self.assertEqual((code, headers["Cache-Control"]), (404, "no-store"))
+
+    def test_page_starts_hidden_and_preloads_what_the_first_paint_needs(self):
+        html, css, app = read("index.html").decode(), read("app.css").decode(), read("app.js").decode()
+        self.assertIn('<body class="boot">', html)
+        for href, kind in (("/static/ps2p.ttf", 'as="font" type="font/ttf" crossorigin'), ("/static/textures/sheet.png", 'as="image"'),
+                           ("/static/textures/oak_planks.png", 'as="image"'), ("/static/textures/dirt.png", 'as="image"')):
+            self.assertIn(f'<link rel="preload" href="{href}" {kind}>', html)
+        self.assertLess(html.index('rel="preload"'), html.index('rel="stylesheet"'))
+        self.assertIn("body.boot canvas#bg, body.boot canvas#fg, body.boot canvas#scene, body.boot .screen { opacity: 0;", css)
+        # the character scene (on by default) takes its tiles from the same sheet and is waited for too
+        char = read("character.js").decode()
+        self.assertIn("if (typeof liveTile === \"function\") return liveTile(name);", char)
+        self.assertIn("im.src = SHEET_SRC;", char)
+        self.assertIn("window.bootWaits", char)
+        self.assertIn("window.bootWaits", app)
+        self.assertNotRegex(char, r'"/static/textures/[a-z_]+\.png"')
+        self.assertIn("boot-safe", css)                       # shows the page even if no script runs
+        self.assertIn('document.body.classList.remove("boot")', app)
+        self.assertIn("setTimeout(reveal, BOOT_MAX)", app)    # never waits longer than this
+        self.assertRegex(app, r"const BOOT_MAX = [1-9][0-9]{2};")
+        self.assertNotIn("<style", html)
+        self.assertNotIn("style=", html)
+
+    def test_tab_snapshot_holds_no_names_key_or_money(self):
+        app = read("app.js").decode()
+        keys = re.search(r"const SNAP_KEYS = \[(.*?)\];", app, re.S).group(1)
+        for private in ("players", "moderators", "budget\"", "activity", "worlds", "online_players", "export", "disk"):
+            self.assertNotIn('"' + private, keys + '"')
+        snap = app[app.index("function saveSnap"):app.index("function loadSnap")]
+        self.assertNotRegex(snap, r"\bKEY\b")
+        self.assertNotIn("gToken", snap)
+        self.assertNotIn("localStorage", snap)
+
+    def test_polls_redraw_only_what_changed(self):
+        app = read("app.js").decode()
+        for fn, what in (("renderWorlds", "worlds"), ("renderPlayers", "players"), ("renderBackups", "backups"),
+                         ("renderBudget", "budget"), ("renderOnline", "online"), ("renderActivity", "activity"),
+                         ("renderLogs", "logs"), ("renderRoles", "roles")):
+            body = app[app.index(f"function {fn}("):]
+            body = body[:body.index("\n}\n")]
+            self.assertIn(f'changed("{what}"', body, fn)
+        render = app[app.index("function render() {"):app.index("function renderRoles")]
+        self.assertNotIn(".textContent =", render.replace('al.textContent = ""', "").replace("al.textContent = line", "").replace("code.textContent", ""))
+        self.assertNotIn("classList.toggle", render)
+        # Google's button is created in one place, once
+        self.assertEqual(app.count("renderButton("), 1)
+        self.assertIn("if (gsi || !CLIENT_ID_RE.test(clientId", app)
+
+
 if __name__ == "__main__":
     unittest.main()

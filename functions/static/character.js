@@ -9,6 +9,23 @@
 // ---------------------------------------------------------------- live page: what the scene needs from the page
 // app.js owns S (location, time, weather, motion) and KEY (the link's key); both are read here, never redefined.
 const LIVE_TEXTURE_BASE = "/static/textures/";
+// The live page has all block textures in one image (scene.js: SHEET_SRC, SHEET_TILES, SHEET_COLS,
+// WATER_FRAMES; packed by scripts/make-texture-sheet.py). One request, shared with the first scene,
+// instead of one per texture. Each tile is handed on as its own small canvas, in the shape the
+// loader expects from a file: 16x16, or for the water a strip of frames top to bottom.
+let liveSheet = null;
+function liveTile(name) {
+  liveSheet = liveSheet || new Promise((ok, fail) => { const im = new Image(); im.onload = () => ok(im); im.onerror = fail; im.src = SHEET_SRC; });
+  return liveSheet.then((im) => {
+    const waterRow = Math.ceil(SHEET_TILES.length / SHEET_COLS), i = SHEET_TILES.indexOf(name), water = name === "water_still";
+    if (im.width !== SHEET_COLS * 16 || im.height !== (waterRow + 1) * 16 || (i < 0 && !water)) throw new Error("not in the sheet: " + name);
+    const c = document.createElement("canvas"); c.width = 16; c.height = water ? WATER_FRAMES * 16 : 16;
+    const g = c.getContext("2d"); g.imageSmoothingEnabled = false;
+    if (water) for (let f = 0; f < WATER_FRAMES; f++) g.drawImage(im, f * 16, waterRow * 16, 16, 16, 0, f * 16, 16, 16);
+    else g.drawImage(im, (i % SHEET_COLS) * 16, Math.floor(i / SHEET_COLS) * 16, 16, 16, 0, 0, 16, 16);
+    return c;
+  });
+}
 let characterOn = false, myName = "";
 function sceneActive() { return characterOn; }
 function meName() { return myName; }
@@ -141,6 +158,7 @@ function buildTextures() {
   // CSS textures for the UI (planks sign, dirt panels, stone buttons)
   const css = (c) => "url(" + c.toDataURL() + ")";
   const root = document.documentElement.style;
+  if (typeof liveTile === "function") return;   // the live page's style sheet and scene.js already look after these
   root.setProperty("--tex-planks", css(tPlanks()));
   root.setProperty("--tex-dirt", css(tDirt(9, 0.42)));
   root.setProperty("--tex-stone", css(tStone(35)));
@@ -173,6 +191,7 @@ const TEXTURE_MAP = {
 const TEXTURE_BASE = typeof LIVE_TEXTURE_BASE === "string" ? LIVE_TEXTURE_BASE : "textures/";
 function loadImg(name) {
   if (typeof userTextures !== "undefined" && userTextures && userTextures[name]) return Promise.resolve(userTextures[name]);   // the viewer's own pack
+  if (typeof liveTile === "function") return liveTile(name);   // the live page: every tile comes out of one image
   return new Promise((ok, fail) => {
     const src = (typeof TEXTURE_FILES !== "undefined" && TEXTURE_FILES[name]) || TEXTURE_BASE + name + ".png";
     const im = new Image(); im.onload = () => ok(im); im.onerror = fail; im.src = src;
@@ -205,6 +224,7 @@ async function loadTexturePack() {
       const names = m.files || [m.file];
       const imgs = await Promise.all(names.map(loadImg));
       if (imgs.some((im) => im.width !== TS || im.height % TS)) throw new Error("not 16px");
+      if (m.css && typeof liveTile === "function") return true;   // live page: app.css points at the files itself
       if (m.css) { document.documentElement.style.setProperty(m.css, cssUrl(imgs[0])); return true; }
       TEX[key] = m.frames ? Array.from({ length: Math.min(m.frames, imgs[0].height / TS) }, (_, i) => cut(imgs[0], i * TS, imgs[0] instanceof ImageBitmap ? m.tint : null))
                           : imgs.map((im) => cut(im, 0, m.tint, m.snow));
@@ -1152,7 +1172,11 @@ function setCharacter(on) {
   characterOn = on; S.character = on ? "on" : "off";
   document.body.classList.toggle("character", on);
   if (on) {
-    if (!builtOnce) { builtOnce = true; buildTextures(); loadTexturePack(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (characterOn && !animating()) paint(0); }); }
+    if (!builtOnce) {
+      builtOnce = true; buildTextures();
+      // app.js keeps the page hidden until these are done (at most its BOOT_MAX), so the built-in textures never flash.
+      (window.bootWaits = window.bootWaits || []).push(loadTexturePack().catch(() => {}));
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (characterOn && !animating()) paint(0); }); }
     buildWorld(S.loc, S.weather === "snow"); resizeCanvas(); applyScene(); partsFor(myName);
     first.restartLoop();                       // scene.js sees body.character and stops
   } else { cancelAnimationFrame(raf); raf = 0; input.keys.clear(); input.sneak = false; first.applyScene(); }

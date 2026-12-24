@@ -41,11 +41,52 @@ async function call(method, path, body) {
   if (!r.ok) throw new Error(j.error || (r.status === 404 ? "This link is not valid." : "Something went wrong (HTTP " + r.status + ")."));
   return j;
 }
-function say(text, isErr) { const m = $("msgLine"); m.textContent = text || ""; m.classList.toggle("err", !!isErr); }
+function say(text, isErr) { const m = $("msgLine"); setText(m, text || ""); setCls(m, "err", isErr); }
+
+// ---------------------------------------------------------------- only redraw on change
+// The status is polled every few seconds and usually says the same thing as
+// before. Nothing below touches the page unless what it would show changed:
+// the setters compare first, and each list is rebuilt only when the data it is
+// drawn from (changed()) differs from last time.
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+function setCls(el, name, on) { if (el.classList.contains(name) !== !!on) el.classList.toggle(name, !!on); }
+function setDis(el, on) { if (el.disabled !== !!on) el.disabled = !!on; }
+function setAttr(el, name, value) { if (el.getAttribute(name) !== value) el.setAttribute(name, value); }
+function setWidth(el, w) { if (el.style.width !== w) el.style.width = w; }
+const drawn = {};
+function changed(what, inputs) {
+  const sig = JSON.stringify(inputs);
+  if (drawn[what] === sig) return false;
+  drawn[what] = sig; return true;
+}
+const hourNow = () => Math.floor(Date.now() / 3600000);   // for "played today", "seen 5 min ago"
+
+// What the title screen needs from the last status, kept for this tab so a
+// reload can draw it at once instead of "LOADING...". No player names, no
+// budget, no roles, nothing of the key: only what a friend sees too, plus
+// which tools to show. Used only when this very page is reloaded.
+const SNAP_KEYS = ["status", "ready", "world", "running_world", "budget_locked", "address", "version", "profile",
+  "autostop_minutes", "online", "role", "can", "friends_can_switch", "phase", "pending", "backups", "fixed_name", "ip_address"];
+function reloaded() { try { return performance.getEntriesByType("navigation")[0].type === "reload"; } catch (e) { return false; } }
+function saveSnap() {
+  try {
+    const snap = { at: Date.now() };
+    SNAP_KEYS.forEach((k) => { if (st[k] !== undefined) snap[k] = st[k]; });
+    if (st.signin) snap.signin = { state: st.signin.state, prompt: st.signin.prompt, client_id: st.signin.client_id };
+    sessionStorage.setItem("mc-st", JSON.stringify(snap));
+  } catch (e) { /* private mode */ }
+}
+function loadSnap() {
+  try {
+    const snap = JSON.parse(sessionStorage.getItem("mc-st") || "null");
+    if (!snap || !reloaded() || typeof snap.status !== "string" || !(Date.now() - snap.at < 15 * 60000)) return null;
+    return snap;
+  } catch (e) { return null; }
+}
 
 async function refresh() {
   clearTimeout(pollTimer);
-  try { st = await call("GET", "/api/status"); render(); if (seq) followSeq(); }
+  try { st = await call("GET", "/api/status"); saveSnap(); render(); if (seq) followSeq(); }
   catch (e) { say(e.message, true); }
   pollTimer = setTimeout(refresh, seq || zipId || (st && transitional()) ? 3000 : 10000);
 }
@@ -78,53 +119,61 @@ function can(perm) { return !!(st && Array.isArray(st.can) && st.can.includes(pe
 const staff = () => !!st && (st.role === "owner" || st.role === "moderator");
 function render() {
   const owner = st && st.role === "owner", override = can("budget.override");
-  document.body.classList.toggle("owner", !!owner);
-  document.body.classList.toggle("staff", staff());
-  document.body.classList.toggle("can-switch", can("world.switch"));
-  document.querySelectorAll("[data-can]").forEach((el) => el.classList.toggle("can", can(el.dataset.can)));
+  setCls(document.body, "owner", owner);
+  setCls(document.body, "staff", staff());
+  setCls(document.body, "can-switch", can("world.switch"));
+  document.querySelectorAll("[data-can]").forEach((el) => setCls(el, "can", can(el.dataset.can)));
   // A tab this visitor can no longer use (signed out, or a moderator): back to Worlds.
   const tab = document.querySelector('.tabs .btn[aria-pressed="true"]');
   if (tab && tab.dataset.can && !can(tab.dataset.can)) document.querySelector('.tabs .btn[data-tab="worlds"]').click();
   const shown = st && (st.running_world || st.world);
-  if (st && titleFor !== shown) { titleFor = shown; drawTitle(shown); }
+  if (st && titleFor !== shown) {
+    titleFor = shown; drawTitle(shown);
+    // Remembered (the world's name only) so the next visit can draw the same title before the server answers.
+    try { if (NAME_RE.test(shown)) localStorage.setItem("mc-title", shown); } catch (e) { /* private mode */ }
+  }
   setTab(st);
   const [label, line, cls] = plaqueState();
-  $("plaque").className = "plaque st-" + cls;
-  $("statusText").textContent = label;
-  const al = $("addrLine"); al.textContent = "";
-  if (line === null && st.address) {
-    al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
-    const code = document.createElement("code"); code.textContent = st.address; al.append(code);
-  } else al.textContent = line || "";
+  if ($("plaque").className !== "plaque st-" + cls) $("plaque").className = "plaque st-" + cls;
+  setText($("statusText"), label);
+  const al = $("addrLine"), withAddr = line === null && !!st.address;
+  if (changed("addr", [line, cls, withAddr && st.address])) {
+    al.textContent = "";
+    if (withAddr) {
+      al.append(cls === "ready" ? "Join at " : "Address (works in a minute): ");
+      const code = document.createElement("code"); code.textContent = st.address; al.append(code);
+    } else al.textContent = line || "";
+  }
   // Fixed name (DuckDNS): How to join says "save the name once" instead of "copy every time".
-  document.body.classList.toggle("has-name", !!(st && st.fixed_name));
+  setCls(document.body, "has-name", st && st.fixed_name);
   paintIpFallback();
-  document.querySelectorAll(".fixedName").forEach((e) => (e.textContent = (st && st.fixed_name) || ""));
+  document.querySelectorAll(".fixedName").forEach((e) => setText(e, (st && st.fixed_name) || ""));
   const off = st && st.status === "TERMINATED";
-  $("startBtn").classList.toggle("hide", !off);
-  $("startBtn").textContent = override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER";
-  $("startBtn").disabled = !st || (st.budget_locked && !override);
-  $("copyBtn").disabled = !(st && st.address);
-  $("stopBtn").disabled = !running();
-  $("ownerBtn").textContent = owner ? "OWNER TOOLS" : staff() ? "MOD TOOLS" : "WORLDS";
-  $("ownerTitle").textContent = owner ? "OWNER TOOLS" : staff() ? "MODERATOR TOOLS" : "WORLDS";
-  $("versionText").textContent = st ? (st.version || st.profile || "") : "";
-  $("cornerStatus").textContent = !st ? "" : cls === "ready"
+  setCls($("startBtn"), "hide", !off);
+  setText($("startBtn"), override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER");
+  setDis($("startBtn"), !st || (st.budget_locked && !override));
+  setDis($("copyBtn"), !(st && st.address));
+  setDis($("stopBtn"), !running());
+  setText($("ownerBtn"), owner ? "OWNER TOOLS" : staff() ? "MOD TOOLS" : "WORLDS");
+  setText($("ownerTitle"), owner ? "OWNER TOOLS" : staff() ? "MODERATOR TOOLS" : "WORLDS");
+  setText($("versionText"), st ? (st.version || st.profile || "") : "");
+  setText($("cornerStatus"), !st ? "" : cls === "ready"
     ? (st.online != null ? st.online + " online · " : "") + "auto-off " + st.autostop_minutes + " min after the last player leaves"
-    : off ? "Turns itself off when nobody is playing" : "";
-  $("friendsNote").textContent = st && st.friends_can_switch
+    : off ? "Turns itself off when nobody is playing" : "");
+  setText($("friendsNote"), st && st.friends_can_switch
     ? "Friends can also switch worlds (friends_can_switch_worlds = true)."
-    : "Friends can start the current world only (friends_can_switch_worlds = false).";
-  $("agentErr").textContent = st && st.agent_error ? st.agent_error : "";
+    : "Friends can start the current world only (friends_can_switch_worlds = false).");
+  setText($("agentErr"), st && st.agent_error ? st.agent_error : "");
   if (st && st.agent_error && !seq && !$("msgLine").textContent) say(st.agent_error, true);
   if (st && st.dns_error && !st.agent_error && !seq && !$("msgLine").textContent) say(st.dns_error, true);
-  if (st && st.profile) $("profileNote").textContent = "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.";
-  $("backupsTab").classList.toggle("hide", !(can("backup.list") && st.backups));
+  if (st && st.profile) setText($("profileNote"), "New worlds use the server's configured type and version (" + st.profile + "). Mods and per-world loaders are coming later.");
+  setCls($("backupsTab"), "hide", !(can("backup.list") && st.backups));
   renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); followZip();
 }
 function renderRoles() {
-  const ul = $("modList"); ul.textContent = "";
   const mods = (st && Array.isArray(st.moderators)) ? st.moderators : [];
+  if (!changed("roles", mods)) return;
+  const ul = $("modList"); ul.textContent = "";
   mods.forEach((m) => { const li = document.createElement("li"); li.textContent = m; ul.appendChild(li); });
   $("modNote").textContent = mods.length ? "" : "No moderators yet.";
 }
@@ -188,9 +237,9 @@ function renderSignin() {
   const open = !!si && si.state !== "ok";
   // Friend link: nothing from Google, and no box, until the visitor asks to sign in.
   const show = open && (si.prompt === true || wantSignin);
-  box.classList.toggle("hide", !show);
-  $("modSignBtn").classList.toggle("hide", !(open && !show && si.state !== "off"));
-  $("signOutBtn").classList.toggle("hide", !(si && si.state === "ok"));
+  setCls(box, "hide", !show);
+  setCls($("modSignBtn"), "hide", !(open && !show && si.state !== "off"));
+  setCls($("signOutBtn"), "hide", !(si && si.state === "ok"));
   // A token the server turned down is no use any more.
   if (open && gToken && (si.state === "invalid" || si.state === "denied")) setToken("");
   if (!show) return;
@@ -200,8 +249,9 @@ function renderSignin() {
     if (gsi === "failed") text = "Couldn't load Google sign-in. Check your connection or content blocker, then reload.";
     if (gsi === "nobutton") text = "Google didn't show its sign-in button. Check that this page's address is an authorised JavaScript origin of the client ID (README, \"Owner sign-in\").";
   }
-  $("gbtn").classList.toggle("hide", si.state === "off" || (gsi !== "ready" && gsi !== "nobutton"));
-  $("signinNote").textContent = text;
+  // Google's button is made once (loadGsi) and then left alone: only shown or hidden here.
+  setCls($("gbtn"), "hide", si.state === "off" || (gsi !== "ready" && gsi !== "nobutton"));
+  setText($("signinNote"), text);
 }
 $("modSignBtn").onclick = () => { setWant(true); renderSignin(); };
 $("signOutBtn").onclick = () => {
@@ -326,10 +376,10 @@ async function copyText(text) {
 function paintIpFallback() {
   const ip = ipFallback(st), row = ipFallbackRow(st);
   document.querySelectorAll(".ipfb").forEach((p) => {
-    p.hidden = !row;
-    p.classList.toggle("empty", !ip);   // keeps its height, shows nothing
-    p.querySelector(".ipfbText").textContent = ip;
-    p.querySelector("button").disabled = !ip;
+    if (p.hidden !== !row) p.hidden = !row;
+    setCls(p, "empty", !ip);   // keeps its height, shows nothing
+    setText(p.querySelector(".ipfbText"), ip);
+    setDis(p.querySelector("button"), !ip);
   });
 }
 function copyButton(btn, label, what) {
@@ -404,10 +454,12 @@ function fmtAgo(ts) {
   return d < 1 ? "played today" : d < 2 ? "played yesterday" : d < 30 ? "played " + Math.floor(d) + " days ago" : "played " + new Date(ts * 1000).toLocaleDateString();
 }
 function renderWorlds() {
-  const ul = $("worldList"); ul.textContent = "";
+  const ul = $("worldList");
   const list = (st && st.worlds) || [];
   if (!selected || !list.some((w) => w.name === selected)) selected = st ? st.world : null;
-  list.forEach((w) => {
+  const fresh = changed("worlds", [list, selected, st && (st.running_world || st.world), can("worlds.detail"), hourNow()]);
+  if (fresh) ul.textContent = "";
+  if (fresh) list.forEach((w) => {
     const li = document.createElement("li");
     li.className = "world"; li.tabIndex = 0;
     li.setAttribute("aria-selected", w.name === selected ? "true" : "false");
@@ -424,13 +476,13 @@ function renderWorlds() {
     ul.appendChild(li);
   });
   const isCur = st && selected === st.world;
-  $("switchBtn").textContent = isCur ? (running() ? "PLAYING NOW" : "START IT") : (running() ? "SWITCH" : "SWITCH & START");
-  $("switchBtn").disabled = !st || (isCur && running()) || !!seq;
-  $("delBtn").disabled = !st || isCur;
-  $("delBtn").title = isCur ? "Switch to another world before deleting this one" : "";
+  setText($("switchBtn"), isCur ? (running() ? "PLAYING NOW" : "START IT") : (running() ? "SWITCH" : "SWITCH & START"));
+  setDis($("switchBtn"), !st || (isCur && running()) || !!seq);
+  setDis($("delBtn"), !st || isCur);
+  setAttr($("delBtn"), "title", isCur ? "Switch to another world before deleting this one" : "");
   const disk = st && st.disk;
-  $("diskText").textContent = disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "unknown until the server runs";
-  $("diskFill").style.width = disk ? Math.max(2, disk.used_mb / disk.total_mb * 100) + "%" : "0%";
+  setText($("diskText"), disk ? (disk.used_mb / 1000).toFixed(1) + " GB of " + (disk.total_mb / 1000).toFixed(0) + " GB" : "unknown until the server runs");
+  setWidth($("diskFill"), disk ? Math.max(2, disk.used_mb / disk.total_mb * 100) + "%" : "0%");
 }
 function doSwitch() {
   $("switchWarn").classList.remove("on");
@@ -601,8 +653,10 @@ async function playerAction(action, name, extra) {
   catch (e) { toast(e.message, true); $("pErr").textContent = e.message; return false; }
 }
 function renderPlayers() {
+  const players = (st && st.players) || [];
+  if (!changed("players", [players, can("players.ops")])) return;
   const ul = $("playerList"); ul.textContent = "";
-  ((st && st.players) || []).forEach((p) => {
+  players.forEach((p) => {
     const li = document.createElement("li"); li.className = "player";
     const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;
     const op = document.createElement("button"); op.className = "btn"; op.type = "button";
@@ -646,11 +700,13 @@ async function loadBackups() {
   if (backupsOpen()) bkTimer = setTimeout(loadBackups, bk && bk.restore && bk.restore.state === "pending" ? 5000 : 30000);
 }
 function renderBackups() {
-  const ul = $("backupList"); ul.textContent = "";
+  const ul = $("backupList");
   const list = (bk && bk.backups) || [];
   if (!list.some((b) => b.name === bkSel)) { bkSel = null; $("bRestoreBox").classList.remove("on"); }
-  if (!list.length) { const li = document.createElement("li"); li.className = "small"; li.textContent = "No backups yet. The first one is taken after someone plays."; ul.appendChild(li); }
-  list.forEach((b) => {
+  const fresh = changed("backups", [list, bkSel]);
+  if (fresh) ul.textContent = "";
+  if (fresh && !list.length) { const li = document.createElement("li"); li.className = "small"; li.textContent = "No backups yet. The first one is taken after someone plays."; ul.appendChild(li); }
+  if (fresh) list.forEach((b) => {
     const li = document.createElement("li");
     li.className = "world"; li.tabIndex = 0;
     li.setAttribute("aria-selected", b.name === bkSel ? "true" : "false");
@@ -666,20 +722,21 @@ function renderBackups() {
   });
   const rs = bk && bk.restore, line = $("bRestoreLine");
   const pending = !!(rs && rs.state === "pending");
-  line.classList.toggle("hide", !(rs && rs.state !== "done"));
-  if (rs) line.textContent = pending
+  setCls(line, "hide", !(rs && rs.state !== "done"));
+  if (rs) setText(line, pending
     ? "Restoring a backup: the server is stopped while the world disk is replaced. This takes a few minutes."
-    : "The last restore didn't start and was dropped. The world disk is unchanged.";
+    : "The last restore didn't start and was dropped. The world disk is unchanged.");
   const sel = list.find((b) => b.name === bkSel);
-  $("bRestoreBtn").disabled = !sel || !sel.ready || pending;
-  $("bNow").disabled = pending;
+  setDis($("bRestoreBtn"), !sel || !sel.ready || pending);
+  setDis($("bNow"), pending || bNowBusy);
 }
 $("backupsTab").addEventListener("click", loadBackups);
+let bNowBusy = false;
 $("bNow").onclick = async () => {
-  $("bNow").disabled = true;
+  bNowBusy = true; $("bNow").disabled = true;
   try { const r = await call("POST", "/api/backups/now", {}); bToast(r.message || "Backup started."); }
   catch (e) { bToast(e.message, true); }
-  $("bNow").disabled = false; setTimeout(loadBackups, 1500);
+  bNowBusy = false; $("bNow").disabled = false; setTimeout(loadBackups, 1500);
 };
 $("bRestoreBtn").onclick = () => {
   const sel = bk && bk.backups.find((b) => b.name === bkSel); if (!sel) return;
@@ -726,7 +783,7 @@ function budgetView(b) {
   return { pct, spent: (pct === null ? "?" : money(b.spent_cents)) + " of " + money(b.amount * 100), chip: b.locked ? "LOCKED" : "UNLOCKED" };
 }
 function renderBudget() {
-  const b = st && st.budget; if (!b) return;
+  const b = st && st.budget; if (!b || !changed("budget", b)) return;
   const v = budgetView(b), pct = v.pct;
   $("lockChip").textContent = v.chip; $("lockChip").classList.toggle("locked", b.locked);
   $("bar").className = "bar" + (pct === null ? "" : pct >= 100 ? " red" : pct >= 90 ? " orange" : pct >= 50 ? " amber" : "");
@@ -750,6 +807,7 @@ function namedHead(name) {
 }
 function renderOnline() {
   const ul = $("onlineHeads"), names = (st && st.status === "RUNNING" && st.ready && st.online_players) || [];
+  if (!changed("online", names)) return;
   ul.textContent = ""; ul.classList.toggle("hide", !names.length);
   names.slice(0, MAX_HEADS).forEach((n) => { const li = document.createElement("li"); li.appendChild(namedHead(n)); ul.appendChild(li); });
   if (names.length > MAX_HEADS) { const li = document.createElement("li"); li.className = "more"; li.textContent = "+" + (names.length - MAX_HEADS); ul.appendChild(li); }
@@ -769,6 +827,8 @@ function fmtSeen(ts) {
 function renderActivity() {
   if (!can("activity")) return;
   const a = st.activity, b = st.budget, ul = $("actList"), sp = $("aSpark");
+  // `at` moves with every report from the server; it is only shown when the server is off.
+  if (!changed("activity", [a && { ...a, at: a.live ? 0 : a.at }, b, hourNow()])) return;
   if (b) { const v = budgetView(b); $("aCost").textContent = v.spent; $("aLock").textContent = v.chip; $("aLock").classList.toggle("locked", b.locked); }
   ul.textContent = ""; sp.textContent = "";
   if (!a) {
@@ -814,6 +874,11 @@ function renderLogs(toEnd) {
   const q = $("logSearch").value.trim().toLowerCase();
   const all = ((LG.data && LG.data.lines) || []).filter((r) => Array.isArray(r) && r[0] === LG.src).slice(-LOG_MAX_ROWS);
   const rows = all.filter((r) => LG.levels[r[1]] && (!q || String(r[2]).toLowerCase().includes(q)));
+  const d = LG.data;
+  setText($("logNote"), LG.err ? LG.err : !d ? "" : rows.length + " of " + all.length + " lines \u00b7 " +
+    (LG.src === "page" ? "kept in memory by the page" : d.live ? "live, updates about every 20 seconds" :
+      d.at ? "last received " + new Date(d.at * 1000).toLocaleString() + (d.running ? "" : " (the server is off)") : "no report from the server yet"));
+  if (!changed("logs", [rows, LG.src, !LG.data, all.length, d && d.running])) { if (toEnd) box.scrollTop = box.scrollHeight; return; }
   const frag = document.createDocumentFragment();
   rows.forEach((r) => { const d = document.createElement("div"); d.className = "lv-" + (r[1] === "warn" || r[1] === "error" ? r[1] : "info"); d.textContent = String(r[2]); frag.appendChild(d); });
   if (!rows.length) {
@@ -825,10 +890,6 @@ function renderLogs(toEnd) {
   }
   box.textContent = ""; box.appendChild(frag);
   if (atEnd) box.scrollTop = box.scrollHeight;
-  const d = LG.data;
-  $("logNote").textContent = LG.err ? LG.err : !d ? "" : rows.length + " of " + all.length + " lines \u00b7 " +
-    (LG.src === "page" ? "kept in memory by the page" : d.live ? "live, updates about every 20 seconds" :
-      d.at ? "last received " + new Date(d.at * 1000).toLocaleString() + (d.running ? "" : " (the server is off)") : "no report from the server yet");
 }
 async function loadLogs(toEnd) {
   if (LG.busy || !logsOpen()) return;
@@ -885,9 +946,33 @@ function init() {
   themeControls(document);
   reduceMQ.addEventListener("change", () => { if (!S.motionChosen) { S.motion = !reduceMQ.matches; restartLoop(); syncScene(); } });
   loadScene(); buildTextures(); buildWorld(S.loc, S.weather === "snow"); resizeCanvas();
-  applyScene(); loadTexturePack(); renderHelp(); syncScene();
-  drawTitle("minecraft");
-  if (!KEY) { $("statusText").textContent = "NO KEY"; $("addrLine").textContent = "Open this page with the full link you were given."; $("startBtn").disabled = true; return; }
-  refresh();
+  applyScene(); renderHelp(); syncScene();
+  // The page stays behind a plain colour (body.boot, app.css) until the block
+  // textures, the font and the first status are in, and then appears once,
+  // already right. If any of them is slow it appears after BOOT_MAX anyway:
+  // with the built-in textures until the pack arrives, and with this tab's
+  // last status (or "LOADING...") until the server answers.
+  const waits = [loadTexturePack(), loadUiTiles()];
+  try { waits.push(document.fonts.load('8px "Press Start 2P"').catch(() => {})); } catch (e) { /* no font API */ }
+  if (!KEY) { $("statusText").textContent = "NO KEY"; $("addrLine").textContent = "Open this page with the full link you were given."; $("startBtn").disabled = true; }
+  else {
+    const snap = loadSnap();
+    if (snap) { st = snap; render(); }
+    waits.push(refresh());
+  }
+  // character.js runs after this file; what it needs before the first paint is in window.bootWaits by then.
+  waits.push(new Promise((done) => { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", done); else done(); })
+    .then(() => Promise.all(window.bootWaits || [])));
+  setTimeout(reveal, BOOT_MAX);
+  Promise.all(waits).then(reveal, reveal);
+}
+const BOOT_MAX = 800;
+function reveal() {
+  if (!document.body.classList.contains("boot")) return;
+  if (titleFor === null) {   // no answer yet: the title from last time, so it doesn't change size when the answer comes
+    let last = ""; try { last = localStorage.getItem("mc-title") || ""; } catch (e) { /* private mode */ }
+    drawTitle(NAME_RE.test(last) ? last : "minecraft");
+  }
+  document.body.classList.remove("boot");
 }
 init();

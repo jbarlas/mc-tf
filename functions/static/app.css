@@ -2,15 +2,24 @@
    (self-hosted, unmodified; licence in /static/OFL-PressStart2P.txt). */
 @font-face { font-family: "Press Start 2P"; src: url(/static/ps2p.ttf) format("truetype"); font-display: swap; }
 
+/* First paint: nothing but the plain night-sky colour below until the textures,
+   the font and the first answer from the server are in (app.js, at most 0.8 s),
+   then everything fades in once. The animation is the safety net: if the
+   scripts never run, the page still appears. */
+body.boot canvas#bg, body.boot canvas#fg, body.boot canvas#scene, body.boot .screen { opacity: 0; animation: boot-safe 1ms 4s forwards; }
+canvas#bg, canvas#fg, canvas#scene, .screen { transition: opacity .28s ease-out; }
+@keyframes boot-safe { to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { canvas#bg, canvas#fg, canvas#scene, .screen { transition: none; } }
+
 /* Block textures for the UI: planks and dirt come from /static/textures (Pixel
    Perfection, CC BY-SA 4.0); stone (buttons) is our own procedural texture.
-   scene.js sets them as --tex-* custom properties. */
+   Stone is set by scene.js; so are planks and dirt if the pack can't be loaded. */
 :root {
   --pix: "Press Start 2P", ui-monospace, Menlo, Consolas, monospace;
   --body: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ink: #2b1a0c; --ink-soft: #4e321a;
   --light: #f2ead8; --light-soft: #c9bea6;
-  --tex-planks: none; --tex-dirt: none; --tex-stone: none;
+  --tex-planks: url(/static/textures/oak_planks.png); --tex-dirt: url(/static/textures/dirt.png); --tex-stone: none;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1020; }

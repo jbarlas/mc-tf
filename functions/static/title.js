@@ -30,7 +30,8 @@ function tabOnline(st) {
 }
 
 function setTab(st) {
-  document.title = tabTitle(st);
+  const title = tabTitle(st);
+  if (document.title !== title) document.title = title;
   const icon = document.getElementById("iconSvg");
   const href = tabOnline(st) ? "/static/favicon-online.svg" : "/static/favicon.svg";
   if (icon && icon.getAttribute("href") !== href) icon.setAttribute("href", href);
