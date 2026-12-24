@@ -163,6 +163,12 @@ variable "friends_can_switch_worlds" {
   default     = false
 }
 
+variable "show_online_names_to_friends" {
+  description = "Show friends (start link) the heads and names of who is online now. Off: friends see only the count. Someone who keeps the page open could note when each name comes and goes."
+  type        = bool
+  default     = true
+}
+
 variable "subnet_cidr" {
   description = "IP range of the dedicated minecraft-subnet."
   type        = string

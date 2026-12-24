@@ -56,12 +56,17 @@ saved in your browser only. Motion follows the device's reduce-motion setting un
   - **Budget:** this month's spend against `budget_amount`, from the budget notifications, and
     whether the budget lock is on.
   - **Activity:** per player: online now, last seen, play time this week (the last 7 days) and all
-    time, and number of sessions. For the server: hours it ran this month, sessions per day for the
+    time, and number of sessions. For the server: hours it ran this month (counted from the end of
+    each boot, so a few minutes less per start than billed), sessions per day for the
     last 14 days, and this month's cost next to the budget. Days and months are counted in UTC.
     The numbers come from the VM while it runs; with the server off, the page shows the last
     report it saw (after the page itself has been idle for a while, that is empty until the next start).
-- Friends see only the current world, the status and who is online right now (heads and names). They
-  never get play time, last-seen times or anyone's history. With `friends_can_switch_worlds = true` they can
+- Friends see only the current world, the status and who is online right now (heads and names, only
+  for players on the allowlist). They never get play time, last-seen times or anyone's history from
+  the page. Be aware that someone who keeps the page open can note when each name appears and
+  disappears and so work out when people play; the Minecraft server itself also gives a sample of
+  online names to anyone who pings it. Set `show_online_names_to_friends = false` to show friends
+  only the count. With `friends_can_switch_worlds = true` they can
   also switch between existing worlds (never create or delete, never see the allowlist).
 
 The block textures are Pixel Perfection by XSSheep (CC BY-SA 4.0), served from
@@ -334,7 +339,10 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     writes, so the agent treats it as untrusted. Only whole lines that are exactly a server-thread
     "`<name> joined the game`" or "`<name> left the game`" count (chat can't produce such a line), and
     only the name (same rule as the allowlist) and the word joined/left are taken from them. Times
-    are the agent's own clock. The agent keeps a small ledger in `/mnt/world/mc-stats.json` (root
+    are the agent's own clock (play time is added every 20 s while someone is online, so a session's
+    length is good to about 10 s at each end). The log folder and file are never followed through
+    a symlink. A session ends on a "left" line or when the server container restarts; the server's
+    midnight log rollover doesn't end it (the agent finishes reading the rolled-over file first). The agent keeps a small ledger in `/mnt/world/mc-stats.json` (root
     only, outside the container's `/data`; at most 200 players, 45 days of daily totals) and
     reports a summary of at most 12 kB in the guest attribute `mc/stats`. The page reads `mc/state`
     and `mc/stats` in the same single call, validates every name and number again, and shows them

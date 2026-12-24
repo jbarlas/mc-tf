@@ -558,6 +558,7 @@ MC_PORT = int(os.environ.get("MC_PORT", "25565"))
 START_COOLDOWN = int(os.environ.get("START_COOLDOWN_SECONDS", "300"))
 MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
 FRIENDS_CAN_SWITCH = os.environ.get("FRIENDS_CAN_SWITCH", "false").lower() == "true"
+SHOW_ONLINE_NAMES = os.environ.get("SHOW_ONLINE_NAMES_TO_FRIENDS", "true").lower() == "true"
 PROFILE = " ".join(x for x in (os.environ.get("MC_TYPE", "").title(), os.environ.get("MC_VERSION", "")) if x)
 AUTOSTOP_MINUTES = int(os.environ.get("AUTOSTOP_MINUTES", "15"))
 BUDGET_AMOUNT = float(os.environ.get("BUDGET_AMOUNT", "0") or 0)
@@ -653,7 +654,11 @@ def describe(inst, role, gs=None, cfg=None):
     stats = guest_stats()
     live = bool(stats and running and time.time() - stats["at"] < STATE_FRESH
                 and stats["at"] >= _parse_ts(inst.get("lastStartTimestamp")))
-    out["online_players"] = stats["online"] if live and ping and ping["online"] else []
+    # Only names on the allowlist are shown (whatever the VM says), and friends
+    # get them only if SHOW_ONLINE_NAMES is on; otherwise they see just the count.
+    allowed = {p["name"].lower() for p in cfg["players"]}
+    names = [n for n in stats["online"] if n.lower() in allowed] if live and ping and ping["online"] else []
+    out["online_players"] = names if role == "owner" or SHOW_ONLINE_NAMES else []
     on_disk = {w["name"]: w for w in (gs["worlds"] if gs else [])}
     if role == "owner":
         worlds = []

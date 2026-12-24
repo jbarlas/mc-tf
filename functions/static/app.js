@@ -468,7 +468,7 @@ function renderActivity() {
   });
   if (!a.players.length) { const li = document.createElement("li"); li.className = "player act"; const m = document.createElement("span"); m.className = "pm"; m.textContent = "Nobody has joined yet."; li.append(m); ul.appendChild(li); }
   $("aNote").textContent = (a.live ? "Live from the server log" : "Last report " + new Date(a.at * 1000).toLocaleString() + " (the server is off)") +
-    ". This week is the last 7 days; days and months are counted in UTC. Friends see only who is online now.";
+    ". This week is the last 7 days; days and months are counted in UTC. Server hours count from the end of each boot, so a few minutes less per start than Google bills.";
 }
 
 // ---------------------------------------------------------------- help

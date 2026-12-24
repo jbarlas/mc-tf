@@ -261,19 +261,20 @@ resource "google_cloudfunctions2_function" "page" {
     service_account_email          = google_service_account.page.email
 
     environment_variables = {
-      PROJECT                = var.gcp_project
-      ZONE                   = var.gcp_zone
-      INSTANCE               = google_compute_instance.minecraft_server_instance.name
-      SPOT                   = tostring(var.spot)
-      MC_PORT                = tostring(var.mc_port)
-      START_COOLDOWN_SECONDS = tostring(var.start_cooldown_minutes * 60)
-      MAX_STARTS_PER_HOUR    = tostring(var.max_starts_per_hour)
-      FRIENDS_CAN_SWITCH     = tostring(var.friends_can_switch_worlds)
-      MC_TYPE                = var.mc_type
-      MC_VERSION             = var.mc_version
-      AUTOSTOP_MINUTES       = tostring(var.autostop_idle_minutes)
-      BUDGET_AMOUNT          = tostring(var.budget_amount)
-      BUDGET_CURRENCY        = var.budget_currency
+      PROJECT                      = var.gcp_project
+      ZONE                         = var.gcp_zone
+      INSTANCE                     = google_compute_instance.minecraft_server_instance.name
+      SPOT                         = tostring(var.spot)
+      MC_PORT                      = tostring(var.mc_port)
+      START_COOLDOWN_SECONDS       = tostring(var.start_cooldown_minutes * 60)
+      MAX_STARTS_PER_HOUR          = tostring(var.max_starts_per_hour)
+      FRIENDS_CAN_SWITCH           = tostring(var.friends_can_switch_worlds)
+      SHOW_ONLINE_NAMES_TO_FRIENDS = tostring(var.show_online_names_to_friends)
+      MC_TYPE                      = var.mc_type
+      MC_VERSION                   = var.mc_version
+      AUTOSTOP_MINUTES             = tostring(var.autostop_idle_minutes)
+      BUDGET_AMOUNT                = tostring(var.budget_amount)
+      BUDGET_CURRENCY              = var.budget_currency
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.

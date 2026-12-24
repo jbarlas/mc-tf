@@ -38,6 +38,7 @@ Security notes
     size limits; the page validates the summary again.
 """
 
+import gzip
 import hashlib
 import json
 import os
@@ -49,6 +50,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 MNT = "/mnt/world"
 DATA = MNT + "/data"
@@ -198,6 +200,8 @@ def write_atomic(path, text, mode=0o644):
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())  # a sudden power-off (Spot) must not leave an empty file behind the rename
     os.chmod(tmp, mode)
     os.replace(tmp, path)
 
@@ -362,7 +366,10 @@ def report(applied, phase="idle", seconds=0, error=None, rescan=True):
 # right after the colon. Used with fullmatch.
 JOIN_RE = re.compile(
     r"\[(?:[^\]\n]{1,40}\] \[Server thread/INFO\](?: \[[^\]\n]{1,120}\])?|[0-9]{2}:[0-9]{2}:[0-9]{2} INFO\])"
-    r": ([A-Za-z0-9_]{3,16}) (joined|left) the game")
+    r": ([A-Za-z0-9_]{3,16})(?: \(formerly known as [A-Za-z0-9_]{3,16}\))? (joined|left) the game")
+ROTATED_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{1,4}\.log\.gz\Z")  # what latest.log is rolled over to
+RUN_RE = re.compile(r"^[0-9TZ:.+-]{10,40}\Z")  # docker's .State.StartedAt
+MAX_ROTATED = 64_000_000   # bytes (compressed, and of old log skipped) we are willing to go through
 DAY_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 MAX_STAT_PLAYERS = 200     # in the ledger
 MAX_SUMMARY_PLAYERS = 50   # reported to the page
@@ -390,7 +397,7 @@ def last_days(now, n):
 
 
 def new_ledger():
-    return {"v": 1, "log": {"ino": 0, "off": 0, "head": ""}, "open": {}, "players": {}, "days": {}}
+    return {"v": 1, "run": "", "log": {"ino": 0, "off": 0, "head": ""}, "open": {}, "players": {}, "days": {}}
 
 
 def clean_ledger(raw):
@@ -402,6 +409,8 @@ def clean_ledger(raw):
     head = log.get("head")
     led["log"] = {"ino": _nat(log.get("ino"), 2 ** 64), "off": _nat(log.get("off"), 2 ** 62),
                   "head": head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{16}", head) else ""}
+    run = raw.get("run")
+    led["run"] = run if isinstance(run, str) and RUN_RE.fullmatch(run) else ""
     players = raw.get("players") if isinstance(raw.get("players"), dict) else {}
     for key, p in list(players.items())[:MAX_STAT_PLAYERS]:
         if not isinstance(p, dict) or not isinstance(p.get("name"), str) or not USER_RE.fullmatch(p["name"]) \
@@ -430,55 +439,136 @@ def load_ledger(path=None):
         return new_ledger()
 
 
-def read_log_events(led, path=None, limit=MAX_LOG_READ):
+def open_log(path, name=None):
+    """A read-only fd for a regular file in the logs folder, or None.
+
+    The container owns that folder, so neither the folder nor the file may be
+    a symlink (each is opened with O_NOFOLLOW; the file relative to the folder).
+    """
+    folder, base = os.path.split(path)
+    try:
+        dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        fd = os.open(name or base, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    except OSError:
+        return None
+    finally:
+        os.close(dfd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    return fd
+
+
+def _head(first):
+    return hashlib.sha256(first).hexdigest()[:16] if first.endswith(b"\n") or len(first) == 512 else ""
+
+
+def _events(data):
+    out = []
+    for line in data.split(b"\n"):
+        if len(line) <= MAX_LOG_LINE:
+            m = JOIN_RE.fullmatch(line.decode("utf-8", "replace").rstrip("\r"))
+            if m:
+                out.append((m.group(1), m.group(2)))
+    return out
+
+
+def read_rotated(path, old, limit=MAX_LOG_READ):
+    """What was written to the previous latest.log after our last look, now that it has been rolled over.
+
+    The server renames it to logs/<date>-<n>.log.gz (daily at midnight and at
+    startup). The right file is the one whose first line we remember.
+    """
+    folder = os.path.dirname(path)
+    try:
+        names = sorted(n for n in os.listdir(folder) if ROTATED_RE.fullmatch(n))
+    except OSError:
+        return []
+    found = []
+    for n in names[-200:]:
+        try:
+            found.append((os.lstat(os.path.join(folder, n)).st_mtime, n))
+        except OSError:
+            pass
+    for _, n in sorted(found, reverse=True)[:3]:
+        fd = open_log(path, n)
+        if fd is None:
+            continue
+        with os.fdopen(fd, "rb") as raw:
+            if os.fstat(raw.fileno()).st_size > MAX_ROTATED or old["off"] > MAX_ROTATED:
+                continue
+            try:
+                with gzip.GzipFile(fileobj=raw) as z:
+                    if _head(z.readline(512)) != old["head"]:
+                        continue
+                    z.seek(0)
+                    left = old["off"]
+                    while left > 0:  # skip what we've already read (bounded by MAX_ROTATED)
+                        got = len(z.read(min(left, 1_000_000)))
+                        if not got:
+                            return []
+                        left -= got
+                    return _events(z.read(limit))
+            except (OSError, EOFError, zlib.error):
+                continue
+    return []
+
+
+def read_log_events(led, path=None, limit=MAX_LOG_READ, rotated=True):
     """New (name, "joined"|"left") events since the last look.
 
     The position is kept in the ledger, so an agent restart doesn't count a
-    session twice. A different log file means the server was restarted: nobody
-    from the previous run is online any more.
+    session twice. When latest.log has been replaced (the server rolls it over
+    every midnight as well as at startup), the rest of the old file is read
+    first (unless rotated is False), then the new one from its start. Who is
+    online is NOT decided here: see stats_tick.
     """
-    try:
-        fd = os.open(path or SERVER_LOG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
+    path = path or SERVER_LOG
+    fd = open_log(path)
+    if fd is None:
         return []
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode):
-        os.close(fd)
-        return []
+    events = []
     with os.fdopen(fd, "rb") as f:
-        first = f.readline(512)
-        head = hashlib.sha256(first).hexdigest()[:16] if first.endswith(b"\n") or len(first) == 512 else ""
+        st = os.fstat(f.fileno())
+        head = _head(f.readline(512))
         log = led["log"]
         if not (head and head == log["head"] and st.st_ino == log["ino"] and st.st_size >= log["off"]):
-            led["open"].clear()
+            if rotated and log["head"] and (head != log["head"] or st.st_ino != log["ino"]):
+                events = read_rotated(path, log)
             log = led["log"] = {"ino": st.st_ino, "off": 0, "head": head}
         if not head:
-            return []
+            return events
         f.seek(log["off"])
         chunk = f.read(limit)
     end = chunk.rfind(b"\n")
     if end < 0:
         if len(chunk) >= limit:  # one absurdly long line: step over it
             log["off"] += len(chunk)
-        return []
+        return events
     log["off"] += end + 1
-    events = []
-    for line in chunk[:end].split(b"\n"):
-        if len(line) > MAX_LOG_LINE:
-            continue
-        m = JOIN_RE.fullmatch(line.decode("utf-8", "replace").rstrip("\r"))
-        if m:
-            events.append((m.group(1), m.group(2)))
-    return events
+    return events + _events(chunk[:end])
 
 
-def stats_event(led, name, what, now):
+def _credit(led, key, day, secs, now):
+    p = led["players"][key]
+    secs = max(secs, -p["total"], -p["days"].get(day, 0))
+    p["total"] += secs
+    p["days"][day] = p["days"].get(day, 0) + secs
+    p["last"] = int(now)
+
+
+def stats_event(led, name, what, now, dt=0):
+    """Apply one event. dt is the length of the interval it happened in: on
+    average the player was online for half of it, so that is what they get."""
     if not USER_RE.fullmatch(name) or what not in ("joined", "left"):
         return
     key, day = name.lower(), utc_day(now)
     if what == "left":
         if led["open"].pop(key, None) is not None and key in led["players"]:
-            led["players"][key]["last"] = int(now)
+            _credit(led, key, day, -(dt - dt // 2), now)  # they were given the whole interval above
         return
     if key in led["open"]:
         return
@@ -491,31 +581,39 @@ def stats_event(led, name, what, now):
             del led["players"][gone[0][1]]
         led["players"][key] = {"name": name, "last": 0, "total": 0, "sessions": 0, "days": {}}
     p = led["players"][key]
-    p["name"], p["last"], p["sessions"] = name, int(now), p["sessions"] + 1
+    p["name"], p["sessions"] = name, p["sessions"] + 1
     led["open"][key] = int(now)
+    _credit(led, key, day, dt // 2, now)
     led["days"].setdefault(day, {"up": 0, "sessions": 0})["sessions"] += 1
 
 
-def stats_tick(led, now, dt, path=None):
+def stats_tick(led, now, dt, path=None, run=None):
     """Add dt seconds (since this process last looked) to the server and to everyone online, then read the log.
 
     Play time is added as it happens rather than at "left the game", so a
-    crash or a Spot preemption can't lose or invent time. Returns the events.
+    crash or a Spot preemption can't lose or invent time.
+
+    run says which server run this is: the container's start time, "" if the
+    container isn't running, None if that couldn't be found out (then nothing
+    is assumed). Sessions end on a "left" line or when the run changes; a new
+    log file alone (the midnight rollover) ends nobody's session.
+    Returns the events.
     """
     dt, day = max(0, min(int(dt), 3600)), utc_day(now)
     led["days"].setdefault(day, {"up": 0, "sessions": 0})["up"] += dt
-    # Read first: a new log file empties "open", so a previous run's players get no more time.
-    events = read_log_events(led, path)
+    restarted = run is not None and run != led["run"]
+    if restarted:
+        led["open"].clear()
+        led["run"] = run
+    # After a restart the old file's leftovers belong to the previous run: skip them.
+    events = read_log_events(led, path, rotated=not restarted)
     for key in list(led["open"]):
-        p = led["players"].get(key)
-        if p is None:
+        if key not in led["players"]:
             del led["open"][key]
             continue
-        p["total"] += dt
-        p["days"][day] = p["days"].get(day, 0) + dt
-        p["last"] = int(now)
+        _credit(led, key, day, dt, now)
     for name, what in events:
-        stats_event(led, name, what, now)
+        stats_event(led, name, what, now, dt)
     keep = set(last_days(now, PLAYER_DAYS))
     for p in led["players"].values():
         p["days"] = {d: v for d, v in p["days"].items() if d in keep}
@@ -554,7 +652,8 @@ def stats_step():
         elif mono - _stats["mono"] < STATS_EVERY - 5:  # the loop also wakes for settings changes
             return
         led = _stats["led"]
-        events = stats_tick(led, now, mono - _stats["mono"] if _stats["mono"] is not None else 0)
+        events = stats_tick(led, now, mono - _stats["mono"] if _stats["mono"] is not None else 0,
+                            run=container_run())
         _stats["mono"] = mono
         if events or now - _stats["saved"] >= REPORT_EVERY:
             _stats["saved"] = now
@@ -590,6 +689,19 @@ def online_players():
              "--timeout", "5s"], 30)
     m = re.search(r"\bonline=(\d+)", r.stdout) if r and r.returncode == 0 else None
     return int(m.group(1)) if m else None
+
+
+def container_run():
+    """The server container's start time if it is running, "" if it isn't, None if docker didn't answer."""
+    r = run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", "mc"], 30)
+    if not r:
+        return None
+    if r.returncode != 0:
+        return "" if "No such object" in (r.stderr or "") else None
+    status, _, started = r.stdout.strip().partition(" ")
+    if status != "running":
+        return ""
+    return started if RUN_RE.fullmatch(started) else None
 
 
 RCON_ACTIONS = {"say", "whitelist add", "whitelist remove", "op", "deop"}
