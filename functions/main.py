@@ -46,6 +46,8 @@ import google.auth
 import requests
 from google.auth.transport.requests import AuthorizedSession
 
+import skin
+
 PROJECT = os.environ["PROJECT"]
 ZONE = os.environ["ZONE"]
 INSTANCE = os.environ["INSTANCE"]
@@ -1011,7 +1013,30 @@ ACTIONS = {
     "/api/world/delete": world_delete,
     "/api/players": players_change,
 }
-ROUTES = {("GET", "/api/status"), ("POST", "/api/start"), ("POST", "/api/stop")} | {("POST", p) for p in ACTIONS}
+ROUTES = ({("GET", "/api/status"), ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin")}
+          | {("POST", p) for p in ACTIONS})
+
+
+def client_ip(request):
+    """The caller's address, for rate limiting. Google's front end appends the address it saw to
+    X-Forwarded-For, so only the LAST entry can be trusted; everything before it is caller-supplied."""
+    last = (request.headers.get("X-Forwarded-For") or "").rsplit(",", 1)[-1].strip()
+    return last or getattr(request, "remote_addr", None) or "?"
+
+
+def skin_response(request):
+    """POST /api/skin {"name": ...}: that player's skin as a PNG, for the page's character.
+
+    Reached only with a valid page key (friend or owner). The name travels in the body, never in
+    the URL, so it stays out of request logs. It answers for any real account, not just players on
+    the allowlist, so an answer says nothing about who is on the list. skin.py does the rest:
+    rate limits, fixed upstream hosts, strict image checks, one identical response for every miss.
+    """
+    body = _body(request)
+    if body is None:
+        return _json(400, {"error": "Bad request."})
+    status, headers, png = skin.handle_skin(body.get("name"), client_ip(request), None)
+    return png, status, {**SECURITY_HEADERS, **headers}
 
 
 @functions_framework.http
@@ -1030,6 +1055,8 @@ def page(request):
         return _json(404, {"error": "Not found."})
 
     try:
+        if path == "/api/skin":
+            return skin_response(request)
         if path == "/api/status":
             return _json(200, describe(get_instance(), role))
         if path == "/api/start":

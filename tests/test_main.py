@@ -55,6 +55,80 @@ class Routing(Base):
         self.assertEqual(call(self.main, "POST", "/api/players", OWNER, raw=b"not json")[0], 400)
 
 
+
+class SkinRoute(Base):
+    """POST /api/skin: behind the page key, name in the body, caller address from the trusted hop."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+
+        def fake(name, ip, allowlist, **kw):
+            self.asked.append((name, ip, allowlist))
+            if name == "Has_Skin":
+                return 200, {"Content-Type": "image/png", "X-Content-Type-Options": "nosniff"}, b"\x89PNG fake"
+            return 404, {"Content-Type": "text/plain; charset=utf-8"}, b"not found\n"
+        real = self.main.skin.handle_skin
+        self.addCleanup(setattr, self.main.skin, "handle_skin", real)  # the module is shared with test_skin
+        self.main.skin.handle_skin = fake
+        self.real_handle = real
+
+    def ask(self, key, body=None, method="POST", path="/api/skin", headers=None, raw=None):
+        out, code, h = self.main.page(FakeRequest(method, path, key, body, raw, headers))
+        return code, out, h
+
+    def test_needs_the_page_key(self):
+        missing = call(self.main, "GET", "/api/nothing", FRIEND)
+        for key in (None, "nope"):
+            code, out, h = self.ask(key, {"name": "Has_Skin"})
+            self.assertEqual((code, json.loads(out)), (missing[0], missing[1]))  # the same 404 as any unknown route
+        self.assertEqual(self.asked, [])  # the proxy is never reached without a key
+
+    def test_friend_and_owner_get_the_skin_as_png(self):
+        for key in (FRIEND, OWNER):
+            code, out, h = self.ask(key, {"name": "Has_Skin"})
+            self.assertEqual((code, out), (200, b"\x89PNG fake"))
+            self.assertEqual(h["Content-Type"], "image/png")  # exact: the page checks for it
+            self.assertEqual(h["X-Content-Type-Options"], "nosniff")
+            self.assertIn("default-src 'none'", h["Content-Security-Policy"])
+
+    def test_answers_for_any_name_so_a_hit_says_nothing_about_the_allowlist(self):
+        self.ask(FRIEND, {"name": "Has_Skin"})
+        self.assertIsNone(self.asked[0][2])  # no allowlist is consulted
+
+    def test_name_only_in_the_body_never_in_the_url(self):
+        self.assertEqual(self.ask(FRIEND, method="GET", path="/api/skin")[0], 404)
+        self.assertEqual(self.ask(FRIEND, method="GET", path="/api/skin?name=Has_Skin")[0], 404)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.ask(FRIEND, raw=b"not json")[0], 400)
+        self.assertEqual(self.ask(FRIEND, raw=b"[1]")[0], 400)
+        code, out, _ = self.ask(FRIEND, {"name": ["x"]})  # a wrong type is just a miss
+        self.assertEqual((code, out), (404, b"not found\n"))
+
+    def test_caller_address_is_the_last_forwarded_hop(self):
+        self.ask(FRIEND, {"name": "a_b"}, headers={"X-Forwarded-For": "1.2.3.4, 5.6.7.8,203.0.113.9"})
+        self.ask(FRIEND, {"name": "a_b"}, headers={"X-Forwarded-For": "198.51.100.2"})
+        self.ask(FRIEND, {"name": "a_b"})
+        self.assertEqual([ip for _, ip, _ in self.asked], ["203.0.113.9", "198.51.100.2", "?"])
+
+    def test_real_proxy_through_the_route(self):
+        """No fake: the real skin.py with a fake upstream, called through main.page."""
+        import test_skin as ts
+        skin = self.main.skin
+        skin.handle_skin = lambda name, ip, allow: self.real_handle(name, ip, allow, sleep=lambda s: None)
+        skin._reset_state()
+        self.addCleanup(setattr, skin, "_default_fetch", skin._default_fetch)
+        png = ts.make_png()
+        table = {skin.PROFILE_URL + "made_up_name": (200, ts.REC_PROFILE), skin.SESSION_URL + ts.REC_UUID: (200, ts.REC_SESSION),
+                 "https://textures.minecraft.net/texture/" + ts.REC_TEX: (200, png)}
+        skin._default_fetch = lambda url, timeout, max_bytes: table.get(url, (404, ts.REC_NOT_FOUND))
+        code, out, h = self.ask(FRIEND, {"name": "Made_Up_Name"})
+        self.assertEqual((code, h["Content-Type"]), (200, "image/png"))
+        self.assertEqual(skin.pixel_digest(out), skin.pixel_digest(png))
+        code, out, h = self.ask(FRIEND, {"name": "nobody_here"})
+        self.assertEqual((code, out), (404, b"not found\n"))
+
+
 class RoleGating(Base):
     def test_friend_status_has_no_owner_data(self):
         code, st, _ = call(self.main, "GET", "/api/status", FRIEND)
