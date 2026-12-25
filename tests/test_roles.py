@@ -214,13 +214,16 @@ MATRIX = [
     ("remove a moderator",          "N", "N", "Y"),
     ("see the map",                 "Y", "Y", "Y"),
     ("fetch a map tile",            "Y", "Y", "Y"),
+    ("see waypoints",               "Y", "Y", "Y"),
+    ("drop a pin",                  "N", "Y", "Y"),
+    ("remove a waypoint",           "N", "Y", "Y"),
 ]
 MAP_PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0) + b"\0" * 48 + b"IEND\xaeB`\x82"
 MAP_BUCKET = {
-    "maps/world/map.json": json.dumps({"v": 1, "at": 5, "dims": {"over": {"at": 5, "tiles": {"0": {"0_0": 7}}}}}).encode(),
-    "maps/world/markers.json": json.dumps({"v": 1, "at": 5, "spawn": {"x": 1, "y": 64, "z": 2},
+    "maptiles/world/map.json": json.dumps({"v": 1, "at": 5, "dims": {"over": {"at": 5, "tiles": {"0": {"0_0": 7}}}}}).encode(),
+    "maptiles/world/markers.json": json.dumps({"v": 1, "at": 5, "spawn": {"x": 1, "y": 64, "z": 2},
                                            "over": {"portals": [[10, 64, 10]], "beds": [[20, 70, 20]]}}).encode(),
-    "maps/world/over/0/0_0.png": MAP_PNG,
+    "maptiles/world/over/0/0_0.png": MAP_PNG,
 }
 ROLES = ("friend", "moderator", "owner")
 SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
@@ -342,6 +345,31 @@ class Matrix(Base):
                 "GET", "/api/map/tile", key, gtoken=id_token(email=email) if email else None,
                 args={"d": "over", "l": "0", "x": "0", "z": "0", "v": "7"}))
             return code, out == MAP_PNG and headers["Content-Type"] == "image/png"
+        if action in ("see waypoints", "drop a pin", "remove a waypoint"):
+            stored, wrote, compute = {}, [], self.api   # the page's file in the bucket
+
+            def cloud(method, url, timeout=15, **kw):
+                if "storage.googleapis.com" not in url:
+                    return compute(method, url, timeout, **kw)
+                if method == "POST":
+                    wrote.append(kw["params"]["name"])
+                    stored[kw["params"]["name"]] = json.loads(kw["data"])
+                    return {}
+                name = url.rsplit("/o/", 1)[1].replace("%2F", "/")
+                if name not in stored:
+                    raise self.main.NotFound(name)
+                return stored[name]
+            self.main._api = cloud
+            if action == "see waypoints":
+                return self.as_role(role, "GET", "/api/map/waypoints")[0], True
+            if action == "drop a pin":
+                code = self.as_role(role, "POST", "/api/map/waypoints/add",
+                                    {"name": "swamp hut", "dim": "overworld", "x": -420, "z": 330})[0]
+            else:
+                stored["maps/world/waypoints-page.json"] = {"v": 1, "world": "world", "gone": {}, "pins": [
+                    ["p0000000a", "swamp hut", "moderator", "overworld", -420, None, 330, 1700000000]]}
+                code = self.as_role(role, "POST", "/api/map/waypoints/remove", {"id": "p0000000a"})[0]
+            return code, wrote == ["maps/world/waypoints-page.json"]
         raise AssertionError(action)
 
     def test_matrix(self):
@@ -416,6 +444,7 @@ class Matrix(Base):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
+                   "/api/map/waypoints", "/api/map/waypoints/add", "/api/map/waypoints/remove",
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout",  # any valid key; see test_signin.Redirect
                    "/api/map", "/api/map/tile"}  # any valid key; see test_mappage
@@ -545,7 +574,8 @@ class Fields(Base):
         self.assertEqual(can["moderator"], {"start", "start.unlimited", "stop", "world.switch", "players",
                                             "online.names", "logs", "activity", "backup.list", "backup.now",
                                             "world.create", "world.rename", "backup.export",
-                                            "map.view", "map.beds", "map.positions"})
+                                            "map.view", "map.beds", "map.positions",
+                                            "waypoints.add", "waypoints.remove"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
         self.assertLess(can["moderator"], can["owner"])

@@ -27,7 +27,7 @@ FIELDS = {
 
 
 def policy_doc(**changes):
-    doc = {"v": 1, "bucket": "test-project-mc-maps", "prefix": "maps/", "exp": NOW + 600, "max_bytes": 4_000_000,
+    doc = {"v": 1, "bucket": "test-project-mc-maps", "prefix": "maptiles/", "exp": NOW + 600, "max_bytes": 4_000_000,
            "fields": dict(FIELDS)}
     doc.update(changes)
     return doc
@@ -87,7 +87,7 @@ class Policy(unittest.TestCase):
             self.assertIsNone(self.parse(policy_doc(exp=exp)), exp)
 
     def test_not_json_or_not_a_policy(self):
-        for raw in (None, "", "{", "not json", "[]", "5", "null", '"maps/"', json.dumps([policy_doc()])):
+        for raw in (None, "", "{", "not json", "[]", "5", "null", '"maptiles/"', json.dumps([policy_doc()])):
             self.assertIsNone(self.parse(raw), raw)
         for v in (0, 2, "1", None, True + 1):
             self.assertIsNone(self.parse(policy_doc(v=v)), v)
@@ -96,7 +96,7 @@ class Policy(unittest.TestCase):
         self.assertIsNone(self.parse(doc))
 
     def test_wrong_prefix(self):
-        for prefix in ("exports/", "maps", "maps/../", "/maps/", "maps/x/", "", None, "MAPS/", "maps/\n", ["maps/"]):
+        for prefix in ("exports/", "maps/", "maps", "maptiles/../", "/maptiles/", "maptiles/x/", "", None, "MAPS/", "maptiles/\n", ["maptiles/"]):
             self.assertIsNone(self.parse(policy_doc(prefix=prefix)), prefix)
 
     def test_wrong_bucket_shape(self):
@@ -110,7 +110,7 @@ class Policy(unittest.TestCase):
     def test_fields_missing_extra_or_odd(self):
         for name in FIELDS:                                         # each one is needed
             self.assertIsNone(self.parse(policy_doc(fields=fields(**{name: None}))), name)
-        bad = [dict(FIELDS, key="maps/evil"), dict(FIELDS, acl="public-read"), dict(FIELDS, **{"x-goog-meta-a": "b"}),
+        bad = [dict(FIELDS, key="maptiles/evil"), dict(FIELDS, acl="public-read"), dict(FIELDS, **{"x-goog-meta-a": "b"}),
                dict(FIELDS, **{"success_action_redirect": "https://evil.example/"}), {}, None, "fields", [FIELDS]]
         bad += [fields(**{k: v}) for k, v in (
             ("policy", ""), ("policy", "short"), ("policy", "not base64 !!" * 4), ("policy", "A" * 6001),
@@ -211,7 +211,7 @@ class MapFiles(MapCase):
     def test_the_name_pattern(self):
         ok = ("over/0/0_0.png", "nether/3/-12_7.png", "end/1/999999_-999999.png", "markers.json", "map.json")
         bad = ("over/0/0_0.png\n", "map.json\n", "state.json", "../map.json", "over/../map.json", "/etc/passwd",
-               "over/0/../../../x.png", "over//0_0.png", "over/0/0_0.png/..", "maps/world/map.json", "over/0/0_0.json",
+               "over/0/../../../x.png", "over//0_0.png", "over/0/0_0.png/..", "maptiles/world/map.json", "over/0/0_0.json",
                "over/4/0_0.png", "Over/0/0_0.png", "over/0/0_0.png\x00", "", ".", "markers.json/", "over\\0\\0_0.png")
         for n in ok:
             self.assertTrue(self.a.MAP_FILE_RE.fullmatch(n), n)
@@ -241,11 +241,11 @@ class PostBody(unittest.TestCase):
 
     def test_shape(self):
         data = bytes(range(256)) * 3 + b"\r\n--not-the-boundary\r\n"
-        body = self.a.post_body(FIELDS, "maps/world/over/0/0_0.png", data, "mcmapB0UNDARY")
+        body = self.a.post_body(FIELDS, "maptiles/world/over/0/0_0.png", data, "mcmapB0UNDARY")
         parts = parse_multipart(body, "mcmapB0UNDARY")
         self.assertEqual([n for n, _ in parts], ["key", "policy", "x-goog-algorithm", "x-goog-credential", "x-goog-date",
                                                  "x-goog-signature", "file"])       # key first, the file last
-        self.assertEqual(parts[0][1], b"maps/world/over/0/0_0.png")
+        self.assertEqual(parts[0][1], b"maptiles/world/over/0/0_0.png")
         self.assertEqual({n: v.decode() for n, v in parts[1:6]}, FIELDS)
         self.assertEqual(parts[6][1], data)                          # byte for byte
         self.assertIn(b'name="file"; filename="f"\r\nContent-Type: application/octet-stream\r\n\r\n', body)
@@ -303,8 +303,8 @@ class Upload(MapCase):
         self.tile("state.json", b'{"v":1}')                          # mc-map's own notes: never uploaded
         self.stop = threading.Event()
         self.gcs = FakeStorage()
-        self.all = ["maps/world/over/0/0_0.png", "maps/world/over/1/0_0.png", "maps/world/nether/0/-1_-1.png",
-                    "maps/world/markers.json", "maps/world/map.json"]
+        self.all = ["maptiles/world/over/0/0_0.png", "maptiles/world/over/1/0_0.png", "maptiles/world/nether/0/-1_-1.png",
+                    "maptiles/world/markers.json", "maptiles/world/map.json"]
 
     def upload(self, **kw):
         return self.a.upload_map("world", self.policy, self.out, self.stop, connect=self.gcs.connect, **kw)
@@ -315,7 +315,7 @@ class Upload(MapCase):
 
     def test_everything_goes_up_the_first_time(self):
         self.assertTrue(self.upload())
-        self.assertEqual(self.gcs.keys(), self.all)                  # maps/<world>/<name>; map.json last
+        self.assertEqual(self.gcs.keys(), self.all)                  # maptiles/<world>/<name>; map.json last
         self.assertEqual((self.gcs.opened, self.gcs.closed), (1, 1))  # one connection for all of them
         for r in self.gcs.requests:
             self.assertEqual((r["method"], r["path"]), ("POST", "/test-project-mc-maps/"))
@@ -342,7 +342,7 @@ class Upload(MapCase):
     def test_the_record_is_kept_beside_the_map_folder(self):
         self.upload()
         rec = self.record()
-        self.assertEqual(sorted(rec), sorted(n[len("maps/world/"):] for n in self.all))
+        self.assertEqual(sorted(rec), sorted(n[len("maptiles/world/"):] for n in self.all))
         self.assertEqual(rec["over/0/0_0.png"], zlib.crc32(b"tile one"))
         path = os.path.join(self.a.MAPS, ".uploaded-world.json")
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
@@ -358,7 +358,7 @@ class Upload(MapCase):
         self.tile("map.json", b'{"v":1,"dims":{"over":{}}}')
         self.tile("end/0/3_3.png", b"new tile")
         self.assertTrue(self.upload())
-        self.assertEqual(self.gcs.keys(), ["maps/world/over/1/0_0.png", "maps/world/end/0/3_3.png", "maps/world/map.json"])
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/over/1/0_0.png", "maptiles/world/end/0/3_3.png", "maptiles/world/map.json"])
         self.gcs.requests.clear()
         self.assertTrue(self.upload())
         self.assertEqual(self.gcs.keys(), [])
@@ -369,7 +369,7 @@ class Upload(MapCase):
         write(os.path.join(other, "over", "0", "0_0.png"), b"tile one")
         self.gcs.requests.clear()
         self.assertTrue(self.a.upload_map("two", self.policy, other, self.stop, connect=self.gcs.connect))
-        self.assertEqual(self.gcs.keys(), ["maps/two/over/0/0_0.png"])
+        self.assertEqual(self.gcs.keys(), ["maptiles/two/over/0/0_0.png"])
         self.assertTrue(os.path.isfile(os.path.join(self.a.MAPS, ".uploaded-two.json")))
 
     def test_a_broken_record_means_everything_goes_up_again(self):
@@ -393,16 +393,16 @@ class Upload(MapCase):
         self.tile("over/0/notes.txt")
         os.makedirs(os.path.join(self.out, "over", "0", "6_6.png"))               # a folder with a tile's name
         self.assertTrue(self.upload())
-        self.assertEqual(self.gcs.keys(), ["maps/world/over/0/0_0.png", "maps/world/over/1/0_0.png",
-                                           "maps/world/nether/0/-1_-1.png", "maps/world/map.json"])
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/over/0/0_0.png", "maptiles/world/over/1/0_0.png",
+                                           "maptiles/world/nether/0/-1_-1.png", "maptiles/world/map.json"])
         for r in self.gcs.requests:
             self.assertNotIn(b"secrets", r["body"])
 
     def test_the_policys_own_size_limit_counts_too(self):
         self.policy["max_bytes"] = 9
         self.assertTrue(self.upload())
-        self.assertEqual(self.gcs.keys(), ["maps/world/over/0/0_0.png", "maps/world/over/1/0_0.png",
-                                           "maps/world/markers.json"])            # the 8- and 7-byte files only
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/over/0/0_0.png", "maptiles/world/over/1/0_0.png",
+                                           "maptiles/world/markers.json"])            # the 8- and 7-byte files only
 
     def test_a_refusal_stops_the_run(self):
         for status in (403, 400, 500, 301, 404):

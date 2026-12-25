@@ -91,16 +91,16 @@ class UploadPolicy(unittest.TestCase):
         self.assertEqual(set(policy), {"expiration", "conditions"})
         cond = policy["conditions"]
         self.assertIn({"bucket": BUCKET}, cond)
-        self.assertIn(["starts-with", "$key", "maps/"], cond)
+        self.assertIn(["starts-with", "$key", "maptiles/"], cond)
         self.assertIn(["content-length-range", 1, maps.MAX_TILE_BYTES], cond)
         self.assertIn({"x-goog-algorithm": "GOOG4-RSA-SHA256"}, cond)
         self.assertIn({"x-goog-credential": f"{SA}/20251224/auto/storage/goog4_request"}, cond)
         self.assertIn({"x-goog-date": "20251224T120000Z"}, cond)
         self.assertEqual(len(cond), 6)   # those and no more
-        # One bucket, one key rule, and that rule is the maps/ prefix: no other prefix, no wildcard.
+        # One bucket, one key rule, and that rule is the maptiles/ prefix: no other prefix, no wildcard.
         self.assertEqual([c for c in cond if isinstance(c, dict) and "bucket" in c], [{"bucket": BUCKET}])
-        self.assertEqual([c for c in cond if isinstance(c, list) and "$key" in c], [["starts-with", "$key", "maps/"]])
-        self.assertEqual([c for c in cond if isinstance(c, list) and c[0] == "starts-with"], [["starts-with", "$key", "maps/"]])
+        self.assertEqual([c for c in cond if isinstance(c, list) and "$key" in c], [["starts-with", "$key", "maptiles/"]])
+        self.assertEqual([c for c in cond if isinstance(c, list) and c[0] == "starts-with"], [["starts-with", "$key", "maptiles/"]])
         # A POST policy can only create objects. Nothing in it names another verb, an ACL,
         # a redirect or another folder of the bucket.
         text = json.dumps(policy).lower()
@@ -142,16 +142,16 @@ class UploadPolicy(unittest.TestCase):
         self.assertEqual((f["x-goog-algorithm"], f["x-goog-credential"], f["x-goog-date"]),
                          ("GOOG4-RSA-SHA256", f"{SA}/20251224/auto/storage/goog4_request", "20251224T120000Z"))
         self.assertEqual({k: doc[k] for k in ("v", "bucket", "prefix", "max_bytes")},
-                         {"v": 1, "bucket": BUCKET, "prefix": "maps/", "max_bytes": maps.MAX_TILE_BYTES})
+                         {"v": 1, "bucket": BUCKET, "prefix": "maptiles/", "max_bytes": maps.MAX_TILE_BYTES})
         self.assertEqual(set(doc), {"v", "bucket", "prefix", "max_bytes", "exp", "fields"})
         json.dumps(doc)   # goes into metadata as JSON
 
 
 class ObjectNames(unittest.TestCase):
     def test_names(self):
-        self.assertEqual(maps.object_name("world", "map.json"), "maps/world/map.json")
-        self.assertEqual(maps.object_name("my-world-2", "markers.json"), "maps/my-world-2/markers.json")
-        self.assertEqual(maps.tile_object("world", "nether", 3, -12, 7), "maps/world/nether/3/-12_7.png")
+        self.assertEqual(maps.object_name("world", "map.json"), "maptiles/world/map.json")
+        self.assertEqual(maps.object_name("my-world-2", "markers.json"), "maptiles/my-world-2/markers.json")
+        self.assertEqual(maps.tile_object("world", "nether", 3, -12, 7), "maptiles/world/nether/3/-12_7.png")
 
     def test_nothing_else_can_be_named(self):
         for world, name in (("world", "other.json"), ("world", "../map.json"), ("../exports", "map.json"),
@@ -197,10 +197,10 @@ class CleanIndex(unittest.TestCase):
                "%2e%2e_0", "0_0\x00"]
         doc = index({"over": {"tiles": {"0": {**{k: 1 for k in odd}, "0_0": 1, "-999999_999999": 2}}}})
         self.assertEqual(maps.clean_index(doc)["dims"]["over"]["tiles"]["0"], {"0_0": 1, "-999999_999999": 2})
-        # Every key that passes makes an object name inside maps/<world>/<dim>/<level>/ and nowhere else.
+        # Every key that passes makes an object name inside maptiles/<world>/<dim>/<level>/ and nowhere else.
         for key in maps.clean_index(doc)["dims"]["over"]["tiles"]["0"]:
             x, z = (int(n) for n in key.split("_"))
-            self.assertEqual(maps.tile_object("world", "over", 0, x, z), f"maps/world/over/0/{key}.png")
+            self.assertEqual(maps.tile_object("world", "over", 0, x, z), f"maptiles/world/over/0/{key}.png")
 
     def test_a_missing_level_0_drops_the_dimension(self):
         got = maps.clean_index(index({"over": {"tiles": {"0": {"0_0": 1}}},
@@ -392,10 +392,10 @@ class TileRequest(unittest.TestCase):
 
     def test_whatever_passes_names_one_object_in_the_worlds_folder(self):
         dim, level, x, z, _ = self.ask(x="-999999", z="999999", l="3", d="end")
-        self.assertEqual(maps.tile_object("world", dim, level, x, z), "maps/world/end/3/-999999_999999.png")
+        self.assertEqual(maps.tile_object("world", dim, level, x, z), "maptiles/world/end/3/-999999_999999.png")
 
     def test_extra_arguments_are_ignored(self):
-        self.assertEqual(maps.tile_request(dict(self.GOOD, world="other", key="exports/x.zip", o="maps/../x")),
+        self.assertEqual(maps.tile_request(dict(self.GOOD, world="other", key="exports/x.zip", o="maptiles/../x")),
                          ("over", 0, 0, 0, 7))
         self.assertIsNone(maps.tile_request({}))
 
@@ -512,11 +512,11 @@ class PageBase(unittest.TestCase):
         self.api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(SECOND)})
         main._api = self.api
         # The exports bucket, as the page reads it: a dict, and a list of every read.
-        self.bucket = {"maps/world/map.json": json.dumps(index()).encode(),
-                       "maps/world/markers.json": json.dumps(MARKERS).encode(),
-                       "maps/world/over/0/0_0.png": TILE, "maps/world/over/0/-1_2.png": TILE_2,
-                       "maps/world/over/0/5_5.png": TILE, "maps/world/over/1/0_0.png": TILE,
-                       "maps/world/nether/0/0_0.png": TILE}
+        self.bucket = {"maptiles/world/map.json": json.dumps(index()).encode(),
+                       "maptiles/world/markers.json": json.dumps(MARKERS).encode(),
+                       "maptiles/world/over/0/0_0.png": TILE, "maptiles/world/over/0/-1_2.png": TILE_2,
+                       "maptiles/world/over/0/5_5.png": TILE, "maptiles/world/over/1/0_0.png": TILE,
+                       "maptiles/world/nether/0/0_0.png": TILE}
         self.reads = []
 
         def gcs_bytes(name, limit):
@@ -592,7 +592,7 @@ class MapRoutes(PageBase):
         self.assertEqual(self.get("/api/map/")[0], 200)
         self.assertEqual(self.tile()[1], 200)
         for path in ("/api/map/tiles", "/api/map/tile/over/0/0_0.png", "/api/map/markers.json", "/api/map/map.json",
-                     "/api/maps", "/api/map/../status", "/api/map/tile/..", "/maps/world/map.json", "/api/map/world"):
+                     "/api/maps", "/api/map/../status", "/api/map/tile/..", "/maptiles/world/map.json", "/api/map/world"):
             out, code, _ = self.request("GET", path, "owner")
             self.assertEqual(code, 404, path)
             self.assertNotIn(b"IHDR", out if isinstance(out, bytes) else out.encode())
@@ -639,18 +639,18 @@ class MapRoutes(PageBase):
 
     def test_only_the_two_documents_are_read_and_they_are_reused(self):
         self.get("/api/map")
-        self.assertEqual(self.reads, ["maps/world/map.json", "maps/world/markers.json"])
+        self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/markers.json"])
         for role in ROLES:
             self.get("/api/map", role)
         self.tile()
-        self.assertEqual(self.reads[:2] + self.reads[3:], ["maps/world/map.json", "maps/world/markers.json"])
+        self.assertEqual(self.reads[:2] + self.reads[3:], ["maptiles/world/map.json", "maptiles/world/markers.json"])
         # ... for MAP_CACHE_SECONDS, then read again.
         at, idx, mk = self.main._map_docs["world"]
         self.main._map_docs["world"] = (at - self.main.MAP_CACHE_SECONDS - 1, idx, mk)
-        self.bucket["maps/world/map.json"] = json.dumps(index({"over": {"tiles": {"0": {"3_3": 2}}}})).encode()
+        self.bucket["maptiles/world/map.json"] = json.dumps(index({"over": {"tiles": {"0": {"3_3": 2}}}})).encode()
         code, out = self.get("/api/map")
         self.assertEqual(out["map"]["dims"], {"over": {"at": 0, "tiles": {"0": {"3_3": 2}, "1": {}, "2": {}, "3": {}}}})
-        self.assertEqual(self.reads.count("maps/world/map.json"), 2)
+        self.assertEqual(self.reads.count("maptiles/world/map.json"), 2)
 
     def test_map_not_set_up(self):
         for env in ({"EXPORT_BUCKET": ""}, {"PAGE_SA": ""}, {"EXPORT_BUCKET": "", "PAGE_SA": ""}):
@@ -674,13 +674,13 @@ class MapRoutes(PageBase):
                              ("deeply nested", b"[" * 100000 + b"]" * 100000)):
             self.load()
             if stored is None:
-                del self.bucket["maps/world/map.json"]
+                del self.bucket["maptiles/world/map.json"]
             else:
-                self.bucket["maps/world/map.json"] = stored
+                self.bucket["maptiles/world/map.json"] = stored
             for role in ROLES:
                 code, out = self.get("/api/map", role)
                 self.assertEqual((code, out["map"], out["why"]), (200, None, "none"), (name, role))
-            self.assertEqual(self.reads, ["maps/world/map.json"], name)   # markers aren't read without an index
+            self.assertEqual(self.reads, ["maptiles/world/map.json"], name)   # markers aren't read without an index
             out, code, _ = self.tile()
             self.assertEqual((code, json.loads(out)), (404, NOT_FOUND), name)
             self.assertEqual(self.tile_reads(), [], name)
@@ -689,18 +689,18 @@ class MapRoutes(PageBase):
         for stored in (None, b"", b"{", b"[]", json.dumps({"v": 9}).encode()):
             self.load()
             if stored is None:
-                del self.bucket["maps/world/markers.json"]
+                del self.bucket["maptiles/world/markers.json"]
             else:
-                self.bucket["maps/world/markers.json"] = stored
+                self.bucket["maptiles/world/markers.json"] = stored
             code, out = self.get("/api/map", "owner")
             self.assertEqual((code, out["map"]["spawn"], out["map"]["markers"]), (200, None, {}))
             self.assertEqual(set(out["map"]["dims"]), {"over", "nether"})
 
     def test_what_the_vm_uploaded_is_cleaned_before_anyone_sees_it(self):
-        self.bucket["maps/world/map.json"] = json.dumps(index(
+        self.bucket["maptiles/world/map.json"] = json.dumps(index(
             {"over": {"at": 5, "seed": 1, "tiles": {"0": {"0_0": 7, "../../exports/x": 1, "<img src=x>": 2}}}},
             seed="-4172144997902289642", note="<script>alert(1)</script>")).encode()
-        self.bucket["maps/world/markers.json"] = json.dumps(dict(
+        self.bucket["maptiles/world/markers.json"] = json.dumps(dict(
             MARKERS, seed=5, name="Alex's base", over={"portals": [[1, 2, 3], "<b>", [1, 2, 3]], "beds": [[4, 5, 6, "Alex"]],
                                                        "seed": 5})).encode()
         for role in ROLES:
@@ -757,7 +757,7 @@ class Tiles(PageBase):
                 self.assertTrue(headers["Cache-Control"].startswith("private"))
 
     def test_no_answer_of_the_route_is_ever_public(self):
-        self.bucket["maps/world/over/0/5_5.png"] = b"<html>"
+        self.bucket["maptiles/world/over/0/5_5.png"] = b"<html>"
         answers = [self.tile(), self.tile(v="1"), self.tile(v=None), self.tile(x="9"), self.tile(d="x"), self.tile(key=None),
                    self.tile(x="5", z="5", v="1"), self.request("POST", "/api/map/tile")]
         self.assertEqual([a[1] for a in answers], [200, 200, 200, 404, 400, 404, 404, 404])
@@ -768,8 +768,8 @@ class Tiles(PageBase):
                 self.assertEqual((headers["Cache-Control"], headers["Content-Type"]), ("private, no-store", "application/json"))
 
     def test_a_tile_not_in_the_index_is_never_fetched(self):
-        self.bucket.update({"maps/world/over/0/9_9.png": TILE, "maps/world/end/0/0_0.png": TILE,
-                            "maps/world/over/2/0_0.png": TILE, "maps/world/over/0/0_1.png": TILE})
+        self.bucket.update({"maptiles/world/over/0/9_9.png": TILE, "maptiles/world/end/0/0_0.png": TILE,
+                            "maptiles/world/over/2/0_0.png": TILE, "maptiles/world/over/0/0_1.png": TILE})
         for over in ({"x": "9", "z": "9"}, {"d": "end"}, {"l": "2"}, {"l": "3"}, {"z": "1"},
                      {"x": "1", "z": "-2"}, {"d": "nether", "x": "-1", "z": "2"}):
             for role in ROLES:
@@ -777,20 +777,20 @@ class Tiles(PageBase):
                 self.assertEqual((code, json.loads(out)), (404, NOT_FOUND), over)
                 self.assertEqual(headers["Content-Type"], "application/json")
         self.assertEqual(self.tile_reads(), [])
-        self.assertEqual(self.reads, ["maps/world/map.json", "maps/world/markers.json"])
+        self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/markers.json"])
         self.assertEqual(len(self.main._map_fetches), 0)   # and it doesn't use up the fetch allowance
 
     def test_only_objects_under_the_worlds_map_folder_are_ever_read(self):
-        self.bucket.update({"exports/secret.zip": b"zip", "logs/latest.log": b"log", "maps/second/over/0/0_0.png": TILE})
+        self.bucket.update({"exports/secret.zip": b"zip", "logs/latest.log": b"log", "maptiles/second/over/0/0_0.png": TILE})
         tries = [{}, {"x": "-1", "z": "2"}, {"d": "../../exports"}, {"x": "../secret"}, {"l": "0/../.."},
                  {"d": "over", "l": "0", "x": "0", "z": "0/../../../../exports/secret.zip"}, {"world": "second"},
                  {"x": "5", "z": "5", "w": "second"}, {"d": "over%2F..%2F..%2Fexports"}, {"x": "0_0.png?alt=media&x="}]
         for over in tries:
             self.tile("owner", **over)
         for name in self.reads:
-            self.assertRegex(name, r"^maps/world/(map\.json|markers\.json|(over|nether|end)/[0-3]/-?\d+_-?\d+\.png)\Z")
+            self.assertRegex(name, r"^maptiles/world/(map\.json|markers\.json|(over|nether|end)/[0-3]/-?\d+_-?\d+\.png)\Z")
         self.assertEqual(sorted(self.tile_reads()),
-                         ["maps/world/over/0/-1_2.png", "maps/world/over/0/0_0.png", "maps/world/over/0/5_5.png"])
+                         ["maptiles/world/over/0/-1_2.png", "maptiles/world/over/0/0_0.png", "maptiles/world/over/0/5_5.png"])
 
     def test_bad_queries_are_400(self):
         for over in ({"d": "sky"}, {"d": None}, {"d": "../x"}, {"l": "4"}, {"l": "-1"}, {"l": None}, {"l": "x"},
@@ -814,9 +814,9 @@ class Tiles(PageBase):
                              ("missing", None)):
             self.load()
             if stored is None:
-                del self.bucket["maps/world/over/0/0_0.png"]
+                del self.bucket["maptiles/world/over/0/0_0.png"]
             else:
-                self.bucket["maps/world/over/0/0_0.png"] = stored
+                self.bucket["maptiles/world/over/0/0_0.png"] = stored
             for role in ROLES:
                 out, code, headers = self.tile(role)
                 self.assertEqual((code, json.loads(out)), (404, NOT_FOUND), name)
@@ -824,14 +824,14 @@ class Tiles(PageBase):
                 self.assertEqual(headers["Cache-Control"], "private, no-store", name)
             self.assertEqual((len(self.main._map_tiles), self.main._map_tile_bytes[0]), (0, 0), name)   # and never kept
             # Once the VM uploads a real one it is served.
-            self.bucket["maps/world/over/0/0_0.png"] = TILE
+            self.bucket["maptiles/world/over/0/0_0.png"] = TILE
             self.assertEqual(self.tile()[1], 200, name)
 
     def test_the_second_request_does_not_read_the_bucket(self):
         self.assertEqual(self.tile()[1], 200)
-        self.assertEqual(self.tile_reads(), ["maps/world/over/0/0_0.png"])
+        self.assertEqual(self.tile_reads(), ["maptiles/world/over/0/0_0.png"])
         before = list(self.reads)
-        self.bucket["maps/world/over/0/0_0.png"] = TILE_2   # same version in the index: the kept one is served
+        self.bucket["maptiles/world/over/0/0_0.png"] = TILE_2   # same version in the index: the kept one is served
         for role in ROLES:
             for v in ("7", "1", None):
                 out, code, headers = self.tile(role, v=v)
@@ -842,16 +842,16 @@ class Tiles(PageBase):
 
     def test_a_redrawn_tile_gets_a_new_version_and_is_read_again(self):
         self.assertEqual(self.tile()[0], TILE)
-        self.bucket["maps/world/over/0/0_0.png"] = TILE_2
+        self.bucket["maptiles/world/over/0/0_0.png"] = TILE_2
         doc = index()
         doc["dims"]["over"]["tiles"]["0"]["0_0"] = 8
-        self.bucket["maps/world/map.json"] = json.dumps(doc).encode()
+        self.bucket["maptiles/world/map.json"] = json.dumps(doc).encode()
         self.main._map_docs.clear()   # the index is re-read after MAP_CACHE_SECONDS
         out, code, headers = self.tile(v="7")     # the old address: the new picture, not to be kept
         self.assertEqual((code, out, headers["Cache-Control"]), (200, TILE_2, "private, no-store"))
         out, code, headers = self.tile(v="8")
         self.assertEqual((out, headers["Cache-Control"]), (TILE_2, "private, max-age=31536000, immutable"))
-        self.assertEqual(self.tile_reads(), ["maps/world/over/0/0_0.png"] * 2)
+        self.assertEqual(self.tile_reads(), ["maptiles/world/over/0/0_0.png"] * 2)
 
     def test_the_tile_cache_is_bounded(self):
         self.main.MAP_TILE_CACHE_BYTES = len(TILE) + len(TILE_2)
@@ -861,7 +861,7 @@ class Tiles(PageBase):
             self.assertEqual(self.main._map_tile_bytes[0], sum(len(d) for d in self.main._map_tiles.values()))
         self.assertEqual([k[3:5] for k in self.main._map_tiles], [(-1, 2), (5, 5)])   # the oldest went
         self.assertEqual(self.tile()[1], 200)                                         # and is simply read again
-        self.assertEqual(self.tile_reads().count("maps/world/over/0/0_0.png"), 2)
+        self.assertEqual(self.tile_reads().count("maptiles/world/over/0/0_0.png"), 2)
 
     def test_the_fetch_cap_is_a_429_with_retry_after(self):
         self.main.MAP_FETCHES_PER_MINUTE = 2
@@ -896,10 +896,10 @@ class Tiles(PageBase):
 
     def test_a_world_switch_serves_the_new_worlds_map_only(self):
         self.bucket.update({
-            "maps/second/map.json": json.dumps(index({"over": {"at": 9, "tiles": {"0": {"0_0": 7, "4_4": 2}}}})).encode(),
-            "maps/second/markers.json": json.dumps({"v": 1, "spawn": {"x": 1, "y": 2, "z": 3},
+            "maptiles/second/map.json": json.dumps(index({"over": {"at": 9, "tiles": {"0": {"0_0": 7, "4_4": 2}}}})).encode(),
+            "maptiles/second/markers.json": json.dumps({"v": 1, "spawn": {"x": 1, "y": 2, "z": 3},
                                                     "over": {"portals": [[7, 7, 7]], "beds": [[9, 9, 9]]}}).encode(),
-            "maps/second/over/0/0_0.png": TILE_2, "maps/second/over/0/4_4.png": TILE_2})
+            "maptiles/second/over/0/0_0.png": TILE_2, "maptiles/second/over/0/4_4.png": TILE_2})
         self.assertEqual(self.tile()[0], TILE)             # the first world's tile, now kept in memory
         self.assertEqual(self.get("/api/map")[1]["world"], "world")
         code, st = self.post("/api/world/switch", "owner", {"name": "second"})
@@ -923,8 +923,8 @@ class Tiles(PageBase):
             self.assertEqual(self.tile(role, x="-1", z="2", v="9")[1], 404)
         self.assertTrue(self.reads)
         for name in self.reads:
-            self.assertTrue(name.startswith("maps/second/"), name)
-        self.assertEqual(sorted(set(self.tile_reads())), ["maps/second/over/0/0_0.png", "maps/second/over/0/4_4.png"])
+            self.assertTrue(name.startswith("maptiles/second/"), name)
+        self.assertEqual(sorted(set(self.tile_reads())), ["maptiles/second/over/0/0_0.png", "maptiles/second/over/0/4_4.png"])
 
     def test_a_world_without_a_map_shows_none_after_a_switch(self):
         self.assertEqual(self.tile()[1], 200)
@@ -933,7 +933,7 @@ class Tiles(PageBase):
             code, out = self.get("/api/map", role)
             self.assertEqual((out["world"], out["map"], out["why"]), ("second", None, "none"))
             self.assertEqual(self.tile(role)[1], 404)
-        self.assertEqual(self.tile_reads(), ["maps/world/over/0/0_0.png"])
+        self.assertEqual(self.tile_reads(), ["maptiles/world/over/0/0_0.png"])
 
 
 # --------------------------------------------------------------------------
@@ -1263,12 +1263,12 @@ class StartHandsOverThePolicy(PageBase):
             doc = json.loads(self.api.meta("mc-map"))
             self.assertEqual(set(doc), {"v", "bucket", "prefix", "max_bytes", "exp", "fields"})
             self.assertEqual((doc["v"], doc["bucket"], doc["prefix"], doc["max_bytes"]),
-                             (1, BUCKET, "maps/", self.main.maps.MAX_TILE_BYTES))
+                             (1, BUCKET, "maptiles/", self.main.maps.MAX_TILE_BYTES))
             self.assertTrue(before - 1 + maps.POLICY_SECONDS <= doc["exp"] <= time.time() + maps.POLICY_SECONDS)
             self.assertLessEqual(doc["exp"] - before, 7 * 86400)
             policy = json.loads(base64.b64decode(doc["fields"]["policy"]))
             self.assertIn({"bucket": BUCKET}, policy["conditions"])
-            self.assertIn(["starts-with", "$key", "maps/"], policy["conditions"])
+            self.assertIn(["starts-with", "$key", "maptiles/"], policy["conditions"])
             self.assertIn(["content-length-range", 1, maps.MAX_TILE_BYTES], policy["conditions"])
             day = time.strftime("%Y%m%d", time.gmtime(doc["exp"] - maps.POLICY_SECONDS))
             self.assertEqual(doc["fields"]["x-goog-credential"], f"{SA}/{day}/auto/storage/goog4_request")
@@ -1554,8 +1554,8 @@ class NoSeed(PageBase):
                                worlds=[{"name": "world", "mb": 1, "played": 1, "seed": "glacier"}])
         self.api.stats = dict(stats(now), seed="glacier")
         self.api.pos = {"v": 1, "at": int(now), "seed": "glacier", "players": [dict(p, seed="glacier") for p in POS]}
-        self.bucket["maps/world/map.json"] = json.dumps(index(seed="-4172144997902289642")).encode()
-        self.bucket["maps/world/markers.json"] = json.dumps(dict(MARKERS, seed="glacier")).encode()
+        self.bucket["maptiles/world/map.json"] = json.dumps(index(seed="-4172144997902289642")).encode()
+        self.bucket["maptiles/world/markers.json"] = json.dumps(dict(MARKERS, seed="glacier")).encode()
 
     def test_the_map_answer_never_has_a_seed(self):
         for status in ("RUNNING", "TERMINATED"):

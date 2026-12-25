@@ -76,6 +76,7 @@ from google.auth.transport.requests import AuthorizedSession
 import skin
 import backups
 import maps
+import waypoints
 
 PROJECT = os.environ["PROJECT"]
 ZONE = os.environ["ZONE"]
@@ -393,7 +394,7 @@ def save_config(inst, cfg):
 
 def set_metadata_key(inst, key, value):
     """Write one of the page's own metadata keys; every other item stays as it is."""
-    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY)
+    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY, waypoints.SYNC_KEY)
     meta = inst.get("metadata") or {}
     items = [i for i in meta.get("items") or [] if i.get("key") != key]
     items.append({"key": key, "value": value})
@@ -631,6 +632,7 @@ def _read_guest(with_logs=False):
              if isinstance(i, dict)}
     _boot_cache[0] = _guest_json(items, ("mc", "boot"), clean_boot)
     _pos_cache[0] = _guest_json(items, ("mc", "pos"), clean_positions)
+    WAYPOINTS.seen(items)   # mc/waypoints: the game's list for the map (functions/waypoints.py)
     return (_guest_json(items, ("mc", "state"), clean_state), _guest_json(items, ("mc", "stats"), clean_stats),
             _guest_json(items, ("mclog", "tail"), clean_logs, MAX_GUEST_LOG) if with_logs else None)
 
@@ -1521,12 +1523,13 @@ PERMS = {
     "map.view": _ALL,               # the map of the current world
     "map.beds": _STAFF,             # beds point at people's bases: never sent to friends
     "map.positions": _STAFF,        # where online players are; friends too if SHOW_POSITIONS (see may())
-    # Stage 2 hooks, not built yet (the design: design/map-layers):
-    #   "waypoints.add" / "waypoints.remove_any": _STAFF  -- friends read waypoints in the browser and
-    #       add or remove their own in the game chat only (!save, !unsave, !waypoints)
+    # Stage 2 hook, not built yet (the design: design/map-layers):
     #   "map.spoilers.set": _OWNER  -- "Allow spoilers on the map" is stored with each WORLD (a new
     #       world starts off; see clean_world), and the seed leaves only through one endpoint that
     #       checks that world's setting. Nothing in stage 1 reads or sends a seed for the map.
+    # Waypoints on the map. Seeing them needs no line: whoever may open the page sees them.
+    "waypoints.add": _STAFF,        # drop a pin on the page; friends add in the game with !save
+    "waypoints.remove": _STAFF,     # remove any waypoint on the page (moderation)
 }
 
 
@@ -2614,14 +2617,14 @@ def export_download(role, body):
 # --------------------------------------------------------------------------
 # World map
 # --------------------------------------------------------------------------
-# The VM draws the map after a session (scripts/mc-map/mc-map.py) and uploads it to maps/<world>/ in
+# The VM draws the map after a session (scripts/mc-map/mc-map.py) and uploads it to maptiles/<world>/ in
 # the exports bucket with the policy below. The page reads it back with its own service account
 # and serves it behind the key: GET /api/map (what exists, and the markers this caller may see)
 # and GET /api/map/tile (one PNG). The rules are in maps.py.
 #
 # The upload policy is readable by anything that can read the VM's metadata (the server process
 # and its mods, project viewers), like the export link above. All it allows is writing objects
-# under maps/, each at most MAX_TILE_BYTES, for a few days: map pictures and marker numbers for
+# under maptiles/, each at most MAX_TILE_BYTES, for a few days: map pictures and marker numbers for
 # the worlds that already live on that VM. It cannot read, list or delete, or touch exports/ or
 # logs/. What comes back is checked before anyone is shown it.
 #
@@ -2938,6 +2941,11 @@ def _body(request):
     return data if isinstance(data, dict) else None
 
 
+# Waypoints (functions/waypoints.py): the game's list, the page's pins, and the three routes.
+# The limits are settings (waypoints.tf: waypoints_per_player, waypoints_per_world).
+WAYPOINTS = waypoints.Page(globals(), EXPORT_BUCKET, os.environ.get("WAYPOINTS_PER_PLAYER"),
+                           os.environ.get("WAYPOINTS_PER_WORLD"))
+
 ACTIONS = {
     "/api/world/switch": world_switch,
     "/api/world/create": world_create,
@@ -2949,12 +2957,15 @@ ACTIONS = {
     "/api/backups/export": export_start,
     "/api/backups/download": export_download,
     "/api/roles": roles_change,
+    "/api/map/waypoints/add": WAYPOINTS.add,
+    "/api/map/waypoints/remove": WAYPOINTS.remove,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
            ("GET", "/api/map"), ("GET", "/api/map/tile"),
            ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
            ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
+ROUTES |= {("GET", "/api/map/waypoints")}
 
 
 def client_ip(request):
@@ -3092,6 +3103,8 @@ def _dispatch(request, path, role):
             return backups_list(role)
         if path == "/api/map":
             return map_details(role)
+        if path == "/api/map/waypoints":
+            return WAYPOINTS.list(role, request.args.get("world"))
         if path == "/api/start":
             return denied(role, "start", "start the server") or start_vm(role)
         if path == "/api/stop":
@@ -3496,6 +3509,7 @@ LOG_INDEX = "logs/index.json"
 GCS_URL = "https://storage.googleapis.com"
 _saved_log = [0, ""]  # [session, digest of its lines] as last written by this instance
 _logs_mutex = threading.Lock()
+_saved_waypoints = {}  # world -> digest of the game's waypoint list as last copied by this instance
 
 
 def log_object(session):
@@ -3537,6 +3551,10 @@ def save_logs():
     start = int(_parse_ts(inst.get("lastStartTimestamp")))
     if inst.get("status") not in ("RUNNING", "STOPPING") or start <= 0:
         return {"ok": True, "saved": False}
+    try:   # the game's waypoints, for the map while the VM is off; never fails the log save
+        waypoints.save_copy(globals(), _saved_waypoints, inst)
+    except ComputeError as exc:
+        print(f"waypoints: copy not saved: {exc}")
     logs = read_guest_logs()
     if not logs or not logs["lines"] or logs["at"] < start:  # nothing yet, or left over from before this boot
         return {"ok": True, "saved": False}

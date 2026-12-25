@@ -12,6 +12,7 @@ Running the server day to day. Setup is in [the README](../README.md) and [CONFI
 | **Add a friend** | Server settings › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
 | **Make someone an operator** | Server settings › Players › **OP** |
 | **New world / switch / delete** | Server settings › Worlds or New world. Deleting needs the name typed again; the disk is backed up first, so a restore can bring a world back |
+| **Mark a place for the map** | in game: `!save <name>`, `!unsave <name>`, `!waypoints` (see [Waypoints](#waypoints)) |
 | **Back up now / restore / download the world** | Server settings › Backups. In game, an operator can type `!backup` in chat |
 | **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
 | Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
@@ -24,6 +25,72 @@ Running the server day to day. Setup is in [the README](../README.md) and [CONFI
 | Always use standard VMs | `spot = false` in tfvars, then apply. The page applies it on the next start |
 | Remove the VM, keep the world | `./scripts/tf.sh destroy -target=google_compute_instance.minecraft_server_instance` |
 | Delete everything | snapshot first, remove `prevent_destroy` from `google_compute_disk.world`, then `./scripts/tf.sh destroy`. Custom IAM role IDs stay reserved for about 7–37 days after deletion |
+
+## Waypoints
+
+A waypoint is a named place somebody chose to mark for the world map. Each world has its own: a new
+world starts with none, and switching worlds switches the list. (The map screen that draws them
+comes with the map; this is the data behind it.)
+
+**In the game**, a player on the page's allowlist types one of three things in chat:
+
+| Chat | What happens |
+|---|---|
+| `!save <name>` | marks where you stand, in the dimension you are in (Overworld, Nether or End) |
+| `!unsave <name>` | removes one of your own |
+| `!waypoints` | lists yours, and how many the world has |
+
+- Everyone sees the line you typed (it is ordinary chat); the yellow `[Map]` answer goes to you alone.
+- A name is 1 to 24 letters, numbers, spaces, `-`, `_` or `'`. Anything else is refused, not repaired.
+- You can't have two with the same name (capitals don't count).
+- One command every 5 seconds a player; faster ones are dropped without an answer.
+- The commands work on vanilla and Forge servers only (`mc_type`). On Paper and Fabric the server
+  writes chat to its log in another shape, which is deliberately not accepted: the three commands
+  quietly do nothing there.
+- Only players added on the page (Server settings › Players) are heard. Someone allowed only with
+  `/whitelist add` in the console gets no answer until they are added on the page.
+
+**On the page**, everyone with the link sees every waypoint of the current world. Who saved a
+waypoint in the game is shown to friends only if `show_online_names_to_friends` is on (the same
+setting as the list of who is online); the owner and moderators always see it. Friends only read.
+The signed-in owner and moderators can also drop a pin and remove any waypoint (a rude name is the
+obvious case), up to 10 tries a minute per account. A pin is shown as made by "the owner" or "a
+moderator": the role is stored with it, never a Google address. Nobody can edit or move a waypoint:
+remove it and save it again. There is no linking of a browser to a player.
+
+**Limits** are `waypoints_per_player` (100) and `waypoints_per_world` (1000) in
+[`terraform.tfvars`](./CONFIGURATION.md#variables). Pins made on the page count toward the world
+limit only. After changing one, apply: the page uses it at once, the game from the VM's next start.
+
+**Good to know**
+
+- A waypoint removed on the page disappears from the map at once, and from the game within about
+  20 seconds while the server runs (otherwise at its next start). If that update fails it is tried
+  again by itself, at most once a minute, whenever someone has the map's list open.
+- While the server is off the page shows the list as it was last copied, at most a minute before
+  the stop. A waypoint saved in that last minute shows up, and can be removed on the page, once the
+  server has started again.
+- The list lives on the world disk. A disk backup holds it and a restore brings back the list of
+  that moment, including a waypoint removed on the page after that backup (remove it again). It is
+  not inside a world's .zip download.
+- Deleting a world leaves two small files of it in the exports bucket
+  (`maps/<world>/waypoints-game.json` and `waypoints-page.json`, a few kB). They are never shown
+  again, also not for a new world of the same name. To remove them:
+  `gcloud storage rm "gs://<exports bucket>/maps/<world>/waypoints-*.json" --configuration personal`.
+- **Mods that change how chat is written.** The commands trust the name the server writes between
+  `<` and `>` on its own chat line, which is the account's name on this server (online mode, enforced
+  allowlist). A mod or a team prefix that makes the server write a display name or nickname there
+  usually just stops the commands working for that player. But a nickname mod that lets someone
+  *choose* another allowed player's exact name would let them remove that player's waypoints
+  (`!unsave` also needs that player to be online). Don't install one, or expect that.
+- **Chat bridges (Discord and the like).** A bridge that relays outside messages into the game as
+  a server message written `<name> text` produces the same log line as real chat. Someone outside
+  whose name there equals an allowed player's, while that player is online, could then `!unsave`
+  that player's waypoints, or `!save` under their name where they stand. If you install a bridge,
+  set its relay format to anything other than `<name> message` (for example
+  `[Discord] name: message`), or don't install one.
+
+How it is stored and why: [ARCHITECTURE.md](./ARCHITECTURE.md#waypoints).
 
 ## Budget lock
 
@@ -66,6 +133,8 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | Backups: restore one | | | yes |
 | Budget: see spend, start past the budget lock | | | yes |
 | See who the moderators are, add or remove one | | | yes |
+| [Waypoints](#waypoints): see every waypoint of the current world | yes (who saved it: only if `show_online_names_to_friends`) | yes | yes (any world) |
+| Waypoints: drop a pin on the page, remove anyone's waypoint there | | yes | yes |
 
 A moderator creates worlds only while the server is running: a folder copied onto the disk by hand
 shows only in the server's report from its current boot, and making a world with that folder's name

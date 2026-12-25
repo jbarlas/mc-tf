@@ -1,19 +1,22 @@
 """World map rules for the page (functions/main.py). Pure logic only: no Google modules and
 no network, so the unit tests cover it directly. main.py makes the API calls.
 
-The VM draws the map (scripts/mc-map/mc-map.py) and uploads it to ``maps/<world>/`` in the private
+The VM draws the map (scripts/mc-map/mc-map.py) and uploads it to ``maptiles/<world>/`` in the private
 exports bucket:
 
-    maps/<world>/<dim>/<level>/<x>_<z>.png   512x512 tiles; dim is over, nether or end;
+    maptiles/<world>/<dim>/<level>/<x>_<z>.png   512x512 tiles; dim is over, nether or end;
                                              level 0 is one pixel a block, each level above halves it
-    maps/<world>/markers.json                world spawn, portals people built, beds
-    maps/<world>/map.json                    which tiles exist, and a version for each
+    maptiles/<world>/markers.json                world spawn, portals people built, beds
+    maptiles/<world>/map.json                    which tiles exist, and a version for each
 
 The VM has no service account. It uploads with one signed POST policy the page makes when
-someone presses Start (upload_policy below): any object under maps/, a size limit on each, a few
+someone presses Start (upload_policy below): any object under maptiles/, a size limit on each, a few
 days. Nothing the VM uploads is trusted: the index and the markers are rebuilt here from whole
 numbers inside fixed limits (clean_index, clean_markers), and a tile is served only if it is
 named in the cleaned index and is a PNG of the one expected size (is_tile).
+
+The prefix is the VM's alone. The page's own files (the waypoints, functions/waypoints.py) live
+under maps/, which this policy cannot write to.
 
 Stage 2 hooks (not built): waypoints would be two more files beside markers.json; the
 underground slices would be more levels of tiles under <dim>/y<depth>/; everything computed from
@@ -27,7 +30,7 @@ import struct
 from datetime import datetime, timezone
 
 GCS_HOST = "storage.googleapis.com"
-PREFIX = "maps/"
+PREFIX = "maptiles/"
 DIMS = ("over", "nether", "end")
 MAX_LEVEL = 3
 TILE = 512
@@ -50,7 +53,7 @@ def upload_policy(sign, signer_email, bucket, now, seconds=POLICY_SECONDS, max_b
     """What the page puts in the VM's metadata (mc-map): a V4 signed POST policy for the bucket.
 
     `sign(bytes) -> signature bytes` (RSA-SHA256 by signer_email's key). The policy allows
-    creating or replacing objects whose name starts with maps/, each at most max_bytes, until it
+    creating or replacing objects whose name starts with maptiles/, each at most max_bytes, until it
     expires. It allows nothing else: no read, no list, no delete, no other prefix.
     """
     assert 0 < seconds <= 7 * 86400 and 0 < max_bytes <= 10**8

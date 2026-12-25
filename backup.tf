@@ -362,16 +362,16 @@ resource "google_storage_bucket_iam_member" "page_exports" {
 }
 
 // ---- World map tiles -----------------------------------------------------------
-// The VM draws the map after a session and uploads it under maps/ with a signed POST
+// The VM draws the map after a session and uploads it under maptiles/ with a signed POST
 // policy the page makes at Start (functions/maps.py). Like the signed URLs above, the
 // policy acts as the page's service account, so that account needs create (the upload),
 // delete (replacing a redrawn tile: an overwrite needs delete) and get (the page reads
-// the tiles back to serve them behind the key), on the maps/ prefix only. No list.
-// Nothing under maps/ expires: the lifecycle rules above name exports/ and logs/.
+// the tiles back to serve them behind the key), on the maptiles/ prefix only. No list.
+// Nothing under maptiles/ expires: the lifecycle rules above name exports/ and logs/.
 resource "google_project_iam_custom_role" "map_objects" {
   role_id     = "minecraftWorldMap"
   title       = "Minecraft world map objects"
-  description = "Create, replace and read map tiles (granted on the maps/ prefix of the exports bucket only)."
+  description = "Create, replace and read map tiles (granted on the maptiles/ prefix of the exports bucket only)."
   permissions = [
     "storage.objects.create",
     "storage.objects.get",
@@ -386,8 +386,8 @@ resource "google_storage_bucket_iam_member" "page_maps" {
 
   condition {
     title       = "maps-prefix-only"
-    description = "Only objects under maps/."
-    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.world_exports.name}/objects/maps/\")"
+    description = "Only objects under maptiles/."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.world_exports.name}/objects/maptiles/\")"
   }
 }
 

@@ -25,6 +25,10 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                     player is (guest attribute mc/pos), and once the server has
                     stopped it draws the map (mc-map, in its own container) and
                     uploads the tiles with the upload policy the page signed.
+                    For the page's world map it keeps the waypoints players
+                    save in chat (!save <name>, !unsave <name>, !waypoints),
+                    one file per world on the world disk, and publishes the
+                    current world's list in guest attribute mc/waypoints.
 
 Security notes
   * mc-config is written by the start page's service account (setMetadata) and
@@ -33,8 +37,14 @@ Security notes
     check that both sets of rules agree. Invalid entries are dropped.
   * The only commands run are fixed argument lists (no shell): docker compose
     stop/up, and `docker exec mc rcon-cli` with one of say / whitelist add /
-    whitelist remove / op / deop. Names in those commands have already passed
-    the strict regexes below, so they can't carry spaces, quotes or slashes.
+    whitelist remove / op / deop, and for waypoints `data get entity <name>
+    Pos|Dimension` and `tellraw <name> <json>`. Names in those commands have
+    already passed the strict regexes below, so they can't carry spaces, quotes
+    or slashes; the tellraw text is encoded by json.dumps.
+  * Waypoints: see "waypoints" below. A chat line is acted on only when the
+    whole line is a player's chat line starting with one of the three commands;
+    names are refused unless they are 1-24 plain characters; one command per
+    player every 5 seconds; limits per player and per world.
   * Backups: the agent keeps a change marker (the time it last saw a player
     online, a join in the server log, or a world switch) and reports it in
     guest attribute mc/backup; the backup function snapshots the disk only when
@@ -1305,6 +1315,8 @@ class BackupWatch:
         return [ln.decode("utf-8", "replace").rstrip("\r") for ln in lines if len(ln) <= 4096]
 
     def handle_line(self, line, now):
+        if WAYPOINTS:
+            WAYPOINTS.handle_line(line, now)   # !save, !unsave, !waypoints (never raises)
         if JOIN_RE.fullmatch(line):
             self.mark_changed(now)
             return
@@ -1361,6 +1373,332 @@ WATCH = None  # the running BackupWatch (None in `render` and in tests)
 def world_changed():
     if WATCH:
         WATCH.mark_changed()
+
+
+# ---- waypoints: !save, !unsave and !waypoints in chat --------------------------------
+# A waypoint is a named place a player marked for the page's world map. This agent is the only
+# writer of the game's list: one file per world on the world disk, outside the container's /data
+# (the container can't touch it, and a disk backup or restore carries it with the world). The
+# list goes out in guest attribute mc/waypoints; the page cleans it again before showing it, and
+# the backup function copies it into the bucket for when the VM is off. The page's own pins are
+# the page's; all the agent hears of them (metadata key mc-waypoints, written by the page) is
+# which game waypoints a moderator removed there and how many pins count toward the world limit.
+#
+# Chat is untrusted. A line counts only if the whole line is a chat line by a player, written by
+# the game itself: the vanilla line (no logger name) or Forge's with exactly the server's own
+# logger (WP_LOG_HEAD). A line from any other logger never counts, so a mod that copies text into
+# the log under its own name (a chat bridge, say) can't speak for a player. The sender must also
+# be on the page's allowlist, and for !unsave the server must confirm they are online. The name
+# is the one the server wrote between < and >: a mod or team setting that makes the server write
+# display names there breaks the commands (the name no longer matches) rather than opening them. A name is refused, never repaired, unless it is 1-24
+# characters of letters, digits, space, - _ and ' : nothing that means anything to JSON, the
+# console or a web page. The only commands sent are `data get entity <name> Pos|Dimension` and
+# `tellraw <name> <json>`, with a name that fullmatches USER_RE and JSON made by json.dumps.
+# One command a player every WP_COOLDOWN seconds; faster ones are dropped without an answer, so
+# nobody can make the agent flood the chat. Keep the rules identical to functions/waypoints.py.
+WAYPOINT_DIR = MNT + "/mc-waypoints"
+WP_NAME_RE = re.compile(r"[A-Za-z0-9 _'\-]{1,24}\Z")
+WP_ID_RE = re.compile(r"[gp][0-9a-f]{8}\Z")
+WP_DIMS = {"overworld": "the Overworld", "the_nether": "the Nether", "the_end": "the End"}
+WP_MAX_XZ = 30_000_000
+WP_MIN_Y, WP_MAX_Y = -2048, 4096
+WP_PER_PLAYER, WP_PER_WORLD = 100, 1000             # the defaults; the settings arrive in mc-waypoint-limits
+WP_HARD_PER_PLAYER, WP_HARD_PER_WORLD = 1000, 2000
+WP_MAX_GONE = 200
+WP_MAX_DOC = 262144        # bytes: the most a guest attribute value can hold
+WP_COOLDOWN = 5
+WP_REPLY = 240             # characters of an answer (an RCON command is short)
+WP_RULES = "A name is 1 to 24 letters, numbers, spaces, - _ or '."
+WP_LOG_HEAD = (r"^\[[0-9A-Za-z:. ]{8,40}\] \[Server thread/INFO\]"
+               r"(?: \[net\.minecraft\.server\.MinecraftServer/\])?: ")
+CHAT_WP_RE = re.compile(WP_LOG_HEAD + r"(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> !(save|unsave|waypoints)(?: (.*))?\Z")
+_WP_NUM = r"(-?[0-9]{1,9}(?:\.[0-9]{1,20})?(?:E-?[0-9]{1,3})?)d"
+WP_POS_RE = re.compile(r"([A-Za-z0-9_]{3,16}) has the following entity data: \[" + ", ".join([_WP_NUM] * 3) + r"\]\Z")
+WP_DIM_RE = re.compile(r'([A-Za-z0-9_]{3,16}) has the following entity data: "([a-z0-9_.-]{1,64}:[a-z0-9_./-]{1,64})"\Z')
+
+
+def _wp_int(v, lo, hi):
+    return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else None
+
+
+def wp_limit(raw, default, hard):
+    try:
+        n = default if isinstance(raw, (bool, float)) else int(raw)
+    except (TypeError, ValueError):
+        return default
+    return n if 1 <= n <= hard else default
+
+
+def wp_clean_name(text):
+    """The name with runs of spaces made one, or None. Refused, never repaired, otherwise
+    (a tab or a line break is not a space)."""
+    if not isinstance(text, str) or len(text) > 200:
+        return None
+    text = " ".join(part for part in text.split(" ") if part)
+    return text if WP_NAME_RE.fullmatch(text) else None
+
+
+def wp_clean_place(dim, x, y, z):
+    ok = (dim in WP_DIMS and _wp_int(x, -WP_MAX_XZ, WP_MAX_XZ) is not None
+          and _wp_int(z, -WP_MAX_XZ, WP_MAX_XZ) is not None and _wp_int(y, WP_MIN_Y, WP_MAX_Y) is not None)
+    return (dim, x, y, z) if ok else None
+
+
+def clean_waypoints(v, most=WP_HARD_PER_WORLD):
+    """The rows of a stored list, [id, name, player, dim, x, y, z, at] each; None if it isn't one."""
+    if not isinstance(v, dict) or v.get("v") != 1 or not isinstance(v.get("list"), list):
+        return None
+    rows, ids, names = [], set(), set()
+    for row in v["list"][:most * 2]:
+        if not isinstance(row, list) or len(row) != 8 or len(rows) >= most:
+            continue
+        wid, name, by, dim, x, y, z, made = row
+        if not (isinstance(wid, str) and WP_ID_RE.fullmatch(wid) and wid[0] == "g" and wid not in ids
+                and isinstance(name, str) and wp_clean_name(name) == name
+                and isinstance(by, str) and USER_RE.fullmatch(by)
+                and wp_clean_place(dim, x, y, z) and _wp_int(made, 1, 2**40) is not None):
+            continue
+        key = (by.lower(), name.lower())
+        if key in names:
+            continue
+        ids.add(wid)
+        names.add(key)
+        rows.append([wid, name, by, dim, x, y, z, made])
+    return rows
+
+
+def parse_waypoint_sync(raw):
+    """Metadata mc-waypoints from the page: {world: {"gone": [ids], "pins": n, "since": t}}, where
+    `since` is the `created` time of the world the entry was written for. Never raises."""
+    try:
+        v = json.loads(raw) if isinstance(raw, str) and len(raw) <= WP_MAX_DOC else None
+    except (ValueError, RecursionError):
+        return {}
+    worlds = v.get("worlds") if isinstance(v, dict) and v.get("v") == 1 else None
+    out = {}
+    for world, e in list(worlds.items())[:50] if isinstance(worlds, dict) else ():
+        if not (valid_world_name(world) and isinstance(e, dict)):
+            continue
+        gone = [g for g in (e.get("gone") if isinstance(e.get("gone"), list) else [])[:WP_MAX_GONE]
+                if isinstance(g, str) and WP_ID_RE.fullmatch(g) and g[0] == "g"]
+        out[world] = {"gone": gone, "pins": _wp_int(e.get("pins"), 0, WP_HARD_PER_WORLD) or 0,
+                      "since": _wp_int(e.get("since"), 0, 2**40) or 0}
+    return out
+
+
+def parse_waypoint_limits(raw):
+    """Metadata mc-waypoint-limits (terraform): (per player, per world)."""
+    try:
+        v = json.loads(raw) if isinstance(raw, str) and len(raw) <= 1000 else None
+    except (ValueError, RecursionError):
+        v = None
+    v = v if isinstance(v, dict) else {}
+    return (wp_limit(v.get("per_player"), WP_PER_PLAYER, WP_HARD_PER_PLAYER),
+            wp_limit(v.get("per_world"), WP_PER_WORLD, WP_HARD_PER_WORLD))
+
+
+def rcon_ask(player, what):
+    """`data get entity <player> Pos|Dimension`: what the server answered, or None."""
+    assert USER_RE.fullmatch(player) and what in ("Pos", "Dimension")
+    r = run(["docker", "exec", "mc", "rcon-cli", "data", "get", "entity", player, what], 15)
+    return ANSI_RE.sub("", r.stdout).strip() if r and r.returncode == 0 else None
+
+
+def player_place(player):
+    """(dim, x, y, z) of an online player in whole blocks; "other" in a dimension the map doesn't
+    have; None if the server didn't say. The answers are matched whole, like everything else
+    the container writes."""
+    pos = WP_POS_RE.fullmatch(rcon_ask(player, "Pos") or "")
+    dim = WP_DIM_RE.fullmatch(rcon_ask(player, "Dimension") or "") if pos else None
+    if not dim or pos.group(1).lower() != player.lower() or dim.group(1).lower() != player.lower():
+        return None
+    ns, _, where = dim.group(2).partition(":")
+    if ns != "minecraft" or where not in WP_DIMS:
+        return "other"
+    try:
+        x, y, z = (float(pos.group(i)) for i in (2, 3, 4))
+    except ValueError:
+        return None
+    if not all(abs(n) <= WP_MAX_XZ for n in (x, y, z)):
+        return None
+    return wp_clean_place(where, int(x // 1), int(y // 1), int(z // 1))   # // 1: the block, also below zero
+
+
+def tell(player, text):
+    """One yellow line to that player alone."""
+    assert USER_RE.fullmatch(player)
+    msg = json.dumps({"text": "[Map] " + text[:WP_REPLY], "color": "yellow"})   # ASCII only, quotes escaped
+    r = run(["docker", "exec", "mc", "rcon-cli", "tellraw", player, msg], 15)
+    return bool(r and r.returncode == 0)
+
+
+class WaypointBook:
+    """The current world's waypoints saved in the game. Chat lines come from the backup watch's
+    thread (BackupWatch.handle_line), the page's side from the main loop (sync)."""
+
+    def __init__(self, folder=None):
+        self.lock = threading.RLock()
+        self.folder = folder or WAYPOINT_DIR
+        self.world, self.created, self.rows = None, 0, []
+        self.per_player, self.per_world, self.pins = WP_PER_PLAYER, WP_PER_WORLD, 0
+        self.dirty, self.published = True, 0.0
+        self.allowed = frozenset()   # the allowlist (lower case): nobody else's line counts
+        self._last = {}   # player -> when their last command was taken
+
+    def path(self):
+        return os.path.join(self.folder, self.world + ".json")
+
+    def open_world(self, world, created=0):
+        """Switch to `world`'s list. Rows from before `created` belonged to a deleted world of the
+        same name: a new world starts empty."""
+        with self.lock:
+            if (world, created) == (self.world, self.created):
+                return
+            self.world, self.created, self.rows, self.dirty = world, created, [], True
+            try:
+                with open(self.path()) as f:
+                    rows = clean_waypoints(json.loads(f.read(WP_MAX_DOC * 2)))
+            except (OSError, ValueError, RecursionError):
+                rows = None
+            self.rows = [r for r in rows or [] if r[7] >= created]
+
+    def doc(self, now=None):
+        return {"v": 1, "world": self.world, "at": int(now or time.time()), "list": self.rows}
+
+    def save(self):
+        try:
+            os.makedirs(self.folder, mode=0o700, exist_ok=True)
+            write_atomic(self.path(), json.dumps(self.doc(), separators=(",", ":")), 0o600)
+            self.dirty = True
+            return True
+        except OSError as exc:
+            log(f"waypoints not saved: {exc}")
+            return False
+
+    def publish(self, force=False):
+        with self.lock:
+            now = time.time()
+            if self.world is None or not (self.dirty or force or now - self.published >= 60):
+                return
+            doc = self.doc(now)
+            if len(json.dumps(doc)) > WP_MAX_DOC:
+                log("waypoints: the list is too big to publish")
+                self.dirty, self.published = False, now
+                return
+            self.dirty, self.published = False, now
+            if not put_guest("waypoints", doc):   # under the lock: the two threads can't publish out of order
+                self.dirty = True
+
+    def sync(self, attrs, cfg, applied):
+        """From the main loop: the limits, the current world, and what the page removed."""
+        world = applied.get("world")
+        if not valid_world_name(world):
+            return
+        with self.lock:
+            self.allowed = frozenset(p["name"].lower() for p in applied.get("players") or [])
+            self.per_player, self.per_world = parse_waypoint_limits(attrs.get("mc-waypoint-limits"))
+            created = world_settings(cfg, world)["created"]
+            self.open_world(world, created)
+            page = parse_waypoint_sync(attrs.get("mc-waypoints")).get(world)
+            if not page or page["since"] != created:   # none, or written for an earlier world of this name
+                page = {"gone": [], "pins": 0}
+            self.pins = page["pins"]
+            gone = set(page["gone"])
+            if any(r[0] in gone for r in self.rows):
+                before = self.rows
+                self.rows = [r for r in before if r[0] not in gone]
+                if self.save():
+                    log(f"waypoints: {len(before) - len(self.rows)} removed on the page")
+                else:
+                    self.rows = before
+        self.publish()
+
+    def handle_line(self, line, now):
+        m = CHAT_WP_RE.fullmatch(line)
+        if not m or self.world is None:
+            return
+        try:
+            self.command(m.group(1), m.group(2), m.group(3), now)
+        except Exception as exc:  # noqa: BLE001 - one bad command must not stop the log watch
+            log(f"waypoints: {exc}")
+
+    def command(self, player, cmd, arg, now):
+        if cmd == "waypoints" and arg is not None:
+            return   # "!waypoints something" isn't the command
+        who = player.lower()
+        if who not in self.allowed:
+            return   # not on the page's allowlist: no answer, nothing done
+        if now - self._last.get(who, 0) < WP_COOLDOWN:
+            return
+        if len(self._last) > 500:
+            self._last.clear()
+        self._last[who] = now
+        if cmd == "waypoints":
+            with self.lock:
+                mine = sorted((r[1] for r in self.rows if r[2].lower() == who), key=str.lower)
+                total = f"{len(self.rows) + self.pins} on this world."
+            if not mine:
+                return tell(player, f"You have none yet. Save one with !save <name>. {total}")
+            shown, text = 0, ""
+            while shown < len(mine) and len(text) + len(mine[shown]) < 150:
+                text += (", " if shown else "") + mine[shown]
+                shown += 1
+            more = f" and {len(mine) - shown} more" if shown < len(mine) else ""
+            return tell(player, f"Yours: {text}{more}. {total}")
+        name = wp_clean_name(arg)
+        if not name:
+            return tell(player, ("Not saved. " if cmd == "save" else "") + WP_RULES)
+        if cmd == "unsave":
+            here = WP_DIM_RE.fullmatch(rcon_ask(player, "Dimension") or "")
+            if not here or here.group(1).lower() != who:
+                return log("waypoints: !unsave by a player the server doesn't have online: ignored")
+            with self.lock:
+                before = self.rows
+                self.rows = [r for r in before if not (r[2].lower() == who and r[1].lower() == name.lower())]
+                if len(self.rows) == len(before):
+                    return tell(player, f'You have no waypoint called "{name}".')
+                if not self.save():
+                    self.rows = before
+                    return tell(player, "Not removed: something went wrong. Try again.")
+            self.publish()
+            return tell(player, f'Removed "{name}".')
+        refusal = self.refusal(who, name)
+        if refusal:
+            return tell(player, refusal)
+        place = player_place(player)   # two console questions: not under the lock
+        if place == "other":
+            return tell(player, "Not saved. Waypoints work in the Overworld, the Nether and the End.")
+        if not place:
+            return tell(player, "Not saved. The server didn't say where you are. Try again.")
+        dim, x, y, z = place
+        with self.lock:
+            refusal = self.refusal(who, name)
+            if refusal:
+                return tell(player, refusal)
+            used = {r[0] for r in self.rows}
+            wid = next(i for i in iter(lambda: "g" + os.urandom(4).hex(), None) if i not in used)
+            self.rows = self.rows + [[wid, name, player, dim, x, y, z, int(time.time())]]
+            if not self.save():
+                self.rows = self.rows[:-1]
+                return tell(player, "Not saved: something went wrong. Try again.")
+            count = sum(1 for r in self.rows if r[2].lower() == who)
+        self.publish()
+        return tell(player, f'Saved "{name}" at {x}, {y}, {z} in {WP_DIMS[dim]}. {count} of {self.per_player}.')
+
+    def refusal(self, who, name):
+        """Why `who` can't save `name` now, or None."""
+        with self.lock:
+            mine = [r for r in self.rows if r[2].lower() == who]
+            if any(r[1].lower() == name.lower() for r in mine):
+                return f'Not saved. You already have "{name}". Remove it first with !unsave.'
+            if len(mine) >= self.per_player:
+                return f"Not saved. You have {len(mine)} waypoints, the most a player can have. Remove one with !unsave."
+            if len(self.rows) + self.pins >= self.per_world:
+                return f"Not saved. This world has {self.per_world} waypoints, the most it can have."
+        return None
+
+
+WAYPOINTS = None  # the running WaypointBook (None in `render` and in tests)
 
 
 # ---- backups: the world .zip -------------------------------------------------------
@@ -1540,7 +1878,7 @@ _mapjob = {"thread": None, "stop": None, "began": 0.0, "down": 0.0, "down_told":
 
 def parse_map_policy(raw, now=None):
     """The page's upload policy (metadata mc-map), re-validated: one bucket on Cloud Storage, the
-    maps/ prefix, exactly the form fields a V4 POST policy needs."""
+    maptiles/ prefix, exactly the form fields a V4 POST policy needs."""
     try:
         p = json.loads(raw) if raw else None
     except ValueError:
@@ -1548,7 +1886,7 @@ def parse_map_policy(raw, now=None):
     if not isinstance(p, dict) or p.get("v") != 1:
         return None
     bucket, fields, exp, mx = p.get("bucket"), p.get("fields"), p.get("exp"), p.get("max_bytes")
-    if not (isinstance(bucket, str) and MAP_BUCKET_RE.fullmatch(bucket) and p.get("prefix") == "maps/"
+    if not (isinstance(bucket, str) and MAP_BUCKET_RE.fullmatch(bucket) and p.get("prefix") == "maptiles/"
             and isinstance(fields, dict) and set(fields) == set(MAP_FIELDS)
             and all(isinstance(v, str) and MAP_FIELDS[k].fullmatch(v) for k, v in fields.items())
             and isinstance(exp, int) and not isinstance(exp, bool)
@@ -1638,7 +1976,7 @@ def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=Non
             if sent.get(name) == crc:
                 continue
             boundary = "mcmap" + os.urandom(12).hex()
-            body = post_body(policy["fields"], f"maps/{world}/{name}", data, boundary)
+            body = post_body(policy["fields"], f"maptiles/{world}/{name}", data, boundary)
             status = None
             for attempt in (0, 1):   # one more try on a new connection (an idle one may have been closed)
                 try:
@@ -2087,7 +2425,8 @@ def do_run():
         do_render()
         applied = load_applied() or {"rev": 0, "world": "world", "players": []}
     etag, error = None, applied.get("error")  # e.g. a world refused at boot by render
-    global WATCH
+    global WATCH, WAYPOINTS
+    WAYPOINTS = WaypointBook()
     WATCH = BackupWatch()
     WATCH.set_ops(applied["players"])
     threading.Thread(target=WATCH.run, name="backup-watch", daemon=True).start()
@@ -2129,6 +2468,10 @@ def do_run():
             WATCH.set_ops(applied["players"])
             report(applied, "error" if error else "idle", error=error)
             last = time.time()
+        try:
+            WAYPOINTS.sync(attrs, cfg, applied)
+        except Exception as exc:  # noqa: BLE001 - the map's waypoints never stop the settings loop
+            log(f"waypoints: {exc}")
         exp = parse_export(attrs.get("mc-export"))
         if exp and exp["id"] != last_export and not (exporting and exporting.is_alive()):
             last_export = exp["id"]  # one at a time; never the same one twice

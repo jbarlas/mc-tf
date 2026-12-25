@@ -56,7 +56,7 @@ def _png(colour_at):
 
 
 def invented_map():
-    """{object name under maps/<world>/: bytes}: a made-up map, enough to try every control."""
+    """{object name under maptiles/<world>/: bytes}: a made-up map, enough to try every control."""
     def land(tx, tz, dim):
         def colour(i, j):
             x, z = tx * 32 + i, tz * 32 + j
@@ -106,7 +106,7 @@ def main():
     view = {"role": "friend", "state": "on", "started": 0.0}
 
     def bucket(name, limit):
-        rel = name[len("maps/world/"):] if name.startswith("maps/world/") else None
+        rel = name[len("maptiles/world/"):] if name.startswith("maptiles/world/") else None
         if rel is None or ".." in rel:
             return None
         if invented is not None:
