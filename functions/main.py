@@ -2792,6 +2792,7 @@ STATIC_TYPES = {
     ".ttf": "font/ttf",
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",   # the seed viewer's engine (static/seedmap, scripts/build-seedmap-wasm.sh)
 }
 
 
@@ -2861,6 +2862,10 @@ with open(os.path.join(STATIC_DIR, "index.html"), "rb") as _f:
 # Google's consent screen can link to it on the page's own address. No key, no script.
 with open(os.path.join(os.path.dirname(STATIC_DIR), "privacy.html"), "rb") as _f:
     PRIVACY_HTML = _versioned(_f.read())
+# The seed viewer (/seed): any seed a visitor types, predicted in their own browser. Public like
+# the page itself, and it calls no API: the server's seed is never sent to it.
+with open(os.path.join(STATIC_DIR, "seed.html"), "rb") as _f:
+    SEED_HTML = _versioned(_f.read())
 # Caching. The page may sit behind Firebase Hosting's CDN (hosting.tf), which keeps a
 # response for everyone only if it says "public". So exactly one kind of answer says that:
 # a static file asked for by its current content hash, which is the same for every visitor
@@ -2891,6 +2896,12 @@ INDEX_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8",
                  "Cross-Origin-Opener-Policy": "same-origin"}
 PRIVACY_HEADERS = {**INDEX_HEADERS, "X-Robots-Tag": "noindex"}
 ERROR_HEADERS = {**SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8"}
+# The seed viewer's engine is WebAssembly, and compiling WebAssembly needs one more word in the
+# policy. Only two answers carry it: the /seed page, and the worker script that does the compiling
+# (a worker goes by the policy its own script arrived with; some browsers use the page's instead).
+CSP_WASM = CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'")
+SEED_HEADERS = {**INDEX_HEADERS, "Content-Security-Policy": CSP_WASM, "X-Robots-Tag": "noindex"}
+WASM_WORKERS = frozenset({"/static/seedmap/worker.js"})
 
 
 # The pictures of the dog for the error pages, one for each breed in the Scene settings
@@ -3059,6 +3070,13 @@ def _page(request):
         return INDEX_HTML, 200, dict(INDEX_HEADERS)
     if get and path == "/privacy":   # public: the same for everyone, no key
         return PRIVACY_HTML, 200, dict(PRIVACY_HEADERS)
+    if get and path == "/seed":      # public: the same for everyone, no key, and it asks the server nothing
+        return SEED_HTML, 200, dict(SEED_HEADERS)
+    if get and request.path.startswith("/seed/"):
+        # A seed put in the path, as people will try. Send the browser to the one page with the seed after
+        # the "#", which browsers never send: the page reads it there. Nothing is looked up or kept here.
+        typed = request.path[len("/seed/"):].rstrip("/")
+        return "", 302, {**SEED_HEADERS, "Location": "/seed#seed=" + quote(typed, safe="") if 0 < len(typed) <= 64 else "/seed"}
     if get and path in STATIC:
         body, ctype = STATIC[path]
         # Public, token-free assets. Asked for by its current content hash (which is how the page
@@ -3067,9 +3085,10 @@ def _page(request):
         # one (an icon, a bookmark): a short cache in that browser only, never in a CDN.
         asked = request.args.get("v")
         cache = STATIC_CACHE_FOREVER if asked == STATIC_VERSIONS[path] else STATIC_CACHE_UNVERSIONED if asked is None else NO_STORE
-        return body, 200, {**SECURITY_HEADERS, "Content-Type": ctype, "Cache-Control": cache}
+        csp = {"Content-Security-Policy": CSP_WASM} if path in WASM_WORKERS else {}
+        return body, 200, {**SECURITY_HEADERS, **csp, "Content-Type": ctype, "Cache-Control": cache}
 
-    if path in ("/", "/privacy") or path in STATIC:   # public addresses, but GET (or HEAD) only
+    if path in ("/", "/privacy", "/seed") or path in STATIC:   # public addresses, but GET (or HEAD) only
         return wrong_method()
 
     # Unknown route, or no/wrong key: the same 404, so nothing is revealed.

@@ -105,6 +105,7 @@ IP. Those live only in `terraform.tfvars`, `backend.hcl`, state and Secret Manag
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, resources, data flow, auto-off, start-up progress, backups, endpoints, storage, security model |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Why it is built this way: choices, rejected alternatives, trade-offs |
 | [docs/UPGRADING.md](docs/UPGRADING.md) | Notes for moving an existing deployment to a newer version |
+| [docs/SEED-VIEWER.md](docs/SEED-VIEWER.md) | The seed viewer at `/seed`: what it shows, how its engine (cubiomes, MIT) is built to WebAssembly, and how another screen reuses it |
 | [PRIVACY.md](PRIVACY.md) | What the page stores and sends |
 
 Code comments and some messages say "README, *section*". Those sections have moved:
