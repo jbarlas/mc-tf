@@ -38,6 +38,7 @@ jobs:
           node --check functions/static/app.js
           node --check functions/static/scene.js
           node --check functions/static/maptools.js
+          node --check functions/static/mapview.js
           node --check functions/static/map.js
       - name: Unit tests (no cloud access; Google modules are stubbed)
         run: python3 -m unittest discover -s tests -v
@@ -51,6 +52,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/mapvenv"
           "$RUNNER_TEMP/mapvenv/bin/pip" install --quiet --require-hashes --only-binary :all: -r scripts/mc-map/requirements.txt
           REQUIRE_NUMPY=1 "$RUNNER_TEMP/mapvenv/bin/python" -m unittest discover -s tests -p 'test_map.py' -v
+          REQUIRE_NUMPY=1 "$RUNNER_TEMP/mapvenv/bin/python" -m unittest discover -s tests -p 'test_map_hostile.py' -v
 
   secret-scan:
     runs-on: ubuntu-latest

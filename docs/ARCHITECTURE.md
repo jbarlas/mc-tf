@@ -221,11 +221,13 @@ every request and always backs the current disk up before replacing it.
 **WORLD MAP** on the title screen shows the current world from above: the terrain people have
 explored, world spawn, the Nether portals people built, and (if you allow it) where the online
 players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
-scroll or `+`/`-` to zoom; click a marker or any point to measure to it. The distance sign also
+scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 16 pixels a block in; the same
+handling as the seed viewer, `functions/static/mapview.js`); click a marker or any point to measure to it. The distance sign also
 says how far that is through the Nether (or, from the Nether, in the Overworld).
 
 - **What is on it.** Only what a player could already know by having been there. Terrain is
-  drawn from the chunks that exist in the save, so unexplored land is simply blank. Portals come
+  drawn from the chunks that exist in the save; land nobody has been to is shown as a dark
+  fog ("Unexplored" in the menu), never guessed at. Portals come
   from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
   is worked out from the world's seed, and the seed is never read, stored or sent for the map.
 - **Beds** are a layer only the owner and moderators get (they point at people's bases). The
@@ -242,13 +244,22 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   preemption, draws no map; the next session that ends by itself catches up. The stamp on the
   map says how old the terrain is.
 - **How it gets there without giving the VM credentials.** The VM still has no service
-  account. When someone presses Start, the page signs one upload policy (a Cloud Storage signed
-  POST policy, good for six days) and leaves it in the VM's metadata. All it allows is writing
-  objects under `maptiles/` in the private exports bucket, each at most 2 MB: no reading, listing
-  or deleting, nothing outside `maptiles/`. Like the export link, anything that can read the VM's
-  metadata (the server and its mods, project viewers) can read it, so the worst a leaked policy
-  can do is overwrite map pictures; the page checks every tile (a PNG of the one expected size)
-  and rebuilds the marker list from plain numbers before anyone is shown it.
+  account. When someone presses Start, the page signs two upload policies (Cloud Storage signed
+  POST policies, good for two days) and leaves them in the VM's metadata: one for PNG tiles and
+  one for the two JSON files. All they allow is writing objects of exactly those types, each at
+  most 1 MB, in the started world's own folder `maptiles/<world>/` in the private exports
+  bucket: no reading, listing or deleting, no other world, nothing outside that folder (the
+  waypoint files under `maps/` are out of reach). A world switched to during a session is drawn
+  but uploaded only after a session that starts on it.
+- **What a leaked policy can do.** Like the export link, anything that can read the VM's
+  metadata (the server and its mods, project viewers) can read the policies until they expire.
+  With them it could overwrite that one world's map pictures and marker numbers, and it could
+  write any number of new objects of up to 1 MB there: a signed policy limits each object, not
+  how many, and nothing under `maptiles/` expires, so that is a storage-cost exposure (the
+  agent itself uploads at most 3,000 files and 150 MB a session). Nothing uploaded is trusted:
+  the page serves a tile only if its own cleaned index names it and it is a PNG of the one
+  expected size, always as `image/png`, and rebuilds the marker list from plain numbers. If
+  you ever see `maptiles/` grow, delete the folder and the next session redraws it.
 - **Where it runs.** The renderer (`scripts/mc-map/mc-map.py`, our own reader of the save
   format, Python and numpy) runs on the VM in a container of its own with no network, a
   read-only file system and the current world mounted read-only. Its image is built on the VM

@@ -159,6 +159,8 @@ def load_agent():
 
 
 HAVE_NUMPY = importlib.util.find_spec("numpy") is not None   # mc-map needs it; its tests skip without it
+if os.environ.get("REQUIRE_NUMPY") and not HAVE_NUMPY:       # CI's renderer step: skipping there would hide everything
+    raise RuntimeError("REQUIRE_NUMPY is set and numpy is not installed")
 
 
 def load_map():

@@ -24,6 +24,9 @@
   let origin = null, point = null, target = null, hover = null;
   let W = 0, H = 0, dpr = 1, queued = false;
   const tiles = new Map(), waiting = [];                       // key -> {bmp, state}
+  const land = document.createElement("canvas"), lg = land.getContext("2d");   // the explored land of this frame
+  const fogs = {};                                             // dimension -> the fog pattern
+  let keys = false, spoilOpen = false;                         // keys: the keyboard is moving the map (the middle is marked)
   let fetching = 0, shownFor = "";
 
   function readPrefs() { let raw = null; try { raw = localStorage.getItem("mc-map"); } catch (e) { /* private mode */ } return mapPrefs(raw, PHONE_MAP.matches); }
@@ -43,6 +46,16 @@
   }
   function iconCanvas(l) { const c = el("canvas"); c.width = c.height = 11; c.getContext("2d").imageSmoothingEnabled = false; drawIcon(c.getContext("2d"), l.id, l.col, 1, 1, 1); return c; }
 
+  // ---- fog: unexplored land, a dark speckled pattern that moves with the map
+  function fogTile(d) {
+    const c = el("canvas"), f = c.getContext("2d"), [base, tone, speck] = MAP_FOG[d]; c.width = c.height = 32;
+    f.fillStyle = base; f.fillRect(0, 0, 32, 32);
+    f.fillStyle = tone; [[0, 0], [16, 8], [8, 16], [24, 24]].forEach(([x, y]) => f.fillRect(x, y, 8, 8));
+    f.fillStyle = speck; [[5, 3], [21, 11], [12, 21], [28, 29], [2, 26]].forEach(([x, y]) => f.fillRect(x, y, 2, 2));
+    return c;
+  }
+  function fogSwatch() { const c = el("canvas", "mm-fog"); c.width = c.height = 16; c.getContext("2d").drawImage(fogTile(dim), 0, 0); return c; }
+
   // ---- the menu
   function setMenu(open) {
     prefs.menu = open; savePrefs();
@@ -57,16 +70,29 @@
     if (l.id === "players") return players().filter((p) => p.dim === dim).length;
     return null;
   }
+  // The menu is rebuilt only when what it shows has changed (each status poll asks), and a row
+  // that had the keyboard's focus has it again afterwards.
+  let menuSig = null;
   function paintMenu() {
     const all = layers(), box = $("mmGroups");
     $("mmCount").textContent = String(all.filter((l) => on.has(l.id)).length);
+    paintFrom();
+    const sig = JSON.stringify([dim, spoilOpen, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)])]);
+    if (sig === menuSig) return;
+    menuSig = sig;
+    const had = box.contains(document.activeElement) ? document.activeElement : null;
+    const again = had && (had.dataset.layer ? '[data-layer="' + had.dataset.layer + '"]' : '[data-group="' + had.dataset.group + '"]');
+    build(all, box);
+    const back = again && box.querySelector(again); if (back) back.focus({ preventScroll: true });
+  }
+  function build(all, box) {
     box.textContent = "";
     MAP_GROUPS.forEach(([gid, title]) => {
       const mine = all.filter((l) => l.group === gid); if (!mine.length) return;
       const open = prefs.groups[gid] !== false;
       const head = el("button", "mm-gh"); head.type = "button"; head.setAttribute("aria-expanded", open ? "true" : "false");
       head.append(el("span", "mm-tw", open ? "v" : ">"), el("span", "", title), el("span", "mm-gn", mine.filter((l) => on.has(l.id)).length + " on"));
-      head.onclick = () => { prefs.groups[gid] = !open; savePrefs(); paintMenu(); box.querySelector('[data-group="' + gid + '"]').focus({ preventScroll: true }); };
+      head.onclick = () => { prefs.groups[gid] = !open; savePrefs(); paintMenu(); };
       head.dataset.group = gid; box.append(head);
       if (!open) return;
       const rows = el("div", "mm-rows");
@@ -78,12 +104,22 @@
         if (l.perm === "map.beds") label.append(el("small", "", "owner and moderators only"));
         const n = count(l);
         row.append(el("span", "mm-box"), iconCanvas(l), label, el("span", "mm-rn", n == null ? "" : String(n)));
-        row.onclick = () => { if (on.has(l.id)) on.delete(l.id); else on.add(l.id); savePrefs(); paintMenu(); box.querySelector('[data-layer="' + l.id + '"]').focus({ preventScroll: true }); draw(); };
+        row.onclick = () => { if (on.has(l.id)) on.delete(l.id); else on.add(l.id); savePrefs(); paintMenu(); draw(); };
         rows.append(row);
       });
       box.append(rows);
+      if (gid === "real") {                 // the one thing on the map that is not a layer: what blank means
+        const key = el("p", "mm-legend"); key.append(fogSwatch(), el("span", "", "Unexplored: nobody has been there"));
+        box.append(key);
+        // Stage 2's group, closed and locked (design: layout A). A placeholder: it holds nothing.
+        const lock = el("button", "mm-gh spoil"); lock.type = "button"; lock.dataset.group = MAP_LOCKED.id;
+        lock.setAttribute("aria-expanded", spoilOpen ? "true" : "false");
+        lock.append(el("span", "mm-tw", spoilOpen ? "v" : ">"), el("span", "", MAP_LOCKED.title), el("span", "mm-gn", MAP_LOCKED.state));
+        lock.onclick = () => { spoilOpen = !spoilOpen; paintMenu(); };
+        box.append(lock);
+        if (spoilOpen) box.append(el("p", "mm-note spoil", MAP_LOCKED.note));
+      }
     });
-    paintFrom();
   }
   function paintFrom() {
     const sel = $("mmFrom"), list = mapOrigins(players(), dim, !!(map && map.spawn));
@@ -111,7 +147,7 @@
     dim = d; target = null; point = null; hover = null;
     if (!placed[d]) { const c = mapCenter(map, d); cx = c.x; cz = c.z; s = 1; remember(); }
     else { cx = placed[d].cx; cz = placed[d].cz; s = placed[d].s; }
-    paintDims(); paintMenu(); draw();
+    paintDims(); paintMenu(); chrome(); draw();
   }
   const remember = () => { placed[dim] = { cx, cz, s }; };
 
@@ -157,7 +193,12 @@
   function draw() { if (queued || !isOpen()) return; queued = true; requestAnimationFrame(() => { queued = false; paint(); }); }
   function paint() {
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.imageSmoothingEnabled = false;
-    g.fillStyle = MAP_VOID[dim]; g.fillRect(0, 0, W, H);
+    // Everything starts as fog (unexplored); the land people have been to is drawn over it.
+    if (!fogs[dim]) fogs[dim] = g.createPattern(fogTile(dim), "repeat");
+    const fx = ((-cx * s + W / 2) % 32 + 32) % 32, fz = ((-cz * s + H / 2) % 32 + 32) % 32;
+    g.save(); g.translate(fx - 32, fz - 32); g.fillStyle = fogs[dim]; g.fillRect(0, 0, W + 64, H + 64); g.restore();
+    if (land.width !== canvas.width || land.height !== canvas.height) { land.width = canvas.width; land.height = canvas.height; }
+    lg.setTransform(dpr, 0, 0, dpr, 0, 0); lg.imageSmoothingEnabled = false; lg.clearRect(0, 0, W, H);
     const has = !!(map && map.dims[dim]);
     const empty = mapEmptyText(map ? "" : why, st && st.map && st.map.job, dim, has);
     setText($("mmEmpty"), empty); setCls($("mmEmpty"), "hide", !empty);
@@ -173,9 +214,12 @@
           if (t && t.state === "bad" && Date.now() > t.retry) { t.state = "wait"; waiting.push(t); pump(); }
           if (!t || !t.bmp) continue;
           const x0 = sx(tx * v.size), z0 = sz(tz * v.size);
-          g.drawImage(t.bmp, x0, z0, sx((tx + 1) * v.size) - x0, sz((tz + 1) * v.size) - z0);
+          lg.drawImage(t.bmp, x0, z0, sx((tx + 1) * v.size) - x0, sz((tz + 1) * v.size) - z0);
         }
       }
+      // One picture of the land, with a soft dark edge where it meets the fog.
+      g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.shadowColor = "rgba(0,0,0,.85)"; g.shadowBlur = 14 * dpr;
+      g.drawImage(land, 0, 0); g.restore();
     }
     if (on.has("grid")) paintGrid();
     const o = mapOriginPos(origin, dim, players(), map && map.spawn, point);
@@ -188,6 +232,10 @@
       if (!p) return;
       const x = sx(p.x), z = sz(p.z); g.fillStyle = "#000"; g.fillRect(x - 5, z - 5, 10, 10); g.fillStyle = "#ffffa0"; g.fillRect(x - 3, z - 3, 6, 6);
     });
+    if (keys) {       // moved by keyboard: mark the middle, which is what Enter measures to
+      g.fillStyle = "#000"; g.fillRect(W / 2 - 8, H / 2 - 2, 16, 4); g.fillRect(W / 2 - 2, H / 2 - 8, 4, 16);
+      g.fillStyle = "#ffffa0"; g.fillRect(W / 2 - 7, H / 2 - 1, 14, 2); g.fillRect(W / 2 - 1, H / 2 - 7, 2, 14);
+    }
     paintSign(o);
     const d = map && map.dims[dim];
     const stamp = d ? mapStamp(d.at, Date.now() / 1000, on.has("players") && players().length > 0) : "";
@@ -236,46 +284,19 @@
     parts.forEach((t, i) => box.append(i ? el("span", "", t) : document.createTextNode(t)));
   }
 
-  // ---- moving about
-  const at = (e) => { const r = canvas.getBoundingClientRect(); return { px: e.clientX - r.left, pz: e.clientY - r.top }; };
+  // ---- moving about: the shared handling (mapview.js), the same as the seed viewer's
+  const V = { get cx() { return cx; }, set cx(x) { cx = x; }, get cz() { return cz; }, set cz(z) { cz = z; },
+              get s() { return s; }, set s(n) { s = n; }, get W() { return W; }, get H() { return H; } };
   const blockAt = (q) => ({ x: Math.floor(cx + (q.px - W / 2) / s), z: Math.floor(cz + (q.pz - H / 2) / s) });
-  function zoom(f, q) {
-    const ns = mapClampScale(s * f); if (ns === s) return;
-    if (q) { const wx = cx + (q.px - W / 2) / s, wz = cz + (q.pz - H / 2) / s; cx = wx - (q.px - W / 2) / ns; cz = wz - (q.pz - H / 2) / ns; }
-    s = ns; remember(); draw();
-  }
-  const fingers = new Map(); let drag = null, pinch = 0;
-  canvas.addEventListener("pointerdown", (e) => {
-    canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, at(e));
-    if (fingers.size === 1) drag = { x: e.clientX, y: e.clientY, cx, cz, moved: false };
-    else { drag = null; const [a, b] = Array.from(fingers.values()); pinch = Math.hypot(a.px - b.px, a.pz - b.pz); }
-  });
-  canvas.addEventListener("pointermove", (e) => {
-    const q = at(e);
-    if (fingers.has(e.pointerId)) fingers.set(e.pointerId, q);
-    if (fingers.size === 2) {
-      const [a, b] = Array.from(fingers.values()), d = Math.hypot(a.px - b.px, a.pz - b.pz);
-      if (pinch > 0 && d > 0 && Math.abs(d / pinch - 1) > 0.02) { zoom(d / pinch, { px: (a.px + b.px) / 2, pz: (a.pz + b.pz) / 2 }); pinch = d; }
-      return;
-    }
-    if (drag) {
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; cx = drag.cx - dx / s; cz = drag.cz - dy / s; remember(); draw(); }
-    }
-    if (e.pointerType === "mouse") { hover = blockAt(q); paintCoords(); }
-  });
-  const lift = (e) => {
-    const was = drag; fingers.delete(e.pointerId); drag = null; pinch = 0;
-    if (e.type === "pointerup" && was && !was.moved && fingers.size === 0) click(at(e));
-  };
-  canvas.addEventListener("pointerup", lift); canvas.addEventListener("pointercancel", lift);
-  canvas.addEventListener("pointerleave", () => { hover = null; paintCoords(); });
-  canvas.addEventListener("wheel", (e) => { e.preventDefault(); zoom(e.deltaY < 0 ? 2 : 0.5, at(e)); }, { passive: false });
-  canvas.addEventListener("keydown", (e) => {
-    const step = 64 / s, move = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-    if (move) { cx += move[0]; cz += move[1]; remember(); draw(); e.preventDefault(); }
-    else if (e.key === "+" || e.key === "=") zoom(2);
-    else if (e.key === "-" || e.key === "_") zoom(0.5);
+  function chrome() { setDis($("mmIn"), s >= MAP_MAX_S); setDis($("mmOut"), s <= MAP_MIN_S); }
+  const view = mapView(canvas, {
+    v: V, min: MAP_MIN_S, max: MAP_MAX_S, edge: 30000000,
+    changed() { remember(); chrome(); draw(); },
+    hover(p) { hover = p; paintCoords(); },
+    pick(px, pz) { click({ px, pz }); },
+    keys(on) { if (keys !== on) { keys = on; if (on) hover = null; draw(); } },
+    // Escape puts the distance sign away first; with nothing measured it closes the map (app.js).
+    key(e) { if (e.key !== "Escape" || !(target || point)) return false; target = null; point = null; e.stopPropagation(); draw(); return true; },
   });
   // A click measures: to the marker under it, else to that point. With "A point I click" chosen,
   // the first click is where measuring starts.
@@ -290,14 +311,26 @@
     else target = b;
     draw();
   }
+  // A marker being measured to is followed: a player who has walked on, or gone (then the sign goes too).
+  function follow() {
+    if (!target || target.id === "pt") return;
+    const m = markers().find((k) => k.id === target.id);
+    if (m) { target.x = m.x; target.z = m.z; } else target = null;
+  }
+  // On a phone, Escape puts the layers sheet away before it closes the map (app.js closes screens).
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !isOpen() || !PHONE_MAP.matches || !prefs.menu) return;
+    e.stopPropagation(); setMenu(false); $("mmMenuBtn").focus({ preventScroll: true });
+  }, true);
   $("mmFrom").onchange = () => { origin = $("mmFrom").value; point = null; if (origin === "point") target = null; draw(); };
-  $("mmIn").onclick = () => zoom(2); $("mmOut").onclick = () => zoom(0.5);
+  $("mmIn").onclick = () => view.zoomStep(1); $("mmOut").onclick = () => view.zoomStep(-1);
   $("mmMenuBtn").onclick = () => setMenu(!prefs.menu);
   $("mmDone").onclick = closeScreen;
 
   // ---- loading
+  let again = false;      // something changed while an answer was on its way: ask once more after it
   async function load() {
-    if (loading) return; loading = true;
+    if (loading) { again = true; return; } loading = true;
     try {
       const a = await call("GET", "/api/map");
       if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); waiting.length = 0; placed = {}; target = null; point = null; world = a.world; }
@@ -306,6 +339,7 @@
       if (!placed[dim]) setDim(dim); else { paintDims(); paintMenu(); draw(); }
     } catch (e) { if (!map) { why = "error"; draw(); } }
     loading = false;
+    if (again) { again = false; if (isOpen()) load(); }
   }
   function phone() { mm.classList.toggle("is-phone", PHONE_MAP.matches); paintDims(); resize(); }
   PHONE_MAP.addEventListener("change", phone);
@@ -320,6 +354,6 @@
     if (!isOpen() || !st) return;
     const job = (st.map && st.map.job) || "", sig = st.world + "|" + job;
     if (sig !== shownFor || Date.now() - loadedAt > 60000) { shownFor = sig; load(); }
-    paintMenu(); draw();
+    follow(); paintMenu(); draw();
   });
 })();

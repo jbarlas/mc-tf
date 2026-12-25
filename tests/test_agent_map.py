@@ -26,11 +26,36 @@ FIELDS = {
 }
 
 
-def policy_doc(**changes):
-    doc = {"v": 1, "bucket": "test-project-mc-maps", "prefix": "maptiles/", "exp": NOW + 600, "max_bytes": 4_000_000,
-           "fields": dict(FIELDS)}
-    doc.update(changes)
+# The JSON policy is a different signed document from the PNG one: other policy text, other signature.
+JSON_FIELDS = dict(FIELDS, **{"policy": "eyJqc29uIjp0cnVlLCJ4IjoxfQ==" * 4, "x-goog-signature": "fedcba9876543210" * 32})
+KIND_FIELDS = {"png": FIELDS, "json": JSON_FIELDS}
+TYPES = {"png": "image/png", "json": "application/json"}
+PARSED = {"bucket": "test-project-mc-maps", "world": "world",
+          "png": {"type": "image/png", "fields": FIELDS, "max_bytes": 1_000_000},
+          "json": {"type": "application/json", "fields": JSON_FIELDS, "max_bytes": 1_000_000}}
+GONE = object()
+
+
+def policy_doc(world="world", **changes):
+    """The page's version 2 policy document. png_<name>= / json_<name>= change one kind's entry
+    (GONE takes the entry out); anything else changes the document itself."""
+    doc = {"v": 2, "bucket": "test-project-mc-maps", "world": world, "prefix": f"maptiles/{world}/", "exp": NOW + 600,
+           "png": {"type": "image/png", "max_bytes": 1_000_000, "fields": dict(FIELDS)},
+           "json": {"type": "application/json", "max_bytes": 1_000_000, "fields": dict(JSON_FIELDS)}}
+    for k, v in changes.items():
+        kind, _, name = k.partition("_")
+        where, k = (doc[kind], name) if kind in ("png", "json") and name else (doc, k)
+        if v is GONE:
+            del where[k]
+        else:
+            where[k] = v
     return doc
+
+
+def old_policy_doc():
+    """What the page wrote before (version 1): one policy for everything under maptiles/."""
+    return {"v": 1, "bucket": "test-project-mc-maps", "prefix": "maptiles/", "exp": NOW + 600, "max_bytes": 2_000_000,
+            "fields": dict(FIELDS)}
 
 
 def fields(**changes):
@@ -75,29 +100,56 @@ class Policy(unittest.TestCase):
 
     def test_a_valid_policy(self):
         got = self.parse(policy_doc())
-        self.assertEqual(got, {"bucket": "test-project-mc-maps", "fields": FIELDS, "max_bytes": 4_000_000})
-        self.assertEqual(self.parse(policy_doc(max_bytes=10**8))["max_bytes"], 10**8)
+        self.assertEqual(got, PARSED)
+        self.assertEqual(self.parse(policy_doc(png_max_bytes=self.a.MAP_FILE_MAX))["png"]["max_bytes"], 1_000_000)
+        self.assertEqual(self.parse(policy_doc(json_max_bytes=1))["json"]["max_bytes"], 1)
         self.assertIsNotNone(self.parse(policy_doc(exp=NOW + 61)))
         self.assertIsNotNone(self.a.parse_map_policy(json.dumps(policy_doc(exp=int(time.time()) + 600))))   # real clock
+        self.assertEqual(self.a.MAP_FILE_MAX, 1_000_000)
+        self.assertEqual(self.a.MAP_TYPES, TYPES)
 
     def test_expired_or_about_to(self):
         for exp in (NOW - 1, NOW, NOW + 30, NOW + 59, 0, -5):
             self.assertIsNone(self.parse(policy_doc(exp=exp)), exp)
         for exp in ("%d" % (NOW + 600), NOW + 600.5, True, None, [NOW + 600]):
             self.assertIsNone(self.parse(policy_doc(exp=exp)), exp)
+        self.assertIsNone(self.parse(policy_doc(exp=GONE)))
 
     def test_not_json_or_not_a_policy(self):
         for raw in (None, "", "{", "not json", "[]", "5", "null", '"maptiles/"', json.dumps([policy_doc()])):
             self.assertIsNone(self.parse(raw), raw)
-        for v in (0, 2, "1", None, True + 1):
+        for raw in (5, b"{}", ["x"], {"v": 2}, True):                # not text at all: no policy, and no exception
+            self.assertIsNone(self.a.parse_map_policy(raw, NOW), raw)
+        for v in (0, 1, 3, "2", None, 2.5, [2]):
             self.assertIsNone(self.parse(policy_doc(v=v)), v)
+        self.assertIsNone(self.parse(policy_doc(v=GONE)))
+
+    def test_the_old_one_policy_for_everything_is_refused(self):
+        self.assertIsNone(self.parse(old_policy_doc()))
+        self.assertIsNone(self.parse(dict(old_policy_doc(), v=2)))                    # nor with a new number on it
+        self.assertIsNone(self.parse(dict(old_policy_doc(), v=2, world="world")))
+        self.assertIsNone(self.parse(dict(policy_doc(), fields=dict(FIELDS), v=1)))
+
+    def test_the_world(self):
+        for world in ("two", "a1", "my-world-2", "x" * 32):
+            got = self.parse(policy_doc(world))
+            self.assertEqual((got["world"], sorted(got)), (world, ["bucket", "json", "png", "world"]), world)
+        for world in ("", "a", "World", "-world", "wor ld", "world/", "a/b", "..", "world\n", "x" * 33, "wörld", None, 5,
+                      ["world"], True):
+            self.assertIsNone(self.parse(policy_doc(world=world, prefix=f"maptiles/{world}/")), world)
         doc = policy_doc()
-        del doc["v"]
+        del doc["world"]
         self.assertIsNone(self.parse(doc))
 
-    def test_wrong_prefix(self):
-        for prefix in ("exports/", "maps/", "maps", "maptiles/../", "/maptiles/", "maptiles/x/", "", None, "MAPS/", "maptiles/\n", ["maptiles/"]):
+    def test_the_prefix_is_that_worlds_folder_and_nothing_wider(self):
+        for prefix in ("maptiles/", "maptiles", "maptiles/two/", "maptiles/world", "maptiles/world/over/", "maptiles/worl",
+                       "maptiles/world//", "maptiles/world/../", "/maptiles/world/", "exports/", "exports/world/", "maps/world/",
+                       "maptiles/../", "", None, "MAPTILES/world/", "maptiles/World/", "maptiles/world/\n", ["maptiles/world/"],
+                       "world/"):
             self.assertIsNone(self.parse(policy_doc(prefix=prefix)), prefix)
+        self.assertIsNone(self.parse(policy_doc(prefix=GONE)))
+        self.assertIsNone(self.parse(policy_doc("two", prefix="maptiles/world/")))   # each way round
+        self.assertIsNone(self.parse(policy_doc("world", prefix="maptiles/two/")))
 
     def test_wrong_bucket_shape(self):
         for bucket in ("", "ab", "Bad_Bucket", "UPPER-case", "a/b", "bucket/../other", "-starts-with-dash", "ends-with-dash-",
@@ -107,11 +159,27 @@ class Policy(unittest.TestCase):
         self.assertIsNotNone(self.parse(policy_doc(bucket="a1b")))
         self.assertIsNotNone(self.parse(policy_doc(bucket="x" * 63)))
 
+    def test_both_kinds_are_needed_with_their_own_type(self):
+        for kind in ("png", "json"):
+            doc = policy_doc()
+            del doc[kind]
+            self.assertIsNone(self.parse(doc), kind)
+            for entry in (None, [], "image/png", 5, {}, dict(FIELDS), [policy_doc()[kind]]):
+                self.assertIsNone(self.parse(dict(policy_doc(), **{kind: entry})), (kind, entry))
+            other = TYPES["json" if kind == "png" else "png"]
+            for ctype in (other, "", None, "image/jpeg", "text/html", "application/octet-stream", TYPES[kind] + " ",
+                          TYPES[kind].upper(), TYPES[kind] + "; charset=utf-8", TYPES[kind] + "\r\nX: y", [TYPES[kind]], 5):
+                self.assertIsNone(self.parse(policy_doc(**{kind + "_type": ctype})), (kind, ctype))
+            self.assertIsNone(self.parse(policy_doc(**{kind + "_type": GONE})), kind)
+        doc = policy_doc()
+        doc["png"], doc["json"] = doc["json"], doc["png"]                     # the two the wrong way round
+        self.assertIsNone(self.parse(doc))
+
     def test_fields_missing_extra_or_odd(self):
-        for name in FIELDS:                                         # each one is needed
-            self.assertIsNone(self.parse(policy_doc(fields=fields(**{name: None}))), name)
         bad = [dict(FIELDS, key="maptiles/evil"), dict(FIELDS, acl="public-read"), dict(FIELDS, **{"x-goog-meta-a": "b"}),
+               dict(FIELDS, **{"Content-Type": "text/html"}),
                dict(FIELDS, **{"success_action_redirect": "https://evil.example/"}), {}, None, "fields", [FIELDS]]
+        bad += [fields(**{name: None}) for name in FIELDS]           # each one is needed
         bad += [fields(**{k: v}) for k, v in (
             ("policy", ""), ("policy", "short"), ("policy", "not base64 !!" * 4), ("policy", "A" * 6001),
             ("policy", FIELDS["policy"] + "\r\n--boundary"), ("policy", 5), ("policy", None and ""),
@@ -123,20 +191,29 @@ class Policy(unittest.TestCase):
             ("x_goog_date", "2027-01-15T00:00:00Z"), ("x_goog_date", "20270115T000000Z\n"), ("x_goog_date", 20270115),
             ("x_goog_signature", "ABCDEF" * 20), ("x_goog_signature", "ab" * 10), ("x_goog_signature", "zz" * 64),
             ("x_goog_signature", "ab" * 1025), ("x_goog_signature", ["ab" * 64]))]
-        for f in bad:
-            self.assertIsNone(self.parse(policy_doc(fields=f)), f)
+        for kind in ("png", "json"):                                  # in either kind: the other being fine is not enough
+            for f in bad:
+                self.assertIsNone(self.parse(policy_doc(**{kind + "_fields": f})), (kind, f))
+            self.assertIsNone(self.parse(policy_doc(**{kind + "_fields": GONE})), kind)
 
     def test_max_bytes(self):
-        for mx in (0, -1, 10**8 + 1, 2**63, True, "4000000", 4000000.0, None, [1]):
-            self.assertIsNone(self.parse(policy_doc(max_bytes=mx)), mx)
-        doc = policy_doc()
-        del doc["max_bytes"]
-        self.assertIsNone(self.parse(doc))
+        for kind in ("png", "json"):
+            for mx in (0, -1, self.a.MAP_FILE_MAX + 1, 2_000_000, 10**8, 2**63, True, "1000000", 1000000.0, None, [1]):
+                self.assertIsNone(self.parse(policy_doc(**{kind + "_max_bytes": mx})), (kind, mx))
+            self.assertIsNone(self.parse(policy_doc(**{kind + "_max_bytes": GONE})), kind)
+            for mx in (1, 5000, self.a.MAP_FILE_MAX):
+                self.assertEqual(self.parse(policy_doc(**{kind + "_max_bytes": mx}))[kind]["max_bytes"], mx)
 
     def test_the_result_is_a_copy_of_only_what_is_used(self):
-        got = self.parse(policy_doc(extra="ignored", url="https://evil.example/"))
-        self.assertEqual(sorted(got), ["bucket", "fields", "max_bytes"])     # nothing else is carried along
-        self.assertEqual(sorted(got["fields"]), sorted(FIELDS))
+        doc = policy_doc(extra="ignored", url="https://evil.example/", max_bytes=10**9, fields={"acl": "public-read"},
+                         png_url="https://evil.example/", json_extra=[1])
+        got = self.parse(doc)
+        self.assertEqual(got, PARSED)                                 # nothing else is carried along
+        self.assertEqual(sorted(got), ["bucket", "json", "png", "world"])
+        for kind in ("png", "json"):
+            self.assertEqual(sorted(got[kind]), ["fields", "max_bytes", "type"])
+            self.assertEqual(sorted(got[kind]["fields"]), sorted(FIELDS))
+        self.assertNotEqual(got["png"]["fields"], got["json"]["fields"])
 
 
 class Wake(unittest.TestCase):
@@ -241,15 +318,26 @@ class PostBody(unittest.TestCase):
 
     def test_shape(self):
         data = bytes(range(256)) * 3 + b"\r\n--not-the-boundary\r\n"
-        body = self.a.post_body(FIELDS, "maptiles/world/over/0/0_0.png", data, "mcmapB0UNDARY")
+        body = self.a.post_body(FIELDS, "maptiles/world/over/0/0_0.png", "image/png", data, "mcmapB0UNDARY")
         parts = parse_multipart(body, "mcmapB0UNDARY")
-        self.assertEqual([n for n, _ in parts], ["key", "policy", "x-goog-algorithm", "x-goog-credential", "x-goog-date",
-                                                 "x-goog-signature", "file"])       # key first, the file last
+        self.assertEqual([n for n, _ in parts], ["key", "Content-Type", "policy", "x-goog-algorithm", "x-goog-credential",
+                                                 "x-goog-date", "x-goog-signature", "file"])   # key first, the file last
         self.assertEqual(parts[0][1], b"maptiles/world/over/0/0_0.png")
-        self.assertEqual({n: v.decode() for n, v in parts[1:6]}, FIELDS)
-        self.assertEqual(parts[6][1], data)                          # byte for byte
-        self.assertIn(b'name="file"; filename="f"\r\nContent-Type: application/octet-stream\r\n\r\n', body)
-        self.assertEqual(body.count(b"--mcmapB0UNDARY"), 8)          # seven parts and the end
+        self.assertEqual(parts[1][1], b"image/png")                  # the form field the policy's condition is about
+        self.assertEqual({n: v.decode() for n, v in parts[2:7]}, FIELDS)
+        self.assertEqual(parts[7][1], data)                          # byte for byte
+        self.assertIn(b'name="file"; filename="f"\r\nContent-Type: image/png\r\n\r\n', body)
+        self.assertNotIn(b"octet-stream", body)
+        self.assertEqual(body.count(b"--mcmapB0UNDARY"), 9)          # eight parts and the end
+
+    def test_the_type_is_the_one_asked_for_in_both_places(self):
+        body = self.a.post_body(JSON_FIELDS, "maptiles/world/map.json", "application/json", b"{}", "mcmapB")
+        parts = parse_multipart(body, "mcmapB")
+        self.assertEqual(parts[:2], [("key", b"maptiles/world/map.json"), ("Content-Type", b"application/json")])
+        self.assertEqual({n: v.decode() for n, v in parts[2:7]}, JSON_FIELDS)
+        self.assertIn(b'name="file"; filename="f"\r\nContent-Type: application/json\r\n\r\n{}\r\n--mcmapB--\r\n', body)
+        self.assertEqual(body.count(b"Content-Type"), 2)             # the field's name and the file's header
+        self.assertNotIn(b"image/png", body)
 
 
 class FakeResponse:
@@ -321,11 +409,78 @@ class Upload(MapCase):
             self.assertEqual((r["method"], r["path"]), ("POST", "/test-project-mc-maps/"))
             self.assertEqual(list(r["headers"]), ["Content-Type"])
             self.assertTrue(r["headers"]["Content-Type"].startswith("multipart/form-data; boundary=mcmap"))
-            self.assertEqual([n for n, _ in r["parts"]], ["key"] + sorted(FIELDS) + ["file"])
-            self.assertEqual({n: v.decode() for n, v in r["parts"][1:6]}, FIELDS)
-        self.assertEqual(self.gcs.requests[0]["parts"][6][1], b"tile one")
-        self.assertEqual(self.gcs.requests[4]["parts"][6][1], b'{"v":1,"dims":{}}')
+            self.assertEqual([n for n, _ in r["parts"]], ["key", "Content-Type"] + sorted(FIELDS) + ["file"])
+        self.assertEqual(self.gcs.requests[0]["parts"][7][1], b"tile one")
+        self.assertEqual(self.gcs.requests[4]["parts"][7][1], b'{"v":1,"dims":{}}')
         self.assertIn("map: uploaded 5 file(s)", self.logs)
+
+    def test_a_tile_goes_up_with_the_png_policy_and_the_json_files_with_the_other(self):
+        self.assertTrue(self.upload())
+        self.assertEqual(len(self.gcs.requests), 5)
+        for r in self.gcs.requests:
+            key = r["parts"][0][1].decode()
+            kind = "png" if key.endswith(".png") else "json"
+            self.assertTrue(key.endswith("." + kind), key)
+            self.assertEqual(r["parts"][1], ("Content-Type", TYPES[kind].encode()), key)
+            self.assertEqual({n: v.decode() for n, v in r["parts"][2:7]}, KIND_FIELDS[kind], key)   # that kind's signature
+            self.assertIn(b'filename="f"\r\nContent-Type: ' + TYPES[kind].encode() + b"\r\n\r\n", r["body"])
+        self.assertEqual([r["parts"][1][1] for r in self.gcs.requests],
+                         [b"image/png"] * 3 + [b"application/json"] * 2)
+
+    def test_a_policy_for_another_world_sends_nothing(self):
+        other = self.a.parse_map_policy(json.dumps(policy_doc("two")), NOW)
+        self.assertEqual(other["world"], "two")
+        self.assertIs(self.a.upload_map("world", other, self.out, self.stop, connect=self.gcs.connect), False)
+        self.assertEqual((self.gcs.requests, self.gcs.opened), ([], 0))            # not even a connection
+        self.assertFalse(os.path.exists(os.path.join(self.a.MAPS, ".uploaded-world.json")))   # and nothing noted as sent
+        self.assertFalse(os.path.exists(os.path.join(self.a.MAPS, ".uploaded-two.json")))
+        self.assertTrue(self.upload())                                             # its own policy: all of it
+        self.assertEqual(self.gcs.keys(), self.all)
+
+    def test_at_most_so_many_files_in_one_job(self):
+        self.assertEqual((self.a.MAP_JOB_FILES, self.a.MAP_JOB_BYTES), (3000, 150_000_000))
+        self.a.MAP_JOB_FILES = 2
+        self.assertIs(self.upload(), False)
+        self.assertEqual(self.gcs.keys(), self.all[:2])
+        self.assertEqual(sorted(self.record()), ["over/0/0_0.png", "over/1/0_0.png"])   # what went up stays noted
+        self.assertIn("map upload: this session's limit reached", self.logs)
+        self.assertIn("map: uploaded 2 file(s); the rest goes up next time", self.logs)
+        self.assertEqual(self.gcs.closed, 1)
+        self.gcs.requests.clear()
+        self.assertIs(self.upload(), False)                                         # a later job carries on from there
+        self.assertEqual(self.gcs.keys(), self.all[2:4])
+        self.gcs.requests.clear()
+        self.assertIs(self.upload(), True)                                          # the last one fits
+        self.assertEqual(self.gcs.keys(), self.all[4:])
+        self.assertEqual(len(self.record()), 5)
+        self.gcs.requests.clear()
+        self.a.MAP_JOB_FILES = 0
+        self.assertIs(self.upload(), True)                                          # nothing new: no limit is met
+        self.assertEqual(self.gcs.requests, [])
+
+    def test_exactly_the_limit_of_files_is_not_over_it(self):
+        self.a.MAP_JOB_FILES = 5
+        self.assertIs(self.upload(), True)
+        self.assertEqual(self.gcs.keys(), self.all)
+        self.assertNotIn("map upload: this session's limit reached", self.logs)
+
+    def test_at_most_so_many_bytes_in_one_job(self):
+        self.a.MAP_JOB_BYTES = 16                                     # "tile one" and "tile two" are 8 bytes each
+        self.assertIs(self.upload(), False)
+        self.assertEqual(self.gcs.keys(), self.all[:2])               # the third would make it 26
+        self.assertEqual(self.record(), {"over/0/0_0.png": zlib.crc32(b"tile one"), "over/1/0_0.png": zlib.crc32(b"tile two")})
+        self.assertIn("map upload: this session's limit reached", self.logs)
+        self.gcs.requests.clear()
+        self.a.MAP_JOB_BYTES = 10 + 7 + 17                            # the three that are left, to the byte
+        self.assertIs(self.upload(), True)
+        self.assertEqual(self.gcs.keys(), self.all[2:])
+        self.assertEqual(len(self.record()), 5)
+
+    def test_a_file_larger_than_the_whole_jobs_bytes_stops_it(self):
+        self.a.MAP_JOB_BYTES = 7
+        self.assertIs(self.upload(), False)
+        self.assertEqual((self.gcs.requests, self.gcs.opened), ([], 0))
+        self.assertEqual(self.record(), {})
 
     def test_each_upload_has_its_own_boundary_that_is_not_in_the_data(self):
         self.tile("over/0/1_1.png", os.urandom(50_000))
@@ -334,8 +489,8 @@ class Upload(MapCase):
         for r in self.gcs.requests:
             b = r["boundary"]
             self.assertRegex(b, r"^mcmap[0-9a-f]{24}\Z")
-            self.assertNotIn(b.encode(), r["parts"][6][1])
-            self.assertEqual(r["body"].count(b"--" + b.encode()), 8)
+            self.assertNotIn(b.encode(), r["parts"][7][1])
+            self.assertEqual(r["body"].count(b"--" + b.encode()), 9)
             seen.add(b)
         self.assertEqual(len(seen), len(self.gcs.requests))
 
@@ -368,9 +523,11 @@ class Upload(MapCase):
         other = os.path.join(self.a.MAPS, "two")
         write(os.path.join(other, "over", "0", "0_0.png"), b"tile one")
         self.gcs.requests.clear()
-        self.assertTrue(self.a.upload_map("two", self.policy, other, self.stop, connect=self.gcs.connect))
+        policy = self.a.parse_map_policy(json.dumps(policy_doc("two")), NOW)       # each world needs its own policy
+        self.assertTrue(self.a.upload_map("two", policy, other, self.stop, connect=self.gcs.connect))
         self.assertEqual(self.gcs.keys(), ["maptiles/two/over/0/0_0.png"])
         self.assertTrue(os.path.isfile(os.path.join(self.a.MAPS, ".uploaded-two.json")))
+        self.assertEqual(len(self.record()), 5)                                      # the first world's record is untouched
 
     def test_a_broken_record_means_everything_goes_up_again(self):
         self.upload()
@@ -399,10 +556,20 @@ class Upload(MapCase):
             self.assertNotIn(b"secrets", r["body"])
 
     def test_the_policys_own_size_limit_counts_too(self):
-        self.policy["max_bytes"] = 9
+        self.policy["png"]["max_bytes"] = 9
         self.assertTrue(self.upload())
         self.assertEqual(self.gcs.keys(), ["maptiles/world/over/0/0_0.png", "maptiles/world/over/1/0_0.png",
-                                           "maptiles/world/markers.json"])            # the 8- and 7-byte files only
+                                           "maptiles/world/markers.json", "maptiles/world/map.json"])   # not the 10-byte tile
+
+    def test_each_kind_has_its_own_size_limit(self):
+        self.policy["json"]["max_bytes"] = 9                          # markers.json is 7 bytes, map.json 17
+        self.assertTrue(self.upload())
+        self.assertEqual(self.gcs.keys(), self.all[:4])               # every tile (the PNG limit is its own), no index
+        self.gcs.requests.clear()
+        self.policy["json"]["max_bytes"], self.policy["png"]["max_bytes"] = 1_000_000, 1
+        self.tile("over/0/5_5.png", b"another tile")
+        self.assertTrue(self.upload())
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/map.json"])
 
     def test_a_refusal_stops_the_run(self):
         for status in (403, 400, 500, 301, 404):
@@ -655,6 +822,15 @@ class RunMap(MapCase):
         self.assertEqual([c[0] for c in self.calls], ["draw"])       # no upload
         self.assertFalse(os.path.exists(self.a.BUSY))
 
+    def test_a_policy_for_another_world_is_drawn_and_kept(self):
+        other = self.a.parse_map_policy(json.dumps(policy_doc("two")), NOW)
+        self.assertIsNotNone(other)
+        self.a.run_map("world", other, self.stop)
+        self.assertEqual(self.states, ["drawing", "kept"])            # never "uploading"
+        self.assertEqual(self.calls, [("draw", "world", self.out)])   # no upload
+        self.assertFalse(os.path.exists(self.a.BUSY))
+        self.assertIn("map of world: kept", self.logs)
+
     def test_an_upload_that_did_not_finish_is_kept(self):
         self.uploaded = False
         self.a.run_map("world", self.policy, self.stop)
@@ -705,6 +881,24 @@ class RunMap(MapCase):
         self.assertTrue(os.path.exists(self.a.BUSY))
 
 
+class RunMapAndUpload(MapCase):
+    """run_map with the real upload_map behind it; only the drawing and the connection are stand-ins."""
+
+    def test_a_policy_for_another_world_reaches_no_storage(self):
+        write(os.path.join(self.a.DATA, "world", "level.dat"))
+        self.tile("over/0/0_0.png", b"tile")
+        self.tile("map.json", b"{}")
+        self.a.report_again = lambda: None
+        self.a.draw_map = lambda world, out, stop: True
+        stop, opened = threading.Event(), []
+        with mock.patch.object(self.a.http.client, "HTTPSConnection", lambda *a, **k: opened.append(a) or FakeStorage()):
+            self.a.run_map("world", self.a.parse_map_policy(json.dumps(policy_doc("two")), NOW), stop)
+            self.assertEqual((self.a._map["state"], opened), ("kept", []))
+            self.assertFalse(os.path.exists(os.path.join(self.a.MAPS, ".uploaded-world.json")))
+            self.a.run_map("world", self.policy, stop)                # its own: it goes up
+        self.assertEqual((self.a._map["state"], len(opened)), ("done", 1))
+
+
 class Step(MapCase):
     """map_step: what the main loop does about the map, one look at a time."""
 
@@ -722,6 +916,7 @@ class Step(MapCase):
             self.started.release()
             while not stop.is_set() and not self.release.is_set():
                 stop.wait(0.01)
+        self.real_run_map = self.a.run_map
         self.a.run_map = job
         self.a.run = lambda args, timeout=120: self.cmds.append(args)
         self.a.compose = lambda *args, timeout=300: self.composed.append(args)
@@ -803,17 +998,75 @@ class Step(MapCase):
         self.assertTrue(self.a._mapjob["down_told"])                 # still "down" for the page
 
     def test_a_job_that_takes_too_long_is_told_to_stop(self):
-        self.start_job()
-        stop = self.jobs[0][2]
+        """Out of time: the job is told to stop AND the VM is let go at that same look. The job
+        here is the real run_map, which leaves the busy file alone once it has been told to stop,
+        and this test never removes that file itself: only map_step can."""
+        write(os.path.join(self.a.DATA, "world", "level.dat"))
+        states = []
+        self.a.report_again = lambda: states.append(self.a._map["state"])
+
+        def draw(world, out, stop):                                   # a draw that is slow to die after being told
+            self.started.release()
+            self.release.wait(30)
+            return False
+        self.a.draw_map, self.a.run_map = draw, self.real_run_map
+        self.status = "exited"
+        self.assertFalse(self.step(NOW))
+        self.assertTrue(self.step(NOW + 20))
+        self.running()
+        th, stop = self.a._mapjob["thread"], self.a._mapjob["stop"]
+        self.assertTrue(os.path.exists(self.a.BUSY))
         self.assertFalse(self.step(NOW + 20 + self.a.MAP_TOTAL - 1))
         self.assertFalse(stop.is_set())
-        os.remove(self.a.BUSY)
+        self.assertTrue(os.path.exists(self.a.BUSY))                 # held on right up to the limit
         self.assertFalse(self.step(NOW + 20 + self.a.MAP_TOTAL))
         self.assertTrue(stop.is_set())
-        self.assertFalse(os.path.exists(self.a.BUSY))                # no longer held on
+        self.assertFalse(os.path.exists(self.a.BUSY))                # let go by map_step itself, at once
+        for later in (20, 40, 600, 3600):                            # and not taken up again while the job lingers
+            self.assertFalse(self.step(NOW + 20 + self.a.MAP_TOTAL + later))
+            self.assertTrue(th.is_alive())
+            self.assertFalse(os.path.exists(self.a.BUSY), later)
+        self.release.set()
+        th.join(5)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(states, ["drawing", "stopped"])
+        self.assertFalse(os.path.exists(self.a.BUSY))                # the job's own ending didn't put it back
+        for later in (4000, 4020):
+            self.assertFalse(self.step(NOW + 20 + self.a.MAP_TOTAL + later))
+            self.assertFalse(os.path.exists(self.a.BUSY))
+        self.assertIs(self.a._mapjob["thread"], th)                  # and no second job for the same stop
+
+    def test_a_job_that_ends_in_time_lets_go_by_itself(self):
+        """The other half: not told to stop, the real run_map removes the busy file when it ends."""
+        write(os.path.join(self.a.DATA, "world", "level.dat"))
+        self.a.report_again = lambda: None
+
+        def draw(world, out, stop):
+            self.started.release()
+            self.release.wait(30)
+            return True
+        self.a.draw_map, self.a.run_map = draw, self.real_run_map
+        self.attrs = {}                                               # no policy: drawn and kept
+        self.status = "exited"
+        self.assertFalse(self.step(NOW))
+        self.assertTrue(self.step(NOW + 20))
+        self.running()
+        self.assertFalse(self.step(NOW + 40))
+        self.assertTrue(os.path.exists(self.a.BUSY))
+        self.release.set()
+        self.a._mapjob["thread"].join(5)
+        self.assertEqual(self.a._map["state"], "kept")
+        self.assertFalse(self.a._mapjob["stop"].is_set())
+        self.assertFalse(os.path.exists(self.a.BUSY))
+        self.assertFalse(self.step(NOW + 60))
+        self.assertFalse(os.path.exists(self.a.BUSY))
+
+    def test_the_limit_is_thirteen_minutes(self):
+        self.assertEqual(self.a.MAP_TOTAL, 780)
 
     def test_without_a_policy_the_job_still_runs(self):
-        for raw in (None, "", "garbage", json.dumps(policy_doc(exp=NOW - 5)), json.dumps(policy_doc(prefix="exports/"))):
+        for raw in (None, "", "garbage", json.dumps(policy_doc(exp=NOW - 5)), json.dumps(policy_doc(prefix="exports/")),
+                    json.dumps(policy_doc(prefix="maptiles/")), json.dumps(old_policy_doc())):
             with self.subTest(raw=raw):
                 self.a._mapjob.update(thread=None, stop=None, began=0.0, down=0.0, down_told=False, done=False)
                 self.jobs.clear()

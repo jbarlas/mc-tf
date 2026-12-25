@@ -25,7 +25,7 @@ def code(src):
 
 def run(expr):
     """Evaluate a JS expression with maptools.js loaded; returns it as JSON."""
-    src = read("maptools.js") + "\nprocess.stdout.write(JSON.stringify(" + expr + "));"
+    src = read("maptools.js") + read("mapview.js").replace('"use strict";', "") + "\nprocess.stdout.write(JSON.stringify(" + expr + "));"
     out = subprocess.run([NODE, "-e", src], capture_output=True, text=True, timeout=30)
     if out.returncode:
         raise AssertionError(out.stderr)
@@ -103,9 +103,80 @@ class Tools(unittest.TestCase):
     def test_zoom_levels_and_tiles(self):
         self.assertEqual(run("[8, 1, 0.75, 0.5, 0.25, 0.125].map((s) => mapLevel(s, 3))"), [0, 0, 0, 1, 2, 3])
         self.assertEqual(run("mapLevel(0.125, 1)"), 1)                        # never past what exists
-        self.assertEqual(run("[mapClampScale(100), mapClampScale(0.001), mapClampScale(2)]"), [8, 0.125, 2])
         self.assertEqual(run("mapTilesInView(0, 0, 1, 1000, 600, 0)"), {"size": 512, "x0": -1, "x1": 0, "z0": -1, "z1": 0})
         self.assertEqual(run("mapTilesInView(5000, -5000, 0.25, 800, 800, 2)"), {"size": 2048, "x0": 1, "x1": 3, "z0": -4, "z1": -2})
+
+    def test_zoom_is_the_seed_viewers(self):
+        # Continuous, by exp(-deltaY * 0.0022); one event counts for 400 px at most; lines and pages scaled.
+        w = lambda *a: run("mapWheelScale(%s)" % ", ".join(json.dumps(x) for x in a))
+        self.assertAlmostEqual(w(1, -100, 0), 1.2461, places=3)        # a mouse wheel notch in: about a quarter more
+        self.assertAlmostEqual(w(1, 100, 0), 0.8025, places=3)
+        self.assertAlmostEqual(w(2, -4, 0), 2 * 1.00884, places=3)     # one small trackpad event: under 1 %
+        self.assertAlmostEqual(w(1, -3, 1), w(1, -99, 0), places=9)    # lines
+        self.assertAlmostEqual(w(1, -1, 2), w(1, -400, 0), places=9)   # pages
+        self.assertAlmostEqual(w(1, -100000, 0), w(1, -400, 0), places=9)   # capped
+        self.assertAlmostEqual(w(1, 100000, 0), w(1, 400, 0), places=9)
+        self.assertLess(w(1, -400, 0), 2.5)                            # the most one event can do
+        self.assertEqual(run("[mapWheelScale(3, NaN, 0), mapWheelScale(3, 0, 0)]"), [3, 3])
+        # Forty small trackpad events are a gentle zoom, not forty levels.
+        self.assertLess(run("Array.from({length: 40}).reduce((s) => mapWheelScale(s, -4, 0), 1)"), 1.5)
+        # +/- : the whole level next to the nearest one.
+        self.assertEqual(run("[mapZoomStep(1, 1), mapZoomStep(1, -1), mapZoomStep(1.3, 1), mapZoomStep(1.5, -1), mapZoomStep(0.3, 1), mapZoomStep(11, 1)]"),
+                         [2, 0.5, 2, 1, 0.5, 16])
+        self.assertEqual(run("[MAPVIEW_WHEEL, MAPVIEW_WHEEL_MOST, MAPVIEW_KEY_PAN, MAPVIEW_DRAG]"), [0.0022, 400, 48, 4])
+        # Zooming in goes well past one pixel a block; out as far as before.
+        self.assertEqual(run("[MAP_MIN_S, MAP_MAX_S]"), [0.125, 16])
+
+    def test_measure_from_offers_only_starts_that_have_a_place_here(self):
+        # (review) A start with no place in this dimension made every click do nothing.
+        ps = [{"name": "ender", "dim": "end", "x": 1, "z": 2}, {"name": "ovie", "dim": "over", "x": 80, "z": -80},
+              {"name": "nell", "dim": "nether", "x": 5, "z": 5}]
+        ids = lambda dim, spawn=True: [o["id"] for o in run("mapOrigins(%s, %s, %s)" % (json.dumps(ps), json.dumps(dim), json.dumps(spawn)))]
+        self.assertEqual(ids("over"), ["p:ovie", "p:nell", "spawn", "point"])
+        self.assertEqual(ids("nether"), ["p:ovie", "p:nell", "spawn", "point"])
+        self.assertEqual(ids("end"), ["p:ender", "point"])
+        self.assertEqual(ids("end", False), ["p:ender", "point"])
+        self.assertEqual(ids("over", False), ["p:ovie", "p:nell", "point"])
+        # Every start offered has a place there (a clicked point: once it is clicked).
+        for dim in ("over", "nether", "end"):
+            for o in ids(dim):
+                got = run("mapOriginPos(%s, %s, %s, {x: 8, y: 64, z: 8}, {x: 1, z: 1})" % (json.dumps(o), json.dumps(dim), json.dumps(ps)))
+                self.assertIsNotNone(got, (dim, o))
+        self.assertEqual(run("mapOrigins([%s], 'over', true)[0].id" % json.dumps(ps[0])), "spawn")   # the default is one that works
+
+    def test_measuring_details(self):
+        # (review) The same place is not "0 blocks S".
+        self.assertEqual(run("mapMeasure({x: 5, z: 5, name: 'a'}, {x: 5, z: 5, name: 'b'}, 'over').title"), "Right here")
+        self.assertEqual(run("mapMeasure({x: 5, z: 5, name: 'a'}, {x: 5, z: 9, name: 'b'}, 'over').title"), "4 blocks S")
+        # (review) From an Overworld player, in the Nether: not rounded to a whole Nether block first,
+        # which put the Overworld figure out by up to 11 blocks.
+        ps = json.dumps([{"name": "ovie", "dim": "over", "x": 807, "z": 807}])
+        o = run("mapOriginPos('p:ovie', 'nether', %s, null, null)" % ps)
+        self.assertEqual([o["x"], o["z"]], [100.875, 100.875])
+        self.assertEqual(run("mapMeasure(%s, {x: 100, z: 100, name: 't'}, 'nether').other" % json.dumps(o)), "10 blocks in the Overworld")
+        self.assertEqual(run("mapConvert({x: 807, z: -1}, 'over', 'nether')"), {"x": 100, "z": -1})   # a block shown is whole
+
+    def test_review_fixes_in_the_screen(self):
+        app, js = code(read("app.js")), code(read("map.js"))
+        # STOP SERVER is not offered while the server rests (it has stopped itself; the map may be drawing).
+        self.assertIn('stop = can("stop") && running() && !st.resting;', app)
+        self.assertIn('setDis($("stopBtn"), !running() || !!st.resting);', app)
+        # The menu is rebuilt only when it changed, and focus is put back.
+        self.assertIn("if (sig === menuSig) return;", js)
+        self.assertIn("const back = again && box.querySelector(again); if (back) back.focus({ preventScroll: true });", js)
+        # A change while an answer is on its way is asked for again; a measured marker is followed.
+        self.assertIn("if (loading) { again = true; return; } loading = true;", js)
+        self.assertIn("follow(); paintMenu(); draw();", js)
+        self.assertIn("if (m) { target.x = m.x; target.z = m.z; } else target = null;", js)
+        # Escape on a phone closes the sheet first.
+        self.assertIn('if (e.key !== "Escape" || !isOpen() || !PHONE_MAP.matches || !prefs.menu) return;', js)
+
+    def test_unexplored_and_the_locked_group(self):
+        self.assertEqual(sorted(run("MAP_FOG")), ["end", "nether", "over"])
+        locked = run("MAP_LOCKED")
+        self.assertEqual((locked["title"], locked["state"]), ("Spoilers", "off for this world"))
+        self.assertIn("Nobody is sent any of it", locked["note"])
+        self.assertNotIn("spoil", [l["group"] for l in run("MAP_LAYERS")])   # a placeholder: no layer is in it
 
     def test_where_the_map_opens(self):
         self.assertEqual(run("mapCenter(%s, 'over')" % json.dumps(MAP)), {"x": 8, "z": -24})          # world spawn
@@ -202,13 +273,50 @@ class Screen(unittest.TestCase):
         self.assertIn('<button class="btn wide hide" id="mapBtn" type="button">WORLD MAP</button>', nav)
         self.assertIn('setCls($("mapBtn"), "hide", !(can("map.view") && st.map && st.map.on));', self.app)
         self.assertLess(self.html.index("/static/app.js"), self.html.index("/static/maptools.js"))
-        self.assertLess(self.html.index("/static/maptools.js"), self.html.index("/static/map.js"))
+        self.assertLess(self.html.index("/static/maptools.js"), self.html.index("/static/mapview.js"))
+        self.assertLess(self.html.index("/static/mapview.js"), self.html.index("/static/map.js"))
         # The server stopped by itself and the VM is still on (drawing the map): to a visitor
         # that is ASLEEP with START SERVER, never a spinner that waits for the map.
         self.assertIn('const off = st && (st.status === "TERMINATED" || st.resting);', self.app)
         self.assertIn('if (s === "TERMINATED" || st.resting) return st.budget_locked', self.app)
         self.assertIn("if (st.resting) return false;", self.app)
         self.assertIn('if (st.status === "TERMINATED" || st.resting)', read("title.js"))
+
+    def test_moving_about_is_the_shared_module(self):
+        view = code(read("mapview.js"))
+        self.assertIn("const view = mapView(canvas, {", self.js)
+        self.assertIn('$("mmIn").onclick = () => view.zoomStep(1); $("mmOut").onclick = () => view.zoomStep(-1);', self.js)
+        self.assertIn('setDis($("mmIn"), s >= MAP_MAX_S); setDis($("mmOut"), s <= MAP_MIN_S);', self.js)
+        # map.js listens to no pointer, wheel or key itself: one handling for every map.
+        for own in ('"wheel"', '"pointerdown"', '"pointermove"', "Arrow"):
+            self.assertFalse(own in self.js, own)
+            self.assertIn(own, view)
+        # The seed viewer's handling, as it is there.
+        for line in ("zoomTo(mapWheelScale(v.s, e.deltaY, e.deltaMode), p[0], p[1]);",
+                     "pinch = { d: Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) || 1, s: v.s }",
+                     "zoomTo(pinch.s * Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) / pinch.d, (q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2);",
+                     "if (Math.abs(dx) + Math.abs(dy) > MAPVIEW_DRAG) drag.moved = true;",
+                     "moveTo(v.cx + k[0] * MAPVIEW_KEY_PAN / v.s, v.cz + k[1] * MAPVIEW_KEY_PAN / v.s)",
+                     "function zoomStep(dir) { zoomTo(mapZoomStep(v.s, dir), v.W / 2, v.H / 2); }",
+                     '{ passive: false }', "e.preventDefault();"):
+            self.assertIn(line, view, line)
+        for banned in ("innerHTML", "eval(", "fetch(", "localStorage"):
+            self.assertFalse(banned in view, banned)
+        # Tiles are drawn crisp at every zoom: nearest neighbour, never smoothed.
+        self.assertIn("g.imageSmoothingEnabled = false;", self.js)
+        self.assertIn("lg.imageSmoothingEnabled = false;", self.js)
+        self.assertIn(".mm-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated;", self.css)
+
+    def test_unexplored_land_is_fog_with_a_legend(self):
+        self.assertIn('g.createPattern(fogTile(dim), "repeat")', self.js)
+        self.assertIn('g.shadowColor = "rgba(0,0,0,.85)"; g.shadowBlur = 14 * dpr;', self.js)   # the soft edge of the explored land
+        self.assertIn('el("span", "", "Unexplored: nobody has been there")', self.js)
+        self.assertIn(".mm-legend canvas {", self.css)
+        self.assertFalse("MAP_VOID" in self.js + self.tools)
+        # The locked group is a fold with a note and nothing else: no switch, no request.
+        self.assertIn('el("p", "mm-note spoil", MAP_LOCKED.note)', self.js)
+        self.assertEqual(self.js.count("/api/"), 2)                           # the details and the tiles, as before
+        self.assertIn(".mm-gh.spoil { color: #cdb4ff; }", self.css)
 
     def test_escape_and_done_leave_the_map(self):
         self.assertIn('document.querySelector(".menu-screen.on, .map-screen.on")) closeScreen();', self.app)

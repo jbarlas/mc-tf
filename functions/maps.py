@@ -10,8 +10,8 @@ exports bucket:
     maptiles/<world>/map.json                    which tiles exist, and a version for each
 
 The VM has no service account. It uploads with one signed POST policy the page makes when
-someone presses Start (upload_policy below): any object under maptiles/, a size limit on each, a few
-days. Nothing the VM uploads is trusted: the index and the markers are rebuilt here from whole
+someone presses Start (upload_policy below): PNG and JSON objects in the started world's own
+folder under maptiles/, a size limit on each, two days. Nothing the VM uploads is trusted: the index and the markers are rebuilt here from whole
 numbers inside fixed limits (clean_index, clean_markers), and a tile is served only if it is
 named in the cleaned index and is a PNG of the one expected size (is_tile).
 
@@ -34,12 +34,14 @@ PREFIX = "maptiles/"
 DIMS = ("over", "nether", "end")
 MAX_LEVEL = 3
 TILE = 512
-MAX_TILE_BYTES = 2_000_000          # one uploaded object (the policy's limit; a tile is far smaller)
+MAX_TILE_BYTES = 1_000_000          # one tile (the policy's limit; a busy tile is about a tenth of that)
 MAX_JSON_BYTES = 1_000_000
+# What the VM may upload: the kind's Content-Type and the most bytes of one object.
+UPLOAD_KINDS = {"png": ("image/png", MAX_TILE_BYTES), "json": ("application/json", MAX_JSON_BYTES)}
 MAX_TILES = 6000                    # per dimension and level, in the index
 MAX_MARKERS = 500                   # per kind and dimension
 WORLD_LIMIT = 30_000_000
-POLICY_SECONDS = 6 * 86400          # Cloud Storage allows a V4 policy 7 days at most
+POLICY_SECONDS = 2 * 86400          # how long an upload policy works (Cloud Storage allows 7 days at most)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}\Z")
 TILE_KEY_RE = re.compile(r"^(-?[0-9]{1,6})_(-?[0-9]{1,6})\Z")
 INT_RE = re.compile(r"^-?[0-9]{1,6}\Z")
@@ -49,30 +51,43 @@ def _int(v, lo, hi):
     return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else None
 
 
-def upload_policy(sign, signer_email, bucket, now, seconds=POLICY_SECONDS, max_bytes=MAX_TILE_BYTES):
-    """What the page puts in the VM's metadata (mc-map): a V4 signed POST policy for the bucket.
-
-    `sign(bytes) -> signature bytes` (RSA-SHA256 by signer_email's key). The policy allows
-    creating or replacing objects whose name starts with maptiles/, each at most max_bytes, until it
-    expires. It allows nothing else: no read, no list, no delete, no other prefix.
-    """
-    assert 0 < seconds <= 7 * 86400 and 0 < max_bytes <= 10**8
+def _post_policy(sign, signer_email, bucket, prefix, content_type, max_bytes, now, seconds):
+    """One V4 signed POST policy: its form fields. Objects whose name starts with `prefix`, of
+    exactly this Content-Type, each from 1 to max_bytes bytes, until it expires."""
     t = datetime.fromtimestamp(int(now), timezone.utc)
     stamp, day = t.strftime("%Y%m%dT%H%M%SZ"), t.strftime("%Y%m%d")
     credential = f"{signer_email}/{day}/auto/storage/goog4_request"
     expires = datetime.fromtimestamp(int(now) + int(seconds), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     doc = {"expiration": expires, "conditions": [
         {"bucket": bucket},
-        ["starts-with", "$key", PREFIX],
+        ["starts-with", "$key", prefix],
+        {"Content-Type": content_type},
         ["content-length-range", 1, int(max_bytes)],
         {"x-goog-algorithm": "GOOG4-RSA-SHA256"},
         {"x-goog-credential": credential},
         {"x-goog-date": stamp},
     ]}
     policy = base64.b64encode(json.dumps(doc, separators=(",", ":")).encode()).decode()
-    return {"v": 1, "bucket": bucket, "prefix": PREFIX, "max_bytes": int(max_bytes), "exp": int(now) + int(seconds),
-            "fields": {"policy": policy, "x-goog-algorithm": "GOOG4-RSA-SHA256", "x-goog-credential": credential,
-                       "x-goog-date": stamp, "x-goog-signature": sign(policy.encode()).hex()}}
+    return {"policy": policy, "x-goog-algorithm": "GOOG4-RSA-SHA256", "x-goog-credential": credential,
+            "x-goog-date": stamp, "x-goog-signature": sign(policy.encode()).hex()}
+
+
+def upload_policy(sign, signer_email, bucket, world, now, seconds=POLICY_SECONDS):
+    """What the page puts in the VM's metadata (mc-map): two V4 signed POST policies for ONE
+    world's folder, one for its tiles (image/png) and one for its index and markers
+    (application/json).
+
+    `sign(bytes) -> signature bytes` (RSA-SHA256 by signer_email's key). Together they allow
+    creating or replacing objects named maptiles/<world>/..., of those two types and sizes, until
+    they expire. Nothing else: no read, no list, no delete, no other world, no other prefix.
+    A policy cannot limit HOW MANY objects are written (see docs/ARCHITECTURE.md, World map).
+    """
+    assert NAME_RE.fullmatch(world) and 0 < seconds <= 7 * 86400
+    prefix = f"{PREFIX}{world}/"
+    kinds = {kind: {"type": ctype, "max_bytes": size,
+                    "fields": _post_policy(sign, signer_email, bucket, prefix, ctype, size, now, seconds)}
+             for kind, (ctype, size) in UPLOAD_KINDS.items()}
+    return {"v": 2, "bucket": bucket, "world": world, "prefix": prefix, "exp": int(now) + int(seconds), **kinds}
 
 
 def object_name(world, name):

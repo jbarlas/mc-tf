@@ -1858,7 +1858,10 @@ WAKE_KEY = "mc-wake"                       # metadata: "start the server again" 
 MAP_DRAW_SECONDS = 420
 MAP_UPLOAD_SECONDS = 240
 MAP_TOTAL = 780                            # the most one map job may hold the VM on (build + draw + upload)
-MAP_FILE_MAX = 4_000_000                   # bytes; the policy's own limit is checked by Cloud Storage
+MAP_FILE_MAX = 1_000_000                   # bytes of one file; the policy's own limit is checked by Cloud Storage
+MAP_JOB_FILES = 3000                       # the most one session uploads: files, and bytes in all
+MAP_JOB_BYTES = 150_000_000
+MAP_TYPES = {"png": "image/png", "json": "application/json"}
 WAKE_FRESH = 900                           # a wake request older than this is ignored
 MAP_STATES = ("drawing", "uploading", "done", "kept", "failed", "stopped")
 MAP_DIMS = ("over", "nether", "end")
@@ -1877,24 +1880,33 @@ _mapjob = {"thread": None, "stop": None, "began": 0.0, "down": 0.0, "down_told":
 
 
 def parse_map_policy(raw, now=None):
-    """The page's upload policy (metadata mc-map), re-validated: one bucket on Cloud Storage, the
-    maptiles/ prefix, exactly the form fields a V4 POST policy needs."""
+    """The page's upload policy (metadata mc-map), re-validated: one bucket on Cloud Storage, one
+    world's folder under maptiles/, and for each kind of file (png, json) exactly the form fields
+    a V4 POST policy needs. Returns {"bucket", "world", "png": {...}, "json": {...}} or None."""
     try:
-        p = json.loads(raw) if raw else None
+        p = json.loads(raw) if isinstance(raw, str) and raw else None
     except ValueError:
         return None
-    if not isinstance(p, dict) or p.get("v") != 1:
+    if not isinstance(p, dict) or p.get("v") != 2:
         return None
-    bucket, fields, exp, mx = p.get("bucket"), p.get("fields"), p.get("exp"), p.get("max_bytes")
-    if not (isinstance(bucket, str) and MAP_BUCKET_RE.fullmatch(bucket) and p.get("prefix") == "maptiles/"
-            and isinstance(fields, dict) and set(fields) == set(MAP_FIELDS)
-            and all(isinstance(v, str) and MAP_FIELDS[k].fullmatch(v) for k, v in fields.items())
-            and isinstance(exp, int) and not isinstance(exp, bool)
-            and isinstance(mx, int) and not isinstance(mx, bool) and 0 < mx <= 10**8):
+    bucket, world, exp = p.get("bucket"), p.get("world"), p.get("exp")
+    if not (isinstance(bucket, str) and MAP_BUCKET_RE.fullmatch(bucket)
+            and isinstance(world, str) and NAME_RE.fullmatch(world) and p.get("prefix") == f"maptiles/{world}/"
+            and isinstance(exp, int) and not isinstance(exp, bool)):
         return None
+    out = {"bucket": bucket, "world": world}
+    for kind, ctype in MAP_TYPES.items():
+        k = p.get(kind)
+        fields, mx = (k.get("fields"), k.get("max_bytes")) if isinstance(k, dict) else (None, None)
+        if not (isinstance(k, dict) and k.get("type") == ctype
+                and isinstance(fields, dict) and set(fields) == set(MAP_FIELDS)
+                and all(isinstance(v, str) and MAP_FIELDS[f].fullmatch(v) for f, v in fields.items())
+                and isinstance(mx, int) and not isinstance(mx, bool) and 0 < mx <= MAP_FILE_MAX):
+            return None
+        out[kind] = {"type": ctype, "fields": dict(fields), "max_bytes": mx}
     if exp - (now or time.time()) < 60:
         return None
-    return {"bucket": bucket, "fields": dict(fields), "max_bytes": mx}
+    return out
 
 
 def parse_wake(raw):
@@ -1941,13 +1953,13 @@ def map_files(out):
     return names + ["markers.json", "map.json"]
 
 
-def post_body(fields, key, data, boundary):
-    """multipart/form-data for a Cloud Storage POST upload: key, the signed fields, then the file."""
+def post_body(fields, key, ctype, data, boundary):
+    """multipart/form-data for a Cloud Storage POST upload: key, its type, the signed fields, then the file."""
     parts = []
-    for k, v in [("key", key)] + sorted(fields.items()):
+    for k, v in [("key", key), ("Content-Type", ctype)] + sorted(fields.items()):
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
     parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="f"\r\n'
-                 f"Content-Type: application/octet-stream\r\n\r\n".encode() + data + f"\r\n--{boundary}--\r\n".encode())
+                 f"Content-Type: {ctype}\r\n\r\n".encode() + data + f"\r\n--{boundary}--\r\n".encode())
     return b"".join(parts)
 
 
@@ -1962,21 +1974,28 @@ def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=Non
     except (OSError, ValueError):
         sent = {}
     connect = connect or (lambda: http.client.HTTPSConnection("storage.googleapis.com", timeout=60))
-    deadline, conn, ok, n = time.monotonic() + seconds, None, True, 0
+    if policy["world"] != world:      # the policy is for one world's folder: this one waits for its own
+        return False
+    deadline, conn, ok, n, total = time.monotonic() + seconds, None, True, 0, 0
     try:
         for name in map_files(out):
             if stop.is_set() or time.monotonic() > deadline:
                 ok = False
                 break
             assert MAP_FILE_RE.fullmatch(name)
-            data = read_small(os.path.join(out, name), min(MAP_FILE_MAX, policy["max_bytes"]))
+            kind = policy["png" if name.endswith(".png") else "json"]
+            data = read_small(os.path.join(out, name), kind["max_bytes"])
             if data is None:
                 continue
             crc = zlib.crc32(data)
             if sent.get(name) == crc:
                 continue
+            if n >= MAP_JOB_FILES or total + len(data) > MAP_JOB_BYTES:   # the rest goes up after a later session
+                log("map upload: this session's limit reached")
+                ok = False
+                break
             boundary = "mcmap" + os.urandom(12).hex()
-            body = post_body(policy["fields"], f"maptiles/{world}/{name}", data, boundary)
+            body = post_body(kind["fields"], f"maptiles/{world}/{name}", kind["type"], data, boundary)
             status = None
             for attempt in (0, 1):   # one more try on a new connection (an idle one may have been closed)
                 try:
@@ -2000,6 +2019,7 @@ def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=Non
                 break
             sent[name] = crc
             n += 1
+            total += len(data)
     finally:
         if conn:
             conn.close()
@@ -2085,8 +2105,8 @@ def run_map(world, policy, stop):
             final = "stopped"
         elif not drawn:
             final = "failed"
-        elif not policy:
-            final = "kept"       # drawn, but there is no (valid) upload policy: it goes up after a later session
+        elif not policy or policy["world"] != world:
+            final = "kept"       # drawn, but there is no (valid) upload policy for this world: it goes up after a later session
         else:
             set_state("uploading")
             final = "done" if upload_map(world, policy, out, stop) else "stopped" if stop.is_set() else "kept"
@@ -2108,16 +2128,23 @@ def container_status():
     return r.stdout.strip() if r and r.returncode == 0 else None
 
 
+def stop_map_job():
+    """Before the game server is started: a map job still at work is ended (the renderer may use
+    3 GB, and the two together are more than the VM has). The map is drawn after the next stop."""
+    th = _mapjob["thread"]
+    if th and th.is_alive():
+        log("stopping the map job: the server is starting")
+        _mapjob["stop"].set()
+        run(["docker", "kill", "mc-map"], 30)
+        th.join(60)
+
+
 def wake_server(applied):
     """Start was pressed while the server was stopped and the VM still on: start the server again."""
     log("start asked for while the server was stopped: starting it again")
     open(BUSY, "w").close()
     try:
-        th = _mapjob["thread"]
-        if th and th.is_alive():
-            _mapjob["stop"].set()
-            run(["docker", "kill", "mc-map"], 30)
-            th.join(60)
+        stop_map_job()
         stopped = time.time()
         compose("up", "-d", timeout=600)
         boot_restart(applied["world"], "load", stopped)
@@ -2154,7 +2181,14 @@ def map_step(applied, attrs, now=None):
         if now - _mapjob["began"] < MAP_TOTAL:
             open(BUSY, "w").close()
         else:
+            # Out of time: stop the job and let go of the VM now. (The job's own ending leaves
+            # the busy file alone once it has been told to stop, so it must go here; left behind
+            # it would hold the auto-off for its whole limit.)
             _mapjob["stop"].set()
+            try:
+                os.remove(BUSY)
+            except OSError:
+                pass
         return False
     if not _mapjob["down"]:         # seen stopped once: act at the next look (not while docker restarts it)
         _mapjob["down"] = now
@@ -2378,6 +2412,7 @@ def switch_world(applied, cfg, target):
             rcon("say", "Saving the world. Rejoin in a few minutes!")
         report(picked, "stopping", rescan=False)
         compose("stop", "-t", "60", timeout=120)
+        stop_map_job()            # the server may have been resting, with the old world's map being drawn
         stopped = time.time()
         kind = "load" if world_dir_state(target) == "world" else "gen"
         prepare_world_dir(target)

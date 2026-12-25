@@ -3,11 +3,17 @@
 // run them with node (tests/test_mapui.py). Nothing here touches the page or the network.
 // The icons are our own 7x7 bitmaps. No Mojang asset is involved anywhere on the map.
 
-const MAP_TILE = 512, MAP_MIN_S = 0.125, MAP_MAX_S = 8;
+// Screen pixels a block: from 8 blocks a pixel out to 16 pixels a block in (drawn crisp, never blurred).
+const MAP_TILE = 512, MAP_MIN_S = 0.125, MAP_MAX_S = 16;
 const MAP_DIMS = ["over", "nether", "end"];
 const MAP_DIM_NAME = { over: "Overworld", nether: "Nether", end: "The End" };
 const MAP_DIM_SHORT = { over: "Over", nether: "Nether", end: "End" };
-const MAP_VOID = { over: "#12141d", nether: "#170a0a", end: "#07060d" };
+// Unexplored land (no chunk in the save, so nothing was drawn): a dark fog, two tones and a speck.
+const MAP_FOG = { over: ["#151826", "#1b1f30", "#262b40"], nether: ["#1a0c0c", "#221010", "#301818"], end: ["#0b0a14", "#110f1d", "#1c1930"] };
+// The group the design keeps for stage 2, shown closed and locked: nothing in it exists yet, and
+// nothing about it is asked of the server.
+const MAP_LOCKED = { id: "spoil", title: "Spoilers", state: "off for this world",
+  note: "Switched off for this world. Spoilers would show what nobody has found yet: places not visited, and caves no one has entered. Nobody is sent any of it." };
 // group: real = read from the save or reported by the server; tool = drawn by the page.
 // perm: the server sends the data only to who may see it (PERMS in main.py); this just hides the row.
 // Stage 2 adds a "spoil" group here (unvisited caves, and what is worked out from the seed) and a
@@ -33,10 +39,9 @@ const MAP_ICON = {
 };
 const MAP_COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
-function mapClampScale(s) { return Math.max(MAP_MIN_S, Math.min(MAP_MAX_S, s)); }
 // Which level of tiles to draw at `s` screen pixels a block: the most detailed one that is not
 // finer than the screen (level 0 is one pixel a block; each level above halves it).
-function mapLevel(s, levels) { let l = 0; while (l < levels && s * (2 << l) <= 1) l++; return l; }
+function mapLevel(s, levels) { let l = 0; while (l < levels && s * (2 << l) <= 1.0001) l++; return l; }
 // The tiles of a level that a view touches: {x0, x1, z0, z1, size} (size: blocks along a tile).
 function mapTilesInView(cx, cz, s, w, h, level) {
   const size = MAP_TILE << level;
@@ -46,24 +51,28 @@ function mapTilesInView(cx, cz, s, w, h, level) {
 function mapBearing(dx, dz) { return MAP_COMPASS[(Math.round(Math.atan2(dx, -dz) / (Math.PI / 4)) + 8) % 8]; }
 function mapFmt(n) { return Math.round(n).toLocaleString("en-US"); }
 // A place seen from another dimension: the Nether is the Overworld divided by 8. null: no way across.
-function mapConvert(p, from, to) {
+// `exact`: not rounded down to a whole block (for measuring; a block shown to someone is whole).
+function mapConvert(p, from, to, exact) {
   if (from === to) return { x: p.x, z: p.z };
-  if (from === "over" && to === "nether") return { x: Math.floor(p.x / 8), z: Math.floor(p.z / 8) };
+  if (from === "over" && to === "nether") return exact ? { x: p.x / 8, z: p.z / 8 } : { x: Math.floor(p.x / 8), z: Math.floor(p.z / 8) };
   if (from === "nether" && to === "over") return { x: p.x * 8, z: p.z * 8 };
   return null;
 }
 // The distance sign: its three lines for a start and an end in the dimension being looked at.
 function mapMeasure(o, t, dim) {
   const d = Math.hypot(t.x - o.x, t.z - o.z);
-  return { title: mapFmt(d) + " blocks " + mapBearing(t.x - o.x, t.z - o.z), route: o.name + " to " + t.name,
+  // Under half a block there is no direction to give.
+  return { title: d < 0.5 ? "Right here" : mapFmt(d) + " blocks " + mapBearing(t.x - o.x, t.z - o.z), route: o.name + " to " + t.name,
            other: dim === "over" ? mapFmt(d / 8) + " blocks through the Nether" : dim === "nether" ? mapFmt(d * 8) + " blocks in the Overworld" : "" };
 }
 // Layers offered in a dimension to someone with these permissions (`can` answers for one).
 function mapLayersFor(dim, can) { return MAP_LAYERS.filter((l) => l.dims.includes(dim) && (!l.perm || can(l.perm))); }
-// "Measure from": the players the visitor is shown, world spawn, a clicked point.
+// "Measure from": the players the visitor is shown, world spawn, a clicked point. Only starts
+// that have a place in `dim` (the End and the other two share no coordinates), so whichever is
+// chosen, a click measures.
 function mapOrigins(players, dim, hasSpawn) {
-  const out = players.map((p) => ({ id: "p:" + p.name, label: p.name + (p.dim !== dim ? " (in " + MAP_DIM_NAME[p.dim] + ")" : "") }));
-  if (hasSpawn) out.push({ id: "spawn", label: "World spawn" });
+  const out = players.filter((p) => mapConvert(p, p.dim, dim)).map((p) => ({ id: "p:" + p.name, label: p.name + (p.dim !== dim ? " (in " + MAP_DIM_NAME[p.dim] + ")" : "") }));
+  if (hasSpawn && dim !== "end") out.push({ id: "spawn", label: "World spawn" });
   out.push({ id: "point", label: "A point I click" });
   return out;
 }
@@ -71,11 +80,11 @@ function mapOrigins(players, dim, hasSpawn) {
 function mapOriginPos(origin, dim, players, spawn, point) {
   if (origin === "point") return point ? { x: point.x, z: point.z, name: "Clicked point" } : null;
   if (origin === "spawn") {
-    const c = spawn && mapConvert(spawn, "over", dim);
+    const c = spawn && mapConvert(spawn, "over", dim, true);
     return c ? { x: c.x, z: c.z, name: dim === "over" ? "World spawn" : "Spawn (÷8)" } : null;
   }
   const p = players.find((q) => "p:" + q.name === origin);
-  const c = p && mapConvert(p, p.dim, dim);
+  const c = p && mapConvert(p, p.dim, dim, true);
   if (!c) return null;
   return { x: c.x, z: c.z, name: p.name + (p.dim === dim ? "" : p.dim === "over" ? " (÷8)" : " (×8)") };
 }

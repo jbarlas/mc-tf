@@ -15,7 +15,7 @@ import unittest
 import zlib
 from datetime import datetime, timezone
 
-from helpers import FUNCTIONS, MOD_EMAIL, OWNER_EMAIL, ROOT, FakeCompute, FakeRequest, id_token, load_main
+from helpers import FUNCTIONS, MOD_EMAIL, OWNER_EMAIL, ROOT, FakeCompute, FakeRequest, id_token, load_agent, load_main
 
 if FUNCTIONS not in sys.path:
     sys.path.insert(0, FUNCTIONS)
@@ -26,6 +26,22 @@ SA = "page@test-project.iam.gserviceaccount.com"
 BUCKET = "exports-bkt"
 ROLES = ("friend", "moderator", "owner")
 NOT_FOUND = {"error": "Not found."}
+KINDS = {"png": "image/png", "json": "application/json"}
+POLICY_FIELDS = {"policy", "x-goog-algorithm", "x-goog-credential", "x-goog-date", "x-goog-signature"}
+
+
+def conditions(doc, kind):
+    """The conditions of one of the two signed policies in an upload policy document."""
+    policy = json.loads(base64.b64decode(doc[kind]["fields"]["policy"], validate=True))
+    assert set(policy) == {"expiration", "conditions"}, policy
+    return policy["conditions"]
+
+
+def key_rule(cond):
+    """The one rule about the object's name, or a failure if there isn't exactly one."""
+    rules = [c for c in cond if (isinstance(c, list) and "$key" in c) or (isinstance(c, dict) and "key" in c)]
+    assert len(rules) == 1 and rules[0][:2] == ["starts-with", "$key"] and len(rules[0]) == 3, rules
+    return rules[0][2]
 
 
 def chunk(kind, data):
@@ -76,75 +92,160 @@ def keys_of(v):
 
 class UploadPolicy(unittest.TestCase):
     NOW = 1766577600   # 2025-12-24T12:00:00Z
+    SIG = b"\x00\x01\xfe\xff" + bytes(range(16))
 
-    def make(self, **kw):
+    def make(self, world="world", **kw):
         self.signed = []
 
         def sign(data):
             self.signed.append(data)
-            return b"\x00\x01\xfe\xff" + bytes(range(16))
-        return maps.upload_policy(sign, SA, BUCKET, self.NOW, **kw)
+            return self.SIG + bytes([len(self.signed)])              # a different signature for each thing signed
+        return maps.upload_policy(sign, SA, BUCKET, world, self.NOW, **kw)
 
-    def test_the_policy_allows_uploads_under_maps_and_nothing_else(self):
+    def test_the_document(self):
         doc = self.make()
-        policy = json.loads(base64.b64decode(doc["fields"]["policy"], validate=True))
-        self.assertEqual(set(policy), {"expiration", "conditions"})
-        cond = policy["conditions"]
-        self.assertIn({"bucket": BUCKET}, cond)
-        self.assertIn(["starts-with", "$key", "maptiles/"], cond)
-        self.assertIn(["content-length-range", 1, maps.MAX_TILE_BYTES], cond)
-        self.assertIn({"x-goog-algorithm": "GOOG4-RSA-SHA256"}, cond)
-        self.assertIn({"x-goog-credential": f"{SA}/20251224/auto/storage/goog4_request"}, cond)
-        self.assertIn({"x-goog-date": "20251224T120000Z"}, cond)
-        self.assertEqual(len(cond), 6)   # those and no more
-        # One bucket, one key rule, and that rule is the maptiles/ prefix: no other prefix, no wildcard.
-        self.assertEqual([c for c in cond if isinstance(c, dict) and "bucket" in c], [{"bucket": BUCKET}])
-        self.assertEqual([c for c in cond if isinstance(c, list) and "$key" in c], [["starts-with", "$key", "maptiles/"]])
-        self.assertEqual([c for c in cond if isinstance(c, list) and c[0] == "starts-with"], [["starts-with", "$key", "maptiles/"]])
-        # A POST policy can only create objects. Nothing in it names another verb, an ACL,
-        # a redirect or another folder of the bucket.
-        text = json.dumps(policy).lower()
-        for word in ("get", "read", "list", "delete", "acl", "exports/", "logs/", "redirect", "public", "$bucket"):
-            self.assertNotIn(word, text, word)
+        self.assertEqual(set(doc), {"v", "bucket", "world", "prefix", "exp", "png", "json"})
+        self.assertEqual({k: doc[k] for k in ("v", "bucket", "world", "prefix")},
+                         {"v": 2, "bucket": BUCKET, "world": "world", "prefix": "maptiles/world/"})
+        for kind, ctype in KINDS.items():
+            self.assertEqual(set(doc[kind]), {"type", "max_bytes", "fields"}, kind)
+            self.assertEqual((doc[kind]["type"], doc[kind]["max_bytes"]), (ctype, 1_000_000), kind)
+            self.assertEqual(set(doc[kind]["fields"]), POLICY_FIELDS, kind)
+        self.assertEqual((maps.MAX_TILE_BYTES, maps.MAX_JSON_BYTES), (1_000_000, 1_000_000))
+        self.assertEqual(maps.UPLOAD_KINDS, {"png": ("image/png", 1_000_000), "json": ("application/json", 1_000_000)})
+        self.assertNotIn("fields", doc)                              # no policy for "anything": only the two kinds
+        self.assertNotIn("max_bytes", doc)
+        self.assertLess(len(json.dumps(doc, separators=(",", ":"), sort_keys=True)), 8000)   # it goes into metadata as JSON
+
+    def test_each_policy_allows_one_type_in_the_worlds_folder_and_nothing_else(self):
+        doc = self.make()
+        for kind, ctype in KINDS.items():
+            cond = conditions(doc, kind)
+            self.assertEqual(cond, [
+                {"bucket": BUCKET},
+                ["starts-with", "$key", "maptiles/world/"],
+                {"Content-Type": ctype},
+                ["content-length-range", 1, 1_000_000],
+                {"x-goog-algorithm": "GOOG4-RSA-SHA256"},
+                {"x-goog-credential": f"{SA}/20251224/auto/storage/goog4_request"},
+                {"x-goog-date": "20251224T120000Z"},
+            ], kind)                                                  # those and no more
+            # The type is an exact match (an object, not a starts-with), and there is one of it.
+            types = [c for c in cond if "Content-Type" in c or "$Content-Type" in c or "content-type" in json.dumps(c).lower()]
+            self.assertEqual(types, [{"Content-Type": ctype}], kind)
+            self.assertEqual([c for c in cond if isinstance(c, list) and c[0] == "starts-with"],
+                             [["starts-with", "$key", "maptiles/world/"]], kind)   # the only prefix rule is the key's
+            self.assertEqual([c for c in cond if isinstance(c, dict) and "bucket" in c], [{"bucket": BUCKET}], kind)
+            # A POST policy can only create objects. Nothing in it names another verb, an ACL,
+            # a redirect or another folder of the bucket.
+            text = json.dumps(cond).lower()
+            for word in ("get", "read", "list", "delete", "acl", "exports/", "logs/", "redirect", "public", "$bucket"):
+                self.assertNotIn(word, text, (kind, word))
+        self.assertNotIn("image/png", json.dumps(conditions(doc, "json")))
+        self.assertNotIn("application/json", json.dumps(conditions(doc, "png")))
+
+    def test_the_key_prefix_is_that_worlds_own_folder(self):
+        for world in ("world", "second", "a1", "my-world-2", "x" * 32):
+            doc = self.make(world)
+            self.assertEqual((doc["world"], doc["prefix"]), (world, f"maptiles/{world}/"))
+            for kind in KINDS:
+                prefix = key_rule(conditions(doc, kind))
+                self.assertEqual(prefix, f"maptiles/{world}/", (world, kind))
+                self.assertEqual(prefix, maps.PREFIX + world + "/")
+                self.assertNotEqual(prefix, "maptiles/")             # not the folder of every world
+                # Its own objects are inside; another world's, and the rest of the bucket, are not.
+                self.assertTrue(maps.object_name(world, "map.json").startswith(prefix))
+                self.assertTrue(maps.object_name(world, "markers.json").startswith(prefix))
+                self.assertTrue(f"maptiles/{world}/over/0/0_0.png".startswith(prefix))
+                for other in ("other", world + "2", world + "-b", world[:-1], "world-two"):
+                    if other != world:
+                        self.assertFalse(f"maptiles/{other}/map.json".startswith(prefix), (world, other))
+                        self.assertFalse(f"maptiles/{other}/over/0/0_0.png".startswith(prefix), (world, other))
+                for key in ("maptiles/map.json", "maptiles/", f"maptiles/{world}", f"exports/{world}/x.png",
+                            f"logs/{world}/map.json", f"{world}/map.json", f"/maptiles/{world}/map.json"):
+                    self.assertFalse(key.startswith(prefix), (world, key))
+        self.assertEqual(self.make("second")["png"]["fields"]["policy"] == self.make("world")["png"]["fields"]["policy"], False)
+
+    def test_a_world_whose_name_begins_with_anothers_is_still_outside(self):
+        # The folder's closing slash is in the prefix: "world" does not open "world2/" or "world-nether/".
+        prefix = key_rule(conditions(self.make("world"), "png"))
+        self.assertTrue(prefix.endswith("/"))
+        for key in ("maptiles/world2/map.json", "maptiles/world-nether/over/0/0_0.png", "maptiles/worldmap.json"):
+            self.assertFalse(key.startswith(prefix), key)
+
+    def test_a_bad_world_name_is_refused(self):
+        for world in ("", "a", "World", "-world", "wor ld", "world/", "a/b", "..", "../exports", "world\n", "x" * 33,
+                      "w\u00f6rld", "*", "world/../other"):
+            with self.assertRaises(AssertionError, msg=world):
+                self.make(world)
+            self.assertEqual(self.signed, [], world)                  # and nothing was signed for it
+        for world in (None, 5, ["world"], b"world"):
+            with self.assertRaises((AssertionError, TypeError), msg=world):
+                self.make(world)
+            self.assertEqual(self.signed, [], world)
 
     def test_expiry(self):
         doc = self.make()
-        policy = json.loads(base64.b64decode(doc["fields"]["policy"]))
         want = self.NOW + maps.POLICY_SECONDS
+        self.assertEqual(maps.POLICY_SECONDS, 2 * 86400)
         self.assertEqual(doc["exp"], want)
-        self.assertEqual(policy["expiration"], datetime.fromtimestamp(want, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        text = datetime.fromtimestamp(want, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(text, "2025-12-26T12:00:00Z")
+        for kind in KINDS:                                            # both end together, at what the document says
+            self.assertEqual(json.loads(base64.b64decode(doc[kind]["fields"]["policy"]))["expiration"], text, kind)
         self.assertLessEqual(maps.POLICY_SECONDS, 7 * 86400)   # Cloud Storage refuses a longer V4 policy
         short = self.make(seconds=60)
         self.assertEqual(short["exp"], self.NOW + 60)
-        self.assertEqual(json.loads(base64.b64decode(short["fields"]["policy"]))["expiration"], "2025-12-24T12:01:00Z")
+        for kind in KINDS:
+            self.assertEqual(json.loads(base64.b64decode(short[kind]["fields"]["policy"]))["expiration"], "2025-12-24T12:01:00Z")
         self.assertEqual(self.make(seconds=7 * 86400)["exp"], self.NOW + 7 * 86400)
         for seconds in (7 * 86400 + 1, 30 * 86400, 0, -5):
             with self.assertRaises(AssertionError):
                 self.make(seconds=seconds)
         # A clock with fractions gives the same whole-second answer.
-        self.assertEqual(maps.upload_policy(lambda b: b"", SA, BUCKET, self.NOW + 0.9)["exp"], want)
+        self.assertEqual(maps.upload_policy(lambda b: b"", SA, BUCKET, "world", self.NOW + 0.9)["exp"], want)
 
-    def test_size_limit(self):
-        doc = self.make(max_bytes=1234)
-        self.assertEqual(doc["max_bytes"], 1234)
-        self.assertIn(["content-length-range", 1, 1234], json.loads(base64.b64decode(doc["fields"]["policy"]))["conditions"])
-        for size in (0, -1, 10**8 + 1):
-            with self.assertRaises(AssertionError):
-                self.make(max_bytes=size)
-
-    def test_the_signature_is_over_the_policy_bytes(self):
+    def test_size_limits(self):
         doc = self.make()
-        f = doc["fields"]
-        self.assertEqual(self.signed, [f["policy"].encode()])   # signed once, exactly what is sent
-        self.assertEqual(f["x-goog-signature"], (b"\x00\x01\xfe\xff" + bytes(range(16))).hex())
-        self.assertRegex(f["x-goog-signature"], r"^[0-9a-f]+\Z")
-        self.assertEqual(set(f), {"policy", "x-goog-algorithm", "x-goog-credential", "x-goog-date", "x-goog-signature"})
-        self.assertEqual((f["x-goog-algorithm"], f["x-goog-credential"], f["x-goog-date"]),
-                         ("GOOG4-RSA-SHA256", f"{SA}/20251224/auto/storage/goog4_request", "20251224T120000Z"))
-        self.assertEqual({k: doc[k] for k in ("v", "bucket", "prefix", "max_bytes")},
-                         {"v": 1, "bucket": BUCKET, "prefix": "maptiles/", "max_bytes": maps.MAX_TILE_BYTES})
-        self.assertEqual(set(doc), {"v", "bucket", "prefix", "max_bytes", "exp", "fields"})
+        for kind, limit in (("png", maps.MAX_TILE_BYTES), ("json", maps.MAX_JSON_BYTES)):
+            self.assertEqual(doc[kind]["max_bytes"], limit)
+            ranges = [c for c in conditions(doc, kind) if isinstance(c, list) and c[0] == "content-length-range"]
+            self.assertEqual(ranges, [["content-length-range", 1, limit]], kind)   # one range, from one byte up
+            self.assertLessEqual(limit, 1_000_000)
+        with self.assertRaises(TypeError):                           # the caller can no longer ask for more
+            self.make(max_bytes=10**8)
+
+    def test_each_signature_is_over_its_own_policy_bytes(self):
+        doc = self.make()
+        png, js = doc["png"]["fields"], doc["json"]["fields"]
+        self.assertNotEqual(png["policy"], js["policy"])
+        self.assertEqual(sorted(self.signed), sorted([png["policy"].encode(), js["policy"].encode()]))   # twice, exactly what is sent
+        for f in (png, js):
+            n = self.signed.index(f["policy"].encode()) + 1
+            self.assertEqual(f["x-goog-signature"], (self.SIG + bytes([n])).hex())
+            self.assertRegex(f["x-goog-signature"], r"^[0-9a-f]+\Z")
+            self.assertEqual(set(f), POLICY_FIELDS)
+            self.assertEqual((f["x-goog-algorithm"], f["x-goog-credential"], f["x-goog-date"]),
+                             ("GOOG4-RSA-SHA256", f"{SA}/20251224/auto/storage/goog4_request", "20251224T120000Z"))
+        self.assertNotEqual(png["x-goog-signature"], js["x-goog-signature"])
         json.dumps(doc)   # goes into metadata as JSON
+
+    def test_the_vm_accepts_what_the_page_writes(self):
+        """mc-agent checks the document again by its own rules: the two sides must agree."""
+        agent = load_agent()
+        doc = maps.upload_policy(lambda data: bytes(range(256)), SA, "test-project-mc-maps", "second", self.NOW)
+        got = agent.parse_map_policy(json.dumps(doc, separators=(",", ":"), sort_keys=True), self.NOW)
+        self.assertEqual(got, {"bucket": "test-project-mc-maps", "world": "second",
+                               "png": {"type": "image/png", "max_bytes": 1_000_000, "fields": doc["png"]["fields"]},
+                               "json": {"type": "application/json", "max_bytes": 1_000_000, "fields": doc["json"]["fields"]}})
+        self.assertEqual(agent.MAP_TYPES, {k: v[0] for k, v in maps.UPLOAD_KINDS.items()})
+        self.assertEqual(agent.MAP_FILE_MAX, max(v[1] for v in maps.UPLOAD_KINDS.values()))
+        self.assertIsNotNone(agent.parse_map_policy(json.dumps(doc), self.NOW + maps.POLICY_SECONDS - 61))
+        self.assertIsNone(agent.parse_map_policy(json.dumps(doc), self.NOW + maps.POLICY_SECONDS))
+        # And what the VM sends is what the policy asks for: the key in the folder, the exact type.
+        body = agent.post_body(got["png"]["fields"], "maptiles/second/over/0/0_0.png", got["png"]["type"], b"x", "mcmapB")
+        self.assertIn(b'name="Content-Type"\r\n\r\nimage/png\r\n', body)
+        self.assertIn(b'name="key"\r\n\r\n' + key_rule(conditions(doc, "png")).encode(), body)
 
 
 class ObjectNames(unittest.TestCase):
@@ -1254,6 +1355,27 @@ class StatusMap(PageBase):
 # --------------------------------------------------------------------------
 
 class StartHandsOverThePolicy(PageBase):
+    def set_world(self, world):
+        for i in self.api.inst["metadata"]["items"]:
+            if i["key"] == "mc-config":
+                i["value"] = json.dumps(dict(json.loads(i["value"]), world=world))
+
+    def set_policy(self, change):
+        """Change the stored mc-map document (a function on the parsed one, or raw text)."""
+        for i in self.api.inst["metadata"]["items"]:
+            if i["key"] == "mc-map":
+                if isinstance(change, str):
+                    i["value"] = change
+                else:
+                    doc = json.loads(i["value"])
+                    out = change(doc)
+                    i["value"] = json.dumps(doc if out is None else out)
+
+    def start_again(self, role="owner"):
+        self.api.inst["status"] = "TERMINATED"
+        code, out = self.post("/api/start", role)
+        self.assertEqual(code, 200, out)
+
     def test_a_start_writes_the_upload_policy(self):
         for role in ROLES:
             self.load()
@@ -1261,58 +1383,134 @@ class StartHandsOverThePolicy(PageBase):
             code, out = self.post("/api/start", role)
             self.assertEqual(code, 200, out)
             doc = json.loads(self.api.meta("mc-map"))
-            self.assertEqual(set(doc), {"v", "bucket", "prefix", "max_bytes", "exp", "fields"})
-            self.assertEqual((doc["v"], doc["bucket"], doc["prefix"], doc["max_bytes"]),
-                             (1, BUCKET, "maptiles/", self.main.maps.MAX_TILE_BYTES))
+            self.assertEqual(set(doc), {"v", "bucket", "world", "prefix", "exp", "png", "json"})
+            self.assertEqual((doc["v"], doc["bucket"], doc["world"], doc["prefix"]), (2, BUCKET, "world", "maptiles/world/"))
             self.assertTrue(before - 1 + maps.POLICY_SECONDS <= doc["exp"] <= time.time() + maps.POLICY_SECONDS)
-            self.assertLessEqual(doc["exp"] - before, 7 * 86400)
-            policy = json.loads(base64.b64decode(doc["fields"]["policy"]))
-            self.assertIn({"bucket": BUCKET}, policy["conditions"])
-            self.assertIn(["starts-with", "$key", "maptiles/"], policy["conditions"])
-            self.assertIn(["content-length-range", 1, maps.MAX_TILE_BYTES], policy["conditions"])
+            self.assertLessEqual(doc["exp"] - before, 2 * 86400)
             day = time.strftime("%Y%m%d", time.gmtime(doc["exp"] - maps.POLICY_SECONDS))
-            self.assertEqual(doc["fields"]["x-goog-credential"], f"{SA}/{day}/auto/storage/goog4_request")
-            # Signed by the page's own account, over exactly the policy that is handed over.
-            self.assertEqual(self.signed, [doc["fields"]["policy"].encode()])
-            self.assertEqual(doc["fields"]["x-goog-signature"], "abcd")
+            for kind, ctype in KINDS.items():
+                self.assertEqual((doc[kind]["type"], doc[kind]["max_bytes"]), (ctype, 1_000_000))
+                cond = conditions(doc, kind)
+                self.assertIn({"bucket": BUCKET}, cond)
+                self.assertEqual(key_rule(cond), "maptiles/world/")
+                self.assertIn({"Content-Type": ctype}, cond)
+                self.assertIn(["content-length-range", 1, 1_000_000], cond)
+                self.assertEqual(doc[kind]["fields"]["x-goog-credential"], f"{SA}/{day}/auto/storage/goog4_request")
+                self.assertEqual(doc[kind]["fields"]["x-goog-signature"], "abcd")
+            # Signed by the page's own account, over exactly the two policies that are handed over.
+            self.assertEqual(len(self.signed), 2)
+            self.assertEqual(sorted(self.signed), sorted(doc[kind]["fields"]["policy"].encode() for kind in KINDS))
             # In place before the VM is started, and nothing else in the metadata was disturbed.
             tails = [c[1] for c in self.api.calls if c[0] == "POST"]
             self.assertLess(tails.index("/setMetadata"), tails.index("/start"))
             self.assertEqual(json.loads(self.api.meta("mc-config")), SECOND)
             self.assertEqual(self.api.meta("startup-script"), "#!/bin/bash\necho hi")
             self.assertIsNone(self.api.meta("mc-wake"))
+            # Stored compactly, as the agent reads it.
+            self.assertEqual(self.api.meta("mc-map"), json.dumps(doc, separators=(",", ":"), sort_keys=True))
+
+    def test_the_policy_is_for_the_world_being_started(self):
+        self.set_world("second")
+        self.assertEqual(self.post("/api/start", "friend")[0], 200)
+        doc = json.loads(self.api.meta("mc-map"))
+        self.assertEqual((doc["v"], doc["world"], doc["prefix"]), (2, "second", "maptiles/second/"))
+        for kind in KINDS:
+            prefix = key_rule(conditions(doc, kind))
+            self.assertEqual(prefix, "maptiles/second/")
+            self.assertFalse("maptiles/world/map.json".startswith(prefix))   # the other world's map is out of its reach
+        self.assertNotIn("maptiles/world/", base64.b64decode(doc["png"]["fields"]["policy"]).decode())
+        self.assertEqual(len(self.signed), 2)
+
+    def test_the_vm_accepts_the_policy_start_writes(self):
+        self.main.sign_blob = lambda payload: self.signed.append(payload) or bytes(range(256))
+        self.post("/api/start", "owner")
+        raw = self.api.meta("mc-map")
+        doc = json.loads(raw)
+        got = load_agent().parse_map_policy(raw, time.time())
+        self.assertEqual((got["bucket"], got["world"]), (BUCKET, "world"))
+        for kind, ctype in KINDS.items():
+            self.assertEqual(got[kind], {"type": ctype, "max_bytes": 1_000_000, "fields": doc[kind]["fields"]})
 
     def test_the_policy_is_not_sent_to_the_browser(self):
         code, out = self.post("/api/start", "owner")
         doc = json.loads(self.api.meta("mc-map"))
         text = json.dumps(out)
-        for secret in (doc["fields"]["policy"], doc["fields"]["x-goog-signature"] + '"', "x-goog", "goog4_request", SA, BUCKET):
-            self.assertNotIn(secret, text)
+        for kind in KINDS:
+            f = doc[kind]["fields"]
+            for secret in (f["policy"], f["x-goog-signature"] + '"', "x-goog", "goog4_request", SA, BUCKET):
+                self.assertNotIn(secret, text)
         for role in ROLES:
             for path in ("/api/status", "/api/map"):
                 text = json.dumps(self.get(path, role)[1])
-                for secret in (doc["fields"]["policy"], "x-goog", SA, BUCKET):
+                for secret in (doc["png"]["fields"]["policy"], doc["json"]["fields"]["policy"], "x-goog", SA, BUCKET):
                     self.assertNotIn(secret, text, (role, path))
 
-    def test_a_policy_with_days_left_is_kept_and_an_old_one_replaced(self):
+    def test_a_policy_with_most_of_its_life_left_is_kept(self):
         self.post("/api/start", "owner")
-        self.api.inst["status"] = "TERMINATED"
+        self.assertEqual(len(self.signed), 2)
+        first = self.api.meta("mc-map")
+        for role in ROLES:
+            self.start_again(role)
+        self.assertEqual(len(self.signed), 2)        # still good: Start doesn't sign or write again
+        self.assertEqual(self.api.meta("mc-map"), first)
+        self.assertEqual(self.api.wrote("mc-map"), 1)
+        # Just over half its life left (a day and a bit of two days): still kept.
+        self.set_policy(lambda d: d.update(exp=int(time.time()) + maps.POLICY_SECONDS // 2 + 60))
+        kept = self.api.meta("mc-map")
+        self.start_again()
+        self.assertEqual((len(self.signed), self.api.meta("mc-map")), (2, kept))
+
+    def test_a_policy_that_will_not_do_is_replaced(self):
+        half = maps.POLICY_SECONDS // 2
+        self.assertEqual(half, 86400)
+        v1 = {"v": 1, "bucket": BUCKET, "prefix": "maptiles/", "max_bytes": 2_000_000, "exp": int(time.time()) + 6 * 86400,
+              "fields": {"policy": "eA==", "x-goog-signature": "abcd"}}
+        cases = {
+            "half its life gone": lambda d: d.update(exp=int(time.time()) + half - 60),
+            "exactly half left": lambda d: d.update(exp=int(time.time()) + half - 1),
+            "expired": lambda d: d.update(exp=int(time.time()) - 5),
+            "no expiry": lambda d: d.pop("exp") and None,
+            "an expiry that is not a number": lambda d: d.update(exp="%d" % (time.time() + 2 * 86400)),
+            "another bucket": lambda d: d.update(bucket="another"),
+            "another world": lambda d: d.update(world="second", prefix="maptiles/second/"),
+            "no world": lambda d: d.pop("world") and None,
+            "the old version": lambda d: v1,
+            "the old version with days left and this world": lambda d: dict(v1, world="world"),
+            "version 2 as text": lambda d: d.update(v="2"),
+            "version 3": lambda d: d.update(v=3),
+            "not json": "{not json",
+            "not an object": "[2]",
+            "null": "null",
+            "empty": "",
+        }
         self.post("/api/start", "owner")
-        self.assertEqual(len(self.signed), 1)        # still good for days: Start doesn't sign or write again
-        # Past half its life (or for another bucket, or unreadable): a new one takes its place.
-        for stale in (lambda d: d.update(exp=int(time.time()) + 86400), lambda d: d.update(bucket="another"), None):
-            before = len(self.signed)
-            for i in self.api.inst["metadata"]["items"]:
-                if i["key"] == "mc-map":
-                    doc = json.loads(i["value"])
-                    i["value"] = "{not json" if stale is None else (stale(doc), json.dumps(doc))[1]
-            self.api.inst["status"] = "TERMINATED"
-            self.post("/api/start", "owner")
-            self.assertEqual(len(self.signed), before + 1)
-            doc = json.loads(self.api.meta("mc-map"))
-            self.assertEqual(doc["bucket"], BUCKET)
-            self.assertGreater(doc["exp"] - time.time(), 5 * 86400)
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.start_again()                   # a good one is in place, and kept
+                before = len(self.signed)
+                self.start_again()
+                self.assertEqual(len(self.signed), before)
+                self.set_policy(change)
+                self.start_again()
+                self.assertEqual(len(self.signed), before + 2)       # two fresh signatures
+                doc = json.loads(self.api.meta("mc-map"))
+                self.assertEqual((doc["v"], doc["bucket"], doc["world"], doc["prefix"]), (2, BUCKET, "world", "maptiles/world/"))
+                self.assertGreater(doc["exp"] - time.time(), maps.POLICY_SECONDS - 60)
+                self.assertEqual(set(doc), {"v", "bucket", "world", "prefix", "exp", "png", "json"})
         self.assertEqual([i["key"] for i in self.api.inst["metadata"]["items"]].count("mc-map"), 1)
+
+    def test_a_world_switch_between_sessions_gets_its_own_policy(self):
+        self.post("/api/start", "owner")
+        self.assertEqual(json.loads(self.api.meta("mc-map"))["world"], "world")
+        self.set_world("second")
+        self.start_again("friend")
+        doc = json.loads(self.api.meta("mc-map"))
+        self.assertEqual((doc["world"], doc["prefix"], len(self.signed)), ("second", "maptiles/second/", 4))
+        self.start_again("friend")                   # and that one is kept for the next start on it
+        self.assertEqual(len(self.signed), 4)
+        self.set_world("world")                      # back again: the first world's policy is long gone
+        self.start_again("friend")
+        self.assertEqual((json.loads(self.api.meta("mc-map"))["world"], len(self.signed)), ("world", 6))
 
     def test_without_the_map_set_up_nothing_is_signed_or_written(self):
         for env in ({"EXPORT_BUCKET": ""}, {"PAGE_SA": ""}):
@@ -1445,13 +1643,33 @@ class StartWakesTheServer(PageBase):
         self.assertEqual(self.main.parse_wake(None), 0)
         self.assertEqual(self.main.parse_wake('{"v":1,"at":1700000000}'), 1700000000)
 
+    def forget_wake(self):
+        self.api.inst["metadata"]["items"] = [i for i in self.api.inst["metadata"]["items"] if i["key"] != "mc-wake"]
+
+    def test_pressing_again_while_already_asked_costs_a_friend_nothing(self):
+        self.down()
+        for i in range(self.main.MAX_STARTS_PER_HOUR + 3):           # one request, pressed many times inside 30 s
+            code, out = self.post("/api/start", "friend")
+            self.assertEqual((code, out["waking"]), (200, True), i)
+        self.assertEqual(len(self.main._starts), 1)                  # counted once
+        self.assertEqual(self.api.wrote("mc-wake"), 1)
+        # Even with the allowance used up: the request is already there, the press changes nothing.
+        self.main._starts[:] = [time.time()] * self.main.MAX_STARTS_PER_HOUR
+        self.assertEqual(self.post("/api/start", "friend")[0], 200)
+        self.assertEqual(self.api.wrote("mc-wake"), 1)
+        self.forget_wake()                                           # a new request is refused
+        self.assertEqual(self.post("/api/start", "friend")[0], 429)
+        self.assertIsNone(self.wake())
+
     def test_the_friend_hourly_cap_applies(self):
         self.down()
         cap = self.main.MAX_STARTS_PER_HOUR
         self.assertEqual(cap, 4)
-        for i in range(cap):
+        for i in range(cap):                         # each one a new request to wake (the last is no longer fresh)
+            self.forget_wake()
             self.assertEqual(self.post("/api/start", "friend")[0], 200, i)
-        self.api.inst["metadata"]["items"] = [i for i in self.api.inst["metadata"]["items"] if i["key"] != "mc-wake"]
+            self.assertEqual(len(self.main._starts), i + 1)
+        self.forget_wake()
         code, out = self.post("/api/start", "friend")
         self.assertEqual(code, 429)
         self.assertRegex(out["error"], r"^The server has been started 4 times in the last hour\.")
@@ -1465,6 +1683,66 @@ class StartWakesTheServer(PageBase):
         # An hour on, a friend may again.
         self.main._starts[:] = [t - 3601 for t in self.main._starts]
         self.assertEqual(self.post("/api/start", "friend")[0], 200)
+
+    def test_the_budget_lock_stops_a_wake_by_anyone_but_the_owner(self):
+        refusal = {"error": "Monthly budget reached; the owner has to start it."}
+        self.assertEqual(self.main.LOCK_LABEL, "mc-budget-lock")
+        self.assertEqual({r for r in ROLES if self.main.may(r, "budget.override")}, {"owner"})
+        for role in ("friend", "moderator"):
+            self.down(map={"state": "drawing", "at": 5})
+            self.api.inst["labels"] = {"mc-budget-lock": "true"}
+            code, out = self.post("/api/start", role)
+            self.assertEqual((code, out["error"]), (403, refusal["error"]), role)
+            self.assertFalse({"waking", "status", "message", "retry_at"} & set(out), role)
+            self.assertIsNone(self.wake(), role)                     # nothing asked of the agent
+            self.assertEqual(self.api.wrote("mc-wake"), 0)
+            self.assertFalse(any(c[1] in ("/setMetadata", "/start", "/setLabels") for c in self.api.calls), role)
+            self.assertEqual(self.main._starts, [], role)            # and it isn't counted as a start
+            self.assertEqual(self.signed, [])
+
+    def test_the_owner_can_wake_through_the_budget_lock(self):
+        self.down(map={"state": "drawing", "at": 5})
+        self.api.inst["labels"] = {"mc-budget-lock": "true"}
+        before = int(time.time())
+        code, out = self.post("/api/start", "owner")
+        self.assertEqual((code, out["waking"], out["message"]), (200, True, "Starting the server again."))
+        self.assertTrue(before <= self.wake()["at"] <= int(time.time()))
+        self.assertEqual(self.api.wrote("mc-wake"), 1)
+        self.assertFalse(any(c[1] == "/start" for c in self.api.calls))
+        # The owner having asked doesn't open it for anyone else, inside the 30 seconds or after.
+        at = self.api.meta("mc-wake")
+        for role in ("friend", "moderator"):
+            self.assertEqual(self.post("/api/start", role)[0], 403, role)
+        self.assertEqual((self.api.meta("mc-wake"), self.api.wrote("mc-wake")), (at, 1))
+
+    def test_the_budget_lock_comes_before_the_hourly_cap(self):
+        self.down()
+        self.api.inst["labels"] = {"mc-budget-lock": "true"}
+        self.main._starts[:] = [time.time()] * self.main.MAX_STARTS_PER_HOUR
+        code, out = self.post("/api/start", "friend")
+        self.assertEqual((code, out["error"]), (403, "Monthly budget reached; the owner has to start it."))
+        self.assertNotIn("retry_at", out)
+        self.assertEqual(len(self.main._starts), self.main.MAX_STARTS_PER_HOUR)
+
+    def test_only_a_set_lock_counts(self):
+        for labels in ({}, {"mc-budget-lock": "false"}, {"mc-budget-lock": ""}, {"other": "true"}, None):
+            for role in ROLES:
+                self.down()
+                if labels is None:
+                    self.api.inst.pop("labels", None)
+                else:
+                    self.api.inst["labels"] = dict(labels)
+                code, out = self.post("/api/start", role)
+                self.assertEqual((code, out.get("waking")), (200, True), (labels, role))
+                self.assertIsNotNone(self.wake())
+
+    def test_the_lock_does_not_turn_already_running_into_a_refusal(self):
+        for role in ROLES:
+            self.load(status="RUNNING")
+            self.api.inst["labels"] = {"mc-budget-lock": "true"}
+            self.api.guest = state(time.time())                      # the server is up: nothing to wake
+            code, out = self.post("/api/start", role)
+            self.assertEqual((code, out["message"]), (200, "Already running."), role)
 
     def test_never_a_cooldown_wait_for_a_wake(self):
         # The VM was started a moment ago (inside START_COOLDOWN): a friend can still wake the server.

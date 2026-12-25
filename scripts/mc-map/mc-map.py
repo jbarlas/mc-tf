@@ -40,6 +40,7 @@ import io
 import json
 import os
 import re
+import signal
 import stat
 import struct
 import sys
@@ -56,7 +57,10 @@ MAX_TILES = 4000                # per dimension, level 0
 MAX_MARKERS = 500               # per kind and dimension
 WORLD_LIMIT = 30_000_000
 DIMS = ("over", "nether", "end")
-REGION_RE = re.compile(r"^r\.(-?[0-9]{1,6})\.(-?[0-9]{1,6})\.mca\Z")
+# One spelling for each region (no -0, no leading zeros), and none beyond the world's border.
+REGION_RE = re.compile(r"^r\.(0|-?[1-9][0-9]{0,4})\.(0|-?[1-9][0-9]{0,4})\.mca\Z")
+MAX_REGION = 58594              # 30,000,000 blocks / 512
+REGION_SECONDS = 30             # a region file that takes longer than this is given up (a real one: under a second)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}\Z")
 
 
@@ -71,6 +75,26 @@ _UNPACK = {1: struct.Struct(">b"), 2: struct.Struct(">h"), 3: struct.Struct(">i"
 _INT = struct.Struct(">i")
 _USHORT = struct.Struct(">H")
 MAX_DEPTH = 48
+MAX_LIST = 4096                 # items of a list that is kept (sections, a palette, a section's POI records)
+MAX_NODES = 400_000             # tags stepped through in one chunk, kept or not (a real chunk: a few thousand)
+_nodes = [0]                    # what is left of that for the chunk being read
+_until = [None]                 # the clock: when the work in hand must stop (time.monotonic())
+
+
+class OutOfTime(Exception):
+    """The time for this region, or for the whole run, is up. (Not an NBT error: it is not swallowed
+    as a bad chunk, it ends the region.)"""
+
+
+def check_time():
+    if _until[0] is not None and time.monotonic() > _until[0]:
+        raise OutOfTime()
+
+
+def _spend(n):
+    _nodes[0] -= n
+    if _nodes[0] < 0:
+        raise NbtError("too many tags")
 
 
 class NbtError(ValueError):
@@ -115,6 +139,7 @@ def _skip(buf, pos, tag, depth):
             return pos + n * size
         if et == 0:
             raise NbtError("list of nothing")
+        _spend(n)
         for _ in range(n):
             pos = _skip(buf, pos, et, depth + 1)
         return pos
@@ -123,6 +148,7 @@ def _skip(buf, pos, tag, depth):
             t = buf[pos]
             if t == 0:
                 return pos + 1
+            _spend(1)
             pos += 3 + _USHORT.unpack_from(buf, pos + 1)[0]
             pos = _skip(buf, pos, t, depth + 1)
     raise NbtError("unknown tag")
@@ -154,8 +180,9 @@ def _read(buf, pos, tag, spec, depth):
         et = buf[pos]
         n = _INT.unpack_from(buf, pos + 1)[0]
         pos += 5
-        if n > len(buf):
-            raise NbtError("bad list")
+        if n > MAX_LIST:               # before anything is built
+            raise NbtError("list too long")
+        _spend(max(n, 0))
         inner = spec[0] if isinstance(spec, list) else True
         out = []
         for _ in range(max(n, 0)):
@@ -171,6 +198,7 @@ def _read(buf, pos, tag, spec, depth):
             t = buf[pos]
             if t == 0:
                 return out, pos + 1
+            _spend(1)
             n = _USHORT.unpack_from(buf, pos + 1)[0]
             name = buf[pos + 3:pos + 3 + n]
             pos += 3 + n
@@ -179,6 +207,8 @@ def _read(buf, pos, tag, spec, depth):
                 continue
             key = name.decode("utf-8", "replace") if len(name) <= 64 else None
             want = keys.get(key) if key is not None else None
+            if want is None and key is not None:
+                want = keys.get("*")         # a spec for "any name" (the sections of a POI chunk are named by number)
             if want is None:
                 pos = _skip(buf, pos, t, depth + 1)
             else:
@@ -191,6 +221,7 @@ def nbt_load(buf, spec):
     if len(buf) < 3 or buf[0] != 10:
         raise NbtError("not a compound")
     pos = 3 + _USHORT.unpack_from(buf, 1)[0]
+    _nodes[0] = MAX_NODES
     value, _ = _read(buf, pos, 10, spec, 0)
     return value
 
@@ -199,7 +230,8 @@ CHUNK_SPEC = {"Status": True, "xPos": True, "zPos": True, "yPos": True, "Inhabit
               "Heightmaps": {"WORLD_SURFACE": True, "OCEAN_FLOOR": True},
               "sections": [{"Y": True, "block_states": {"palette": [{"Name": True}], "data": True}}]}
 INHABITED_SPEC = {"Status": True, "xPos": True, "zPos": True, "InhabitedTime": True}
-POI_SPEC = {"Sections": True}
+# Only each record's place and kind: the rest of a POI chunk is skipped, not built in memory.
+POI_SPEC = {"Sections": {"*": {"Records": [{"pos": True, "type": True}]}}}
 # level.dat: the spawn point, and nothing else. The seed (WorldGenSettings) is never read.
 LEVEL_SPEC = {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True}}
 
@@ -238,23 +270,41 @@ def read_file(path, limit=MAX_REGION_BYTES):
         os.close(fd)
 
 
-def region_chunks(buf):
-    """Yield (x, z, nbt bytes) for every chunk stored in a region file (x, z are 0..31)."""
+def region_chunks(buf, stats=None):
+    """Yield (x, z, nbt bytes) for every chunk stored in a region file (x, z are 0..31).
+
+    A sector belongs to one chunk: an entry that points into sectors another entry already has is
+    left out (a file made to hold one huge chunk a thousand times over). The clock (check_time)
+    is looked at before each chunk."""
     if len(buf) < 8192:
         return
     locs = np.frombuffer(buf, ">u4", 1024, 0)
+    taken = bytearray(len(buf) // 4096 + 1)
     for i in np.nonzero(locs)[0].tolist():
+        check_time()
         loc = int(locs[i])
-        off, sectors = (loc >> 8) * 4096, loc & 255
-        if off < 8192 or off + 5 > len(buf):
+        first, sectors = loc >> 8, loc & 255
+        off = first * 4096
+        if off < 8192 or off + 5 > len(buf) or not sectors:
             continue
+        if any(taken[first:first + sectors]):
+            if stats is not None:
+                stats["bad"] = stats.get("bad", 0) + 1
+            continue
+        taken[first:first + sectors] = b"\x01" * len(taken[first:first + sectors])
         length = struct.unpack_from(">I", buf, off)[0]
         kind = buf[off + 4]
         if length < 2 or length - 1 > sectors * 4096 or off + 4 + length > len(buf):
             continue
+        if kind not in (1, 2, 3):          # 4: LZ4 (a server option since 1.20.5); 128+: kept in a file of its own
+            if stats is not None:
+                stats["unread"] = stats.get("unread", 0) + 1
+            continue
         try:
             yield i & 31, i >> 5, _inflate(buf[off + 5:off + 4 + length], kind)
         except NBT_ERRORS:
+            if stats is not None:
+                stats["bad"] = stats.get("bad", 0) + 1
             continue
 
 
@@ -511,7 +561,7 @@ def draw_region(buf, dim, pal, stats=None):
     heights = np.zeros((TILE, TILE), np.int32)
     depth = np.zeros((TILE, TILE), np.int32)
     done = 0
-    for cx, cz, raw in region_chunks(buf):
+    for cx, cz, raw in region_chunks(buf, stats):
         try:
             chunk = nbt_load(raw, CHUNK_SPEC)
             if chunk.get("Status") not in ("minecraft:full", "full"):
@@ -644,18 +694,29 @@ def merge_portals(blocks):
     return sorted(out)
 
 
-def read_markers(poi_dir, deadline=None):
-    """{"portals": [[x, y, z]], "beds": [[x, y, z]]} from a dimension's poi folder."""
+def read_markers(poi_dir, deadline=None, log=None):
+    """{"portals": [[x, y, z]], "beds": [[x, y, z]]} from a dimension's poi folder. A file that
+    takes too long is left out; at the deadline the rest are."""
     portals, beds = set(), set()
-    for path, _, _ in list_regions(poi_dir):
-        if deadline and time.monotonic() > deadline:
-            break
-        buf = read_file(path)
-        for kind, x, y, z in poi_records(buf or b""):
-            if kind == "minecraft:nether_portal" and len(portals) < 200_000:
-                portals.add((x, y, z))
-            elif kind == "minecraft:home" and len(beds) < MAX_MARKERS:
-                beds.add((x, y, z))
+    was = _until[0]
+    try:
+        for path, rx, rz in list_regions(poi_dir):
+            now = time.monotonic()
+            if deadline and now > deadline:
+                break
+            _until[0] = min(deadline or now + REGION_SECONDS, now + REGION_SECONDS)
+            buf = read_file(path)
+            try:
+                for kind, x, y, z in poi_records(buf or b""):
+                    if kind == "minecraft:nether_portal" and len(portals) < 200_000:
+                        portals.add((x, y, z))
+                    elif kind == "minecraft:home" and len(beds) < MAX_MARKERS:
+                        beds.add((x, y, z))
+            except OutOfTime:
+                if log:
+                    log(f"poi {rx},{rz}: took too long, left out")
+    finally:
+        _until[0] = was
     return {"portals": merge_portals(portals), "beds": sorted([x, y, z] for x, y, z in beds)}
 
 
@@ -668,7 +729,8 @@ def dim_dirs(data, world):
     found = {"over": w}
     for dim, sub, suffix in (("nether", "DIM-1", "_nether"), ("end", "DIM1", "_the_end")):
         for cand in (os.path.join(w, sub), os.path.join(data, world + suffix, sub)):
-            if os.path.isdir(os.path.join(cand, "region")) and not os.path.islink(cand):
+            if (os.path.isdir(os.path.join(cand, "region")) and not os.path.islink(cand)
+                    and not os.path.islink(os.path.join(cand, "region"))):
                 found[dim] = cand
                 break
     return found
@@ -677,6 +739,8 @@ def dim_dirs(data, world):
 def list_regions(folder):
     """[(path, rx, rz)] for the region files in a folder (real files with a proper name only)."""
     out = []
+    if os.path.islink(folder):         # region/ or poi/ that is a link somewhere else is not followed
+        return out
     try:
         names = os.listdir(folder)
     except OSError:
@@ -684,7 +748,8 @@ def list_regions(folder):
     for n in names:
         m = REGION_RE.fullmatch(n)
         p = os.path.join(folder, n)
-        if m and not os.path.islink(p) and os.path.isfile(p):
+        if (m and abs(int(m.group(1))) <= MAX_REGION and abs(int(m.group(2))) <= MAX_REGION
+                and not os.path.islink(p) and os.path.isfile(p)):
             out.append((p, int(m.group(1)), int(m.group(2))))
     return sorted(out, key=lambda t: (t[1] * t[1] + t[2] * t[2], t[1], t[2]))
 
@@ -721,7 +786,19 @@ def render(data, world, out, seconds=600, log=print):
     old_dims = index.get("dims") if isinstance(index.get("dims"), dict) else {}
     pal = Palette()
     dims = dim_dirs(data, world)
-    summary = {"drawn": 0, "left": 0, "chunks": 0, "bad": 0, "seconds": 0}
+    summary = {"drawn": 0, "left": 0, "chunks": 0, "bad": 0, "slow": 0, "unread": 0, "seconds": 0}
+
+    def save(last):
+        """What has been done so far, so a run that is cut short is not all done again. Dimensions
+        not reached yet keep what the last run listed. map.json goes last: it is what gets read."""
+        idx = dict(new_index, dims=dict({d: v for d, v in old_dims.items() if d in DIMS and isinstance(v, dict)}, **new_index["dims"]))
+        if last:
+            idx["dims"] = new_index["dims"]
+        write_atomic(os.path.join(out, "state.json"), json.dumps(state, separators=(",", ":")).encode())
+        if last:
+            write_atomic(os.path.join(out, "markers.json"), json.dumps(markers, separators=(",", ":")).encode())
+        write_atomic(os.path.join(out, "map.json"), json.dumps(idx, separators=(",", ":")).encode())
+
     new_index = {"v": 1, "at": int(time.time()), "dims": {}}
     markers = {"v": 1, "at": int(time.time()), "spawn": read_spawn(os.path.join(data, world))}
     for dim in DIMS:
@@ -742,13 +819,30 @@ def render(data, world, out, seconds=600, log=print):
                 continue
             newest = max(newest, int(st.st_mtime))
             mark = [st.st_mtime_ns, st.st_size]
-            if seen.get(key) == mark and (key in tiles["0"] or st.st_size <= 8192):
+            was = seen.get(key) if isinstance(seen.get(key), list) else []
+            # Unchanged since it was drawn, or since it was found to hold nothing to draw (a region
+            # at the world's edge with no finished chunk: marked, so it isn't read again every run).
+            if was[:2] == mark and (key in tiles["0"] or was[2:] == [0]):
                 continue
             if time.monotonic() > deadline:
                 summary["left"] += 1
                 continue
             buf = read_file(path)
-            img = draw_region(buf, dim, pal, summary) if buf else None
+            # The clock: this region's own limit, and never past the run's.
+            _until[0] = min(deadline, time.monotonic() + REGION_SECONDS)
+            try:
+                img = draw_region(buf, dim, pal, summary) if buf else None
+            except OutOfTime:
+                if time.monotonic() > deadline:        # the run is out of time: this one is for next time
+                    summary["left"] += 1
+                    continue
+                # Too slow on its own: given up until the file changes (its old tile, if any, stays).
+                log(f"{dim} region {rx},{rz}: took too long, left out")
+                summary["slow"] += 1
+                seen[key] = mark + [0]
+                continue
+            finally:
+                _until[0] = None
             if img is None:
                 tiles["0"].pop(key, None)
                 try:
@@ -760,7 +854,7 @@ def render(data, world, out, seconds=600, log=print):
                 write_atomic(_tile_path(out, dim, 0, rx, rz), png)
                 tiles["0"][key] = zlib.crc32(png)
                 summary["drawn"] += 1
-            seen[key] = mark
+            seen[key] = mark if img is not None else mark + [0]
             dirty.add((rx, rz))
         for key in [k for k in tiles["0"] if k not in present]:      # a region file that is gone
             x, z = (int(v) for v in key.split("_"))
@@ -799,14 +893,15 @@ def render(data, world, out, seconds=600, log=print):
                     except OSError:
                         pass
         new_index["dims"][dim] = {"at": newest, "tiles": tiles}
-        markers[dim] = read_markers(os.path.join(dims[dim], "poi"), deadline + 30)
+        markers[dim] = read_markers(os.path.join(dims[dim], "poi"), deadline + 30, log)
         if dim == "end":
             markers[dim]["portals"] = []      # only the Overworld and the Nether have portals people build
         log(f"{dim}: {len(tiles['0'])} tiles")
+        save(False)
+    if summary["unread"]:
+        log(f"{summary['unread']} chunks are stored in a way this renderer does not read (LZ4 or a file of their own): not drawn")
     new_index["left"] = summary["left"]
-    write_atomic(os.path.join(out, "state.json"), json.dumps(state, separators=(",", ":")).encode())
-    write_atomic(os.path.join(out, "markers.json"), json.dumps(markers, separators=(",", ":")).encode())
-    write_atomic(os.path.join(out, "map.json"), json.dumps(new_index, separators=(",", ":")).encode())   # last
+    save(True)
     summary["seconds"] = round(time.monotonic() - began, 1)
     return summary
 
@@ -881,7 +976,12 @@ def main(argv):
     else:
         if not opt("--out"):
             sys.exit("mc-map render needs --out")
-        print(json.dumps(render(data, world, opt("--out"), int(opt("--seconds", "600")))))
+        seconds = int(opt("--seconds", "600"))
+        # The last resort, whatever the code above does: the kernel ends this process a little after
+        # its time (SIGALRM is not caught). What was saved after each dimension is kept.
+        if hasattr(signal, "alarm"):
+            signal.alarm(max(5, seconds) + 90)
+        print(json.dumps(render(data, world, opt("--out"), seconds)))
 
 
 if __name__ == "__main__":

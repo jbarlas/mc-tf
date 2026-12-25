@@ -260,7 +260,7 @@ function render() {
   // A restore just ended (this page saw it run): tell the owner on the sign.
   if (st.restoring) wasRestoring = true;
   else if (wasRestoring) { wasRestoring = false; if (off && owner) say("Restore finished. Press Start."); }
-  setDis($("stopBtn"), !running());
+  setDis($("stopBtn"), !running() || !!st.resting);   // resting: the game server has already stopped itself
   // The top-right account spot: owner and moderators open their tools there; a friend who may
   // switch worlds gets WORLDS in the menu instead.
   const tools = "SERVER SETTINGS";   // owner and moderators alike
@@ -268,7 +268,7 @@ function render() {
   if ($("ownerBtn").getAttribute("aria-label") !== tools) $("ownerBtn").setAttribute("aria-label", tools);
   setCls($("ownerBtn"), "hide", !(staff() || signedOut.expired));   // the sign-in ran out: the way back to the tools stays
   // Under HOW TO JOIN: WORLDS (a friend who may switch) and STOP SERVER (only while it runs, for who may stop).
-  const worlds = !staff() && can("world.switch"), stop = can("stop") && running();
+  const worlds = !staff() && can("world.switch"), stop = can("stop") && running() && !st.resting;
   // Phone: the scene starts under these buttons, so for who may stop, STOP SERVER's row keeps its
   // space while the server is off (an invisible, disabled slot; app.css drops it on desktop).
   // Otherwise the row would appear when the server wakes and push the scene down.

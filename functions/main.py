@@ -2038,12 +2038,15 @@ def start_vm(role):
             if guest_fresh(inst, gs) and gs["down"]:
                 # The server stopped by itself and the VM hasn't switched off yet (it may be
                 # drawing the map): ask the agent to start the server again. Never a wait.
-                if not may(role, "start.unlimited"):
-                    limited = check_rate_limit(dict(inst, lastStartTimestamp=None))   # the hourly cap only
-                    if limited:
-                        return 429, {"error": limited[0], "retry_at": limited[1]}
+                # The same gates as a start of the stopped VM: the budget lock, then the hourly cap.
+                if (inst.get("labels") or {}).get(LOCK_LABEL) == "true" and not may(role, "budget.override"):
+                    return 403, {"error": "Monthly budget reached; the owner has to start it."}
                 now = int(time.time())
-                if now - parse_wake(metadata_items(inst).get(WAKE_KEY)) > 30:
+                if now - parse_wake(metadata_items(inst).get(WAKE_KEY)) > 30:   # else: already asked, a press changes nothing
+                    if not may(role, "start.unlimited"):
+                        limited = check_rate_limit(dict(inst, lastStartTimestamp=None))   # the hourly cap only
+                        if limited:
+                            return 429, {"error": limited[0], "retry_at": limited[1]}
                     set_metadata_key(inst, WAKE_KEY, json.dumps({"v": 1, "at": now}, separators=(",", ":")))
                 return 200, {"message": "Starting the server again.", "waking": True, **describe(inst, role, gs=gs)}
             return 200, {"message": "Already running.", **describe(inst, role)}
@@ -2123,6 +2126,9 @@ def world_switch(role, body):
             return _bad("There's no world with that name.", 404)
         if name == cfg["world"]:
             if inst.get("status") in RUNNING_STATES:
+                if guest_fresh(inst, gs) and gs["down"]:   # the server has stopped itself: Start wakes it
+                    return 200, {"message": f"{world_title(cfg, name)} is the current world. Press Start to play.",
+                                 **describe(inst, role, gs=gs, cfg=cfg)}
                 return 200, {"message": f"Already playing {world_title(cfg, name)}.", **describe(inst, role, gs=gs, cfg=cfg)}
             if inst.get("status") in BUSY_STATES:
                 return _bad(f"Server is {inst.get('status').lower()}; try again in a minute.", 409)
@@ -2623,9 +2629,10 @@ def export_download(role, body):
 # and GET /api/map/tile (one PNG). The rules are in maps.py.
 #
 # The upload policy is readable by anything that can read the VM's metadata (the server process
-# and its mods, project viewers), like the export link above. All it allows is writing objects
-# under maptiles/, each at most MAX_TILE_BYTES, for a few days: map pictures and marker numbers for
-# the worlds that already live on that VM. It cannot read, list or delete, or touch exports/ or
+# and its mods, project viewers), like the export link above. All it allows is writing PNG and
+# JSON objects in the started world's folder under maptiles/, each at most a megabyte, for two
+# days: that world's map pictures and marker numbers. (A world switched to during the session is
+# drawn but not uploaded until a session that starts on it.) It cannot read, list or delete, or touch exports/ or
 # logs/. What comes back is checked before anyone is shown it.
 #
 # No seed here: nothing in this section reads, stores or sends one.
@@ -2658,14 +2665,15 @@ def hand_over_map_policy(inst):
     if not map_ready():
         return inst
     try:
+        world = load_config(inst)[0]["world"]   # the policy is for the world being started, and no other
         try:   # the one from an earlier start still has days left: nothing to do, and Start is that much quicker
             old = json.loads(metadata_items(inst).get(MAP_KEY) or "null")
-            if (isinstance(old, dict) and old.get("bucket") == EXPORT_BUCKET
+            if (isinstance(old, dict) and old.get("v") == 2 and old.get("bucket") == EXPORT_BUCKET and old.get("world") == world
                     and (_int(old.get("exp"), 1, 2**40) or 0) - time.time() > maps.POLICY_SECONDS / 2):
                 return inst
         except ValueError:
             pass
-        doc = maps.upload_policy(sign_blob, PAGE_SA, EXPORT_BUCKET, time.time())
+        doc = maps.upload_policy(sign_blob, PAGE_SA, EXPORT_BUCKET, world, time.time())
         set_metadata_key(inst, MAP_KEY, json.dumps(doc, separators=(",", ":"), sort_keys=True))
         return get_instance()     # the metadata fingerprint moved
     except Exception as exc:  # noqa: BLE001 - never in the way of Start

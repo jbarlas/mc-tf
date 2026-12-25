@@ -211,7 +211,7 @@ class TitleLayout(unittest.TestCase):
         for elsewhere in ('id="sceneBtn"', 'id="gSignBtn"', 'id="ownerBtn"', 'id="startBtn"'):
             self.assertNotIn(elsewhere, nav, elsewhere)
         # What's left in the menu: WORLDS (a friend who may switch) and STOP SERVER (who may stop).
-        self.assertIn('const worlds = !staff() && can("world.switch"), stop = can("stop") && running();', self.js)
+        self.assertIn('const worlds = !staff() && can("world.switch"), stop = can("stop") && running() && !st.resting;', self.js)
         self.assertIn('setCls($("stopBtn"), "hide", !stop && !slot);', self.js)   # no dead STOP while asleep (at most an invisible slot)
         self.assertIn('setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);', self.js)
         self.assertIn('data-can="stop">STOP SERVER</button>', nav)
@@ -256,7 +256,7 @@ class PhoneSceneAndNames(unittest.TestCase):
         self.assertIn('setCls($("stopBtn"), "hide", !stop && !slot);', js)
         self.assertIn('setCls($("stopBtn"), "slot", slot);', js)
         self.assertIn('setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);', js)
-        self.assertIn('setDis($("stopBtn"), !running());', js)   # never pressable while it's a slot
+        self.assertIn('setDis($("stopBtn"), !running() || !!st.resting);', js)   # never pressable while it's a slot
         self.assertIn(".btn.slot { visibility: hidden; }", css)
         self.assertIn("@media (min-width: 701px) { .half.owner-only.slot-only { display: none !important; } }", css)
 
