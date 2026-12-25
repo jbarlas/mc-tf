@@ -121,14 +121,15 @@ Code comments and some messages say "README, *section*". Those sections have mov
 
 ## Credits
 
-The block textures are **Pixel Perfection** by XSSheep (CC BY-SA 4.0), in
-`functions/static/textures/` with their licence and
-[CREDITS.md](functions/static/textures/CREDITS.md). Everything else on the page is our own:
-- the lettering, buttons, dog, scene and tab icon;
-- the font, Press Start 2P (SIL OFL, licence beside it).
+Third-party:
+- **Block textures:** Pixel Perfection by XSSheep (CC BY-SA 4.0), in
+  `functions/static/textures/` with their licence and
+  [CREDITS.md](functions/static/textures/CREDITS.md).
+- **Font:** Press Start 2P (SIL OFL), with its licence beside it.
+- **Sign-in buttons:** the "G" is Google's logo (a trademark of Google LLC), used unaltered.
 
-The one exception is the "G" on the sign-in buttons. It is Google's logo (a trademark of Google LLC),
-used unaltered.
+Everything else on the page is our own: the lettering, buttons, dog, scene, tab icon, and the
+dog stills on the error pages.
 
 **No Mojang assets:**
 - No textures, sounds or other files from the game are in this repo.
