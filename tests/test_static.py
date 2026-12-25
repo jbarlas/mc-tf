@@ -267,8 +267,9 @@ class PhoneSceneAndNames(unittest.TestCase):
         self.assertIn('aria-label="Server settings"', html)
         self.assertIn('const tools = "SERVER SETTINGS";', js)
         self.assertIn('setText($("ownerTitle"), staff() || signedOut.expired ? "SERVER SETTINGS" : "WORLDS");', js)   # kept when the sign-in runs out
-        with open(os.path.join(ROOT, "README.md")) as f:
-            self.assertNotIn("Owner tools", f.read())
+        for doc in ["README.md"] + [os.path.join("docs", n) for n in sorted(os.listdir(os.path.join(ROOT, "docs"))) if n.endswith(".md")]:
+            with open(os.path.join(ROOT, doc)) as f:
+                self.assertNotIn("Owner tools", f.read(), doc)
 
 
 class StartFlowText(unittest.TestCase):
