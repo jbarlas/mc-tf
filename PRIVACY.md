@@ -4,7 +4,7 @@ This is a small, private start page for a friends-only Minecraft server ("milkbu
 
 ## Google sign-in
 
-Signing in with Google is optional and only used to check whether you are the server's owner or a moderator. The page asks Google only for your email address. It compares your email with the owner and moderator lists, then keeps a sign-in of its own (your Google account's id and your email address, signed by the server so it can't be altered) in a cookie for 24 hours. The server itself stores nothing about your Google account, and nothing is sold or shared with anyone.
+Signing in with Google is optional and only used to check whether you are the server's owner or a moderator. The page asks Google only for your email address. It compares your email with the owner and moderator lists, then keeps a sign-in of its own (your Google account's id and your email address, signed by the server so it can't be altered) in a cookie for 24 hours (one hour if the server's session key isn't set up yet). The server itself stores nothing about your Google account, and nothing is sold or shared with anyone.
 
 ## What the page keeps
 

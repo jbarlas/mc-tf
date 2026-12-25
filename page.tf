@@ -352,6 +352,7 @@ resource "google_cloudfunctions2_function" "page" {
     google_project_iam_member.build_source,
     google_secret_manager_secret_version.start_token,
     google_secret_manager_secret_iam_member.page_start_token,
+    google_secret_manager_secret_iam_member.page_session_key,
   ]
 }
 

@@ -581,8 +581,11 @@ anything made before the world's `created` time, including the old world's entry
       in (state `error`: a friend). If the key has never been stored, sign-in falls back to the
       old behaviour: Google's token in the cookie, for its hour. Cookies of that old kind
       (`s.` + token) keep working until the token expires, so the upgrade signs nobody out.
-    - The key is re-read every 5 minutes (and, at most every 30 s, when a signature doesn't match,
-      in case it was just rotated), so a rotation needs no new revision.
+    - The key is re-read every 5 minutes, and (at most every 30 s) before signing a new session
+      and when a signature doesn't match, in case it was just rotated; so a rotation needs no new
+      revision. One read at a time, outside the lock. If it can't be re-read (Secret Manager down,
+      the version disabled or destroyed, access taken away), the cached key is used for at most
+      15 minutes after the last good read, then sessions fail closed.
   - <a id="signing-everyone-out"></a>**Signing everyone out**: `$(./scripts/tf.sh output -raw
     session_key_cmd)` runs `scripts/session-key.sh`, which stores a new key and destroys the older
     versions. Every session signed with the old key is refused within about 5 minutes (an

@@ -1300,12 +1300,13 @@ SESSION_VERSION = 1
 SESSION_KEY_SECRET = os.environ.get("SESSION_KEY_SECRET", "")
 SESSION_KEY_TTL = 300          # re-read the key this often (a rotation reaches a running instance)
 SESSION_KEY_MIN_REFETCH = 30   # a signature that doesn't match re-reads it at most this often
+SESSION_KEY_MAX_STALE = 900    # if it can't be re-read, the cached key is used this long at most
 SESSION_KEY_MIN_BYTES = 32
 SESSION_MAC_CONTEXT = b"mc-tf page session\x00"
 SESSION_MAX = 1024
 SESSION_RE = re.compile(r"[A-Za-z0-9_-]{16,900}\.[A-Za-z0-9_-]{43}\Z")
 GOOGLE_SUB_RE = re.compile(r"[\x21-\x7e]{1,255}\Z")
-_session_key = {"key": None, "at": 0.0, "tried": 0.0}
+_session_key = {"key": None, "at": 0.0, "tried": 0.0, "fetching": False}
 _session_key_lock = threading.Lock()
 
 
@@ -1332,22 +1333,37 @@ def _fetch_session_key():
 
 def session_key(refresh=False):
     """The key sessions are signed with (cached), or None: none configured, none stored yet, or
-    Secret Manager unreadable with nothing cached. `refresh` (a signature that didn't match: the
-    key may have been rotated) re-reads it, at most once per SESSION_KEY_MIN_REFETCH."""
+    Secret Manager unreadable with nothing cached that is recent enough. `refresh` (a signature
+    that didn't match, or a sign-in about to sign a new session: the key may have been rotated)
+    re-reads it, at most once per SESSION_KEY_MIN_REFETCH.
+
+    One read at a time, outside the lock: while it is out, other requests use what is cached.
+    A read that fails keeps the cached key for at most SESSION_KEY_MAX_STALE after it was last
+    read successfully; then sessions fail closed (a key disabled, destroyed or no longer
+    readable stops being used within that time, not only when the instance restarts)."""
     if not SESSION_KEY_SECRET:
         return None
     with _session_key_lock:
         now, cached = time.time(), _session_key["key"]
         stale = cached is None or now - _session_key["at"] >= SESSION_KEY_TTL or refresh
-        if not stale or now - _session_key["tried"] < SESSION_KEY_MIN_REFETCH:
-            return cached
-        _session_key["tried"] = now
-        try:
-            key = _fetch_session_key()
-        except Exception as exc:  # noqa: BLE001 - keep what we have; the type only, never a value
-            print(f"session key: couldn't read it ({type(exc).__name__})")
-            return cached
-        if key is None and cached is not None:
+        if (not stale or _session_key["fetching"]
+                or now - _session_key["tried"] < SESSION_KEY_MIN_REFETCH):
+            return cached if cached is None or now - _session_key["at"] < SESSION_KEY_MAX_STALE else None
+        _session_key.update(tried=now, fetching=True)
+    try:
+        key, failed = _fetch_session_key(), None
+    except Exception as exc:  # noqa: BLE001 - the type only, never a value
+        key, failed = None, type(exc).__name__
+    with _session_key_lock:
+        _session_key["fetching"] = False
+        if failed:
+            print(f"session key: couldn't read it ({failed})")
+            cached = _session_key["key"]
+            if cached is not None and time.time() - _session_key["at"] < SESSION_KEY_MAX_STALE:
+                return cached
+            _session_key.update(key=None, at=0.0)
+            return None
+        if key is None and _session_key["key"] is not None:
             print("session key: no usable version (fewer than 32 bytes, or none); sessions are off")
         _session_key.update(key=key, at=now)
         return key
@@ -1367,13 +1383,10 @@ def make_session(key, sub, email, now=None):
 
 def _session_payload(value, key):
     """The payload if `value` carries a valid signature by `key`, else None. Nothing is decoded
-    before the signature is checked, and the check takes the same time wherever it differs."""
+    before the signature is checked, and the check takes the same time wherever it differs. The
+    signature is compared as text, so only its one canonical spelling is accepted."""
     part, _, mac = value[len(SESSION_TAG):].partition(".")
-    try:
-        given = _unb64url(mac)
-    except ValueError:
-        return None
-    if not hmac.compare_digest(_session_mac(key, part), given):
+    if not hmac.compare_digest(_b64url(_session_mac(key, part)).encode("ascii"), mac.encode("ascii")):
         return None
     try:
         payload = json.loads(_unb64url(part))
@@ -1405,7 +1418,7 @@ def read_session(value):
     if payload is None:
         return "invalid", None
     iat, exp, now = payload.get("iat"), payload.get("exp"), time.time()
-    if (payload.get("v") != SESSION_VERSION
+    if (type(payload.get("v")) is not int or payload["v"] != SESSION_VERSION
             or not all(isinstance(t, int) and not isinstance(t, bool) for t in (iat, exp))
             or not iat - CLOCK_SKEW <= now < exp or exp - iat > SESSION_SECONDS
             or not isinstance(payload.get("sub"), str) or not GOOGLE_SUB_RE.fullmatch(payload["sub"])
@@ -1495,7 +1508,7 @@ def signin_finish(request):
             sub = claims.get("sub") if claims else None
             if result in ("ok", "denied") and isinstance(sub, str) and GOOGLE_SUB_RE.fullmatch(sub):
                 # A real Google sign-in for this page; who that is, caller_role() says on every request.
-                key = session_key()
+                key = session_key(refresh=True)   # a key rotated in a moment ago signs it, not the old one
                 if key is not None:
                     set_cookie = _cookie(SESSION_COOKIE, make_session(key, sub, email), SESSION_SECONDS, "Lax")
                 else:   # no session key (yet): the Google token itself, for its hour, as before

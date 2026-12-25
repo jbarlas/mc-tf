@@ -65,7 +65,7 @@ class Base(unittest.TestCase):
 
     def forget_key(self):
         """As if SESSION_KEY_TTL had passed (a fresh instance, or a rotation picked up)."""
-        self.main._session_key.update(key=None, at=0.0, tried=0.0)
+        self.main._session_key.update(key=None, at=0.0, tried=0.0, fetching=False)
 
     def sign_in(self, **claims):
         """A whole sign-in through Google and back; returns (cookie value, its attributes)."""
@@ -157,6 +157,13 @@ class Forgery(Base):
         part = self.main._b64url(json.dumps({k: v for k, v in p.items() if v is not None}).encode())
         return f"a.{part}.{self.main._b64url(self.main._session_mac(key, part))}"
 
+    def respelled(self):
+        """The same 32 signature bytes in a non-canonical spelling: the last character's two unused bits changed."""
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        other = self.mac[:-1] + alphabet[alphabet.index(self.mac[-1]) ^ 1]
+        self.assertEqual(self.main._unb64url(other), self.main._unb64url(self.mac))
+        return other
+
     def test_a_correctly_signed_one_is_accepted(self):   # (the helper below makes real ones)
         self.assertEqual(self.status(self.make()), ("owner", "ok"))
 
@@ -172,6 +179,7 @@ class Forgery(Base):
                 SESSION_KEY, owner_part.encode(), "sha256").digest()),
             "no signature": f"a.{owner_part}.",
             "truncated signature": f"a.{owner_part}.{self.mac[:42]}",
+            "signature spelled another way": f"a.{self.part}.{self.respelled()}",
             "an ID token in the session tag": "a." + id_token(),
             "the Google token's tag on our session": "s." + self.value[2:],
             "the attempt tag": "f." + self.value[2:],
@@ -191,6 +199,7 @@ class Forgery(Base):
             "longer than 24 hours": self.make(iat=now, exp=now + 86401),
             "issued in the future": self.make(iat=now + 3600, exp=now + 3600 + 86400),
             "another version": self.make(v=2),
+            "version as true": self.make(v=True),
             "version as text": self.make(v="1"),
             "times as text": self.make(exp=str(now + 100)),
             "times as floats": self.make(exp=now + 100.5),
@@ -207,9 +216,10 @@ class Forgery(Base):
     def test_signatures_are_compared_in_constant_time(self):
         src = open(os.path.join(ROOT, "functions", "main.py"), encoding="utf-8").read()
         body = re.search(r"def _session_payload\(.*?\n(?=def )", src, re.S).group(0)
-        self.assertIn("hmac.compare_digest(_session_mac(key, part), given)", body)
+        self.assertIn("hmac.compare_digest(_b64url(_session_mac(key, part)).encode(\"ascii\"), mac.encode(\"ascii\"))", body)
         self.assertLess(body.index("compare_digest"), body.index("json.loads"))   # nothing decoded before it
-        self.assertNotRegex(body, r"(mac|given)\s*==")
+        self.assertNotRegex(body, r"mac\s*[!=]=")
+        self.assertNotIn("_unb64url(mac", body)
 
     def test_forged_cookies_cant_make_the_key_be_read_over_and_over(self):
         before = self.key_reads
@@ -234,6 +244,18 @@ class KeyRotation(Base):
         new = self.main.make_session(b"n" * 64, "1", OWNER_EMAIL)
         self.assertEqual(self.status(new), ("owner", "ok"))                         # re-read once, then accepted
         self.assertEqual(self.main._session_key["key"], b"n" * 64)
+
+    def test_a_sign_in_right_after_a_rotation_uses_the_new_key(self):
+        self.sign_in()
+        self.key = b"n" * 64
+        self.main._session_key["tried"] -= self.main.SESSION_KEY_MIN_REFETCH + 1
+        value, _ = self.sign_in()               # the cached key is a few seconds old: re-read before signing
+        self.assertEqual(self.main._session_payload(value, b"n" * 64)["email"], OWNER_EMAIL)
+
+    def test_one_read_at_a_time(self):
+        self.main._session_key.update(key=SESSION_KEY, at=time.time() - 400, tried=0.0, fetching=True)
+        self.assertEqual(self.main.session_key(), SESSION_KEY)   # another request is reading it: use the cached one
+        self.assertEqual(self.key_reads, 0)
 
     def test_the_key_must_be_long_enough(self):
         self.key = b"short" * 6                  # 30 bytes
@@ -270,10 +292,16 @@ class Rollout(Base):
         self.key_error = None
         self.forget_key()
         self.assertEqual(self.status(value), ("owner", "ok"))
-        self.main._session_key["at"] = 0.0
+        self.main._session_key["at"] = time.time() - self.main.SESSION_KEY_TTL - 1
         self.main._session_key["tried"] = 0.0
         self.key_error = self.main.ComputeError("HTTP 503")
         self.assertEqual(self.status(value), ("owner", "ok"))
+        # ...but not for ever: a key that can't be re-read (disabled, destroyed, access taken away)
+        # stops being used SESSION_KEY_MAX_STALE after the last good read
+        self.main._session_key.update(at=time.time() - self.main.SESSION_KEY_MAX_STALE - 1, tried=0.0)
+        self.key_error = self.main.ComputeError("HTTP 400 FAILED_PRECONDITION")
+        self.assertEqual(self.status(value), ("friend", "error"))
+        self.assertIsNone(self.main._session_key["key"])
         for line in self.printed:
             for secret in (SESSION_KEY.decode(), value, value[2:40], self.token):
                 self.assertNotIn(secret, line)
