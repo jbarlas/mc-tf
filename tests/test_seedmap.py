@@ -513,7 +513,11 @@ class Page(unittest.TestCase):
         self.assertIn("Not your server's world.", html)
         # the small print sits at the foot of the menu, after the layers, with the detail folded away
         self.assertLess(html.index('id="groups"'), html.index('<div class="mm-foot">'))
-        self.assertRegex(html, r'(?s)<details class="mm-about">\s*<summary>Predicted from this seed by vanilla rules\. Not your server\'s world\..*?</summary>\s*<p>Slime chunks are exact')
+        self.assertRegex(html, r'(?s)<details class="mm-about">\s*<summary>Predicted from this seed by vanilla rules\. Not your server\'s world\..*?</summary>\s*<p>Slime chunks are exact and strongholds are close\. The other structures are predicted from the seed: a few may be missing')
+        self.assertNotIn("would try to build", html)                                  # the owner found that wording confusing
+        self.assertNotIn("Nothing you type", html)                                    # said once, in the privacy note
+        with open(os.path.join(ROOT, "PRIVACY.md"), encoding="utf-8") as f:
+            self.assertIn("A seed you type there is not sent to the server", f.read())
         self.assertNotIn("<details open", html)
         self.assertIn("Mods that change world generation are not modelled.", html)
         self.assertIn('<p class="mm-stamp" id="stamp">Seed viewer · not your world</p>', html)
