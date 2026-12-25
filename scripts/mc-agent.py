@@ -21,6 +21,10 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                     For the owner's read-only log viewer it also publishes the
                     last ~500 lines of the server log and its own recent
                     events in guest attribute mclog/tail (cleaned, capped).
+                    For the world map it asks the console where each online
+                    player is (guest attribute mc/pos), and once the server has
+                    stopped it draws the map (mc-map, in its own container) and
+                    uploads the tiles with the upload policy the page signed.
 
 Security notes
   * mc-config is written by the start page's service account (setMetadata) and
@@ -47,6 +51,15 @@ Security notes
     thing taken from a line is the player name (USER_RE) and "joined"/"left".
     Times are this agent's own clock. The ledger and the summary have fixed
     size limits; the page validates the summary again.
+  * World map: the save is read by mc-map inside a container with no network, no
+    capabilities, a read-only root and read-only views of the current world's
+    folders only, as the world's own unprivileged user; it can write to one
+    folder (/mnt/world/maps/<world>). The agent uploads from that folder only
+    files whose names match MAP_FILE_RE, opened without following links, capped
+    in size, to the one bucket and prefix in the page's signed policy (mc-map).
+    The page checks every tile and number again. Positions: the console's answer
+    is matched whole against POS_RE / DIM_RE and only numbers and one of three
+    fixed dimension names are passed on. The seed is never read or sent.
   * Log viewer: lines leave the VM only as text that has had escape sequences
     and control characters removed and IP addresses replaced with [ip], cut to
     MAX_LOG_TEXT characters, and at most MAX_LOG_DOC bytes in total. The page
@@ -461,6 +474,9 @@ def _report(applied, phase, seconds, error, rescan):
              "error": error or ""}
     if _export["id"]:
         state["export"] = dict(_export)
+    state["down"] = bool(_mapjob["down_told"])   # the server has stopped; the VM is about to switch itself off
+    if _map["state"]:
+        state["map"] = dict(_map)
     put_guest("state", state)
 
 
@@ -1487,6 +1503,399 @@ def read_last_export():
         return None
 
 
+# ---- the world map ---------------------------------------------------------------------
+# After the server has stopped by itself (nobody online), and before mc-autooff powers the VM
+# off, the agent draws the map of the current world and uploads what changed. It holds the VM
+# on with the BUSY file meanwhile, for MAP_TOTAL seconds at most. A Stop from the page or a Spot
+# preemption leaves no time for this (the shutdown script has 30-90 s): the map is then simply
+# drawn after the next session, from the same change records.
+# Start is never blocked by it: the page asks with mc-wake, and the agent drops the map job and
+# starts the server again.
+
+MAPS = MNT + "/maps"                       # <world>/ : tiles, markers.json, map.json (written by mc-map)
+MAP_SCRIPT = "/usr/local/sbin/mc-map"      # scripts/mc-map/mc-map.py, installed by the startup script
+MAP_BUILD = "/usr/local/share/mc-map"      # its Dockerfile and pinned requirements
+MAP_KEY = "mc-map"                         # metadata: the page's signed upload policy
+WAKE_KEY = "mc-wake"                       # metadata: "start the server again" (while the VM is still on)
+MAP_DRAW_SECONDS = 420
+MAP_UPLOAD_SECONDS = 240
+MAP_TOTAL = 780                            # the most one map job may hold the VM on (build + draw + upload)
+MAP_FILE_MAX = 4_000_000                   # bytes; the policy's own limit is checked by Cloud Storage
+WAKE_FRESH = 900                           # a wake request older than this is ignored
+MAP_STATES = ("drawing", "uploading", "done", "kept", "failed", "stopped")
+MAP_DIMS = ("over", "nether", "end")
+MAP_FILE_RE = re.compile(r"^(?:(?:over|nether|end)/[0-3]/-?[0-9]{1,6}_-?[0-9]{1,6}\.png|markers\.json|map\.json)\Z")
+MAP_TILE_NAME_RE = re.compile(r"^-?[0-9]{1,6}_-?[0-9]{1,6}\.png\Z")
+MAP_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]\Z")
+MAP_FIELDS = {
+    "policy": re.compile(r"^[A-Za-z0-9+/=]{20,6000}\Z"),
+    "x-goog-algorithm": re.compile(r"^GOOG4-RSA-SHA256\Z"),
+    "x-goog-credential": re.compile(r"^[A-Za-z0-9@._-]{3,200}/[0-9]{8}/auto/storage/goog4_request\Z"),
+    "x-goog-date": re.compile(r"^[0-9]{8}T[0-9]{6}Z\Z"),
+    "x-goog-signature": re.compile(r"^[a-f0-9]{64,2048}\Z"),
+}
+_map = {"state": None, "at": 0}            # reported in mc/state
+_mapjob = {"thread": None, "stop": None, "began": 0.0, "down": 0.0, "down_told": False, "done": False, "wake": None}
+
+
+def parse_map_policy(raw, now=None):
+    """The page's upload policy (metadata mc-map), re-validated: one bucket on Cloud Storage, the
+    maps/ prefix, exactly the form fields a V4 POST policy needs."""
+    try:
+        p = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(p, dict) or p.get("v") != 1:
+        return None
+    bucket, fields, exp, mx = p.get("bucket"), p.get("fields"), p.get("exp"), p.get("max_bytes")
+    if not (isinstance(bucket, str) and MAP_BUCKET_RE.fullmatch(bucket) and p.get("prefix") == "maps/"
+            and isinstance(fields, dict) and set(fields) == set(MAP_FIELDS)
+            and all(isinstance(v, str) and MAP_FIELDS[k].fullmatch(v) for k, v in fields.items())
+            and isinstance(exp, int) and not isinstance(exp, bool)
+            and isinstance(mx, int) and not isinstance(mx, bool) and 0 < mx <= 10**8):
+        return None
+    if exp - (now or time.time()) < 60:
+        return None
+    return {"bucket": bucket, "fields": dict(fields), "max_bytes": mx}
+
+
+def parse_wake(raw):
+    try:
+        w = json.loads(raw) if raw else None
+    except ValueError:
+        return 0
+    at = w.get("at") if isinstance(w, dict) and w.get("v") == 1 else None
+    return at if isinstance(at, int) and not isinstance(at, bool) and 0 < at < 2**40 else 0
+
+
+def read_small(path, limit):
+    """A regular file's bytes (never through a symlink, never more than limit), or None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit or st.st_size == 0:
+            return None
+        data = b"".join(iter(lambda: os.read(fd, 1 << 20), b""))
+        return data if 0 < len(data) <= limit else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def map_files(out):
+    """Names (relative to out) of what may be uploaded: tiles, then markers.json, then map.json
+    last, so the index never names a tile that isn't there yet. Only real folders are entered."""
+    names = []
+    for dim in MAP_DIMS:
+        for level in "0123":
+            folder = os.path.join(out, dim, level)
+            if os.path.islink(os.path.join(out, dim)) or os.path.islink(folder) or not os.path.isdir(folder):
+                continue
+            try:
+                found = sorted(n for n in os.listdir(folder) if MAP_TILE_NAME_RE.fullmatch(n))
+            except OSError:
+                continue
+            names += [f"{dim}/{level}/{n}" for n in found[:20000]]
+    return names + ["markers.json", "map.json"]
+
+
+def post_body(fields, key, data, boundary):
+    """multipart/form-data for a Cloud Storage POST upload: key, the signed fields, then the file."""
+    parts = []
+    for k, v in [("key", key)] + sorted(fields.items()):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="f"\r\n'
+                 f"Content-Type: application/octet-stream\r\n\r\n".encode() + data + f"\r\n--{boundary}--\r\n".encode())
+    return b"".join(parts)
+
+
+def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=None):
+    """Upload the files that changed since they were last uploaded. Returns True if all of them
+    went up (False: out of time, stopped, or Cloud Storage refused one)."""
+    record_path = os.path.join(MAPS, f".uploaded-{world}.json")   # beside, not inside, the folder mc-map writes
+    try:
+        with open(record_path) as f:
+            sent = json.load(f)
+        sent = sent if isinstance(sent, dict) else {}
+    except (OSError, ValueError):
+        sent = {}
+    connect = connect or (lambda: http.client.HTTPSConnection("storage.googleapis.com", timeout=60))
+    deadline, conn, ok, n = time.monotonic() + seconds, None, True, 0
+    try:
+        for name in map_files(out):
+            if stop.is_set() or time.monotonic() > deadline:
+                ok = False
+                break
+            assert MAP_FILE_RE.fullmatch(name)
+            data = read_small(os.path.join(out, name), min(MAP_FILE_MAX, policy["max_bytes"]))
+            if data is None:
+                continue
+            crc = zlib.crc32(data)
+            if sent.get(name) == crc:
+                continue
+            boundary = "mcmap" + os.urandom(12).hex()
+            body = post_body(policy["fields"], f"maps/{world}/{name}", data, boundary)
+            status = None
+            for attempt in (0, 1):   # one more try on a new connection (an idle one may have been closed)
+                try:
+                    conn = conn or connect()
+                    conn.request("POST", "/" + policy["bucket"] + "/", body=body,
+                                 headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
+                    r = conn.getresponse()
+                    r.read(4000)
+                    status = r.status
+                    break
+                except (OSError, http.client.HTTPException) as exc:
+                    log(f"map upload: {exc}")
+                    try:
+                        conn.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    conn = None
+            if status not in (200, 201, 204):
+                log(f"map upload refused (HTTP {status})")
+                ok = False
+                break
+            sent[name] = crc
+            n += 1
+    finally:
+        if conn:
+            conn.close()
+        try:
+            write_atomic(record_path, json.dumps(sent, separators=(",", ":")), 0o600)
+        except OSError as exc:
+            log(f"map upload record not saved: {exc}")
+    log(f"map: uploaded {n} file(s)" + ("" if ok else "; the rest goes up next time"))
+    return ok
+
+
+def map_image():
+    """The mc-map image's tag, building it first if this exact Dockerfile hasn't been built yet."""
+    h = hashlib.sha256()
+    for n in ("Dockerfile", "requirements.txt"):
+        with open(os.path.join(MAP_BUILD, n), "rb") as f:
+            h.update(f.read())
+    tag = "mc-map:" + h.hexdigest()[:16]
+    r = run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], 30)
+    if r and r.returncode == 0:
+        return tag
+    log("map: building the renderer image (first time, or it changed)")
+    r = run(["docker", "build", "-q", "-t", tag, MAP_BUILD], 300)
+    return tag if r and r.returncode == 0 else None
+
+
+def draw_map(world, out, stop, seconds=MAP_DRAW_SECONDS):
+    """Run mc-map in its container. Returns True if it finished by itself with exit code 0."""
+    tag = map_image()
+    if not tag or stop.is_set():
+        return False
+    dirs = world_dirs(world)
+    if not dirs:
+        return False
+    st = os.lstat(dirs[0])
+    uid, gid = (st.st_uid, st.st_gid) if st.st_uid else (1000, 1000)   # never root, even for a root-owned world
+    os.makedirs(MAPS, mode=0o755, exist_ok=True)
+    if os.path.islink(out):
+        return False
+    os.makedirs(out, mode=0o755, exist_ok=True)
+    os.chown(out, uid, gid)
+    run(["docker", "rm", "-f", "mc-map"], 30)
+    args = ["docker", "run", "--rm", "--name", "mc-map", "--network", "none", "--read-only", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--pids-limit", "64", "--memory", "3g", "--user", f"{uid}:{gid}",
+            "--tmpfs", "/tmp:size=16m", "-v", f"{out}:/out", "-v", f"{MAP_SCRIPT}:/mc-map.py:ro"]
+    for d in dirs:
+        args += ["-v", f"{d}:/data/{os.path.basename(d)}:ro"]
+    args += [tag, "python", "-I", "/mc-map.py", "render", "--data", "/data", "--world", world, "--out", "/out",
+             "--seconds", str(seconds)]
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError as exc:
+        log(f"map: {exc}")
+        return False
+    limit = time.monotonic() + seconds + 120     # mc-map stops by itself at `seconds`; this is the backstop
+    while proc.poll() is None:
+        if stop.is_set() or time.monotonic() > limit:
+            run(["docker", "kill", "mc-map"], 30)
+            try:
+                proc.wait(30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            return False
+        time.sleep(1)
+    tail = clean_text((proc.stdout.read(4000) or "").strip().splitlines()[-1] if proc.stdout else "")
+    log(f"map: mc-map exit {proc.returncode}: {tail}")
+    return proc.returncode == 0
+
+
+def run_map(world, policy, stop):
+    """The map thread: draw, then upload. Always ends in a final state and lets go of the VM."""
+    def set_state(state):
+        _map.update(state=state, at=int(time.time()))
+        report_again()
+    final = "failed"
+    try:
+        if world_dir_state(world) != "world" or not NAME_RE.fullmatch(world):
+            return
+        out = os.path.join(MAPS, world)
+        set_state("drawing")
+        drawn = draw_map(world, out, stop)
+        if stop.is_set():
+            final = "stopped"
+        elif not drawn:
+            final = "failed"
+        elif not policy:
+            final = "kept"       # drawn, but there is no (valid) upload policy: it goes up after a later session
+        else:
+            set_state("uploading")
+            final = "done" if upload_map(world, policy, out, stop) else "stopped" if stop.is_set() else "kept"
+    except Exception as exc:  # noqa: BLE001 - always end in a final state
+        log(f"map failed: {exc}")
+    finally:
+        set_state(final)
+        log(f"map of {world}: {final}")
+        if not _switching and not stop.is_set():
+            try:
+                os.remove(BUSY)
+            except OSError:
+                pass
+
+
+def container_status():
+    """docker's word for the server container ("running", "exited", ...), or None if it didn't answer."""
+    r = run(["docker", "inspect", "-f", "{{.State.Status}}", "mc"], 30)
+    return r.stdout.strip() if r and r.returncode == 0 else None
+
+
+def wake_server(applied):
+    """Start was pressed while the server was stopped and the VM still on: start the server again."""
+    log("start asked for while the server was stopped: starting it again")
+    open(BUSY, "w").close()
+    try:
+        th = _mapjob["thread"]
+        if th and th.is_alive():
+            _mapjob["stop"].set()
+            run(["docker", "kill", "mc-map"], 30)
+            th.join(60)
+        stopped = time.time()
+        compose("up", "-d", timeout=600)
+        boot_restart(applied["world"], "load", stopped)
+        _mapjob.update(down=0.0, down_told=False, done=False)
+    finally:
+        try:
+            os.remove(BUSY)
+        except OSError:
+            pass
+
+
+def map_step(applied, attrs, now=None):
+    """One look from the main loop. Returns True if what mc/state says has changed (report now)."""
+    now = now or time.time()
+    wake = parse_wake(attrs.get(WAKE_KEY))
+    first = _mapjob["wake"] is None  # the first look only notes it: a request from before this boot is stale
+    # (The page's clock may run a little ahead of this one: up to two minutes "from the future" counts.)
+    woke = not first and wake != _mapjob["wake"] and -120 <= now - wake < WAKE_FRESH
+    th = _mapjob["thread"]
+    alive = bool(th and th.is_alive())
+    status = container_status()
+    if first or status is not None:  # docker gave no answer: keep the request for the next look
+        _mapjob["wake"] = wake
+    if status != "exited" or _switching or not os.path.exists(ARMED):
+        if status == "running" and (_mapjob["down"] or _mapjob["down_told"] or _mapjob["done"]):
+            told = _mapjob["down_told"]
+            _mapjob.update(down=0.0, down_told=False, done=False)
+            return told
+        return False
+    if woke:
+        wake_server(applied)
+        return True
+    if alive:
+        if now - _mapjob["began"] < MAP_TOTAL:
+            open(BUSY, "w").close()
+        else:
+            _mapjob["stop"].set()
+        return False
+    if not _mapjob["down"]:         # seen stopped once: act at the next look (not while docker restarts it)
+        _mapjob["down"] = now
+        return False
+    if _mapjob["done"]:
+        return False
+    _mapjob.update(done=True, down_told=True, began=now, stop=threading.Event())
+    open(BUSY, "w").close()
+    policy = parse_map_policy(attrs.get(MAP_KEY), now)
+    _mapjob["thread"] = threading.Thread(target=run_map, args=(applied["world"], policy, _mapjob["stop"]),
+                                         name="map", daemon=True)
+    _mapjob["thread"].start()
+    return True
+
+
+# ---- where the players are (console -> mc/pos) --------------------------------------------
+# For the map's player markers. Two fixed console queries for each player online, every
+# POS_EVERY seconds, in a thread of their own so the settings loop never waits for them. The
+# answers are matched whole; what is passed on is the name we asked about, three whole numbers
+# and one of three dimension names. A player in any other dimension is left out.
+
+POS_EVERY = 20
+MAX_POS_PLAYERS = 20
+POS_RE = re.compile(r"^([A-Za-z0-9_]{3,16}) has the following entity data: "
+                    r"\[(-?[0-9]{1,9}(?:\.[0-9]{1,24})?)d, (-?[0-9]{1,9}(?:\.[0-9]{1,24})?)d, "
+                    r"(-?[0-9]{1,9}(?:\.[0-9]{1,24})?)d\]\Z")   # (10 million and beyond prints as 1.0E7d: left out)
+DIM_RE = re.compile(r'^([A-Za-z0-9_]{3,16}) has the following entity data: "minecraft:(overworld|the_nether|the_end)"\Z')
+POS_DIMS = {"overworld": "over", "the_nether": "nether", "the_end": "end"}
+
+
+def console_query(name, what):
+    """`data get entity <name> Pos|Dimension` through rcon-cli: the answer as one clean line, or ""."""
+    assert USER_RE.fullmatch(name) and what in ("Pos", "Dimension")
+    r = run(["docker", "exec", "mc", "rcon-cli", "data", "get", "entity", name, what], 15)
+    if not r or r.returncode != 0:
+        return ""
+    return CTRL_RE.sub("", ANSI_RE.sub("", r.stdout[:400])).strip()
+
+
+def player_position(name, query=None):
+    """{"name", "dim", "x", "y", "z"} for an online player, or None."""
+    query = query or console_query
+    pos, dim = POS_RE.fullmatch(query(name, "Pos")), DIM_RE.fullmatch(query(name, "Dimension"))
+    if not pos or not dim or pos.group(1) != name or dim.group(1) != name:
+        return None
+    x, y, z = (int(float(pos.group(i)) // 1) for i in (2, 3, 4))   # the block stood in: -30.25 is block -31
+    if abs(x) > 30_000_000 or abs(z) > 30_000_000 or abs(y) > 4096:
+        return None
+    return {"name": name, "dim": POS_DIMS[dim.group(2)], "x": x, "y": y, "z": z}
+
+
+def online_names():
+    led = _stats["led"]
+    try:
+        return [led["players"][k]["name"] for k in list(led["open"]) if k in led["players"]][:MAX_POS_PLAYERS] if led else []
+    except (KeyError, RuntimeError):
+        return []
+
+
+def positions_doc(names, now, query=None):
+    players = [p for p in (player_position(n, query) for n in names if USER_RE.fullmatch(n)) if p]
+    return {"v": 1, "at": int(now), "players": players}
+
+
+def positions_loop():
+    empty_sent = False
+    while True:
+        try:
+            names = online_names()
+            if names and container_running():
+                put_guest("pos", positions_doc(names, time.time()))
+                empty_sent = False
+            elif not empty_sent:
+                empty_sent = put_guest("pos", {"v": 1, "at": int(time.time()), "players": []})
+        except Exception as exc:  # noqa: BLE001 - keep going
+            log(f"positions: {exc}")
+        time.sleep(POS_EVERY)
+
+
 # ---- applying ----------------------------------------------------------------------
 
 def load_cfg(attrs):
@@ -1682,6 +2091,7 @@ def do_run():
     WATCH = BackupWatch()
     WATCH.set_ops(applied["players"])
     threading.Thread(target=WATCH.run, name="backup-watch", daemon=True).start()
+    threading.Thread(target=positions_loop, name="positions", daemon=True).start()
     if container_running():
         rcon_fixed("save-on")  # in case a previous agent died between save-off and save-on
     last_export, exporting = read_last_export(), None
@@ -1701,6 +2111,11 @@ def do_run():
             etag = None
             continue
         cfg = load_cfg(attrs)
+        try:
+            if map_step(applied, attrs):
+                report(applied, "error" if error else "idle", error=error, rescan=False)
+        except Exception as exc:  # noqa: BLE001 - the map must never get in the way of settings
+            log(f"map: {exc}")
         if cfg["rev"] != applied["rev"]:
             try:
                 applied, error = apply(cfg, applied)

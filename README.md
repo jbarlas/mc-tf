@@ -114,7 +114,8 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
   the page. Be aware that someone who keeps the page open can note when each name appears and
   disappears and so work out when people play; the Minecraft server itself also gives a sample of
   online names to anyone who pings it. Set `show_online_names_to_friends = false` to show friends
-  only the count. With `friends_can_switch_worlds = true` they can
+  only the count. On the [world map](#world-map) friends see the terrain, spawn and portals; where
+  players are only with `show_positions_to_friends = true`. With `friends_can_switch_worlds = true` they can
   also switch between existing worlds (never create or delete, never see the allowlist).
 
 The block textures are Pixel Perfection by XSSheep (CC BY-SA 4.0), served from
@@ -568,6 +569,52 @@ second of the next start. No new service, bucket or IAM.
 its fill now follows the real milestones and never moves backwards. With an older agent on the VM
 (before an apply), the page falls back to the plain steps.
 
+## World map
+
+**WORLD MAP** on the title screen shows the current world from above: the terrain people have
+explored, world spawn, the Nether portals people built, and (if you allow it) where the online
+players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
+scroll or `+`/`-` to zoom; click a marker or any point to measure to it. The distance sign also
+says how far that is through the Nether (or, from the Nether, in the Overworld).
+
+- **What is on it.** Only what a player could already know by having been there. Terrain is
+  drawn from the chunks that exist in the save, so unexplored land is simply blank. Portals come
+  from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
+  is worked out from the world's seed, and the seed is never read, stored or sent for the map.
+- **Beds** are a layer only the owner and moderators get (they point at people's bases). The
+  page never sends bed positions to friends.
+- **Player positions** go to the owner and moderators. Friends see them only with
+  `show_positions_to_friends = true` (default `false`), and only while
+  `show_online_names_to_friends` is on too. Positions are whole block coordinates of players on
+  the allowlist who are online right now, about 20 seconds old; nothing is kept.
+- **When it is drawn.** After the server stops by itself (auto-off with nobody online), before
+  the VM switches off: the VM draws the tiles that changed, uploads them and then powers down.
+  This adds a few minutes of VM time to a session (limited to about 13 minutes, usually far
+  less after the first time). Pressing **Start** during that time starts the server again at
+  once: the map never makes anyone wait. A session ended with **Stop server**, or by a Spot
+  preemption, draws no map; the next session that ends by itself catches up. The stamp on the
+  map says how old the terrain is.
+- **How it gets there without giving the VM credentials.** The VM still has no service
+  account. When someone presses Start, the page signs one upload policy (a Cloud Storage signed
+  POST policy, good for six days) and leaves it in the VM's metadata. All it allows is writing
+  objects under `maps/` in the private exports bucket, each at most 2 MB: no reading, listing
+  or deleting, nothing outside `maps/`. Like the export link, anything that can read the VM's
+  metadata (the server and its mods, project viewers) can read it, so the worst a leaked policy
+  can do is overwrite map pictures; the page checks every tile (a PNG of the one expected size)
+  and rebuilds the marker list from plain numbers before anyone is shown it.
+- **Where it runs.** The renderer (`scripts/mc-map/mc-map.py`, our own reader of the save
+  format, Python and numpy) runs on the VM in a container of its own with no network, a
+  read-only file system and the current world mounted read-only. Its image is built on the VM
+  from `scripts/mc-map/Dockerfile` (Python and numpy pinned by digest and hash).
+- **Serving.** The page reads tiles back from the bucket and serves them behind the same key as
+  everything else (`/api/map`, `/api/map/tile`); the bucket stays private.
+
+Map tiles are small (a few MB for a well-travelled world) and are not expired by a lifecycle
+rule; deleting a world leaves its tiles under `maps/<world>/` until you remove them by hand.
+
+Not built yet (stage 2): waypoints, an "Allow spoilers on the map" setting kept with each world,
+and a seed-based viewer.
+
 ## Backups
 
 Backups are **snapshots of the whole world disk** (every world, the allowlist files, mods' data),
@@ -658,6 +705,7 @@ refused), a signed size limit, 30 minutes, and the page removes it from the meta
 | `mc-backup-scheduler` | invoke the backup function | that one Cloud Run service |
 | `mc-start-page` (new) | invoke the backup function | that one Cloud Run service |
 | | objects: create, get | the `exports/` prefix of the exports bucket (IAM condition); no list, delete or overwrite |
+| | objects: create, get, delete | the `maps/` prefix of the same bucket (IAM condition): the world map's tiles. Replacing a redrawn tile needs delete; no list |
 | | signBlob | its own service account only (to sign the two URLs; no key file exists) |
 
 The page itself has no snapshot or disk permission. It can only ask the function, which validates

@@ -1,0 +1,888 @@
+#!/usr/bin/env python3
+"""mc-map: draws the world map's tiles and markers from a Minecraft save (1.18+ chunk format).
+
+Run by mc-agent after the server has stopped, inside a small container that has numpy and
+nothing else: no network, a read-only view of the world, one folder it may write to. It never
+uploads anything; mc-agent does that with the files it finds in the output folder.
+
+  mc-map render --data DIR --world NAME --out DIR [--seconds N]
+        Draw what changed since the last run, then the zoomed-out levels, markers.json and
+        map.json. Stops starting new regions after N seconds and finishes with what it has;
+        the rest is picked up by the next run.
+  mc-map inhabited --data DIR --world NAME
+        Print how long players have been near each chunk (InhabitedTime), as a histogram.
+        A tool for deciding the "lived in" threshold of the underground view (stage 2).
+  mc-map bench --data DIR --world NAME [--regions N]
+        Time the surface pass and a full decode of every section, without writing anything.
+
+Output, under --out:
+  <dim>/0/<rx>_<rz>.png     one 512x512 tile per region file, one pixel a block
+  <dim>/<L>/<tx>_<tz>.png   L = 1..MAX_LEVEL: each covers 2x2 tiles of the level below
+  markers.json              world spawn, portals people built, beds
+  map.json                  which tiles exist and a version (CRC) for each, written last
+  state.json                what was drawn from which file (not for upload)
+dim is one of over, nether, end.
+
+Security notes
+  * The save is written by the game and its mods, so every byte of it is untrusted. Region
+    offsets, lengths and NBT sizes are bounds-checked; a chunk that doesn't parse is skipped;
+    decompression is capped per chunk; nesting depth is capped. Nothing from the save is ever
+    executed, used as a path or copied into the output except numbers: tile pixels come from
+    this file's own colour table (block names are only looked up in it), and markers are
+    whole numbers inside the world's limits.
+  * Only the tags named in the specs below are read. In particular the seed in level.dat is
+    never read: LEVEL_SPEC asks for the three spawn numbers and nothing else.
+  * No Mojang assets: the colours are this project's own table; no texture is read.
+"""
+
+import gzip
+import io
+import json
+import os
+import re
+import stat
+import struct
+import sys
+import time
+import zlib
+
+import numpy as np
+
+MAX_LEVEL = 3                   # zoomed-out levels above level 0 (level 3: 8 blocks a pixel)
+TILE = 512
+MAX_REGION_BYTES = 256_000_000  # a region file larger than this is skipped
+MAX_CHUNK_BYTES = 16_000_000    # one chunk, decompressed
+MAX_TILES = 4000                # per dimension, level 0
+MAX_MARKERS = 500               # per kind and dimension
+WORLD_LIMIT = 30_000_000
+DIMS = ("over", "nether", "end")
+REGION_RE = re.compile(r"^r\.(-?[0-9]{1,6})\.(-?[0-9]{1,6})\.mca\Z")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}\Z")
+
+
+# ---- NBT (big-endian, as Java writes it) ------------------------------------------
+# A spec says what to keep: True = the whole value; a dict = a compound, these keys only;
+# a one-item list = a list of compounds, each read with that spec. Everything else is
+# stepped over without being built.
+
+_FIXED = {1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8}
+_UNPACK = {1: struct.Struct(">b"), 2: struct.Struct(">h"), 3: struct.Struct(">i"), 4: struct.Struct(">q"),
+           5: struct.Struct(">f"), 6: struct.Struct(">d")}
+_INT = struct.Struct(">i")
+_USHORT = struct.Struct(">H")
+MAX_DEPTH = 48
+
+
+class NbtError(ValueError):
+    pass
+
+
+NBT_ERRORS = (NbtError, IndexError, struct.error, UnicodeDecodeError, ValueError, RecursionError, zlib.error,
+              OverflowError, MemoryError, EOFError, TypeError, KeyError)
+
+
+def _count(buf, pos):
+    n = _INT.unpack_from(buf, pos)[0]
+    if n < 0 or n > len(buf):
+        raise NbtError("bad length")
+    return n
+
+
+def _skip(buf, pos, tag, depth):
+    size = _FIXED.get(tag)
+    if size:
+        return pos + size
+    if tag == 7:
+        return pos + 4 + _count(buf, pos)
+    if tag == 8:
+        return pos + 2 + _USHORT.unpack_from(buf, pos)[0]
+    if tag == 11:
+        return pos + 4 + 4 * _count(buf, pos)
+    if tag == 12:
+        return pos + 4 + 8 * _count(buf, pos)
+    if depth > MAX_DEPTH:
+        raise NbtError("too deep")
+    if tag == 9:
+        et = buf[pos]
+        n = _INT.unpack_from(buf, pos + 1)[0]
+        pos += 5
+        if n <= 0:
+            return pos
+        if n > len(buf):
+            raise NbtError("bad list")
+        size = _FIXED.get(et)
+        if size:
+            return pos + n * size
+        if et == 0:
+            raise NbtError("list of nothing")
+        for _ in range(n):
+            pos = _skip(buf, pos, et, depth + 1)
+        return pos
+    if tag == 10:
+        while True:
+            t = buf[pos]
+            if t == 0:
+                return pos + 1
+            pos += 3 + _USHORT.unpack_from(buf, pos + 1)[0]
+            pos = _skip(buf, pos, t, depth + 1)
+    raise NbtError("unknown tag")
+
+
+def _read(buf, pos, tag, spec, depth):
+    """(value, new position). Arrays come back as numpy views (long and int arrays) or bytes."""
+    if depth > MAX_DEPTH:
+        raise NbtError("too deep")
+    u = _UNPACK.get(tag)
+    if u:
+        return u.unpack_from(buf, pos)[0], pos + u.size
+    if tag == 8:
+        n = _USHORT.unpack_from(buf, pos)[0]
+        end = pos + 2 + n
+        if end > len(buf):
+            raise NbtError("short string")
+        return buf[pos + 2:end].decode("utf-8", "replace"), end
+    if tag == 7:
+        n = _count(buf, pos)
+        return bytes(buf[pos + 4:pos + 4 + n]), pos + 4 + n
+    if tag == 11:
+        n = _count(buf, pos)
+        return np.frombuffer(buf, ">i4", n, pos + 4), pos + 4 + 4 * n
+    if tag == 12:
+        n = _count(buf, pos)
+        return np.frombuffer(buf, ">i8", n, pos + 4), pos + 4 + 8 * n
+    if tag == 9:
+        et = buf[pos]
+        n = _INT.unpack_from(buf, pos + 1)[0]
+        pos += 5
+        if n > len(buf):
+            raise NbtError("bad list")
+        inner = spec[0] if isinstance(spec, list) else True
+        out = []
+        for _ in range(max(n, 0)):
+            if et == 0:
+                raise NbtError("list of nothing")
+            v, pos = _read(buf, pos, et, inner, depth + 1)
+            out.append(v)
+        return out, pos
+    if tag == 10:
+        out = {}
+        keys = spec if isinstance(spec, dict) else None
+        while True:
+            t = buf[pos]
+            if t == 0:
+                return out, pos + 1
+            n = _USHORT.unpack_from(buf, pos + 1)[0]
+            name = buf[pos + 3:pos + 3 + n]
+            pos += 3 + n
+            if keys is None:
+                out[name.decode("utf-8", "replace")], pos = _read(buf, pos, t, True, depth + 1)
+                continue
+            key = name.decode("utf-8", "replace") if len(name) <= 64 else None
+            want = keys.get(key) if key is not None else None
+            if want is None:
+                pos = _skip(buf, pos, t, depth + 1)
+            else:
+                out[key], pos = _read(buf, pos, t, want, depth + 1)
+    raise NbtError("unknown tag")
+
+
+def nbt_load(buf, spec):
+    """The root compound of an NBT document, read with `spec`."""
+    if len(buf) < 3 or buf[0] != 10:
+        raise NbtError("not a compound")
+    pos = 3 + _USHORT.unpack_from(buf, 1)[0]
+    value, _ = _read(buf, pos, 10, spec, 0)
+    return value
+
+
+CHUNK_SPEC = {"Status": True, "xPos": True, "zPos": True, "yPos": True, "InhabitedTime": True,
+              "Heightmaps": {"WORLD_SURFACE": True, "OCEAN_FLOOR": True},
+              "sections": [{"Y": True, "block_states": {"palette": [{"Name": True}], "data": True}}]}
+INHABITED_SPEC = {"Status": True, "xPos": True, "zPos": True, "InhabitedTime": True}
+POI_SPEC = {"Sections": True}
+# level.dat: the spawn point, and nothing else. The seed (WorldGenSettings) is never read.
+LEVEL_SPEC = {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True}}
+
+
+# ---- region files -------------------------------------------------------------------
+
+def _inflate(data, kind):
+    if kind == 2 or kind == 1:
+        d = zlib.decompressobj(15 if kind == 2 else 31)
+        out = d.decompress(data, MAX_CHUNK_BYTES)
+        if d.unconsumed_tail:
+            raise NbtError("chunk too large")
+        return out
+    if kind == 3:
+        if len(data) > MAX_CHUNK_BYTES:
+            raise NbtError("chunk too large")
+        return bytes(data)
+    raise NbtError("unsupported compression")   # 4 (LZ4, 1.20.5+) and external .mcc chunks
+
+
+def read_file(path, limit=MAX_REGION_BYTES):
+    """A regular file's bytes, or None (missing, a symlink, not a file, too large)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        with os.fdopen(os.dup(fd), "rb") as f:
+            return f.read(limit + 1)[:limit]
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def region_chunks(buf):
+    """Yield (x, z, nbt bytes) for every chunk stored in a region file (x, z are 0..31)."""
+    if len(buf) < 8192:
+        return
+    locs = np.frombuffer(buf, ">u4", 1024, 0)
+    for i in np.nonzero(locs)[0].tolist():
+        loc = int(locs[i])
+        off, sectors = (loc >> 8) * 4096, loc & 255
+        if off < 8192 or off + 5 > len(buf):
+            continue
+        length = struct.unpack_from(">I", buf, off)[0]
+        kind = buf[off + 4]
+        if length < 2 or length - 1 > sectors * 4096 or off + 4 + length > len(buf):
+            continue
+        try:
+            yield i & 31, i >> 5, _inflate(buf[off + 5:off + 4 + length], kind)
+        except NBT_ERRORS:
+            continue
+
+
+# ---- colours ------------------------------------------------------------------------
+# Our own table: one flat colour for a block seen from above. Not taken from any texture.
+# A block that isn't listed gets a colour from the first keyword its name contains; a block
+# with no keyword (most modded blocks) gets a muted colour worked out from its name, so it is
+# at least the same everywhere.
+
+AIR, LAND, WATER, LAVA = 0, 1, 2, 3
+_C = {
+    "grass_block": (111, 165, 68), "dirt": (134, 96, 67), "coarse_dirt": (119, 85, 59), "rooted_dirt": (144, 103, 76),
+    "podzol": (91, 63, 24), "mycelium": (111, 99, 107), "dirt_path": (148, 122, 65), "farmland": (110, 74, 44),
+    "mud": (60, 57, 60), "clay": (160, 166, 179), "gravel": (131, 127, 126), "sand": (219, 207, 163),
+    "red_sand": (190, 102, 33), "sandstone": (216, 203, 155), "red_sandstone": (186, 99, 29),
+    "stone": (125, 125, 125), "cobblestone": (127, 127, 127), "mossy_cobblestone": (110, 118, 94),
+    "granite": (149, 103, 85), "diorite": (188, 188, 188), "andesite": (136, 136, 136), "deepslate": (80, 80, 82),
+    "tuff": (108, 109, 102), "calcite": (223, 224, 220), "dripstone_block": (134, 107, 92), "bedrock": (85, 85, 85),
+    "obsidian": (20, 18, 29), "crying_obsidian": (32, 10, 60), "basalt": (80, 81, 86), "smooth_basalt": (72, 72, 78),
+    "blackstone": (42, 35, 40), "netherrack": (110, 42, 42), "nether_bricks": (44, 21, 26), "soul_sand": (81, 62, 50),
+    "soul_soil": (75, 57, 46), "magma_block": (142, 63, 31), "glowstone": (171, 131, 84), "nether_wart_block": (114, 2, 2),
+    "warped_wart_block": (22, 119, 121), "crimson_nylium": (130, 31, 31), "warped_nylium": (43, 114, 101),
+    "shroomlight": (240, 146, 70), "end_stone": (219, 222, 158), "end_stone_bricks": (218, 224, 162),
+    "purpur_block": (169, 125, 169), "snow": (249, 254, 254), "snow_block": (249, 254, 254), "powder_snow": (248, 253, 253),
+    "ice": (145, 183, 253), "packed_ice": (141, 180, 250), "blue_ice": (116, 167, 253), "moss_block": (89, 109, 45),
+    "moss_carpet": (89, 109, 45), "sculk": (12, 29, 36), "amethyst_block": (133, 97, 191), "pumpkin": (198, 118, 24),
+    "melon": (111, 145, 30), "hay_block": (166, 139, 12), "cactus": (85, 127, 43), "sugar_cane": (148, 192, 101),
+    "bamboo": (93, 144, 19), "kelp": (86, 130, 42), "seagrass": (50, 126, 8), "lily_pad": (32, 128, 48),
+    "torch": (255, 216, 102), "lantern": (106, 91, 83), "campfire": (190, 110, 40), "fire": (212, 140, 53),
+    "cobweb": (228, 233, 234), "bookshelf": (117, 94, 59), "crafting_table": (119, 73, 42), "furnace": (110, 110, 110),
+    "chest": (162, 114, 38), "barrel": (134, 100, 58), "rail": (125, 111, 88), "iron_block": (220, 220, 220),
+    "gold_block": (246, 208, 61), "diamond_block": (98, 237, 228), "emerald_block": (42, 203, 87),
+    "redstone_block": (175, 24, 5), "lapis_block": (30, 67, 140), "coal_block": (16, 15, 15), "copper_block": (192, 107, 79),
+    "glass": (175, 213, 219), "bricks": (150, 97, 83), "terracotta": (152, 94, 67), "nether_portal": (117, 59, 201),
+    "end_portal": (16, 12, 28), "end_portal_frame": (91, 120, 97), "spawner": (36, 46, 62), "tnt": (182, 62, 46),
+    "sponge": (195, 192, 74), "slime_block": (111, 192, 91), "honey_block": (251, 185, 52), "bone_block": (209, 206, 179),
+    "mushroom_stem": (203, 196, 185), "brown_mushroom_block": (149, 111, 81), "red_mushroom_block": (200, 46, 45),
+    "wheat": (166, 151, 73), "carrots": (81, 124, 37), "potatoes": (84, 135, 47), "beetroots": (93, 91, 30),
+    "chorus_plant": (93, 57, 93), "chorus_flower": (151, 120, 151), "dragon_egg": (12, 9, 15),
+}
+_DYES = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 68, 179), "light_blue": (58, 175, 217),
+         "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
+         "light_gray": (142, 142, 134), "cyan": (21, 137, 145), "purple": (121, 42, 172), "blue": (53, 57, 157),
+         "brown": (114, 71, 40), "green": (84, 109, 27), "red": (160, 39, 34), "black": (20, 21, 25)}
+_WOODS = {"oak": (162, 130, 78), "spruce": (114, 84, 48), "birch": (192, 175, 121), "jungle": (160, 115, 80),
+          "acacia": (168, 90, 50), "dark_oak": (66, 43, 20), "mangrove": (117, 54, 48), "cherry": (226, 178, 172),
+          "bamboo": (193, 173, 80), "crimson": (101, 48, 70), "warped": (43, 104, 99)}
+_LEAVES = {"oak": (58, 110, 38), "spruce": (51, 84, 51), "birch": (88, 118, 58), "jungle": (48, 122, 26),
+           "acacia": (86, 120, 36), "dark_oak": (44, 92, 28), "mangrove": (64, 118, 40), "cherry": (229, 173, 194),
+           "azalea": (90, 114, 44), "flowering_azalea": (110, 112, 78)}
+# (keyword, colour): the first keyword found in the name decides.
+_KEYWORDS = (
+    ("leaves", (58, 110, 38)), ("sapling", (72, 120, 44)), ("log", (102, 81, 50)), ("wood", (102, 81, 50)),
+    ("planks", (162, 130, 78)), ("deepslate", (80, 80, 82)), ("blackstone", (42, 35, 40)), ("sandstone", (216, 203, 155)),
+    ("prismarine", (99, 156, 151)), ("quartz", (235, 229, 222)), ("copper", (160, 120, 96)), ("nether_brick", (44, 21, 26)),
+    ("brick", (146, 99, 86)), ("basalt", (80, 81, 86)), ("stone", (125, 125, 125)), ("ore", (125, 125, 125)),
+    ("grass", (98, 150, 60)), ("fern", (88, 138, 58)), ("vine", (60, 110, 36)), ("roots", (80, 110, 70)),
+    ("coral", (180, 90, 140)), ("mushroom", (150, 110, 90)), ("fungus", (150, 60, 50)), ("flower", (112, 160, 70)),
+    ("tulip", (112, 160, 70)), ("bush", (72, 118, 44)), ("moss", (89, 109, 45)), ("snow", (249, 254, 254)),
+    ("ice", (145, 183, 253)), ("sand", (219, 207, 163)), ("dirt", (134, 96, 67)), ("mud", (60, 57, 60)),
+    ("glass", (175, 213, 219)), ("sculk", (12, 29, 36)), ("amethyst", (133, 97, 191)), ("iron", (200, 200, 200)),
+    ("gold", (246, 208, 61)), ("lantern", (150, 130, 90)), ("torch", (255, 216, 102)), ("rail", (125, 111, 88)),
+    ("bed", (160, 39, 34)), ("door", (140, 110, 66)), ("fence", (140, 110, 66)), ("sign", (150, 122, 74)),
+    ("chest", (162, 114, 38)), ("slab", (150, 150, 150)), ("stairs", (150, 150, 150)), ("wall", (130, 130, 130)),
+)
+_PLANTS = ("dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "oxeye_daisy", "cornflower", "lily_of_the_valley",
+           "sunflower", "lilac", "rose_bush", "peony", "sweet_berry_bush", "dead_bush", "tall_grass", "large_fern")
+_AIR = ("air", "cave_air", "void_air", "barrier", "light", "structure_void")
+
+
+def block_colour(name):
+    """(kind, (r, g, b)) for a block name such as "minecraft:oak_leaves" or "somemod:thing"."""
+    ns, _, n = name.rpartition(":")
+    if len(n) > 64 or not re.fullmatch(r"[a-z0-9_./-]*", n):
+        n = ""
+    if ns in ("", "minecraft"):
+        if n in _AIR:
+            return AIR, (0, 0, 0)
+        if n in ("water", "bubble_column"):
+            return WATER, (58, 94, 190)
+        if n == "lava":
+            return LAVA, (217, 112, 42)
+    if n in _C:
+        return LAND, _C[n]
+    if n in _PLANTS:
+        return LAND, (102, 152, 62)
+    for dye, col in sorted(_DYES.items(), key=lambda kv: -len(kv[0])):
+        if n.startswith(dye + "_") and n[len(dye) + 1:] in (
+                "wool", "carpet", "concrete", "concrete_powder", "terracotta", "glazed_terracotta", "stained_glass",
+                "stained_glass_pane", "bed", "banner", "shulker_box", "candle"):
+            return LAND, col
+    for wood, col in sorted(_LEAVES.items(), key=lambda kv: -len(kv[0])):
+        if n == wood + "_leaves":
+            return LAND, col
+    for wood, col in sorted(_WOODS.items(), key=lambda kv: -len(kv[0])):
+        if n.startswith(wood + "_") or n.startswith("stripped_" + wood + "_"):
+            rest = n.split(wood + "_", 1)[1]
+            if rest in ("log", "wood", "stem", "hyphae", "block"):
+                return LAND, tuple(int(c * 0.66) for c in col)
+            if rest != "leaves" and rest != "sapling":
+                return LAND, col
+    for word, col in _KEYWORDS:
+        if word in n:
+            return LAND, col
+    h = zlib.crc32(name.encode("utf-8", "replace"))
+    return LAND, (96 + (h & 63), 96 + ((h >> 8) & 63), 96 + ((h >> 16) & 63))
+
+
+class Palette:
+    """Block name -> a small number, with that number's colour and kind (grows as names turn up)."""
+
+    def __init__(self):
+        self.ids, self.rgb, self.kind = {}, [], []
+        self.id("minecraft:air")
+
+    def id(self, name):
+        i = self.ids.get(name)
+        if i is None:
+            if len(self.ids) >= 60000:
+                return 0
+            kind, rgb = block_colour(name)
+            i = self.ids[name] = len(self.rgb)
+            self.rgb.append(rgb)
+            self.kind.append(kind)
+        return i
+
+
+# ---- chunks -> pixels ----------------------------------------------------------------
+
+def unpack(longs, bits, n):
+    """n values of `bits` bits each from a 1.16+ packed long array (values never span two longs)."""
+    per = 64 // bits
+    need = -(-n // per)
+    if len(longs) < need:
+        raise NbtError("short array")
+    a = longs[:need].astype(np.uint64)
+    shifts = np.arange(per, dtype=np.uint64) * np.uint64(bits)
+    return ((a[:, None] >> shifts) & np.uint64((1 << bits) - 1)).reshape(-1)[:n]
+
+
+def height_bits(longs):
+    for bits in range(1, 13):
+        if -(-256 // (64 // bits)) == len(longs):
+            return bits
+    raise NbtError("odd heightmap")
+
+
+def section_ids(sec, pal):
+    """The 4096 block ids of one section, as [y][z][x], or None for a section with no blocks."""
+    bs = sec.get("block_states")
+    if not isinstance(bs, dict):
+        return None
+    names = bs.get("palette")
+    if not isinstance(names, list) or not names or len(names) > 4096:
+        return None
+    ids = np.fromiter((pal.id(p.get("Name", "")) if isinstance(p, dict) and isinstance(p.get("Name"), str) else 0
+                       for p in names), np.uint16, len(names))
+    data = bs.get("data")
+    if len(names) == 1 or not isinstance(data, np.ndarray):
+        return np.full((16, 16, 16), ids[0], np.uint16)
+    bits = max(4, (len(names) - 1).bit_length())
+    idx = unpack(data, bits, 4096)
+    np.minimum(idx, len(names) - 1, out=idx)
+    return ids[idx.astype(np.intp)].reshape(16, 16, 16)
+
+
+def _sections(chunk):
+    out = {}
+    for sec in chunk.get("sections") if isinstance(chunk.get("sections"), list) else ():
+        if isinstance(sec, dict) and isinstance(sec.get("Y"), int) and -64 <= sec["Y"] <= 64:
+            out[sec["Y"]] = sec
+    return out
+
+
+def chunk_surface(chunk, pal):
+    """(ids, heights, depth) of the top block of each column, from the chunk's own heightmap.
+
+    ids: 16x16 palette ids ([z][x]), 0 where the column is empty. heights: the y of that block.
+    depth: for a water column, how many blocks of water are above the sea floor.
+    """
+    hm = chunk.get("Heightmaps")
+    ws = hm.get("WORLD_SURFACE") if isinstance(hm, dict) else None
+    if not isinstance(ws, np.ndarray) or ws.dtype != np.dtype(">i8"):
+        raise NbtError("no heightmap")
+    bits = height_bits(ws)
+    ypos = chunk.get("yPos") if isinstance(chunk.get("yPos"), int) and -64 <= chunk["yPos"] <= 64 else -4
+    h = unpack(ws, bits, 256).astype(np.int32).reshape(16, 16)
+    floor = hm.get("OCEAN_FLOOR")
+    depth = np.zeros((16, 16), np.int32)
+    if isinstance(floor, np.ndarray) and floor.dtype == np.dtype(">i8") and len(floor) == len(ws):
+        depth = h - unpack(floor, bits, 256).astype(np.int32).reshape(16, 16)
+    top = h - 1                       # index of the top block above the world's floor; -1: nothing there
+    ids = np.zeros((16, 16), np.uint16)
+    secs = _sections(chunk)
+    zz, xx = np.mgrid[0:16, 0:16]
+    for s in np.unique(top[top >= 0] >> 4).tolist():
+        sec = secs.get(s + ypos)
+        blocks = section_ids(sec, pal) if sec else None
+        if blocks is None:
+            continue
+        m = (top >> 4) == s
+        ids[m] = blocks[(top[m] & 15), zz[m], xx[m]]
+    return ids, top + ypos * 16, depth
+
+
+def chunk_under_roof(chunk, pal, y0=0, y1=128):
+    """(ids, heights, depth) for a dimension with a ceiling (the Nether): from under the roof, the
+    first open space going down, then the floor below it."""
+    secs = _sections(chunk)
+    vol = np.zeros((y1 - y0, 16, 16), np.uint16)
+    for s in range(y0 >> 4, y1 >> 4):
+        sec = secs.get(s)
+        blocks = section_ids(sec, pal) if sec else None
+        if blocks is not None:
+            vol[(s << 4) - y0:(s << 4) - y0 + 16] = blocks
+    kind = np.asarray(pal.kind, np.uint8)
+    down = vol[::-1]                                   # index 0 is the top
+    open_ = kind[down] == AIR
+    seen_open = np.maximum.accumulate(open_, axis=0)
+    floor = seen_open & ~open_
+    idx = np.argmax(floor, axis=0)
+    found = np.take_along_axis(floor, idx[None], 0)[0]
+    ids = np.where(found, np.take_along_axis(down, idx[None], 0)[0], 0).astype(np.uint16)
+    return ids, (y1 - 1 - idx).astype(np.int32), np.zeros((16, 16), np.int32)
+
+
+def shade(ids, heights, depth, pal):
+    """An RGBA image for arrays of block ids, heights and water depths (same shape)."""
+    rgb = np.asarray(pal.rgb, np.float32)[ids]
+    kind = np.asarray(pal.kind, np.uint8)[ids]
+    north = np.empty_like(heights)
+    north[1:] = heights[:-1]
+    north[0] = heights[0]
+    k = np.ones(heights.shape, np.float32)
+    known = (kind != AIR)
+    known_n = np.empty_like(known)
+    known_n[1:] = known[:-1]
+    known_n[0] = False
+    diff = np.where(known_n, heights - north, 0)
+    k[diff > 0] = 1.14
+    k[diff < 0] = 0.84
+    water = kind == WATER
+    k[water] = np.select([depth[water] <= 2, depth[water] <= 5, depth[water] <= 10], [1.0, 0.9, 0.8], 0.7)
+    k[kind == LAVA] = 1.0
+    out = np.zeros(ids.shape + (4,), np.uint8)
+    out[..., :3] = np.clip(rgb * k[..., None], 0, 255).astype(np.uint8)
+    out[..., 3] = np.where(known, 255, 0)
+    return out
+
+
+def draw_region(buf, dim, pal, stats=None):
+    """The 512x512 RGBA tile of one region file, or None if it holds no finished chunk."""
+    ids = np.zeros((TILE, TILE), np.uint16)
+    heights = np.zeros((TILE, TILE), np.int32)
+    depth = np.zeros((TILE, TILE), np.int32)
+    done = 0
+    for cx, cz, raw in region_chunks(buf):
+        try:
+            chunk = nbt_load(raw, CHUNK_SPEC)
+            if chunk.get("Status") not in ("minecraft:full", "full"):
+                continue
+            a, h, d = chunk_under_roof(chunk, pal) if dim == "nether" else chunk_surface(chunk, pal)
+        except NBT_ERRORS:
+            if stats is not None:
+                stats["bad"] = stats.get("bad", 0) + 1
+            continue
+        z, x = cz * 16, cx * 16
+        ids[z:z + 16, x:x + 16], heights[z:z + 16, x:x + 16], depth[z:z + 16, x:x + 16] = a, h, d
+        done += 1
+    if stats is not None:
+        stats["chunks"] = stats.get("chunks", 0) + done
+    if not done:
+        return None
+    return shade(ids, heights, depth, pal)
+
+
+# ---- PNG (our own writer and reader: RGBA, 8 bit, no interlace) ---------------------------
+
+def _png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png_bytes(img):
+    """A PNG of an (h, w, 4) uint8 array. Filter 2 ("up") on every row: flat terrain packs well."""
+    h, w, _ = img.shape
+    rows = np.zeros((h, 1 + w * 4), np.uint8)
+    flat = img.reshape(h, w * 4)
+    rows[0, 1:] = flat[0]
+    rows[1:, 0] = 2
+    rows[1:, 1:] = flat[1:] - flat[:-1]
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + _png_chunk(b"IDAT", zlib.compress(rows.tobytes(), 6)) + _png_chunk(b"IEND", b""))
+
+
+def png_read(data, size=TILE):
+    """One of our own tiles back as an array, or None if it isn't one."""
+    try:
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+            return None
+        w, h, depth, ctype, _, _, lace = struct.unpack_from(">IIBBBBB", data, 16)
+        if (w, h, depth, ctype, lace) != (size, size, 8, 6, 0):
+            return None
+        pos, idat = 33, b""
+        while pos + 8 <= len(data):
+            n, kind = struct.unpack_from(">I4s", data, pos)
+            if kind == b"IDAT":
+                idat += data[pos + 8:pos + 8 + n]
+            pos += 12 + n
+        d = zlib.decompressobj()
+        raw = d.decompress(idat, h * (1 + w * 4))
+        rows = np.frombuffer(raw, np.uint8).reshape(h, 1 + w * 4)
+        if rows[0, 0] != 0 or (rows[1:, 0] != 2).any():
+            return None
+        return np.cumsum(rows[:, 1:], axis=0, dtype=np.uint8).reshape(h, w, 4)
+    except (ValueError, struct.error, zlib.error):
+        return None
+
+
+def halve(img):
+    """Half-size image: each pixel is the mean of the drawn pixels among the four it covers."""
+    h, w, _ = img.shape
+    q = img.reshape(h // 2, 2, w // 2, 2, 4).astype(np.uint32)
+    a = (q[..., 3] > 0)
+    n = a.sum(axis=(1, 3))
+    rgb = (q[..., :3] * a[..., None]).sum(axis=(1, 3)) // np.maximum(n, 1)[..., None]
+    out = np.zeros((h // 2, w // 2, 4), np.uint8)
+    out[..., :3] = rgb
+    out[..., 3] = np.where(n > 0, 255, 0)
+    return out
+
+
+# ---- markers ---------------------------------------------------------------------------
+
+def _coord(v, lim=WORLD_LIMIT):
+    return isinstance(v, int) and not isinstance(v, bool) and -lim <= v <= lim
+
+
+def read_spawn(world_dir):
+    raw = read_file(os.path.join(world_dir, "level.dat"), 64_000_000)
+    if not raw:
+        return None
+    try:
+        data = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(MAX_CHUNK_BYTES)
+        d = nbt_load(data, LEVEL_SPEC).get("Data")
+        d = d if isinstance(d, dict) else {}      # "Data" that isn't a compound: no spawn, not a crash
+        x, y, z = d.get("SpawnX"), d.get("SpawnY"), d.get("SpawnZ")
+        if _coord(x) and _coord(y, 4096) and _coord(z):
+            return {"x": x, "y": y, "z": z}
+    except NBT_ERRORS + (OSError,):
+        pass
+    return None
+
+
+def poi_records(buf):
+    """Yield (type, x, y, z) for each point of interest in one poi region file."""
+    for _, _, raw in region_chunks(buf):
+        try:
+            secs = nbt_load(raw, POI_SPEC).get("Sections")
+            for sec in (secs.values() if isinstance(secs, dict) else ()):
+                recs = sec.get("Records") if isinstance(sec, dict) else None
+                for r in (recs if isinstance(recs, list) else ())[:4096]:
+                    pos = r.get("pos") if isinstance(r, dict) else None
+                    kind = r.get("type") if isinstance(r, dict) else None
+                    if isinstance(pos, np.ndarray) and len(pos) == 3 and isinstance(kind, str):
+                        x, y, z = (int(v) for v in pos)
+                        if _coord(x) and _coord(y, 4096) and _coord(z):
+                            yield kind, x, y, z
+        except NBT_ERRORS:
+            continue
+
+
+def merge_portals(blocks):
+    """One marker for each portal: portal blocks that touch are one portal. [[x, y, z]], y its lowest block."""
+    left, out = set(blocks), []
+    while left and len(out) < MAX_MARKERS:
+        start = left.pop()
+        group, todo = [start], [start]
+        while todo:
+            x, y, z = todo.pop()
+            for n in ((x + 1, y, z), (x - 1, y, z), (x, y + 1, z), (x, y - 1, z), (x, y, z + 1), (x, y, z - 1)):
+                if n in left:
+                    left.discard(n)
+                    group.append(n)
+                    todo.append(n)
+        xs, ys, zs = zip(*group)
+        out.append([int(round(sum(xs) / len(xs))), min(ys), int(round(sum(zs) / len(zs)))])
+    return sorted(out)
+
+
+def read_markers(poi_dir, deadline=None):
+    """{"portals": [[x, y, z]], "beds": [[x, y, z]]} from a dimension's poi folder."""
+    portals, beds = set(), set()
+    for path, _, _ in list_regions(poi_dir):
+        if deadline and time.monotonic() > deadline:
+            break
+        buf = read_file(path)
+        for kind, x, y, z in poi_records(buf or b""):
+            if kind == "minecraft:nether_portal" and len(portals) < 200_000:
+                portals.add((x, y, z))
+            elif kind == "minecraft:home" and len(beds) < MAX_MARKERS:
+                beds.add((x, y, z))
+    return {"portals": merge_portals(portals), "beds": sorted([x, y, z] for x, y, z in beds)}
+
+
+# ---- the folders of a world --------------------------------------------------------------
+
+def dim_dirs(data, world):
+    """{dim: folder holding region/ and poi/} for the dimensions this save has. Vanilla, Forge and
+    Fabric keep the Nether and the End inside the world folder; Paper and Spigot beside it."""
+    w = os.path.join(data, world)
+    found = {"over": w}
+    for dim, sub, suffix in (("nether", "DIM-1", "_nether"), ("end", "DIM1", "_the_end")):
+        for cand in (os.path.join(w, sub), os.path.join(data, world + suffix, sub)):
+            if os.path.isdir(os.path.join(cand, "region")) and not os.path.islink(cand):
+                found[dim] = cand
+                break
+    return found
+
+
+def list_regions(folder):
+    """[(path, rx, rz)] for the region files in a folder (real files with a proper name only)."""
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for n in names:
+        m = REGION_RE.fullmatch(n)
+        p = os.path.join(folder, n)
+        if m and not os.path.islink(p) and os.path.isfile(p):
+            out.append((p, int(m.group(1)), int(m.group(2))))
+    return sorted(out, key=lambda t: (t[1] * t[1] + t[2] * t[2], t[1], t[2]))
+
+
+def write_atomic(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def _load_json(path):
+    try:
+        with open(path, "rb") as f:
+            v = json.loads(f.read(8_000_000))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _tile_path(out, dim, level, x, z):
+    return os.path.join(out, dim, str(level), f"{x}_{z}.png")
+
+
+def render(data, world, out, seconds=600, log=print):
+    """Draw what changed. Returns a small summary (numbers only)."""
+    began = time.monotonic()
+    deadline = began + max(5, seconds)
+    state = _load_json(os.path.join(out, "state.json"))
+    if state.get("v") != 1:
+        state = {"v": 1}
+    index = _load_json(os.path.join(out, "map.json"))
+    old_dims = index.get("dims") if isinstance(index.get("dims"), dict) else {}
+    pal = Palette()
+    dims = dim_dirs(data, world)
+    summary = {"drawn": 0, "left": 0, "chunks": 0, "bad": 0, "seconds": 0}
+    new_index = {"v": 1, "at": int(time.time()), "dims": {}}
+    markers = {"v": 1, "at": int(time.time()), "spawn": read_spawn(os.path.join(data, world))}
+    for dim in DIMS:
+        if dim not in dims:
+            continue
+        seen = state.setdefault(dim, {})
+        old = old_dims.get(dim) if isinstance(old_dims.get(dim), dict) else {}
+        tiles = {str(L): dict(old.get("tiles", {}).get(str(L), {})) if isinstance(old.get("tiles"), dict) else {}
+                 for L in range(MAX_LEVEL + 1)}
+        regions = list_regions(os.path.join(dims[dim], "region"))[:MAX_TILES]
+        present, dirty, newest = set(), set(), 0
+        for path, rx, rz in regions:
+            key = f"{rx}_{rz}"
+            present.add(key)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            newest = max(newest, int(st.st_mtime))
+            mark = [st.st_mtime_ns, st.st_size]
+            if seen.get(key) == mark and (key in tiles["0"] or st.st_size <= 8192):
+                continue
+            if time.monotonic() > deadline:
+                summary["left"] += 1
+                continue
+            buf = read_file(path)
+            img = draw_region(buf, dim, pal, summary) if buf else None
+            if img is None:
+                tiles["0"].pop(key, None)
+                try:
+                    os.remove(_tile_path(out, dim, 0, rx, rz))
+                except OSError:
+                    pass
+            else:
+                png = png_bytes(img)
+                write_atomic(_tile_path(out, dim, 0, rx, rz), png)
+                tiles["0"][key] = zlib.crc32(png)
+                summary["drawn"] += 1
+            seen[key] = mark
+            dirty.add((rx, rz))
+        for key in [k for k in tiles["0"] if k not in present]:      # a region file that is gone
+            x, z = (int(v) for v in key.split("_"))
+            del tiles["0"][key]
+            seen.pop(key, None)
+            dirty.add((x, z))
+            try:
+                os.remove(_tile_path(out, dim, 0, x, z))
+            except OSError:
+                pass
+        for L in range(1, MAX_LEVEL + 1):                              # the zoomed-out levels above what changed
+            below, here = tiles[str(L - 1)], tiles[str(L)]
+            want = {(int(k.split("_")[0]) >> 1, int(k.split("_")[1]) >> 1) for k in below}
+            dirty = {(x >> 1, z >> 1) for x, z in dirty} | {t for t in want if f"{t[0]}_{t[1]}" not in here}
+            for x, z in sorted(dirty):
+                img, any_ = np.zeros((TILE, TILE, 4), np.uint8), False
+                for dz in (0, 1):
+                    for dx in (0, 1):
+                        if f"{2 * x + dx}_{2 * z + dz}" not in below:
+                            continue
+                        child = read_file(_tile_path(out, dim, L - 1, 2 * x + dx, 2 * z + dz), 8_000_000)
+                        arr = png_read(child) if child else None
+                        if arr is not None:
+                            half = TILE // 2
+                            img[dz * half:(dz + 1) * half, dx * half:(dx + 1) * half] = halve(arr)
+                            any_ = True
+                key = f"{x}_{z}"
+                if any_:
+                    png = png_bytes(img)
+                    write_atomic(_tile_path(out, dim, L, x, z), png)
+                    here[key] = zlib.crc32(png)
+                else:
+                    here.pop(key, None)
+                    try:
+                        os.remove(_tile_path(out, dim, L, x, z))
+                    except OSError:
+                        pass
+        new_index["dims"][dim] = {"at": newest, "tiles": tiles}
+        markers[dim] = read_markers(os.path.join(dims[dim], "poi"), deadline + 30)
+        if dim == "end":
+            markers[dim]["portals"] = []      # only the Overworld and the Nether have portals people build
+        log(f"{dim}: {len(tiles['0'])} tiles")
+    new_index["left"] = summary["left"]
+    write_atomic(os.path.join(out, "state.json"), json.dumps(state, separators=(",", ":")).encode())
+    write_atomic(os.path.join(out, "markers.json"), json.dumps(markers, separators=(",", ":")).encode())
+    write_atomic(os.path.join(out, "map.json"), json.dumps(new_index, separators=(",", ":")).encode())   # last
+    summary["seconds"] = round(time.monotonic() - began, 1)
+    return summary
+
+
+# ---- stage 0 tools --------------------------------------------------------------------------
+
+INHABITED_BANDS = ((0, "never"), (200, "under 10 s"), (1200, "10 s to 1 min"), (12000, "1 to 10 min"),
+                   (72000, "10 min to 1 h"), (720000, "1 to 10 h"))
+
+
+def inhabited(data, world, log=print):
+    """Print how many chunks fall in each band of InhabitedTime (ticks; 20 a second)."""
+    for dim, folder in dim_dirs(data, world).items():
+        counts, total, top = [0] * (len(INHABITED_BANDS) + 1), 0, 0
+        for path, _, _ in list_regions(os.path.join(folder, "region")):
+            for _, _, raw in region_chunks(read_file(path) or b""):
+                try:
+                    c = nbt_load(raw, INHABITED_SPEC)
+                except NBT_ERRORS:
+                    continue
+                t, status = c.get("InhabitedTime"), c.get("Status")
+                # (a Status that is an array can't be compared with `in`: numpy raises)
+                if not isinstance(status, str) or status not in ("minecraft:full", "full") or not isinstance(t, int):
+                    continue
+                total += 1
+                top = max(top, t)
+                counts[next((i for i, (lim, _) in enumerate(INHABITED_BANDS) if t <= lim), len(INHABITED_BANDS))] += 1
+        log(f"{dim}: {total} chunks, longest {top} ticks ({top / 72000:.1f} h)")
+        for (_, label), n in zip(INHABITED_BANDS + ((0, "over 10 h"),), counts):
+            log(f"  {label:>14}: {n:>8}  {100 * n / max(total, 1):5.1f} %")
+
+
+def bench(data, world, limit=8, log=print):
+    """Time the surface pass and a decode of every section on the first `limit` regions of each dimension."""
+    for dim, folder in dim_dirs(data, world).items():
+        regions = list_regions(os.path.join(folder, "region"))[:limit]
+        pal, t_surface, t_png, t_full, chunks, size = Palette(), 0.0, 0.0, 0.0, 0, 0
+        for path, _, _ in regions:
+            buf = read_file(path) or b""
+            stats = {}
+            t = time.perf_counter()
+            img = draw_region(buf, dim, pal, stats)
+            t_surface += time.perf_counter() - t
+            chunks += stats.get("chunks", 0)
+            if img is not None:
+                t = time.perf_counter()
+                size += len(png_bytes(img))
+                t_png += time.perf_counter() - t
+            t = time.perf_counter()
+            for _, _, raw in region_chunks(buf):
+                try:
+                    for sec in _sections(nbt_load(raw, CHUNK_SPEC)).values():
+                        section_ids(sec, pal)
+                except NBT_ERRORS:
+                    continue
+            t_full += time.perf_counter() - t
+        n = max(len(regions), 1)
+        log(f"{dim}: {len(regions)} regions, {chunks} chunks; a region: surface {t_surface / n:.2f} s, "
+            f"PNG {t_png / n:.2f} s ({size // n // 1000} kB), every section {t_full / n:.2f} s")
+
+
+def main(argv):
+    def opt(name, default=None):
+        return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else default
+    mode, data, world = (argv[1] if len(argv) > 1 else ""), opt("--data"), opt("--world")
+    if mode not in ("render", "inhabited", "bench") or not data or not world or not NAME_RE.fullmatch(world):
+        sys.exit("usage: mc-map render|inhabited|bench --data DIR --world NAME [--out DIR] [--seconds N] [--regions N]")
+    if mode == "inhabited":
+        inhabited(data, world)
+    elif mode == "bench":
+        bench(data, world, int(opt("--regions", "8")))
+    else:
+        if not opt("--out"):
+            sys.exit("mc-map render needs --out")
+        print(json.dumps(render(data, world, opt("--out"), int(opt("--seconds", "600")))))
+
+
+if __name__ == "__main__":
+    main(sys.argv)

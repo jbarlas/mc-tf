@@ -267,6 +267,7 @@ resource "google_cloudfunctions2_function" "page" {
       MAX_STARTS_PER_HOUR          = tostring(var.max_starts_per_hour)
       FRIENDS_CAN_SWITCH           = tostring(var.friends_can_switch_worlds)
       SHOW_ONLINE_NAMES_TO_FRIENDS = tostring(var.show_online_names_to_friends)
+      SHOW_POSITIONS_TO_FRIENDS    = tostring(var.show_positions_to_friends)
       MC_TYPE                      = var.mc_type
       MC_VERSION                   = var.mc_version
       AUTOSTOP_MINUTES             = tostring(var.autostop_idle_minutes)

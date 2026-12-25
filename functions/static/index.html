@@ -20,6 +20,8 @@
 <script src="/static/progress.js" defer></script>
 <script src="/static/tools.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script src="/static/maptools.js" defer></script>
+<script src="/static/map.js" defer></script>
 <script src="/static/character.js" defer></script>
 </head>
 <body class="boot">
@@ -49,6 +51,7 @@
 
   <nav class="menu-stack" aria-label="Main menu">
     <button class="btn wide" id="helpBtn" type="button">HOW TO JOIN</button>
+    <button class="btn wide hide" id="mapBtn" type="button">WORLD MAP</button>
     <div class="half owner-only">
       <button class="btn" id="worldsBtn" type="button">WORLDS</button>
       <button class="btn stop" id="stopBtn" type="button" data-can="stop">STOP SERVER</button>
@@ -91,6 +94,43 @@
 </section>
 
 <!-- ================= MENU SCREENS ================= -->
+<!-- The world map (map.js). Everything on it by default is something a player could already
+     know by having been there. Stage 2 (not built): waypoints, the per-world "Allow spoilers on
+     the map" setting with its Spoilers group, and the seed viewer; nothing here reads a seed. -->
+<section class="screen map-screen" id="mapScreen" role="dialog" aria-modal="true" aria-labelledby="mapTitle">
+  <div class="mm" id="mm">
+    <div class="mm-bar">
+      <h2 class="mm-title" id="mapTitle">WORLD MAP</h2>
+      <button class="btn mm-btn mm-menubtn" id="mmMenuBtn" type="button" aria-expanded="false" aria-controls="mmPanel">Layers <i id="mmCount">0</i></button>
+      <div class="mm-dims" id="mmDims" role="tablist" aria-label="Dimension"></div>
+      <div class="mm-zoom">
+        <button class="btn mm-btn" id="mmOut" type="button" aria-label="Zoom out">-</button>
+        <button class="btn mm-btn" id="mmIn" type="button" aria-label="Zoom in">+</button>
+      </div>
+      <button class="btn mm-btn" id="mmDone" type="button">DONE</button>
+    </div>
+    <div class="mm-body">
+      <aside class="mm-panel dirt" id="mmPanel" aria-label="Map layers">
+        <div class="mm-panel-in">
+          <p class="mm-ph">Layers</p>
+          <label class="mm-fromrow mm-from"><span>Measure from</span>
+            <select class="inp" id="mmFrom"></select>
+          </label>
+          <div id="mmGroups"></div>
+          <p class="mm-key">Solid frame: read from the world or reported by the server. Click a marker, or anywhere, to measure to it. Drag to move, scroll or +/- to zoom.</p>
+        </div>
+      </aside>
+      <div class="mm-map" id="mmMap">
+        <canvas id="mmCanvas" tabindex="0" role="img" aria-label="Map of the world. Arrow keys move it, plus and minus zoom."></canvas>
+        <p class="mm-empty hide" id="mmEmpty" role="status"></p>
+        <div class="mm-measure hide" id="mmMeasure" role="status"><b id="mmMTitle"></b><span id="mmMRoute"></span><span id="mmMOther"></span></div>
+        <p class="mm-stamp hide" id="mmStamp"></p>
+        <p class="mm-coords" id="mmCoords"></p>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section class="screen menu-screen" id="helpScreen" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
   <h2 class="screen-title" id="helpTitle">HOW TO JOIN</h2>
   <div class="menu-panel">

@@ -138,6 +138,7 @@ function unreachable() {
   showStart(false); say("");
 }
 function transitional() {
+  if (st.resting) return false;   // the server stopped by itself; the VM is finishing up (drawing the map)
   return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
 }
 const busyPhase = () => st && st.phase && ["warn", "stopping", "starting"].includes(st.phase.name);
@@ -149,7 +150,9 @@ function plaqueState() {
   const s = st.status;
   if (s === "TERMINATED" && st.restoring) return ["RESTORING", "A backup is being put back. This takes a few minutes; Start works again after that.", "locked"];
   // (Asleep, START SERVER takes the place of this line; it shows when this visitor can't start.)
-  if (s === "TERMINATED") return st.budget_locked
+  // (Resting: the server stopped by itself and the VM is still on for a few minutes, drawing the
+  // map. To a visitor that is asleep: Start wakes the server at once.)
+  if (s === "TERMINATED" || st.resting) return st.budget_locked
     ? ["RESTING", can("budget.override") ? "Budget reached: closed to friends. You can override." : "This month's budget is used up. Back next month.", "locked"]
     : ["ASLEEP", st.fixed_name ? "Press Start. When this says READY, join at " + st.fixed_name + "." : "Press Start. The address appears here when it's ready.", "off"];
   if (s === "STOPPING" || s === "SUSPENDING") return ["SAVING", "Saving the world and shutting down...", "stopping"];
@@ -249,7 +252,7 @@ function render() {
   paintIpFallback();
   document.querySelectorAll(".fixedName").forEach((e) => setText(e, (st && st.fixed_name) || ""));
   // Asleep: START SERVER takes the place of the line under the status (when this visitor can start).
-  const off = st && st.status === "TERMINATED";
+  const off = st && (st.status === "TERMINATED" || st.resting);
   setText($("startBtn"), starting ? "STARTING..." : override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER");
   showStart(off && !st.restoring && (!st.budget_locked || override));
   if (starting) setDis($("startBtn"), true);
@@ -274,6 +277,7 @@ function render() {
   setCls($("stopBtn"), "slot", slot);
   setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);
   setCls($("worldsBtn").parentNode, "slot-only", slot);
+  setCls($("mapBtn"), "hide", !(can("map.view") && st.map && st.map.on));
   setText($("ownerTitle"), staff() || signedOut.expired ? "SERVER SETTINGS" : "WORLDS");
   setText($("versionText"), mcLabel(st));   // from the configuration: the same asleep and running, mod loader included
   document.querySelectorAll(".mcNeed").forEach((e) => setText(e, mcStepNote(st)));
@@ -293,6 +297,7 @@ function render() {
   setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
   renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
   layoutScene();
+  document.dispatchEvent(new Event("mcstatus"));   // map.js: players move, the map may have been redrawn
 }
 // Roles (owner): the moderators, from terraform.tfvars (TFVARS, removed only there) or added
 // here (X removes, after asking). Every change is checked again on the server.
@@ -707,7 +712,7 @@ function openScreen(id) {
 }
 function closeScreen() { showScreen("titleScreen"); if (returnFocus && returnFocus.focus) returnFocus.focus({ preventScroll: true }); }
 document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = closeScreen));
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.querySelector(".menu-screen.on")) closeScreen(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.querySelector(".menu-screen.on, .map-screen.on")) closeScreen(); });
 $("helpBtn").onclick = () => { $("opsBox").open = false; openScreen("helpScreen"); };   // closed for everyone: 14 COPY buttons otherwise sit between the text and DONE
 $("sceneBtn").onclick = () => { syncScene(); openScreen("sceneScreen"); };
 $("ownerBtn").onclick = () => openScreen("ownerScreen");

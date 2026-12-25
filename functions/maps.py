@@ -1,0 +1,169 @@
+"""World map rules for the page (functions/main.py). Pure logic only: no Google modules and
+no network, so the unit tests cover it directly. main.py makes the API calls.
+
+The VM draws the map (scripts/mc-map/mc-map.py) and uploads it to ``maps/<world>/`` in the private
+exports bucket:
+
+    maps/<world>/<dim>/<level>/<x>_<z>.png   512x512 tiles; dim is over, nether or end;
+                                             level 0 is one pixel a block, each level above halves it
+    maps/<world>/markers.json                world spawn, portals people built, beds
+    maps/<world>/map.json                    which tiles exist, and a version for each
+
+The VM has no service account. It uploads with one signed POST policy the page makes when
+someone presses Start (upload_policy below): any object under maps/, a size limit on each, a few
+days. Nothing the VM uploads is trusted: the index and the markers are rebuilt here from whole
+numbers inside fixed limits (clean_index, clean_markers), and a tile is served only if it is
+named in the cleaned index and is a PNG of the one expected size (is_tile).
+
+Stage 2 hooks (not built): waypoints would be two more files beside markers.json; the
+underground slices would be more levels of tiles under <dim>/y<depth>/; everything computed from
+the seed stays in the browser and is never stored here.
+"""
+
+import base64
+import json
+import re
+import struct
+from datetime import datetime, timezone
+
+GCS_HOST = "storage.googleapis.com"
+PREFIX = "maps/"
+DIMS = ("over", "nether", "end")
+MAX_LEVEL = 3
+TILE = 512
+MAX_TILE_BYTES = 2_000_000          # one uploaded object (the policy's limit; a tile is far smaller)
+MAX_JSON_BYTES = 1_000_000
+MAX_TILES = 6000                    # per dimension and level, in the index
+MAX_MARKERS = 500                   # per kind and dimension
+WORLD_LIMIT = 30_000_000
+POLICY_SECONDS = 6 * 86400          # Cloud Storage allows a V4 policy 7 days at most
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}\Z")
+TILE_KEY_RE = re.compile(r"^(-?[0-9]{1,6})_(-?[0-9]{1,6})\Z")
+INT_RE = re.compile(r"^-?[0-9]{1,6}\Z")
+
+
+def _int(v, lo, hi):
+    return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else None
+
+
+def upload_policy(sign, signer_email, bucket, now, seconds=POLICY_SECONDS, max_bytes=MAX_TILE_BYTES):
+    """What the page puts in the VM's metadata (mc-map): a V4 signed POST policy for the bucket.
+
+    `sign(bytes) -> signature bytes` (RSA-SHA256 by signer_email's key). The policy allows
+    creating or replacing objects whose name starts with maps/, each at most max_bytes, until it
+    expires. It allows nothing else: no read, no list, no delete, no other prefix.
+    """
+    assert 0 < seconds <= 7 * 86400 and 0 < max_bytes <= 10**8
+    t = datetime.fromtimestamp(int(now), timezone.utc)
+    stamp, day = t.strftime("%Y%m%dT%H%M%SZ"), t.strftime("%Y%m%d")
+    credential = f"{signer_email}/{day}/auto/storage/goog4_request"
+    expires = datetime.fromtimestamp(int(now) + int(seconds), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    doc = {"expiration": expires, "conditions": [
+        {"bucket": bucket},
+        ["starts-with", "$key", PREFIX],
+        ["content-length-range", 1, int(max_bytes)],
+        {"x-goog-algorithm": "GOOG4-RSA-SHA256"},
+        {"x-goog-credential": credential},
+        {"x-goog-date": stamp},
+    ]}
+    policy = base64.b64encode(json.dumps(doc, separators=(",", ":")).encode()).decode()
+    return {"v": 1, "bucket": bucket, "prefix": PREFIX, "max_bytes": int(max_bytes), "exp": int(now) + int(seconds),
+            "fields": {"policy": policy, "x-goog-algorithm": "GOOG4-RSA-SHA256", "x-goog-credential": credential,
+                       "x-goog-date": stamp, "x-goog-signature": sign(policy.encode()).hex()}}
+
+
+def object_name(world, name):
+    assert NAME_RE.fullmatch(world) and name in ("map.json", "markers.json")
+    return f"{PREFIX}{world}/{name}"
+
+
+def tile_object(world, dim, level, x, z):
+    assert NAME_RE.fullmatch(world) and dim in DIMS and 0 <= level <= MAX_LEVEL
+    assert isinstance(x, int) and isinstance(z, int) and abs(x) < 10**6 and abs(z) < 10**6
+    return f"{PREFIX}{world}/{dim}/{level}/{x}_{z}.png"
+
+
+def clean_index(v):
+    """map.json as the page uses it, or None: {"at", "left", "dims": {dim: {"at", "tiles": {level: {"x_z": version}}}}}."""
+    if not isinstance(v, dict) or v.get("v") != 1 or not isinstance(v.get("dims"), dict):
+        return None
+    dims = {}
+    for dim in DIMS:
+        d = v["dims"].get(dim)
+        if not isinstance(d, dict) or not isinstance(d.get("tiles"), dict):
+            continue
+        tiles = {}
+        for level in range(MAX_LEVEL + 1):
+            src, out = d["tiles"].get(str(level)), {}
+            for key, ver in list(src.items())[:MAX_TILES] if isinstance(src, dict) else ():
+                if isinstance(key, str) and TILE_KEY_RE.fullmatch(key) and _int(ver, 0, 2**32) is not None:
+                    out[key] = ver
+            tiles[str(level)] = out
+        if tiles["0"]:
+            dims[dim] = {"at": _int(d.get("at"), 0, 2**40) or 0, "tiles": tiles}
+    if not dims:
+        return None
+    return {"at": _int(v.get("at"), 0, 2**40) or 0, "left": _int(v.get("left"), 0, 10**6) or 0, "dims": dims}
+
+
+def _points(v):
+    out, seen = [], set()
+    for p in (v if isinstance(v, list) else [])[:MAX_MARKERS]:
+        if (isinstance(p, list) and len(p) == 3 and _int(p[0], -WORLD_LIMIT, WORLD_LIMIT) is not None
+                and _int(p[1], -4096, 4096) is not None and _int(p[2], -WORLD_LIMIT, WORLD_LIMIT) is not None
+                and tuple(p) not in seen):
+            seen.add(tuple(p))
+            out.append([p[0], p[1], p[2]])
+    return out
+
+
+def clean_markers(v):
+    """markers.json as the page uses it: whole numbers inside the world's limits and nothing else."""
+    if not isinstance(v, dict) or v.get("v") != 1:
+        return None
+    s = v.get("spawn") if isinstance(v.get("spawn"), dict) else {}
+    spawn = None
+    if (_int(s.get("x"), -WORLD_LIMIT, WORLD_LIMIT) is not None and _int(s.get("y"), -4096, 4096) is not None
+            and _int(s.get("z"), -WORLD_LIMIT, WORLD_LIMIT) is not None):
+        spawn = {"x": s["x"], "y": s["y"], "z": s["z"]}
+    out = {"at": _int(v.get("at"), 0, 2**40) or 0, "spawn": spawn}
+    for dim in DIMS:
+        d = v.get(dim) if isinstance(v.get(dim), dict) else {}
+        out[dim] = {"portals": _points(d.get("portals")) if dim != "end" else [],
+                    "beds": _points(d.get("beds")) if dim == "over" else []}
+    return out
+
+
+def is_tile(data):
+    """Is this a PNG of the size and kind our renderer writes (512x512, 8-bit RGBA, not interlaced)?"""
+    if not isinstance(data, (bytes, bytearray)) or not 60 < len(data) <= MAX_TILE_BYTES:
+        return False
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR" or data[-8:-4] != b"IEND":
+        return False
+    return struct.unpack_from(">IIBBBBB", data, 16) == (TILE, TILE, 8, 6, 0, 0, 0)
+
+
+def tile_request(args):
+    """(dim, level, x, z, version) from a tile request's query string, or None."""
+    d, lv, x, z, ver = (args.get(k) for k in ("d", "l", "x", "z", "v"))
+    if d not in DIMS or lv not in ("0", "1", "2", "3"):
+        return None
+    if not (isinstance(x, str) and INT_RE.fullmatch(x) and isinstance(z, str) and INT_RE.fullmatch(z)):
+        return None
+    return d, int(lv), int(x), int(z), int(ver) if isinstance(ver, str) and re.fullmatch(r"[0-9]{1,10}", ver) else None
+
+
+def view(index, markers, beds):
+    """What GET /api/map answers with, from a cleaned index and cleaned markers. `beds`: may this
+    caller see beds (staff only)? Friends are never sent them."""
+    out = {"at": index["at"], "left": index["left"], "tile": TILE, "levels": MAX_LEVEL,
+           "dims": {dim: {"at": d["at"], "tiles": d["tiles"]} for dim, d in index["dims"].items()},
+           "spawn": None, "markers": {}}
+    if markers:
+        out["spawn"] = markers["spawn"]
+        for dim in index["dims"]:
+            m = {"portals": markers[dim]["portals"]}
+            if beds:
+                m["beds"] = markers[dim]["beds"]
+            out["markers"][dim] = m
+    return out

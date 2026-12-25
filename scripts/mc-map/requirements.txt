@@ -1,0 +1,5 @@
+# numpy for the map renderer (scripts/mc-map/mc-map.py), pinned with the hashes of its CPython 3.12
+# Linux wheels (x86_64: the VM and CI; aarch64: building the image on an Apple-silicon Mac).
+numpy==2.5.5 \
+    --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507 \
+    --hash=sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a

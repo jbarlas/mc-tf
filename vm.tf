@@ -204,6 +204,10 @@ resource "google_compute_instance" "minecraft_server_instance" {
       mc_port        = var.mc_port
       autooff_script = file("${path.module}/scripts/autooff.sh")
       agent_script   = file("${path.module}/scripts/mc-agent.py")
+      // The world map renderer and the recipe for its container image (scripts/mc-map).
+      map_script       = file("${path.module}/scripts/mc-map/mc-map.py")
+      map_dockerfile   = file("${path.module}/scripts/mc-map/Dockerfile")
+      map_requirements = file("${path.module}/scripts/mc-map/requirements.txt")
     })
     shutdown-script = file("${path.module}/scripts/shutdown.sh")
   }
@@ -225,7 +229,9 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // page: an apply must never reset them.
     // mc-export is the page's request for a world .zip (see backup.tf).
     // mc-roles holds the moderators the owner added on the page (Server settings > Roles).
-    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"]]
+    // mc-map is the upload policy for the map tiles, signed by the page at each start; mc-wake is
+    // the page asking the agent to start the server again while the VM is still on (see "World map").
+    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"], metadata["mc-map"], metadata["mc-wake"]]
   }
 
   depends_on = [google_project_service.apis]
