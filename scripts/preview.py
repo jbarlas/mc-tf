@@ -264,6 +264,8 @@ def switches():
     body = [
         "<h1>Preview switches</h1>",
         f'<p><a href="/#k={KEY}"><b>Open the page</b></a> (in this tab or another; the switches apply at its next status check, within 10 seconds, or on reload)</p>',
+        '<p><b>Dropdowns:</b> on the page, the sun button (DOG) and, as owner or moderator, SERVER SETTINGS then NEW WORLD '
+        '(game mode, difficulty, world type); and on <a href="/seed">the seed viewer</a> (Version; Measure from, under Layers).</p>',
         row("I am:", "who", [(w, t, S["who"] == w) for w, t in (("friend", "friend"), ("moderator", "moderator"),
                                                                  ("moderator2", "a second moderator"), ("owner", "owner"))]),
         row("Server:", "server", [("off", "off", st == "TERMINATED"), ("on", "on (ready)", st == "RUNNING" and not S["rest"]),

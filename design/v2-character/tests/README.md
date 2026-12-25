@@ -35,6 +35,8 @@ If you write a new browser test, import `launch` from `cdp.mjs`. Don't start a b
 | `node tests/tooltip.mjs` | `LIVE_FIXED_NAME=1 live_server.py` on 8813 | the backup-address tooltip: first hover and focus, Escape, (i) |
 | `node tests/tips.mjs` | `live_server.py` on 8813 | the themed tooltip (`data-tip`): hover, keyboard focus, Escape, a press, the screen edges, a phone-width window, a touch screen; no `title` attribute anywhere. `TIPS_SHOTS=<folder>` saves screenshots |
 | `node tests/waypoints.mjs` | nothing (it starts its own `scripts/preview.py` on 8816) | the waypoints layer of the world map: a friend reads (and with names hidden), the owner and a moderator drop and remove pins, a phone-size screen. `WP_SHOTS=<folder>` saves screenshots |
+| `node tests/dropdowns.mjs` | `live_server.py` on 8813 | the themed dropdown on the start page and the seed viewer: no browser menu left, keys, mouse, a finger, names for screen readers, the list stays on the screen (upwards near the bottom, whole inside a scrolling panel), 44 px on a phone (1280 and 390 px) |
+| `node tests/focusring.mjs` | `live_server.py` on 8813 | focus rings are for the keyboard: none after a click or a tap (the scene, the seed map, a button, a text box), back with Tab (1280 and 390 px) |
 | `node tests/title.mjs` | `live_server.py` on 8813 | the title screen: START SERVER on the sign, tap-to-copy, HOW TO JOIN, the corner sun and account buttons (1280 and 390 px) |
 | `node tests/soak.mjs <name> <keys\|touch\|ambient> <query> [seconds]` | `dev_server.py` on 8765 | long runs |
 

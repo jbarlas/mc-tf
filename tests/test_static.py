@@ -646,7 +646,7 @@ class DogBreeds(unittest.TestCase):
         # wrapped in a label whose span names it: controls.js gives that name to the themed box (see ThemedControls)
         sel = re.search(r'<label class="grp"><span>DOG</span>\s*<select class="inp" id="breedSel">(.*?)</select></label>', html, re.S).group(1)
         ctl = read("controls.js").decode()
-        self.assertIn('const label = select.closest("label");', ctl)
+        self.assertIn('const label = select.closest("label") || (select.labels && select.labels[0]) || null;', ctl)
         self.assertIn('combo.setAttribute("aria-labelledby", text.id); list.setAttribute("aria-labelledby", text.id);', ctl)
         # no select on the page is left for the themed box to announce without a name
         for m in re.finditer(r"<select\b[^>]*>", html):
@@ -792,6 +792,7 @@ class ThemedControls(unittest.TestCase):
 
     def test_wired_into_the_page(self):
         html, js, css = (read(n).decode() for n in ("index.html", "app.js", "app.css"))
+        css = read("controls.css").decode() + css   # the select's own rules: one sheet for every page
         self.assertLess(html.index("/static/controls.js"), html.index("/static/app.js"))
         self.assertIn("themeControls(document);", js)
         _, code, h = load_main().page(FakeRequest("GET", "/static/controls.js"))
@@ -816,6 +817,130 @@ class ThemedControls(unittest.TestCase):
             self.assertIn('"' + key + '"', js)
         for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "style=", "cssText", "http"):
             self.assertNotIn(banned, js)
+
+    def test_one_dropdown_for_every_page_that_has_a_select(self):
+        """UI feedback applies app-wide: a page with a <select> uses the shared control, not the browser's menu."""
+        pages = [n for n in sorted(os.listdir(STATIC)) if n.endswith(".html")]
+        with_selects = [n for n in pages if "<select" in read(n).decode()]
+        self.assertEqual(with_selects, ["index.html", "seed.html"])
+        for name, own_css, own_js in (("index.html", "app.css", "app.js"), ("seed.html", "seed.css", "seed.js")):
+            html, js = read(name).decode(), read(own_js).decode()
+            sheet = '<link rel="stylesheet" href="/static/controls.css">'
+            self.assertIn(sheet, html, name)
+            self.assertLess(html.index(sheet), html.index(f'href="/static/{own_css}"'), name)      # the page's sheet can adjust it
+            self.assertLess(html.index('src="/static/controls.js"'), html.index(f'src="/static/{own_js}"'), name)
+            self.assertRegex(js, r"themeControls\(document\)", name)
+            for sel in re.findall(r"<select\b[^>]*>", html):
+                self.assertIn('class="inp"', sel)        # still a usable field if the script never runs
+                self.assertNotIn("multiple", sel)
+        # every select has a name the themed box can take: a wrapping label's <span>, a <label for>, or aria-label
+        seed = read("seed.html").decode()
+        for ident in re.findall(r'<select class="inp" id="([A-Za-z]+)"', seed):
+            self.assertIn(f'for="{ident}"', seed, ident)
+        ctl = read("controls.js").decode()
+        self.assertIn('const text = label && (label.querySelector("span") || (label.contains(select) ? null : label));', ctl)
+        # the rules live in one sheet only, served like any other
+        for other in ("app.css", "seed.css"):
+            self.assertNotRegex(read(other).decode(), r"(?m)^\.tsel-(box|opt|list|value|chev)\b", other)
+        _, code, h = load_main().page(FakeRequest("GET", "/static/controls.css"))
+        self.assertEqual((code, h["Content-Type"]), (200, "text/css; charset=utf-8"))
+        self.assertNotIn("url(", read("controls.css").decode())   # it names no other file (textures come from the page's variables)
+
+    def test_the_list_is_placed_on_the_screen_by_script_and_44px_on_touch(self):
+        css, js = read("controls.css").decode(), read("controls.js").decode()
+        self.assertIn(".tsel-list { position: fixed;", css)                    # not clipped by a scrolling panel
+        self.assertIn("max-width: calc(100vw - 16px);", css)
+        self.assertIn("overflow-wrap: anywhere;", css)
+        touch = css[css.index("@media (pointer: coarse), (max-width: 520px) {"):]
+        self.assertIn(".tsel-box, .tsel.sm .tsel-box, .tsel-opt, .tools .tsel-opt { min-height: 44px; }", touch)
+        self.assertIn(".tsel.sm .tsel-box { font: 16px/1.2 var(--body, ui-monospace, monospace); }", touch)   # the small one is never 8 px on a phone
+        # CSSOM writes only (allowed by style-src 'self'); listeners for scroll and resize only while a list is open
+        self.assertIn('s.left = p.left + "px"; s.top = p.top + "px"; s.maxHeight = p.height + "px";', js)
+        self.assertEqual(js.count('window.addEventListener("scroll", follow, true)'), 1)
+        self.assertEqual(js.count('window.removeEventListener("scroll", follow, true)'), 1)
+        self.assertNotIn("scrollIntoView", js[js.index("function themeSelect"):js.index("function themeControls")])
+
+    def test_focus_rings_are_for_the_keyboard_on_every_page(self):
+        """A click or a tap never draws a focus ring (the scene took one on every click); Tab brings it back."""
+        js, css, app, seed = (read(n).decode() for n in ("controls.js", "controls.css", "app.css", "seed.css"))
+        self.assertIn(":root.ptr :focus-visible { outline: none !important; }", css)
+        track = js[js.index("// ---- Focus rings are for the keyboard"):]
+        self.assertIn('if (typeof document !== "undefined") {', track)                 # (tests load this file without a page)
+        self.assertIn('for (const type of ["pointerdown", "mousedown", "touchstart"]) document.addEventListener(type, () => mark(true), { capture: true, passive: true });', track)
+        self.assertIn('document.addEventListener("keydown", (e) => { if (keyboardInUse(e.key, e.target)) mark(false); }, true);', track)
+        self.assertIn('if (root.classList.contains("ptr") !== on)', track)             # changes the page only when the answer changes
+        # every page with something to click that can hold the focus loads it
+        for page in ("index.html", "seed.html"):
+            html = read(page).decode()
+            self.assertIn('src="/static/controls.js"', html, page)
+            self.assertIn('href="/static/controls.css"', html, page)
+        # rings drawn as a shadow, which the outline rule can't reach, say it themselves
+        self.assertIn(":root:not(.ptr) canvas#fg:focus-visible { box-shadow:", app)
+        self.assertIn(":root:not(.ptr) .logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; }", app)
+        for name, sheet in (("app.css", app), ("seed.css", seed), ("controls.css", css)):
+            for rule in re.findall(r"(?m)^([^\n{}]*:focus-visible[^{]*)\{([^}]*)\}", sheet):
+                if "box-shadow" in rule[1] and "243,176" in rule[1].replace(" ", ""):
+                    self.assertIn(":root:not(.ptr)", rule[0], (name, rule[0]))
+            # no ring on plain :focus (which a click also gives), only the fields' white frame
+            for sel, body in re.findall(r"(?m)([^\n{}]*:focus\b(?!-)[^{]*)\{([^}]*)\}", sheet):
+                self.assertNotIn("#fff3b0", body, (name, sel))
+        # the keyboard's ring itself is unchanged: the page's cream, 3 px
+        self.assertIn("canvas#scene:focus-visible { outline: 3px solid #fff3b0; outline-offset: -5px; }", app)
+        self.assertIn(".mm canvas:focus-visible", seed)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_which_keys_bring_the_rings_back(self):
+        """After a click, any key that moves or acts brings the rings back; keys being used (walking, panning, typing) don't."""
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const f = vm.runInContext("keyboardInUse", ctx);
+console.log(JSON.stringify(JSON.parse(process.argv[2]).map(([k, on]) => f(k, on))));
+"""
+        button, div, canvas, text = {"tagName": "BUTTON"}, {"tagName": "DIV"}, {"tagName": "CANVAS"}, {"tagName": "INPUT", "type": "text"}
+        area = {"tagName": "TEXTAREA"}
+        cases = [((k, t), True) for k in ("Tab", "Escape") for t in (button, div, canvas, text, area, None)]   # these two everywhere
+        cases += [(("Enter", t), True) for t in (text, {"tagName": "INPUT", "type": "search"}, {"tagName": "INPUT"})]   # sends a one-line box
+        cases += [(("Enter", area), False)]                                                                       # a new line
+        cases += [((k, t), True) for k in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Escape", "Home", "End", "PageUp", "PageDown")
+                  for t in (button, div, {"tagName": "INPUT", "type": "checkbox"}, {"tagName": "SUMMARY"}, None)]
+        cases += [((k, t), False) for k in ("Shift", "Control", "Alt", "Meta", "CapsLock", "a", "d", "w", "1", "F5") for t in (button, div, canvas, text)]
+        # keys being used, not moving the focus: the scene and the maps (walk, jump, pan), and typing
+        cases += [((k, canvas), False) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", " ", "Enter", "Home")]
+        cases += [((k, t), False) for k in ("ArrowLeft", "Home", " ")
+                  for t in (text, {"tagName": "INPUT", "type": "search"}, {"tagName": "INPUT"}, {"tagName": "TEXTAREA"}, {"tagName": "DIV", "isContentEditable": True})]
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "controls.js"), json.dumps([c for c, _ in cases])],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        for (case, want), have in zip(cases, json.loads(out)):
+            self.assertEqual(have, want, case)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_where_the_list_opens(self):
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const f = vm.runInContext("selectPlace", ctx);
+console.log(JSON.stringify(JSON.parse(process.argv[2]).map((a) => f(...a))));
+"""
+        box = lambda left, top, w=200, h=36: {"left": left, "top": top, "right": left + w, "bottom": top + h}
+        cases = [
+            ((box(100, 100), 200, 160, 1280, 800, 220), {"left": 100, "top": 138, "height": 160, "up": False}),   # room below
+            ((box(100, 700), 200, 160, 1280, 800, 220), {"left": 100, "top": 538, "height": 160, "up": True}),    # near the bottom: upwards
+            ((box(100, 100), 200, 600, 1280, 800, 220), {"left": 100, "top": 138, "height": 220, "up": False}),   # a long list is capped and scrolls
+            ((box(1180, 100, 92), 240, 160, 1280, 800, 220), {"left": 1032, "top": 138, "height": 160, "up": False}),   # pulled in from the right edge
+            ((box(-30, 100), 200, 160, 1280, 800, 220), {"left": 8, "top": 138, "height": 160, "up": False}),     # and from the left
+            ((box(10, 400, 370), 370, 400, 390, 500, 244), {"left": 10, "top": 154, "height": 244, "up": True}),   # a phone: more room above
+            ((box(10, 100, 370), 370, 400, 390, 260, 244), {"left": 10, "top": 138, "height": 114, "up": False}),  # a short window: as tall as fits
+            ((box(10, 60, 370), 370, 400, 390, 150, 244), {"left": 10, "top": 8, "height": 88, "up": True}),      # hardly any room: still two rows, on screen
+        ]
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "controls.js"), json.dumps([c for c, _ in cases])],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        for (case, want), have in zip(cases, json.loads(out)):
+            self.assertEqual(have, want, case)
+            self.assertGreaterEqual(have["top"], 8)
+            self.assertLessEqual(have["left"] + case[1], max(case[3] - 8, 8 + case[1]))
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_keys_and_type_ahead(self):

@@ -172,7 +172,7 @@ select.inp { background-image: linear-gradient(45deg, transparent 50%, #f2ead8 5
 /* ================= screens ================= */
 body.loading canvas#bg, body.loading canvas#fg { visibility: hidden; }
 canvas#fg { position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; touch-action: manipulation; }
-canvas#fg:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
+:root:not(.ptr) canvas#fg:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
 .screen { position: fixed; inset: 0; display: none; z-index: 5; }
 .screen.on { display: flex; }
 
@@ -345,7 +345,7 @@ body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none
 .logbox { height: min(52vh, 420px); overflow: auto; padding: 6px 8px 0; background: #000; box-shadow: inset 0 0 0 2px #555;
   font: 12px/1.45 var(--body); color: #d8d2c4; overflow-wrap: anywhere; white-space: pre-wrap;
   overflow-anchor: none; scrollbar-gutter: stable; }  /* the script keeps the reader's place; the scrollbar appearing moves nothing */
-.logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; outline: none; }
+.logbox:focus-visible { outline: none; } :root:not(.ptr) .logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; }
 .logbox div { padding-left: 8px; border-left: 3px solid transparent; }
 .logbox .lv-warn { color: #ffd36b; border-left-color: #e3b23c; }
 .logbox .lv-error { color: #ffb4a8; border-left-color: #d9453b; }
@@ -368,8 +368,7 @@ body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none
 /* ================= themed form controls (controls.js) =================
    One look for every control: black field, 2px grey frame that turns white on
    hover and focus, pixel lettering, and the buttons' yellow for the active item. */
-:root { --field-edge: #a0a0a0; --field-hot: #fff; --focus: #fff3b0; --pick: #ffffa0; }
-.inp, .tsel-box { caret-color: var(--pick); }
+.inp { caret-color: var(--pick); }   /* --field-edge, --field-hot, --focus, --pick: controls.css */
 .inp::placeholder { color: #8d8677; opacity: 1; }
 .inp:hover:not(:disabled):not(:focus) { box-shadow: inset 0 0 0 2px #d0d0d0; }
 .inp:focus-visible { box-shadow: inset 0 0 0 2px var(--field-hot); outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -380,36 +379,7 @@ input[type="number"].inp::-webkit-inner-spin-button, input[type="number"].inp::-
 input[type="search"].inp::-webkit-search-cancel-button, input[type="search"].inp::-webkit-search-decoration { -webkit-appearance: none; }
 input.inp:-webkit-autofill { -webkit-text-fill-color: var(--light); box-shadow: inset 0 0 0 2px var(--field-edge), inset 0 0 0 40px #000; }
 
-/* Select: the real <select> stays for scripts and forms but is never shown. If
-   controls.js didn't run, the plain select (styled above) is still usable. */
-select.tsel-native { display: none; }
-.tsel { position: relative; }
-.tsel-box, .tsel-opt, .check, .check input { -webkit-tap-highlight-color: transparent; }
-.tsel-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; padding: 9px 10px; cursor: pointer;
-  font: 10px/1.6 var(--pix); color: var(--light); background: #000; box-shadow: inset 0 0 0 2px var(--field-edge); user-select: none; touch-action: manipulation; }
-.tsel-box:hover, .tsel.open .tsel-box { color: var(--pick); box-shadow: inset 0 0 0 2px var(--field-hot); }
-.tsel-box:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: inset 0 0 0 2px var(--field-hot); }
-.tsel-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A pixel chevron: five 2px squares drawn with box-shadow. */
-.tsel-chev { position: relative; flex: none; width: 10px; height: 6px; }
-.tsel-chev::before { content: ""; position: absolute; left: 0; top: 0; width: 2px; height: 2px; background: currentColor;
-  box-shadow: 2px 2px 0 currentColor, 4px 4px 0 currentColor, 6px 2px 0 currentColor, 8px 0 0 currentColor; }
-.tsel.open .tsel-chev::before { top: 4px; box-shadow: 2px -2px 0 currentColor, 4px -4px 0 currentColor, 6px -2px 0 currentColor, 8px 0 0 currentColor; }
-.tsel.off .tsel-box { opacity: .5; cursor: default; color: var(--light); box-shadow: inset 0 0 0 2px var(--field-edge); }
-.menu-panel ul.tsel-list, .tsel-list { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 2px); margin: 0; padding: 4px; list-style: none;
-  max-height: 220px; overflow-y: auto; overscroll-behavior: contain; background: #16110c; font: 10px/1.6 var(--pix);
-  box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #6b6b6b, 0 6px 0 rgba(0,0,0,.45); }
-.tsel.up .tsel-list { top: auto; bottom: calc(100% + 2px); box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #6b6b6b, 0 -6px 0 rgba(0,0,0,.45); }
-.tsel-list[hidden] { display: none; }
-.tools .tsel-opt, .tsel-opt { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 10px; margin: 2px; cursor: pointer;
-  font: 10px/1.6 var(--pix); color: var(--light); text-shadow: 2px 2px 0 #000; touch-action: manipulation; }
-/* The highlighted option looks like a hovered stone button. */
-.tsel-opt.on { color: var(--pick); background: #7a7a7a var(--tex-stone) 0 0 / 32px 32px repeat; image-rendering: pixelated; text-shadow: 2px 2px 0 #333;
-  box-shadow: inset 0 0 0 2px #f5f5f5, inset 4px 4px 0 rgba(255,255,255,.32), inset -4px -4px 0 rgba(0,0,0,.38); }
-.tsel-opt::before { content: ""; flex: none; width: 6px; height: 6px; }
-.tsel-opt[aria-selected="true"] { color: var(--pick); }
-.tsel-opt[aria-selected="true"]::before { background: currentColor; box-shadow: 2px 2px 0 rgba(0,0,0,.6); }   /* a pixel marker, so "chosen" isn't colour alone */
-.tsel-opt[aria-disabled="true"] { opacity: .45; cursor: default; }
+/* The themed select's own rules are in controls.css, shared with the seed viewer. */
 
 /* Checkbox: a black field with a pixel tick. */
 .check input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 20px; height: 20px; margin: 0; cursor: pointer;
@@ -573,7 +543,7 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
    On touch screens and phone-width windows nothing you tap in the menu screens (How to join,
    Scene settings, the tools, the question screen) is under 40 px tall. Desktop keeps its compact sizes. */
 @media (pointer: coarse), (max-width: 520px) {
-  .menu-screen .btn, .menu-screen .minibtn, .menu-screen .linkbtn, .menu-screen .inp, .menu-screen .tsel-box, .menu-screen .tsel-opt,
+  .menu-screen .btn, .menu-screen .minibtn, .menu-screen .linkbtn, .menu-screen .inp,
   .menu-screen summary, .menu-screen .check { min-height: 40px; }
   .menu-screen .minibtn, .menu-screen .linkbtn { min-width: 44px; }
   .menu-screen .linkbtn { padding: 4px 12px; }

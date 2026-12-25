@@ -10,6 +10,11 @@
 // for the highlighted option. Keys: Up/Down, Home/End, Enter or Space to
 // choose, Esc to close without choosing, Tab to choose and move on, and
 // typing letters jumps to a matching option. All text is set with textContent.
+//
+// To use it on a page: link controls.css, load this file, and call
+// themeControls(root) once the selects are in the page (themeSelect(select) for
+// one added later). A select is named by the <label> that wraps it (its <span>),
+// a <label for>, or its own aria-label. data-size="sm" makes a small one.
 
 let themedSeq = 0;
 let openSelect = null;   // at most one list is open at a time
@@ -40,12 +45,26 @@ function typeAheadIndex(labels, typed, active) {
   return -1;
 }
 
+// Where the open list goes: under the box, or above it when it doesn't fit below and there
+// is more room above; never past an edge of the screen, and no taller than the room it has
+// (it scrolls). box: the closed control's rectangle; w, h: the list's natural size.
+function selectPlace(box, w, h, vw, vh, cap) {
+  const gap = 2, edge = 8, least = 88;
+  const want = Math.min(h, cap || 220);
+  const below = vh - box.bottom - gap - edge, above = box.top - gap - edge;
+  const up = below < want && above > below;
+  const height = Math.max(Math.min(want, up ? above : below), Math.min(want, least));
+  const top = up ? Math.max(edge, box.top - gap - height) : Math.min(box.bottom + gap, Math.max(edge, vh - edge - height));
+  const left = Math.max(edge, Math.min(box.left, vw - edge - w));
+  return { left: Math.round(left), top: Math.round(top), height: Math.round(height), up };
+}
+
 // ---- the themed select ---------------------------------------------------------
 function themeSelect(select) {
   if (select.dataset.themed || select.multiple) return null;
   select.dataset.themed = "1";
   const id = "ts" + (++themedSeq);
-  const wrap = document.createElement("div"); wrap.className = "tsel";
+  const wrap = document.createElement("div"); wrap.className = select.dataset.size === "sm" ? "tsel sm" : "tsel";
   const combo = document.createElement("div"); combo.className = "tsel-box"; combo.id = id;
   combo.setAttribute("role", "combobox"); combo.setAttribute("aria-haspopup", "listbox");
   combo.setAttribute("aria-expanded", "false"); combo.setAttribute("aria-controls", id + "-list");
@@ -57,8 +76,8 @@ function themeSelect(select) {
   wrap.append(combo, list);
 
   // Name it from the field's label text (the <span> in a wrapping <label>) or the select's own aria-label.
-  const label = select.closest("label");
-  const text = label && label.querySelector("span");
+  const label = select.closest("label") || (select.labels && select.labels[0]) || null;
+  const text = label && (label.querySelector("span") || (label.contains(select) ? null : label));
   if (text) { if (!text.id) text.id = id + "-label"; combo.setAttribute("aria-labelledby", text.id); list.setAttribute("aria-labelledby", text.id); }
   else if (select.getAttribute("aria-label")) { combo.setAttribute("aria-label", select.getAttribute("aria-label")); list.setAttribute("aria-label", select.getAttribute("aria-label")); }
 
@@ -93,8 +112,28 @@ function themeSelect(select) {
     active = i;
     options.forEach((li, k) => li.classList.toggle("on", k === i));
     combo.setAttribute("aria-activedescendant", options[i].id);
-    if (isOpen()) options[i].scrollIntoView({ block: "nearest" });
+    if (isOpen()) {   // keep it in view by scrolling the list alone (never the page behind it)
+      const li = options[i], top = li.offsetTop - 4, bottom = li.offsetTop + li.offsetHeight + 4;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    }
   }
+  // Put the open list on the screen (selectPlace). It is position: fixed, so a scrolling
+  // panel doesn't clip it; these are CSSOM writes, which the page's CSP allows.
+  function place() {
+    const r = combo.getBoundingClientRect(), s = list.style;
+    if (r.bottom < 0 || r.top > window.innerHeight) return close(false);   // its box was scrolled off the screen
+    s.maxHeight = ""; s.minWidth = Math.round(r.width) + "px"; s.left = "0px"; s.top = "0px";
+    const cap = parseFloat(getComputedStyle(list).maxHeight) || 220;
+    const p = selectPlace(r, list.offsetWidth, list.scrollHeight, document.documentElement.clientWidth, window.innerHeight, cap);
+    s.left = p.left + "px"; s.top = p.top + "px"; s.maxHeight = p.height + "px";
+    wrap.classList.toggle("up", p.up);
+    // Inside something transformed, "fixed" is measured from that thing, not the screen: correct by what's seen.
+    const seen = list.getBoundingClientRect(), dx = p.left - seen.left, dy = p.top - seen.top;
+    if (Math.abs(dx) > 0.5) s.left = (p.left + dx) + "px";
+    if (Math.abs(dy) > 0.5) s.top = (p.top + dy) + "px";
+  }
+  const follow = (e) => { if (e.target !== list) place(); };
   function choose(i) {
     const o = select.options[i];
     if (!o || o.disabled) return;
@@ -109,14 +148,14 @@ function themeSelect(select) {
     if (openSelect) openSelect(false);
     openSelect = close;
     list.hidden = false; wrap.classList.add("open"); combo.setAttribute("aria-expanded", "true");
-    // Open upwards when there is more room above than below.
-    const r = combo.getBoundingClientRect(), h = Math.min(list.scrollHeight, 220);
-    wrap.classList.toggle("up", window.innerHeight - r.bottom < h + 8 && r.top > window.innerHeight - r.bottom);
+    place();
+    window.addEventListener("resize", follow); window.addEventListener("scroll", follow, true);
     setActive(at === undefined ? Math.max(0, select.selectedIndex) : at);
   }
   function close(refocus) {
     if (!isOpen()) return;
     list.hidden = true; wrap.classList.remove("open", "up"); combo.setAttribute("aria-expanded", "false");
+    window.removeEventListener("resize", follow); window.removeEventListener("scroll", follow, true);
     combo.removeAttribute("aria-activedescendant");
     options.forEach((li) => li.classList.remove("on"));
     if (openSelect === close) openSelect = null;
@@ -284,4 +323,33 @@ function themeTooltips() {
     if (anchor) { quiet = anchor; tapEl = null; update(); }
   }, { capture: true, passive: true });
   addEventListener("resize", () => { tapEl = null; hide(); });
+}
+
+// ---- Focus rings are for the keyboard
+// A ring says where the keyboard is. A click or a tap must never draw one, but the browser's
+// own rule (:focus-visible) still does in places: a thing given the focus from a script on a
+// press (the scene, so its keys work), a text box, a list that scrolls. So the page keeps
+// track itself: a press of a mouse, pen or finger marks the page (.ptr on <html>), and the
+// keyboard takes the mark off again: Tab and Escape always (Escape closes a screen, and the
+// focus goes back to a button), and any other key that moves or acts (arrows, Enter, Space,
+// Home, End, Page Up/Down), except where that key is not moving the focus but being used: on
+// a canvas (walking in the scene, panning a map) and while typing in a text box (where Enter
+// still counts in a one-line box: it sends what was typed). controls.css hides every ring while the mark is on. If this
+// never runs, the browser's rule applies as before.
+const FOCUS_KEYS = ["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Escape", "Home", "End", "PageUp", "PageDown"];
+// Does this key press mean the keyboard is finding its way around (so rings are wanted again)?
+// `on`: the thing that has the focus (anything with tagName, type, isContentEditable).
+function keyboardInUse(key, on) {
+  if (key === "Tab" || key === "Escape") return true;
+  if (!FOCUS_KEYS.includes(key)) return false;
+  const tag = on && on.tagName ? String(on.tagName).toUpperCase() : "";
+  if (tag === "CANVAS" || tag === "TEXTAREA" || (on && on.isContentEditable)) return false;
+  if (tag === "INPUT") return key === "Enter" || ["checkbox", "radio", "button", "submit", "reset", "range", "file", "color"].includes(String(on.type || "").toLowerCase());
+  return true;
+}
+if (typeof document !== "undefined") {
+  const root = document.documentElement;
+  const mark = (on) => { if (root.classList.contains("ptr") !== on) root.classList.toggle("ptr", on); };
+  for (const type of ["pointerdown", "mousedown", "touchstart"]) document.addEventListener(type, () => mark(true), { capture: true, passive: true });
+  document.addEventListener("keydown", (e) => { if (keyboardInUse(e.key, e.target)) mark(false); }, true);
 }
