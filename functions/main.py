@@ -585,15 +585,18 @@ def push_config(inst, cfg, gen, must=False):
     only a copy, so writing it again is always safe. Returns the instance as it now is.
     must=False: never raises (the next status check copies it); must=True: raises if it
     couldn't be written."""
-    value = config_json(dict(cfg, gen=gen))
     last = None
     for _ in range(PUSH_TRIES):
         try:
             if last is not None:
                 inst = get_instance()
+                # Another copy of the page may have saved (and pushed) a newer version meanwhile
+                # (a deploy overlap): never put an older one back over it; push the newest.
+                items = metadata_items(inst)
+                cfg, gen = settings_record(items, parse_defaults(items.get(DEFAULTS_KEY)), fresh=True)
             if same_copy(metadata_items(inst).get(CONFIG_KEY), cfg):
                 return inst
-            set_metadata_key(inst, CONFIG_KEY, value)
+            set_metadata_key(inst, CONFIG_KEY, config_json(dict(cfg, gen=gen)))
             return get_instance()
         except ComputeError as exc:
             last = exc
@@ -670,7 +673,10 @@ def sync_config(inst, must=False):
             new, why = dict(older, rev=meta["rev"]), "kept changes an older version of the page made"
         else:
             # The record went back (a rollback): a rev the agent hasn't seen yet, or it would keep what it has.
-            new, why = dict(cfg, rev=meta["rev"] + 1), "the saved settings went back to an earlier version; the VM gets that version"
+            # Its delete queue is dropped, as a disk restore drops it: an old version may still list a
+            # world that has since come back (restored), and the agent deletes what is listed at start.
+            new, why = (dict(cfg, rev=meta["rev"] + 1, delete=[]),
+                        "the saved settings went back to an earlier version (pending deletions dropped); the VM gets that version")
         try:
             gen = _put_settings(new, gen)
         except ComputeError:

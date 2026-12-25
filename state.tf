@@ -66,8 +66,11 @@ resource "google_storage_bucket" "state" {
 }
 
 // Read and replace the page's own records: get, create, and delete (replacing an
-// object needs delete; with versioning on, the replaced version is kept anyway).
-// No list, no IAM, nothing on any other bucket.
+// object needs delete; with versioning on, the replaced version is kept anyway),
+// and list: without it Cloud Storage may answer 403 rather than 404 for an object
+// that isn't there, and the page could never tell "no record yet" (make it) from
+// "can't read it" (refuse). The bucket holds only these records. No IAM, nothing
+// on any other bucket.
 // Accepted: delete also lets this account delete an earlier version by its
 // generation, so a compromised page could erase the rollback history (it can
 // already rewrite the live settings, and is root on the VM through setMetadata).
@@ -80,6 +83,7 @@ resource "google_project_iam_custom_role" "state_objects" {
     "storage.objects.create",
     "storage.objects.get",
     "storage.objects.delete", // replacing an object needs delete
+    "storage.objects.list",   // a missing object is a 404, not a 403
   ]
 }
 

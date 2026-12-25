@@ -330,6 +330,46 @@ class Stamp(Base):
         self.assertFalse([e for e in events if "earlier version" in e or "older version" in e], events)
 
 
+class RollbackDropsDeletes(Base):
+    def test_a_rolled_back_version_never_deletes_a_restored_world(self):
+        # The old version still lists "lost" (deleted then, restored from a backup since) in its queue.
+        old = dict(SAVED, delete=["lost"])
+        self.gcs.put("settings.json", old)
+        self.set_meta("mc-config", old)
+        self.status()
+        self.call("POST", "/api/players", {"action": "add", "name": "Later"})   # a newer version (rev 8)
+        self.gcs.put("settings.json", old)                                        # the owner rolls back to it
+        self.stale()
+        self.status()
+        self.assertEqual(self.record()["delete"], [])
+        self.assertEqual(self.vm_copy()["delete"], [])
+        self.assertEqual(self.vm_copy()["rev"], 9)
+
+
+class StalePush(Base):
+    def test_a_retried_push_never_puts_an_older_version_back(self):
+        self.gcs.put("settings.json", SAVED)
+        self.set_meta("mc-config", SAVED)
+        self.status()
+        newer = dict(SAVED, rev=9, players=[{"name": "OwnerName", "op": True}])   # another copy of the page saved...
+        real = self.api.__call__
+        raced = []
+
+        def race(method, url, timeout=15, **kw):
+            if url.endswith("/setMetadata") and not raced:
+                raced.append(1)
+                self.gcs.put("settings.json", newer)                                # ...and pushed, meanwhile
+                self.api.inst["metadata"]["items"] = [i for i in self.api.inst["metadata"]["items"]
+                                                      if i["key"] != "mc-config"] + [
+                    {"key": "mc-config", "value": json.dumps(newer)}]
+                raise self.main.ComputeError("setMetadata: HTTP 412: fingerprint")
+            return real(method, url, timeout, **kw)
+        self.main._api = race
+        inst = self.main.get_instance()
+        self.main.push_config(inst, dict(SAVED, rev=8), 1)
+        self.assertEqual(self.vm_copy(), newer)
+
+
 class StartDuringOutage(Base):
     def test_start_uses_the_vms_copy_when_the_record_cant_be_read(self):
         self.gcs.put("settings.json", SAVED)
@@ -489,11 +529,12 @@ class Terraform(unittest.TestCase):
         self.assertNotIn("force_destroy               = true", bucket)
         self.assertIn("num_newer_versions", bucket)
 
-    def test_page_gets_only_get_create_delete_on_this_bucket(self):
+    def test_page_gets_only_object_permissions_on_this_bucket(self):
         tf = self.read("state.tf")
         role = re.search(r'resource "google_project_iam_custom_role" "state_objects" \{(.*?)\n\}', tf, re.S).group(1)
         perms = sorted(re.findall(r'"(storage\.[a-z.]+)"', role))
-        self.assertEqual(perms, ["storage.objects.create", "storage.objects.delete", "storage.objects.get"])
+        self.assertEqual(perms, ["storage.objects.create", "storage.objects.delete", "storage.objects.get",
+                                 "storage.objects.list"])
         grants = re.findall(r'resource "google_storage_bucket_iam_member" "(\w+)" \{(.*?)\n\}', tf, re.S)
         self.assertEqual([g[0] for g in grants], ["page_state"])
         self.assertIn("google_service_account.page.email", grants[0][1])

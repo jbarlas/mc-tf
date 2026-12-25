@@ -518,7 +518,9 @@ and metadata only carries a copy to the agent, which has no credentials and read
   its metadata reset, a push failed, the record was rolled back). Start does the same before it
   boots the VM. If the record can't be read, Start goes ahead on the VM's own copy, and is refused
   only when the VM has none. A rolled-back record gets a `rev` above the one the agent last saw, so
-  the agent applies it.
+  the agent applies it, and an empty delete queue (an old version may list a world restored since).
+  A push that has to be retried reads the record again first, so it never puts an older version
+  back over a newer one another copy of the page pushed.
 - **A VM nobody started from the page** (Terraform boots a replaced VM itself, or a start from the
   console): `vm.tf` sets `mc-settings-record = "required"`, and with it the agent never falls back to
   `mc-defaults`. A boot without `mc-config` waits for the page to push it (opening the page does)
@@ -792,8 +794,8 @@ anything made before the world's `created` time, including the old world's entry
   - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
     setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (the copy of the world and
     player settings) and getGuestAttributes (the VM's progress report). On the state bucket only, it
-    has objects get, create and delete (replacing an object needs delete; versioning keeps the
-    replaced one): no list, nothing on any other bucket. The VM gets nothing new.
+    has objects get, create, delete (replacing an object needs delete; versioning keeps the
+    replaced one) and list (so a missing object is a 404, not a 403): nothing on any other bucket. The VM gets nothing new.
   - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
     whoever controls the start page's service account can effectively run code as root on the VM.
     The page only ever rewrites its own keys such as `mc-config` (with the metadata fingerprint, so it never

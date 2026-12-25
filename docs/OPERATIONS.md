@@ -273,7 +273,9 @@ gcloud storage cat gs://$B/settings.json#GENERATION              # look before y
 gcloud storage cp gs://$B/settings.json#GENERATION gs://$B/settings.json
 ```
 
-The page picks it up the next time it is opened (a status check, at most 10 seconds after the
+A rolled-back version's pending world deletions are dropped (as a disk restore drops them), so
+copying back an old version never deletes a world; delete again on the page if you meant to. The
+page picks it up the next time it is opened (a status check, at most 10 seconds after the
 copy) or at the next Start: it gives it a new `rev` and pushes it to the VM, running or not. If
 nobody opens the page, the VM keeps the old copy until then. Do the same with `roles.json` for the
 moderators; the two are separate on purpose, so a
@@ -290,9 +292,12 @@ A deleted version (pruned by the lifecycle rules, or deleted by hand or by a com
 stays restorable for 30 days through soft delete: `gcloud storage ls --soft-deleted gs://$B/**`,
 then `gcloud storage restore`.
 
-**Downgrading** the page and upgrading again: changes the older page made (straight in the VM's
-`mc-config`) are kept, because a copy the page didn't stamp with a higher `rev` than the record
-counts as newer. A copy with a lower `rev` (an older VM's defaults, say) never wins.
+**Downgrading** the page and upgrading again: world and player changes the older page made
+(straight in the VM's `mc-config`) are kept, because a copy the page didn't stamp with a higher
+`rev` than the record counts as newer. A copy with a lower `rev` (an older VM's defaults, say) never
+wins. Moderator changes made on the older page are not kept: it reads the `mc-roles` key, which is
+gone, so while downgraded nobody added on the page is a moderator (fails closed), and after the
+upgrade `roles.json` is the list again. Redo any moderator removal you made while downgraded.
 
 The bucket has `prevent_destroy`: `terraform destroy` stops at it. Remove that line from
 `state.tf` first if you really mean to delete the settings.
