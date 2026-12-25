@@ -867,7 +867,7 @@ class ThemedControls(unittest.TestCase):
         track = js[js.index("// ---- Focus rings are for the keyboard"):]
         self.assertIn('if (typeof document !== "undefined") {', track)                 # (tests load this file without a page)
         self.assertIn('for (const type of ["pointerdown", "mousedown", "touchstart"]) document.addEventListener(type, () => mark(true), { capture: true, passive: true });', track)
-        self.assertIn('document.addEventListener("keydown", (e) => { if (e.key === "Tab") mark(false); }, true);', track)
+        self.assertIn('document.addEventListener("keydown", (e) => { if (keyboardInUse(e.key, e.target)) mark(false); }, true);', track)
         self.assertIn('if (root.classList.contains("ptr") !== on)', track)             # changes the page only when the answer changes
         # every page with something to click that can hold the focus loads it
         for page in ("index.html", "seed.html"):
@@ -887,6 +887,30 @@ class ThemedControls(unittest.TestCase):
         # the keyboard's ring itself is unchanged: the page's cream, 3 px
         self.assertIn("canvas#scene:focus-visible { outline: 3px solid #fff3b0; outline-offset: -5px; }", app)
         self.assertIn(".mm canvas:focus-visible", seed)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_which_keys_bring_the_rings_back(self):
+        """After a click, any key that moves or acts brings the rings back; keys being used (walking, panning, typing) don't."""
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const f = vm.runInContext("keyboardInUse", ctx);
+console.log(JSON.stringify(JSON.parse(process.argv[2]).map(([k, on]) => f(k, on))));
+"""
+        button, div, canvas, text = {"tagName": "BUTTON"}, {"tagName": "DIV"}, {"tagName": "CANVAS"}, {"tagName": "INPUT", "type": "text"}
+        cases = [(("Tab", t), True) for t in (button, div, canvas, text, None)]
+        cases += [((k, t), True) for k in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Escape", "Home", "End", "PageUp", "PageDown")
+                  for t in (button, div, {"tagName": "INPUT", "type": "checkbox"}, {"tagName": "SUMMARY"}, None)]
+        cases += [((k, t), False) for k in ("Shift", "Control", "Alt", "Meta", "CapsLock", "a", "d", "w", "1", "F5") for t in (button, div, canvas, text)]
+        # keys being used, not moving the focus: the scene and the maps (walk, jump, pan), and typing
+        cases += [((k, canvas), False) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", " ", "Enter", "Escape", "Home")]
+        cases += [((k, t), False) for k in ("ArrowLeft", "Home", " ", "Enter", "Escape")
+                  for t in (text, {"tagName": "INPUT", "type": "search"}, {"tagName": "INPUT"}, {"tagName": "TEXTAREA"}, {"tagName": "DIV", "isContentEditable": True})]
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "controls.js"), json.dumps([c for c, _ in cases])],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        for (case, want), have in zip(cases, json.loads(out)):
+            self.assertEqual(have, want, case)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_where_the_list_opens(self):

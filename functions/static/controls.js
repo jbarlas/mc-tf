@@ -329,12 +329,26 @@ function themeTooltips() {
 // A ring says where the keyboard is. A click or a tap must never draw one, but the browser's
 // own rule (:focus-visible) still does in places: a thing given the focus from a script on a
 // press (the scene, so its keys work), a text box, a list that scrolls. So the page keeps
-// track itself: a press of a mouse, pen or finger marks the page (.ptr on <html>), and Tab
-// takes the mark off again. controls.css hides every ring while the mark is on. If this
+// track itself: a press of a mouse, pen or finger marks the page (.ptr on <html>), and the
+// keyboard takes the mark off again: Tab always, and any other key that moves or acts
+// (arrows, Enter, Space, Escape, Home, End, Page Up/Down), except where that key is not
+// moving the focus but being used: on a canvas (walking in the scene, panning a map) and
+// while typing in a text box. controls.css hides every ring while the mark is on. If this
 // never runs, the browser's rule applies as before.
+const FOCUS_KEYS = ["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Escape", "Home", "End", "PageUp", "PageDown"];
+// Does this key press mean the keyboard is finding its way around (so rings are wanted again)?
+// `on`: the thing that has the focus (anything with tagName, type, isContentEditable).
+function keyboardInUse(key, on) {
+  if (key === "Tab") return true;
+  if (!FOCUS_KEYS.includes(key)) return false;
+  const tag = on && on.tagName ? String(on.tagName).toUpperCase() : "";
+  if (tag === "CANVAS" || tag === "TEXTAREA" || (on && on.isContentEditable)) return false;
+  if (tag === "INPUT") return ["checkbox", "radio", "button", "submit", "reset", "range", "file", "color"].includes(String(on.type || "").toLowerCase());
+  return true;
+}
 if (typeof document !== "undefined") {
   const root = document.documentElement;
   const mark = (on) => { if (root.classList.contains("ptr") !== on) root.classList.toggle("ptr", on); };
   for (const type of ["pointerdown", "mousedown", "touchstart"]) document.addEventListener(type, () => mark(true), { capture: true, passive: true });
-  document.addEventListener("keydown", (e) => { if (e.key === "Tab") mark(false); }, true);
+  document.addEventListener("keydown", (e) => { if (keyboardInUse(e.key, e.target)) mark(false); }, true);
 }
