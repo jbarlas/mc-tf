@@ -126,6 +126,30 @@ class RealSignatures(unittest.TestCase):
         self.assertEqual(role(KEY, self.token(email="mod@example.com", key=self.other_key)), "friend")
         self.assertEqual(role(KEY, self.token(email="someone@example.com")), "friend")
 
+    def test_a_real_sign_in_becomes_our_24_hour_session(self):
+        """Google's RS256 token checked by the real library once, then our HMAC session from there on."""
+        from urllib.parse import parse_qsl, urlencode, urlsplit
+        self.main = load_main(real_jwt=JWT, SESSION_KEY_SECRET="mc-session-key")
+        self.addCleanup(os.environ.pop, "SESSION_KEY_SECRET", None)
+        self.main._fetch_google_certs = lambda: {"g1": self.google_cert}
+        self.main.ping_cached = lambda host, port: None
+        compute = FakeCompute(self.main)
+        self.main._api = lambda m, url, timeout=15, **kw: (
+            {"payload": {"data": base64.b64encode(b"r" * 64).decode()}} if "secretmanager" in url else compute(m, url, timeout, **kw))
+        out, _, headers = self.main.page(FakeRequest("POST", "/api/signin/start", KEY, {}))
+        flow = headers["Set-Cookie"].split(";")[0].split("=", 1)[1]
+        q = dict(parse_qsl(urlsplit(json.loads(out)["url"]).query))
+        for token, role in ((self.token(key=self.other_key, nonce=q["nonce"]), None), (self.token(nonce=q["nonce"]), "owner")):
+            raw = urlencode({"id_token": token, "state": q["state"]}).encode()
+            _, code, headers = self.main.page(FakeRequest("POST", "/signin", raw=raw, cookies={"__session": flow}))
+            value = [v for k, v in headers if k == "Set-Cookie"][0].split(";")[0].split("=", 1)[1]
+            if role is None:
+                self.assertEqual(value, "")   # a forged Google token gets no session
+                continue
+            self.assertTrue(value.startswith("a."))
+            out, _, _ = self.main.page(FakeRequest("GET", "/api/status", KEY, cookies={"__session": value}))
+            self.assertEqual(json.loads(out)["role"], role)
+
     def test_key_rotation_with_real_certificates(self):
         self.main._fetch_google_certs = lambda: {"old": self.other_cert}
         self.assertEqual(self.signin(self.token()), "invalid")

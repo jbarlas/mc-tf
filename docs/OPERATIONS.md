@@ -24,6 +24,7 @@ Running the server day to day. Setup is in [the README](../README.md) and [CONFI
 | Rotate the start link | `./scripts/tf.sh apply -replace=random_password.start_token`, then share the new link. The page rolls out a new revision with the new secret version, and the old link stops working |
 | Always use standard VMs | `spot = false` in tfvars, then apply. The page applies it on the next start |
 | Remove the VM, keep the world | `./scripts/tf.sh destroy -target=google_compute_instance.minecraft_server_instance` |
+| Sign everybody out of the page | `$(./scripts/tf.sh output -raw session_key_cmd)`: a new session key ([Signing in and out](#signing-in-and-out)) |
 | Delete everything | snapshot first, remove `prevent_destroy` from `google_compute_disk.world`, then `./scripts/tf.sh destroy`. Custom IAM role IDs stay reserved for about 7–37 days after deletion |
 
 ## Waypoints
@@ -198,7 +199,7 @@ Google sign-in (the start page shows the button), but not who the owner or the m
 
 ### Signing in and out
 
-A sign-in lasts about an hour (that's how long Google's ID token is valid); after that the page
+A sign-in lasts 24 hours; after that the page
 says so and you sign in again (an open tools screen stays open behind a "sign in again" box, and
 you come back to the same tab). It is kept in a cookie for this site that scripts can't read, so it
 is shared by the tabs of one browser (and belongs to one address: `run.app` and `web.app` each have their own). When you press the button, the page takes the key out of the
@@ -206,6 +207,22 @@ address bar and keeps it for that tab, because the way back from Google lands on
 address; once you are back, the page puts the key into the address bar again. **Sign out** is at the bottom of Server settings. To give someone else the full owner role, add their
 address to `owner_emails` (and to the test users) and apply; they sign in on the same link. To let
 someone help without that much power, make them a [moderator](#moderators) instead.
+
+Removing someone from `owner_emails`, `moderator_emails` or the Roles list takes effect on their
+next request, even though their sign-in lasts 24 hours: the page checks the address against the
+current lists every time.
+
+**Sign everybody out** (a lost phone, a shared computer, or just to be sure):
+
+```bash
+$(./scripts/tf.sh output -raw session_key_cmd)
+```
+
+It stores a new random session key (it asks first, and never shows the key). Every sign-in made
+with the old one stops working within about 5 minutes, yours included; sign in again afterwards.
+Nobody's role, world or setting changes. Until the key has been stored once (step 6 of
+[Owner sign-in](./CONFIGURATION.md#4-owner-sign-in-google)), sign-ins last an hour, as they did
+before.
 
 ## Restore and download
 

@@ -10,8 +10,9 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
     about rank. With it and nothing else the caller is a friend, who may view
     status and start the current world, and switch worlds only if
     FRIENDS_CAN_SWITCH is on.
-  - The role comes from the Google account the caller is signed in with (an ID
-    token in the one cookie, "__session", see signin_start), checked on every request:
+  - The role comes from the Google account the caller is signed in with (the
+    page's own signed session in the one cookie, "__session", see signin_finish
+    and read_session), checked on every request against the current lists:
     an account in OWNER_EMAILS is the owner, one in MODERATOR_EMAILS is a
     moderator, any other account (or none) is a friend. There is one link for
     everybody and no owner key.
@@ -1115,6 +1116,7 @@ def _verified_claims(token, certs):
 
 def google_account(token, nonce=None):
     """Whose current Google sign-in is this ID token? Returns (state, e-mail).
+    (google_signin() is the same check that also returns the verified claims.)
 
     With `nonce` (only when a sign-in comes back from Google, see signin_finish),
     the token must also have been issued for that one sign-in attempt.
@@ -1130,35 +1132,41 @@ def google_account(token, nonce=None):
 
     Whether that account is anybody here is caller_role()'s business.
     """
+    state, email, _ = google_signin(token, nonce)
+    return state, email
+
+
+def google_signin(token, nonce=None):
+    """google_account(), plus the token's verified claims (None unless state is ok or denied)."""
     if not SIGNIN_READY:
-        return "off", None
+        return "off", None, None
     if not token:
-        return "needed", None
+        return "needed", None, None
     if not isinstance(token, str) or len(token) > 4096 or not ID_TOKEN_RE.fullmatch(token):
-        return "invalid", None
+        return "invalid", None, None
     certs = google_certs()
     if certs is None:
-        return "error", None
+        return "error", None, None
     claims = _verified_claims(token, certs)
     if claims is None:
         newer = google_certs(refresh=True)  # Google may have rotated to a key we haven't seen
         if newer is not certs:
             claims = _verified_claims(token, newer)
     if claims is None:
-        return "invalid", None
+        return "invalid", None, None
     # Don't rely on the library alone for the claims that matter.
     exp = claims.get("exp")
     if claims.get("aud") != GOOGLE_CLIENT_ID or claims.get("iss") not in GOOGLE_ISSUERS:
-        return "invalid", None
+        return "invalid", None, None
     if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp + CLOCK_SKEW <= time.time():
-        return "invalid", None
+        return "invalid", None, None
     if nonce is not None and not (isinstance(claims.get("nonce"), str)
                                   and hmac.compare_digest(claims["nonce"].encode(), nonce.encode())):
-        return "invalid", None
+        return "invalid", None, None
     email = claims.get("email")
     if claims.get("email_verified") is not True or not isinstance(email, str) or not email:
-        return "denied", None
-    return "ok", email.lower()
+        return "denied", None, claims
+    return "ok", email.lower(), claims
 
 
 # ---- Signing in: a plain redirect to Google and back (OpenID Connect) ---------------
@@ -1172,19 +1180,23 @@ def google_account(token, nonce=None):
 #      /signin: the ID token and the state. Never in a URL.
 #   3. signin_finish() accepts it only from the browser that started it (the
 #      cookie matches the state), only if the token is valid for this page and
-#      was issued for this attempt (the nonce), then keeps the token in a
-#      cookie the page's scripts can't read, and sends the browser to the page.
+#      was issued for this attempt (the nonce), then gives the browser the
+#      page's OWN session (make_session: the Google account id and e-mail,
+#      signed with a key from Secret Manager, valid 24 hours) in a cookie the
+#      page's scripts can't read, and sends the browser to the page.
 #
-# From then on the token travels in that cookie and google_account() checks it
-# on every request, exactly as before. The cookie alone does nothing: every
-# API call still needs the key in a header, which another site can't send.
+# From then on that session travels in the cookie and read_session() checks its
+# signature and expiry on every request; caller_role() then looks the e-mail up
+# in the CURRENT owner and moderator lists, every time. The cookie alone does
+# nothing: every API call still needs the key in a header, which another site
+# can't send.
 #
 # ONE cookie, named "__session", does both jobs. Firebase Hosting (the optional
 # web.app address, hosting.tf) forwards no other cookie to the page, whatever
 # it is called, so there is no room for a second one. Its value says which it
 # is: "f.<random>" while a sign-in is under way (10 minutes, SameSite=None so
 # it comes back with Google's cross-site POST; worth nothing by itself), then
-# "s.<ID token>" (an hour, SameSite=Lax). Starting a sign-in therefore ends the
+# "a.<signed session>" (24 hours, SameSite=Lax). Starting a sign-in therefore ends the
 # session that was there. The name rules out the __Host- prefix the two old
 # cookies had; what that prefix enforced is still true here, by other means:
 # Secure, Path=/ and no Domain are set below, a.run.app and web.app are on the
@@ -1194,8 +1206,12 @@ def google_account(token, nonce=None):
 # worst sign a visitor in as the planter's own Google account: a friend.
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 SESSION_COOKIE = "__session"
-FLOW_TAG, TOKEN_TAG = "f.", "s."   # one sign-in attempt / the Google ID token
-SESSION_SECONDS, FLOW_SECONDS = 3600, 600
+FLOW_TAG, TOKEN_TAG, SESSION_TAG = "f.", "s.", "a."   # a sign-in attempt / a Google ID token / our own session
+SESSION_SECONDS, FLOW_SECONDS = 86400, 600
+# "s.<Google ID token>" is what this page set before it had its own sessions (and still sets,
+# for an hour, if the session key can't be read). Such a cookie keeps working until the token
+# expires, which Google makes at most an hour after the sign-in: nobody is signed out by an upgrade.
+TOKEN_SECONDS = 3600
 FLOW_RE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?\Z")
 LOCAL_HOST_RE = re.compile(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?\Z")
@@ -1263,6 +1279,147 @@ def session_token(request):
     """The Google ID token this browser is signed in with, or None (also while a sign-in is under way)."""
     cookie = request_cookie(request, SESSION_COOKIE) or ""
     return cookie[len(TOKEN_TAG):] if cookie.startswith(TOKEN_TAG) else None
+
+
+# ---- The page's own session: 24 hours, signed with a key from Secret Manager ----------
+# Google's ID token is only valid for an hour, so after sign-in the page issues its own:
+#
+#   "a." + base64url(payload) + "." + base64url(HMAC-SHA256(key, SESSION_MAC_CONTEXT + payload part))
+#   payload = {"v": 1, "sub": Google account id, "email": verified address or "",
+#              "iat": issued at, "exp": iat + SESSION_SECONDS}   (compact JSON)
+#
+# Nothing in it is secret from the person it belongs to (it is their own account), and the
+# cookie is HttpOnly anyway. It grants no role by itself: caller_role() looks the e-mail up in
+# the current lists on every request, so removing a moderator takes effect at once. The server
+# enforces the expiry (and that a session never claims to last longer than SESSION_SECONDS),
+# whatever Max-Age the browser was given. The key (at least 32 random bytes) is the latest
+# version of SESSION_KEY_SECRET; scripts/session-key.sh creates it and, run again, replaces it,
+# which signs everybody out (ARCHITECTURE.md, "Signing everyone out"). The key and the cookie
+# are never logged.
+SESSION_VERSION = 1
+SESSION_KEY_SECRET = os.environ.get("SESSION_KEY_SECRET", "")
+SESSION_KEY_TTL = 300          # re-read the key this often (a rotation reaches a running instance)
+SESSION_KEY_MIN_REFETCH = 30   # a signature that doesn't match re-reads it at most this often
+SESSION_KEY_MIN_BYTES = 32
+SESSION_MAC_CONTEXT = b"mc-tf page session\x00"
+SESSION_MAX = 1024
+SESSION_RE = re.compile(r"[A-Za-z0-9_-]{16,900}\.[A-Za-z0-9_-]{43}\Z")
+GOOGLE_SUB_RE = re.compile(r"[\x21-\x7e]{1,255}\Z")
+_session_key = {"key": None, "at": 0.0, "tried": 0.0}
+_session_key_lock = threading.Lock()
+
+
+def _b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _unb64url(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _fetch_session_key():
+    """The latest version of the session key, or None if there is none yet (or it is too short).
+    Raises ComputeError if Secret Manager can't be read. The value is never logged."""
+    url = (f"https://secretmanager.googleapis.com/v1/projects/{PROJECT}/secrets/"
+           f"{SESSION_KEY_SECRET}/versions/latest:access")
+    try:
+        data = _api("GET", url, timeout=5)["payload"]["data"]
+    except NotFound:
+        return None
+    key = base64.b64decode(data)
+    return key if len(key) >= SESSION_KEY_MIN_BYTES else None
+
+
+def session_key(refresh=False):
+    """The key sessions are signed with (cached), or None: none configured, none stored yet, or
+    Secret Manager unreadable with nothing cached. `refresh` (a signature that didn't match: the
+    key may have been rotated) re-reads it, at most once per SESSION_KEY_MIN_REFETCH."""
+    if not SESSION_KEY_SECRET:
+        return None
+    with _session_key_lock:
+        now, cached = time.time(), _session_key["key"]
+        stale = cached is None or now - _session_key["at"] >= SESSION_KEY_TTL or refresh
+        if not stale or now - _session_key["tried"] < SESSION_KEY_MIN_REFETCH:
+            return cached
+        _session_key["tried"] = now
+        try:
+            key = _fetch_session_key()
+        except Exception as exc:  # noqa: BLE001 - keep what we have; the type only, never a value
+            print(f"session key: couldn't read it ({type(exc).__name__})")
+            return cached
+        if key is None and cached is not None:
+            print("session key: no usable version (fewer than 32 bytes, or none); sessions are off")
+        _session_key.update(key=key, at=now)
+        return key
+
+
+def _session_mac(key, payload_part):
+    return hmac.new(key, SESSION_MAC_CONTEXT + payload_part.encode("ascii"), hashlib.sha256).digest()
+
+
+def make_session(key, sub, email, now=None):
+    """The cookie value for a verified Google sign-in (see the format above)."""
+    now = int(time.time() if now is None else now)
+    payload = {"v": SESSION_VERSION, "sub": sub, "email": email or "", "iat": now, "exp": now + SESSION_SECONDS}
+    part = _b64url(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode())
+    return f"{SESSION_TAG}{part}.{_b64url(_session_mac(key, part))}"
+
+
+def _session_payload(value, key):
+    """The payload if `value` carries a valid signature by `key`, else None. Nothing is decoded
+    before the signature is checked, and the check takes the same time wherever it differs."""
+    part, _, mac = value[len(SESSION_TAG):].partition(".")
+    try:
+        given = _unb64url(mac)
+    except ValueError:
+        return None
+    if not hmac.compare_digest(_session_mac(key, part), given):
+        return None
+    try:
+        payload = json.loads(_unb64url(part))
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def read_session(value):
+    """(state, e-mail) for one of our session cookies; the states are google_account()'s.
+
+    ok       signed with the current key, not expired: the e-mail is the account's (lower case)
+    denied   signed and current, but the Google account had no verified e-mail
+    invalid  anything else: malformed, forged, signed with an older key, expired, too long-lived
+    error    no key to check it with (Secret Manager unreadable, or the key was removed)
+    """
+    if not SIGNIN_READY:
+        return "off", None
+    if (not isinstance(value, str) or len(value) > SESSION_MAX or not value.startswith(SESSION_TAG)
+            or not SESSION_RE.fullmatch(value[len(SESSION_TAG):])):
+        return "invalid", None
+    key = session_key()
+    if key is None:
+        return "error", None
+    payload = _session_payload(value, key)
+    if payload is None:
+        newer = session_key(refresh=True)   # it may have been signed with a key rotated in since
+        payload = _session_payload(value, newer) if newer is not None and newer != key else None
+    if payload is None:
+        return "invalid", None
+    iat, exp, now = payload.get("iat"), payload.get("exp"), time.time()
+    if (payload.get("v") != SESSION_VERSION
+            or not all(isinstance(t, int) and not isinstance(t, bool) for t in (iat, exp))
+            or not iat - CLOCK_SKEW <= now < exp or exp - iat > SESSION_SECONDS
+            or not isinstance(payload.get("sub"), str) or not GOOGLE_SUB_RE.fullmatch(payload["sub"])
+            or not isinstance(payload.get("email"), str) or len(payload["email"]) > 254):
+        return "invalid", None
+    return ("ok", payload["email"].lower()) if payload["email"] else ("denied", None)
+
+
+def session_account(request):
+    """(state, e-mail) for the browser's sign-in: our own session, or an ID token from before it."""
+    cookie = request_cookie(request, SESSION_COOKIE) or ""
+    if cookie.startswith(SESSION_TAG):
+        return read_session(cookie)
+    return google_account(session_token(request))
 
 
 def signin_redirect_uri(request):
@@ -1334,9 +1491,15 @@ def signin_finish(request):
             form = {}
         state, token = (form.get("state") or [""])[0], (form.get("id_token") or [""])[0]
         if hmac.compare_digest(state.encode(), _flow_hash("state", flow, host).encode()):
-            result, _ = google_account(token, nonce=_flow_hash("nonce", flow, host))
-            if result in ("ok", "denied"):   # a real Google sign-in for this page; who that is, caller_role() says on every request
-                set_cookie = _cookie(SESSION_COOKIE, TOKEN_TAG + token, SESSION_SECONDS, "Lax")
+            result, email, claims = google_signin(token, nonce=_flow_hash("nonce", flow, host))
+            sub = claims.get("sub") if claims else None
+            if result in ("ok", "denied") and isinstance(sub, str) and GOOGLE_SUB_RE.fullmatch(sub):
+                # A real Google sign-in for this page; who that is, caller_role() says on every request.
+                key = session_key()
+                if key is not None:
+                    set_cookie = _cookie(SESSION_COOKIE, make_session(key, sub, email), SESSION_SECONDS, "Lax")
+                else:   # no session key (yet): the Google token itself, for its hour, as before
+                    set_cookie = _cookie(SESSION_COOKIE, TOKEN_TAG + token, TOKEN_SECONDS, "Lax")
                 result = None
     if result is not None:
         signin_rejected(result)
@@ -1416,7 +1579,7 @@ def caller_role(request):
         return None, None
     if not SIGNIN_READY:
         return "friend", None
-    state, email = google_account(session_token(request))
+    state, email = session_account(request)
     role = "friend"
     if state == "ok":
         key = email_key(email)

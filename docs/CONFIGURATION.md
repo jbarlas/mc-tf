@@ -140,6 +140,14 @@ the console with your personal account:
    with Server settings in the same corner.
    Google can take a few minutes (sometimes longer) to accept a new redirect URI; until then
    Google shows "Error 400: redirect_uri_mismatch" instead of the account list.
+6. **Store the session key, once**, so a sign-in lasts 24 hours instead of one:
+   ```bash
+   $(./scripts/tf.sh output -raw session_key_cmd)
+   ```
+   It puts 64 random characters into the Secret Manager secret `mc-session-key` (Terraform made it
+   empty) straight from Python's `secrets` module; the key is never shown, saved to a file or put
+   in Terraform state. Running it again later [signs everybody out](./OPERATIONS.md#signing-in-and-out).
+   Until it has run, signing in works as before and lasts an hour.
 
 With a [shorter address](#a-shorter-address-optional-firebase-hosting) (`hosting_site_id`), the
 client also needs that address: JavaScript origin `https://<name>.web.app` and redirect URI
