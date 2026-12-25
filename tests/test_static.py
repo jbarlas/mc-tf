@@ -853,6 +853,7 @@ class ThemedControls(unittest.TestCase):
         self.assertIn("overflow-wrap: anywhere;", css)
         touch = css[css.index("@media (pointer: coarse), (max-width: 520px) {"):]
         self.assertIn(".tsel-box, .tsel.sm .tsel-box, .tsel-opt, .tools .tsel-opt { min-height: 44px; }", touch)
+        self.assertIn(".tsel.sm .tsel-box { font: 16px/1.2 var(--body, ui-monospace, monospace); }", touch)   # the small one is never 8 px on a phone
         # CSSOM writes only (allowed by style-src 'self'); listeners for scroll and resize only while a list is open
         self.assertIn('s.left = p.left + "px"; s.top = p.top + "px"; s.maxHeight = p.height + "px";', js)
         self.assertEqual(js.count('window.addEventListener("scroll", follow, true)'), 1)

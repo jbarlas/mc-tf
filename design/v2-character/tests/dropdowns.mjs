@@ -105,9 +105,11 @@ async function seedPage(t, tag, phone) {
   await p.goto(BASE + "/seed", "!!document.getElementById('verSel') && document.getElementById('verSel').options.length > 0");
   await sleep(600);
   let v = await look("verSel"), f = await look("fromSel");
-  ok(tag + " seed viewer: Version is the themed control", !!v && v.nativeHidden && v.name === "Version" && v.shown === v.value && /Press Start 2P/.test(v.font), JSON.stringify(v && { name: v.name, shown: v.shown }));
+  ok(tag + " seed viewer: Version is the themed control", !!v && v.nativeHidden && v.name === "Version" && v.shown === v.value && (phone || /Press Start 2P/.test(v.font)),   // (on a phone it is 16 px in the text box's face, checked below)
+     JSON.stringify(v && { name: v.name, shown: v.shown }));
   ok(tag + " seed viewer: Measure from is the themed control", !!f && f.nativeHidden && f.name === "Measure from" && f.shown === "X 0, Z 0", JSON.stringify(f && { name: f.name, shown: f.shown }));
   ok(tag + " seed viewer: no select is left to the browser", (await p.eval("Array.from(document.querySelectorAll('select')).every((s) => getComputedStyle(s).display === 'none')")));
+  if (phone) ok(tag + " Version's text is 16 px on a phone", (await p.eval("getComputedStyle(document.getElementById('verSel').nextElementSibling.querySelector('.tsel-box')).fontSize")) === "16px");
   if (phone) ok(tag + " both boxes are at least 44 px tall", v.box.h >= 44 && (f.box.h === 0 || f.box.h >= 44), v.box.h + "," + f.box.h);
   await changes("verSel"); await changes("fromSel");
   await shot("seed-closed");

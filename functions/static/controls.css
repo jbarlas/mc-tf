@@ -55,4 +55,6 @@ select.tsel-native { display: none; }
 @media (pointer: coarse), (max-width: 520px) {
   .tsel-box, .tsel.sm .tsel-box, .tsel-opt, .tools .tsel-opt { min-height: 44px; }
   .tsel-list { max-height: 244px; }
+  /* The small one sits beside a text box, which is 16 px on a phone: the same size and face, never 8 px. */
+  .tsel.sm .tsel-box { font: 16px/1.2 var(--body, ui-monospace, monospace); }
 }
