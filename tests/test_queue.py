@@ -67,6 +67,8 @@ class Queue(test_roles.Base):
         if ran:
             self.api.inst["lastStartTimestamp"] = "2999-01-01T00:00:00+00:00"
             self.api.inst["lastStopTimestamp"] = "2999-01-01T01:00:00+00:00"
+        else:   # its last run ended long before
+            self.api.inst["lastStopTimestamp"] = "2020-01-02T00:00:00+00:00"
         self.main._guest_cache[:] = [0.0, None]
 
     def made(self, folder):
@@ -76,6 +78,9 @@ class Queue(test_roles.Base):
         code, out = self.as_role(role, "POST", "/api/world/create", dict(NEW, **more))
         self.assertEqual(code, 200, out)
         return out["created"]
+
+    def by(self, email):
+        return self.main.author_id(self.main.email_key(email))
 
     def me(self, role):
         return self.as_role(role, "GET", "/api/status")[1]["me"]
@@ -128,10 +133,10 @@ class CreateWhileOff(Queue):
         cfg = self.cfg()
         self.assertEqual(cfg["world"], folder)
         self.assertEqual({k: cfg["worlds"][folder][k] for k in ("title", "new", "prev", "by")},
-                         {"title": "Spring Build", "new": True, "prev": "world", "by": self.me("moderator")})
+                         {"title": "Spring Build", "new": True, "prev": "world", "by": self.by(MOD_EMAIL)})
         self.assertEqual(self.did("/start"), 1)
         self.assertEqual(out["queued"]["create"], {"name": folder, "title": "Spring Build", "state": "waiting", "cancel": True})
-        self.assertNotIn(self.me("moderator"), json.dumps(out["queued"]))   # who asked is not sent
+        self.assertNotIn(self.by(MOD_EMAIL), json.dumps(out))   # who asked is not sent
         self.assertEqual(out["world_title"], "Spring Build")
 
     def test_a_name_is_needed_and_a_folder_is_never_asked_for(self):
@@ -323,6 +328,65 @@ class ColdStart(Queue):
         self.assertEqual(code, 200, out)
         self.assertNotIn(folder, self.cfg()["worlds"])
 
+    def test_times_that_are_missing_or_unreadable_prove_nothing(self):
+        # (the dangerous direction: a made world read as "not made" and so cancellable)
+        for start, stop in ((None, None), ("", ""), ("not a time", "2020-01-01T00:00:00+00:00"),
+                            ("2020-01-01T00:00:00+00:00", "not a time"), (None, "2020-01-01T00:00:00+00:00")):
+            self.fresh()
+            folder = self.create()
+            self.api.inst["status"] = "TERMINATED"
+            for k, v in (("lastStartTimestamp", start), ("lastStopTimestamp", stop)):
+                if v is None:
+                    self.api.inst.pop(k, None)
+                else:
+                    self.api.inst[k] = v
+            self.cold()
+            self.assertEqual(self.queued(), {}, (start, stop))
+            code, out = self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})
+            self.assertEqual((code, out["error"]), (409, "Can't tell if this world was made yet. Try again when the server reports in."))
+            self.assertEqual(self.as_role("owner", "POST", "/api/world/create/cancel", {"name": folder})[0], 409)
+            self.assertIn(folder, self.cfg()["worlds"])
+        # the real format, both from before the world was asked for: certainly not made
+        self.fresh()
+        folder = self.create()
+        self.api.inst.update(status="TERMINATED", lastStartTimestamp="2026-12-24T20:22:19.790-08:00",
+                             lastStopTimestamp="2026-12-24T20:19:00.248-08:00")
+        w = self.cfg()
+        w["worlds"][folder]["created"] = int(time.time()) + 10**8   # asked for after those
+        self.api.inst["metadata"]["items"] = [i if i["key"] != "mc-config" else {"key": "mc-config", "value": json.dumps(w)}
+                                              for i in self.api.inst["metadata"]["items"]]
+        self.cold()
+        self.assertEqual(self.queued()["create"]["state"], "waiting")
+
+    def test_a_running_vm_whose_agent_went_quiet_proves_nothing(self):
+        # Asked for while the server was already running; the agent made it, then stopped
+        # reporting, and nobody had the page open while its "made" report was current.
+        self.fresh(status="RUNNING")
+        self.up(world="world")
+        folder = self.create()
+        self.assertEqual(self.queued()["create"]["state"], "running")
+        self.up(world=folder, at=int(time.time()) - 400,
+                worlds=[{"name": folder, "mb": 3, "played": 1, "made": True}])   # its last word, 400 s ago
+        self.cold()
+        self.assertEqual(self.queued(), {})
+        code, out = self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})
+        self.assertEqual((code, out["error"]), (409, "Can't tell if this world was made yet. Try again when the server reports in."))
+        self.assertIn(folder, self.cfg()["worlds"])
+        # the same on its first run since the world was asked for, once the agent has spoken on that run
+        self.fresh()
+        folder = self.create()
+        self.api.inst.update(status="RUNNING", lastStartTimestamp="2999-01-01T00:00:00+00:00")
+        self.api.guest = {"at": 32503683600, "rev": 9, "world": folder, "phase": "idle", "worlds": [], "others": []}   # 3000-01-01: after that start
+        self.main._guest_cache[:] = [0.0, None]
+        real = time.time
+        try:
+            self.main.time.time = lambda: 32503683600 + 400
+            self.assertEqual(self.queued(), {})
+            self.assertEqual(self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})[0], 409)
+        finally:
+            self.main.time.time = real
+        self.assertIn(folder, self.cfg()["worlds"])
+
     def test_a_recreated_name_never_lands_on_the_earlier_folder(self):
         self.fresh()
         first = self.create()
@@ -401,6 +465,16 @@ class Authors(Queue):
         self.assertEqual(st["queued"], {"dropped": [{"kind": "create", "title": "Spring Build",
                                                      "why": "its author is no longer a moderator"}]})
         self.assertEqual((self.cfg()["world"], folder in self.cfg()["worlds"]), ("world", False))
+
+    def test_a_new_start_link_keeps_the_queue_and_its_author(self):
+        self.fresh()
+        folder = self.create()
+        self.cold(START_TOKEN="another-link")
+        st = self.call("GET", "/api/status", "another-link", MOD_EMAIL)[1]
+        self.assertEqual((st["queued"]["create"]["name"], st["queued"]["create"]["cancel"]), (folder, True))
+        self.assertNotIn("dropped", st["queued"])
+        self.assertNotEqual(self.mod2("GET", "/api/status")[0], 200)   # (the old link opens nothing)
+        self.assertEqual(self.call("POST", "/api/world/create/cancel", "another-link", MOD_EMAIL, {"name": folder})[0], 200)
 
     def test_not_dropped_once_the_vm_has_it_and_never_for_someone_still_on_the_list(self):
         self.fresh()
@@ -529,7 +603,7 @@ class DownloadWhileOff(Queue):
         self.assertEqual((req["id"], req["world"]), (out["export"]["id"], "world"))
         self.assertTrue(req["url"].startswith("https://storage.googleapis.com/"))
         self.assertEqual(self.queued("owner")["export"], {"id": req["id"], "title": "World", "state": "waiting", "cancel": True})
-        self.assertEqual(req["by"], self.me("owner"))
+        self.assertEqual(req["by"], self.by(test_roles.OWNER_EMAIL))
         self.assertNotIn("queued", self.as_role("friend", "GET", "/api/status")[1])
 
     def test_one_at_a_time_and_gone_once_the_vm_has_it(self):

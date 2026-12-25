@@ -300,7 +300,7 @@ def clean_world(w):
         # "prev": the world that was current before, to go back to if the creation is cancelled.
         if valid_world_name(w.get("prev")):
             out["prev"] = w["prev"]
-        # "by": who asked for it (account_id: an opaque id, not an address). Only they or the
+        # "by": who asked for it (author_id: an id, not an address). Only they or the
         # owner may cancel it, and it is dropped if they lose their role before the VM makes it.
         if isinstance(w.get("by"), str) and ACCOUNT_ID_RE.fullmatch(w["by"]):
             out["by"] = w["by"]
@@ -1562,18 +1562,25 @@ def denied(role, perm, what):
 
 def account_id(key):
     """An opaque name for a signed-in account (`key`: its email_key): says nothing about the
-    address and can't be turned back into it without the page key. The page keeps drafts under
-    it, and a queued request records who asked with it."""
+    address and can't be turned back into it without the page key. The page keeps drafts under it."""
     return hmac.new(START_TOKEN.encode(), b"draft:" + key.lower().encode(), hashlib.sha256).hexdigest()[:16]
 
 
+def author_id(key):
+    """Who asked for a queued request, as stored with it in the VM's metadata (`key`: the
+    account's email_key). A plain hash, not tied to the page key: rotating the start link must
+    not orphan what is queued. (It is never sent to a browser; the metadata it sits in already
+    holds the moderators' addresses.)"""
+    return hashlib.sha256(b"mc-queue:" + key.lower().encode()).hexdigest()[:16]
+
+
 def staff_ids():
-    """The account_id of everyone who is an owner or a moderator right now."""
-    return {account_id(k) for k in OWNER_KEYS | SEED_KEYS | page_moderator_keys()}
+    """The author_id of everyone who is an owner or a moderator right now."""
+    return {author_id(k) for k in OWNER_KEYS | SEED_KEYS | page_moderator_keys()}
 
 
 def caller_id():
-    return account_id(caller_account()) if caller_account() else None
+    return author_id(caller_account()) if caller_account() else None
 
 
 def may_cancel(role, by):
@@ -2256,11 +2263,23 @@ def new_world_state(inst, cfg, gs, name):
             if x["name"] == name:
                 return "made" if x["made"] else "foreign"
         return "unmade"
+    # Everything below errs towards "unknown" (which allows nothing destructive): a time that
+    # is missing or can't be read proves nothing, and neither does a VM whose agent has gone quiet.
     status, asked = inst.get("status"), cfg["worlds"][name]["created"]
-    if _parse_ts(inst.get("lastStopTimestamp")) >= asked or status in BUSY_STATES:
+    started, stopped = _parse_ts(inst.get("lastStartTimestamp")), _parse_ts(inst.get("lastStopTimestamp"))
+    never_stopped = not inst.get("lastStopTimestamp")   # a VM that has only ever been started has none
+    if not started or not asked or (not stopped and not never_stopped) or stopped >= asked or status in BUSY_STATES:
         return "unknown"
     if status == "TERMINATED":
-        return "unmade" if _parse_ts(inst.get("lastStartTimestamp")) < asked else "unknown"
+        # Off, and both its last start and its last stop are from before the world was asked for.
+        return "unmade" if started < asked and stopped else "unknown"
+    # Up or coming up. Its first run since the world was asked for, and no word from its agent
+    # on this run yet: still starting. If it was already running when the world was asked for,
+    # or its agent has reported on this run and then gone quiet, what it did since isn't known.
+    if status in ("PROVISIONING", "STAGING"):
+        return "starting"   # not booted yet on this run: its agent can't have done anything
+    if started < asked or (gs and gs["at"] >= started):
+        return "unknown"
     return "starting"
 
 
@@ -2311,6 +2330,10 @@ def world_create_cancel(role, body):
         cfg, _ = load_config(inst)
         gs = guest_state() if inst.get("status") == "RUNNING" else None
         q = world_queued(inst, cfg, gs)
+        if (not q and name == cfg["world"] and cfg["worlds"][name].get("new")
+                and new_world_state(inst, cfg, gs, name) == "unknown"):
+            # Never dropped on a guess: it may have been made (and played) already.
+            return _bad("Can't tell if this world was made yet. Try again when the server reports in.", 409)
         if not q or q["name"] != name:
             return _bad("That world isn't waiting to be made any more.", 409)
         if not may_cancel(role, q["by"]):

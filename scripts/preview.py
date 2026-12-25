@@ -70,6 +70,7 @@ def reset(status="TERMINATED"):
     items = [{"key": "mc-defaults", "value": json.dumps({"world": "world", "difficulty": "hard", "players": []})},
              {"key": "mc-config", "value": json.dumps({"v": 1, "rev": 1, "world": "world", "worlds": WORLDS, "players": PLAYERS, "delete": []})}]
     fake = FakeCompute(main, status=status, items=items)
+    fake.inst["lastStopTimestamp"] = "2020-01-02T00:00:00+00:00"   # its last run ended long ago
     main._api = fake
     main._guest_cache[:] = [0.0, None]
     main._world_report[0] = None

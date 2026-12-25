@@ -169,7 +169,9 @@ are ignored. The moderator e-mail field is never stored: an address is someone's
   counts it when it is queued.
 - The status reports `queued.create` and `queued.export` (`waiting`, `running`, `failed`), each
   with `cancel`: whether this caller may take it back. Only whoever asked, or the owner, can.
-  Who asked is never sent.
+  Who asked is never sent. (`by` is a hash of the account that doesn't depend on the page key,
+  so rotating the start link keeps what is queued; drafts in the browser are under the
+  key-derived `me` and start afresh after a rotation.)
 - What would refuse START (a restore in progress, the budget stop, a stopping server) refuses
   these too, before anything is saved.
 
@@ -178,8 +180,10 @@ check (`settle_queue`) a world the VM reports as made by its agent loses the mar
 settings. Until then only facts that survive a restart of the page function count: the VM's
 report from this boot, and the instance's start and stop times against the world's `created`.
 If the VM has run and stopped since and nobody saw its report, the state is *unknown*: nothing is
-shown as queued, nothing can be cancelled, and deleting that world asks for the server to be
-started first. The report the function keeps in memory is used for sizes only.
+shown as queued, cancel is refused ("Can't tell if this world was made yet. Try again when the
+server reports in."), and deleting that world asks for the server to be started first. The same
+goes for a start or stop time that is missing or unreadable, and for a running VM whose agent
+has gone quiet: every doubt reads as *unknown*, never as "not made". The report the function keeps in memory is used for sizes only.
 
 **Dropped when the author loses the role.** A queued request whose author is no longer an owner
 or a moderator is dropped before the VM gets it: at once when the owner removes them on the
