@@ -28,9 +28,9 @@ variable "waypoints_per_world" {
   default     = 1000
 
   validation {
-    // 2000 names of 24 characters still fit in one guest attribute value (256 KiB).
-    condition     = var.waypoints_per_world >= 1 && var.waypoints_per_world <= 2000 && floor(var.waypoints_per_world) == var.waypoints_per_world
-    error_message = "waypoints_per_world must be a whole number from 1 to 2000."
+    // 1500 waypoints with the longest names, icons and all, still fit in one guest attribute value (256 KiB).
+    condition     = var.waypoints_per_world >= 1 && var.waypoints_per_world <= 1500 && floor(var.waypoints_per_world) == var.waypoints_per_world
+    error_message = "waypoints_per_world must be a whole number from 1 to 1500."
   }
 }
 

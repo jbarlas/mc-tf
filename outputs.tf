@@ -55,3 +55,8 @@ output "ssh_cmd" {
 output "logs_cmd" {
   value = "gcloud compute ssh ${local.vm_name} ${local.gcloud_vm} --tunnel-through-iap -- sudo docker logs -f mc"
 }
+
+output "state_bucket" {
+  description = "The bucket holding the page's settings record (settings.json) and moderators (roles.json), with earlier versions: docs/OPERATIONS.md \"Settings: where they live, recovery and rollback\"."
+  value       = google_storage_bucket.state.name
+}

@@ -9,10 +9,12 @@
 // Everything from the server is treated as data: names and numbers reach the screen through
 // textContent or canvas text, never as HTML.
 //
-// Waypoints (GET /api/map/waypoints, the contract is at the top of functions/waypoints.py): a
-// flag and a name on the map, and a card when one is clicked. Friends only read them: the Drop pin
-// button and the Remove button are built here, and only for someone the server says may use
-// them (it checks again on every change). A world has its own waypoints.
+// Waypoints (GET /api/map/waypoints, the contract is at the top of functions/waypoints.py): each
+// has an icon and a display of its own. A prominent one is a large icon with its name at every
+// zoom; a normal one is a dot from far away, an icon closer, and named close up (mapWpLevel).
+// A card opens when one is clicked. Friends only read them: the Drop pin button, the Remove
+// button and the Icon and Display boxes are built here, and only for someone the server says may
+// use them (it checks again on every change). A world has its own waypoints.
 //
 // Stage 2 hooks (not built): the per-world "Allow spoilers on the map" setting with its Spoilers
 // group, and the seed viewer. Nothing here asks for, holds or draws from a seed.
@@ -37,23 +39,42 @@
   // Waypoints: the list as the server last gave it; `pop` is the marker whose card is open;
   // `pin` is a pin being dropped ({stage: "place"}, then {stage: "name", x, z}).
   let wps = [], makersOff = new Set(), over = null, wpMax = 24, wpAdd = false, wpAsk = 0, pop = null, pin = null, sure = null, busy = false, popSig = "", saidTimer = 0;
+  // The viewer's own filters: "Prominent only" and the icons switched off are kept on this device;
+  // the players switched off only for this visit (names are not left in a browser's storage).
+  const iconsOff = new Set(prefs.icons);
+  const filt = () => ({ prom: prefs.prom, icons: iconsOff, makers: makersOff });
+  const seen = (w) => mapWpSeen(w, filt());
 
   function readPrefs() { let raw = null; try { raw = localStorage.getItem("mc-map"); } catch (e) { /* private mode */ } return mapPrefs(raw, PHONE_MAP.matches); }
-  function savePrefs() { try { localStorage.setItem("mc-map", JSON.stringify({ menu: prefs.menu, on: Array.from(on), groups: prefs.groups, known: MAP_LAYERS.map((l) => l.id) })); } catch (e) { /* private mode */ } }
+  function savePrefs() { try { localStorage.setItem("mc-map", JSON.stringify({ menu: prefs.menu, on: Array.from(on), groups: prefs.groups, known: MAP_LAYERS.map((l) => l.id), prom: prefs.prom, icons: Array.from(iconsOff) })); } catch (e) { /* private mode */ } }
   const isOpen = () => $("mapScreen").classList.contains("on");
   const players = () => (st && Array.isArray(st.positions) && can("map.positions") ? st.positions : []);
   const layers = () => mapLayersFor(dim, can);
-  const markers = () => mapMarkers(map, dim, new Set(layers().filter((l) => on.has(l.id)).map((l) => l.id)), players(), wps.filter((w) => !makersOff.has(w.maker)));
+  const markers = () => mapMarkers(map, dim, new Set(layers().filter((l) => on.has(l.id)).map((l) => l.id)), players(), wps.filter(seen));
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
   // ---- icons: our own 7x7 bitmaps in a solid frame (solid = real, read from the world)
-  function drawIcon(c, id, col, px, x, y) {
-    const rows = MAP_ICON[id], size = 7 * px + 2 * px;
+  // id: a layer's, or "wp:" and one of a waypoint's 14.
+  // An icon: its 7x7 picture in a dark box with a frame of its colour. The frame is as thick as
+  // a cell, or `thin` pixels (a waypoint's: thin, so the picture is what is seen), and a thin
+  // one has a one-pixel dark edge outside it so it reads on any land.
+  function drawIcon(c, id, col, px, x, y, thin) {
+    const rows = id.startsWith("wp:") ? MAP_WP_ICONS[id.slice(3)] : MAP_ICON[id], size = 7 * px + 2 * px, t = thin || px;
+    if (thin) { c.fillStyle = "rgba(0,0,0,.85)"; c.fillRect(x - 1, y - 1, size + 2, size + 2); }
     c.fillStyle = "#000"; c.fillRect(x, y, size, size);
-    c.fillStyle = col; c.fillRect(x, y, size, px); c.fillRect(x, y + size - px, size, px); c.fillRect(x, y, px, size); c.fillRect(x + size - px, y, px, size);
+    c.fillStyle = col; c.fillRect(x, y, size, t); c.fillRect(x, y + size - t, size, t); c.fillRect(x, y, t, size); c.fillRect(x + size - t, y, t, size);
     rows.forEach((row, j) => { for (let i = 0; i < 7; i++) if (row[i] === "#") c.fillRect(x + (i + 1) * px, y + (j + 1) * px, px, px); });
   }
-  function iconCanvas(l) { const c = el("canvas"); c.width = c.height = 11; c.getContext("2d").imageSmoothingEnabled = false; drawIcon(c.getContext("2d"), l.id, l.col, 1, 1, 1); return c; }
+  // An icon for a list or a card. A waypoint's is drawn as on the map: two pixels a cell in a
+  // one-pixel frame, so the picture is what is seen (at one pixel a cell the frame and the
+  // picture touch and it reads as a block of colour).
+  function iconCanvas(l) {
+    const c = el("canvas"), wp = l.id.startsWith("wp:"); c.width = c.height = wp ? 22 : 11; c.getContext("2d").imageSmoothingEnabled = false;
+    if (wp) drawIcon(c.getContext("2d"), l.id, l.col, 2, 2, 2, 1); else drawIcon(c.getContext("2d"), l.id, l.col, 1, 1, 1);
+    return c;
+  }
+  // A square of a maker's colour: what a normal waypoint is from far away.
+  function dotCanvas(col) { const c = el("canvas"), d = c.getContext("2d"); c.width = c.height = 11; d.fillStyle = "#000"; d.fillRect(2, 2, 7, 7); d.fillStyle = col; d.fillRect(3, 3, 5, 5); return c; }
 
   // ---- fog: unexplored land, a dark speckled pattern that moves with the map
   function fogTile(d) {
@@ -88,11 +109,13 @@
     $("mmCount").textContent = String(all.filter((l) => on.has(l.id)).length);
     paintFrom();
     const sig = JSON.stringify([dim, spoilOpen, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)]),
-                                mapMakers(wps, dim).map((m) => [m.key, m.n, makersOff.has(m.key)])]);
+                                mapMakers(wps, dim).map((m) => [m.key, m.n, makersOff.has(m.key)]),
+                                prefs.prom, prefs.groups.icon, prefs.groups.maker, wps.filter((w) => w.dim === dim && w.display === "prominent").length,
+                                mapIconsInUse(wps, dim, iconsOff).map((r) => [r.icon, r.n, iconsOff.has(r.icon)])]);
     if (sig === menuSig) return;
     menuSig = sig;
     const had = box.contains(document.activeElement) ? document.activeElement : null;
-    const again = had && (had.dataset.maker ? '[data-maker="' + had.dataset.maker + '"]' : had.dataset.layer ? '[data-layer="' + had.dataset.layer + '"]' : '[data-group="' + had.dataset.group + '"]');
+    const again = had && (had.dataset.maker ? '[data-maker="' + had.dataset.maker + '"]' : had.dataset.wicon ? '[data-wicon="' + had.dataset.wicon + '"]' : had.dataset.prom ? "[data-prom]" : had.dataset.sub ? '[data-sub="' + had.dataset.sub + '"]' : had.dataset.layer ? '[data-layer="' + had.dataset.layer + '"]' : '[data-group="' + had.dataset.group + '"]');
     build(all, box);
     const back = again && box.querySelector(again); if (back) back.focus({ preventScroll: true });
   }
@@ -133,22 +156,34 @@
       }
     });
   }
-  // Under Waypoints: whose they are, each with the colour of their flags and a switch. Kept for
-  // this visit only (a list of player names is not something to leave in a browser's storage).
+  // Under Waypoints, the viewer's own filters: Prominent only, By icon (the icons in use here,
+  // which is also the key to them) and By player (each with the colour of their waypoints; not
+  // there when names are not shown). A waypoint shows when it passes all three.
   function paintMakers(rows) {
-    const list = mapMakers(wps, dim); if (!list.length) return;
-    const box = el("div", "mm-makers"); box.setAttribute("role", "group"); box.setAttribute("aria-label", "Waypoints by player");
-    box.append(el("p", "mm-mh", "By player"));
-    list.forEach((mk, i) => {
-      const row = el("button", "mm-row mm-maker"); row.type = "button"; row.setAttribute("role", "switch"); row.dataset.maker = String(i);
-      row.setAttribute("aria-checked", makersOff.has(mk.key) ? "false" : "true");
-      row.append(el("span", "mm-box"), iconCanvas({ id: "waypoints", col: mk.col }), el("span", "mm-rl", mk.label), el("span", "mm-rn", String(mk.n)));
-      row.onclick = () => {
-        if (makersOff.has(mk.key)) makersOff.delete(mk.key); else makersOff.add(mk.key);
-        paintMenu(); draw();       // paintMenu puts the focus back on the row it rebuilt
-      };
+    const here = wps.filter((w) => w.dim === dim); if (!wps.length || (!here.length && !prefs.prom && !iconsOff.size)) return;
+    const box = el("div", "mm-makers"); box.setAttribute("role", "group"); box.setAttribute("aria-label", "Which waypoints show");
+    const sw = (key, val, isOn, pic, text, n, flip) => {
+      const row = el("button", "mm-row mm-maker"); row.type = "button"; row.setAttribute("role", "switch"); row.dataset[key] = val;
+      row.setAttribute("aria-checked", isOn ? "true" : "false");
+      row.append(el("span", "mm-box"), pic, el("span", "mm-rl", text), el("span", "mm-rn", String(n)));
+      row.onclick = () => { flip(); paintMenu(); draw(); };       // paintMenu puts the focus back on the row it rebuilt
       box.append(row);
-    });
+    };
+    sw("prom", "1", prefs.prom, iconCanvas({ id: "wp:star", col: "#f2ead8" }), "Prominent only", here.filter((w) => w.display === "prominent").length,
+       () => { prefs.prom = !prefs.prom; savePrefs(); });
+    // The two lists fold, like the groups above them (and stay folded on this device).
+    const head = (key, text, n) => {
+      const open = prefs.groups[key] !== false, h = el("button", "mm-mh"); h.type = "button"; h.dataset.sub = key; h.setAttribute("aria-expanded", open ? "true" : "false");
+      h.append(el("span", "mm-tw", open ? "v" : ">"), el("span", "", text), el("span", "mm-gn", n ? n + " off" : ""));
+      h.onclick = () => { prefs.groups[key] = !open; savePrefs(); paintMenu(); };
+      box.append(h); return open;
+    };
+    const icons = mapIconsInUse(wps, dim, iconsOff);
+    if (icons.length && head("icon", "By icon", icons.filter((r) => iconsOff.has(r.icon)).length)) icons.forEach((r) => sw("wicon", r.icon, !iconsOff.has(r.icon), iconCanvas({ id: "wp:" + r.icon, col: "#f2ead8" }), r.label, r.n,
+      () => { if (iconsOff.has(r.icon)) iconsOff.delete(r.icon); else iconsOff.add(r.icon); savePrefs(); }));
+    const list = mapMakers(wps, dim);
+    if (list.length && head("maker", "By player", list.filter((mk) => makersOff.has(mk.key)).length)) list.forEach((mk, i) => sw("maker", String(i), !makersOff.has(mk.key), dotCanvas(mk.col), mk.label, mk.n,
+      () => { if (makersOff.has(mk.key)) makersOff.delete(mk.key); else makersOff.add(mk.key); }));
     rows.append(box);
   }
   function paintFrom() {
@@ -263,6 +298,17 @@
       g.strokeStyle = "#ffffa0"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.moveTo(sx(o.x), sz(o.z)); g.lineTo(sx(target.x), sz(target.z)); g.stroke(); g.setLineDash([]);
     }
     const all = markers(), top = all.find((m) => m.id === over);        // the one under the pointer is drawn last, over its neighbours
+    const big = (m) => (m.layer === "waypoints" && m.display === "prominent" ? 1 : 0);
+    all.sort((a, b) => big(a) - big(b));                                 // a prominent one and its name go over the small ones
+    // What has room (mapDeclutter). Icons, in this order: the one pointed at or picked, the
+    // prominent waypoints, players and the map's own markers, then the other waypoints (one whose
+    // icon would lie over another is drawn as a dot). Then the names, in the same order with the
+    // players' last: a name never lies over an icon or another name. It moves, or is left out.
+    const first = (m) => (m === top || (target && target.id === m.id) ? 0 : big(m) ? 1 : m.layer !== "waypoints" ? 2 : 3);
+    const marks = all.map((m) => ({ m, box: markBoxes(m, target && target.id === m.id) })).filter((q) => q.box);
+    marks.sort((a, b) => first(a.m) - first(b.m));
+    const room = mapDeclutter(marks.map((q) => ({ icon: q.box.icon, dot: q.box.dot, names: q.box.names, keep: first(q.m) === 0, last: q.m.layer === "players" })));
+    spots = new Map(marks.map((q, i) => [q.m.id, { small: room[i].small, name: room[i].name < 0 ? null : q.box.names[room[i].name] }]));
     all.forEach((m) => { if (m !== top) paintMarker(m, target && target.id === m.id); });
     if (top) paintMarker(top, target && target.id === top.id);
     [origin === "point" && point, target && target.id === "pt" && target].forEach((p) => {
@@ -273,7 +319,7 @@
       g.fillStyle = "#000"; g.fillRect(W / 2 - 8, H / 2 - 2, 16, 4); g.fillRect(W / 2 - 2, H / 2 - 8, 4, 16);
       g.fillStyle = "#ffffa0"; g.fillRect(W / 2 - 7, H / 2 - 1, 14, 2); g.fillRect(W / 2 - 1, H / 2 - 7, 2, 14);
     }
-    if (pin && pin.stage === "name") drawIcon(g, "waypoints", "#ffffa0", 2, sx(pin.x) - 9, sz(pin.z) - 9);   // where the new pin will be
+    if (pin && pin.stage === "name") drawIcon(g, "wp:" + pin.icon, "#ffffa0", 2, sx(pin.x) - 9, sz(pin.z) - 9, 1);   // where the new pin will be
     paintSign(o);
     paintPin(); paintPop();
     const d = map && map.dims[dim];
@@ -289,35 +335,70 @@
     for (let z = z0; sz(z) <= H; z += step) g.fillRect(0, sz(z), W, 1);
   }
   const heads = new Map();
-  function paintMarker(m, picked) {
+  let spots = new Map();     // marker id -> {small: its icon is drawn as a dot, name: where its name goes or null}
+  // How a waypoint is drawn here: its level, and how large its icon is.
+  function wpLook(m, picked) {
+    const x = sx(m.x), z = sz(m.z), near = picked || over === m.id, lv = mapWpLevel(m.display, s, near);
+    const px = lv === 3 && !PHONE_MAP.matches ? 3 : 2, half = lv === 0 ? 4 : Math.ceil(px * 4.5);
+    return { x, z, near, lv, px, half };
+  }
+  function wpName(m, k) {
+    const t = mapFlagLabel(m, k.near);
+    g.font = "8px " + PIX; const wn = Math.ceil(g.measureText(t.name).width);
+    g.font = "7px " + PIX; const wb = t.by ? Math.ceil(g.measureText(t.by).width) : 0;
+    return { t, wn, w: wn + wb + 8 };
+  }
+  // The room a marker takes: its icon's box, the dot it may become (a normal waypoint), and the
+  // places its name may go, the best first. [x, y, w, h] each; null if it is off the screen.
+  function markBoxes(m, picked) {
     const x = sx(m.x), z = sz(m.z);
-    if (x < -40 || z < -40 || x > W + 40 || z > H + 40) return;
+    if (x < -40 || z < -40 || x > W + 40 || z > H + 40) return null;
+    if (m.layer === "players") {
+      g.font = "8px " + PIX; const w = Math.ceil(g.measureText(m.name).width) + 8, x0 = Math.round(x - w / 2);
+      return { icon: [x - 11, z - 11, 22, 22], dot: null, names: [[x0, z + 14, w, 14], [x0, z - 28, w, 14], [x + 14, z - 7, w, 14], [x - 14 - w, z - 7, w, 14]] };
+    }
+    if (m.layer !== "waypoints") return { icon: [x - 9, z - 9, 18, 18], dot: null, names: [] };
+    const k = wpLook(m, picked), h = k.half, dot = [x - 4, z - 4, 8, 8];
+    if (k.lv === 0) return { icon: dot, dot: null, names: [] };
+    const icon = [x - h - 1, z - h - 1, 2 * h + 2, 2 * h + 2];
+    if (k.lv < 2) return { icon, dot, names: [] };
+    const w = wpName(m, k).w, x0 = Math.round(x - w / 2);
+    return { icon, dot: k.lv === 2 && !k.near ? dot : null, names: [[x0, z + h + 4, w, 14], [x0, z - h - 18, w, 14], [x + h + 4, z - 7, w, 14], [x - h - 4 - w, z - 7, w, 14]] };
+  }
+  function paintMarker(m, picked) {
+    const x = sx(m.x), z = sz(m.z), at = spots.get(m.id);
+    if (!at) return;
     if (m.layer === "players") {
       let h = heads.get(m.name); if (!h) { h = headFor(m.name); heads.set(m.name, h); }
       g.fillStyle = "#000"; g.fillRect(x - 11, z - 11, 22, 22); g.fillStyle = picked ? "#ffffa0" : "#ffd36b"; g.fillRect(x - 10, z - 10, 20, 20);
       g.drawImage(h, x - 8, z - 8, 16, 16);
-      g.font = "8px " + PIX; g.textAlign = "center"; g.textBaseline = "top";
-      const w = Math.ceil(g.measureText(m.name).width) + 8;
-      g.fillStyle = "rgba(0,0,0,.72)"; g.fillRect(x - w / 2, z + 14, w, 14); g.fillStyle = "#fff"; g.fillText(m.name, x, z + 17);
+      if (!at.name) return;
+      g.font = "8px " + PIX; g.textAlign = "left"; g.textBaseline = "top";
+      g.fillStyle = "rgba(0,0,0,.72)"; g.fillRect(at.name[0], at.name[1], at.name[2], 14); g.fillStyle = "#fff"; g.fillText(m.name, at.name[0] + 4, at.name[1] + 3);
       return;
     }
     const l = MAP_LAYERS.find((q) => q.id === m.layer);
-    if (picked) { g.fillStyle = "#ffffa0"; g.fillRect(x - 11, z - 11, 22, 22); }
-    drawIcon(g, l.id, m.col || l.col, 2, x - 9, z - 9);
-    if (m.layer !== "waypoints" || (PHONE_MAP.matches && !picked)) return;   // a phone names only the one picked
+    if (m.layer !== "waypoints") {
+      if (picked) { g.fillStyle = "#ffffa0"; g.fillRect(x - 11, z - 11, 22, 22); }
+      drawIcon(g, l.id, l.col, 2, x - 9, z - 9);
+      return;
+    }
+    // A waypoint: a dot, an icon, an icon and its name, or (prominent) a large icon and its name.
+    const k = wpLook(m, picked), { lv, px, half } = k, col = m.col || l.col;
+    if (lv === 0 || at.small) { g.fillStyle = "rgba(0,0,0,.85)"; g.fillRect(x - 4, z - 4, 8, 8); g.fillStyle = col; g.fillRect(x - 3, z - 3, 6, 6); return; }
+    if (picked) { g.fillStyle = "#ffffa0"; g.fillRect(x - half - 3, z - half - 3, 2 * half + 6, 2 * half + 6); }
+    drawIcon(g, "wp:" + m.icon, col, px, x - half, z - half, 1);
+    if (!at.name) return;
     // The name; under the pointer or picked, also whose it is, smaller and dimmer.
-    const t = mapFlagLabel(m, picked || over === m.id);
     g.textAlign = "left"; g.textBaseline = "top";
-    g.font = "8px " + PIX; const wn = Math.ceil(g.measureText(t.name).width);
-    g.font = "7px " + PIX; const wb = t.by ? Math.ceil(g.measureText(t.by).width) : 0;
-    const w = wn + wb + 8, x0 = Math.round(x - w / 2);
-    g.fillStyle = t.by ? "rgba(0,0,0,.88)" : "rgba(0,0,0,.72)"; g.fillRect(x0, z + 13, w, 14);
-    g.font = "8px " + PIX; g.fillStyle = "#fff"; g.fillText(t.name, x0 + 4, z + 16);
-    if (t.by) { g.font = "7px " + PIX; g.fillStyle = "#c9c2b0"; g.fillText(t.by, x0 + 4 + wn, z + 17); }
+    const { t, wn } = wpName(m, k), [x0, y0, w] = at.name;
+    g.fillStyle = t.by ? "rgba(0,0,0,.88)" : "rgba(0,0,0,.72)"; g.fillRect(x0, y0, w, 14);
+    g.font = "8px " + PIX; g.fillStyle = "#fff"; g.fillText(t.name, x0 + 4, y0 + 3);
+    if (t.by) { g.font = "7px " + PIX; g.fillStyle = "#c9c2b0"; g.fillText(t.by, x0 + 4 + wn, y0 + 4); }
   }
 
   // ---- waypoints: the card, and (owner and moderators) Drop pin and Remove
-  const popWaypoint = () => (pop && on.has("waypoints") ? wps.find((w) => "w:" + w.id === pop && w.dim === dim && !makersOff.has(w.maker)) : null);
+  const popWaypoint = () => (pop && on.has("waypoints") ? wps.find((w) => "w:" + w.id === pop && w.dim === dim && seen(w)) : null);
   const canPin = () => !!map && wpAdd && can("waypoints.add");
   function said(text) {
     const box = $("mmSaid"); setText(box, text || ""); setCls(box, "hide", !text);
@@ -370,22 +451,43 @@
     const box = $("mmPop"), naming = pin && pin.stage === "name", w = naming ? null : popWaypoint();
     if (!w && pop && !(pin && pin.stage === "place")) pop = null;
     const mayRemove = !!w && w.removable && can("waypoints.remove");
-    const sig = naming ? "pin|" + pin.x + "|" + pin.z + "|" + (st && st.role) : w ? JSON.stringify([w, mayRemove, sure === w.id]) : "";
+    const mayEdit = !!w && w.editable && can("waypoints.edit");
+    const sig = naming ? "pin|" + pin.x + "|" + pin.z + "|" + (st && st.role) : w ? JSON.stringify([w, mayRemove, mayEdit, sure === w.id]) : "";
     if (sig !== popSig) {
+      const had = box.contains(document.activeElement) && document.activeElement.id;     // a box just changed keeps the keyboard
       popSig = sig; box.textContent = "";
-      if (naming) buildPinForm(box); else if (w) buildCard(box, w, mayRemove);
+      if (naming) buildPinForm(box); else if (w) buildCard(box, w, mayRemove, mayEdit);
       setCls(box, "hide", !sig);
       if (naming) $("mmPinName").focus({ preventScroll: true });
+      else if (had && $(had)) $(had).focus({ preventScroll: true });
     }
+    if (naming) setText($("mmPinWhere"), mapPinWhere(pin.x, pin.z, pin.y, MAP_DIM_NAME[dim]));
     const a = naming ? pin : w; if (!a) return;
     const p = mapPopPlace(sx(a.x), sz(a.z), box.offsetWidth, box.offsetHeight, W, H, PHONE_MAP.matches);
     box.style.left = p.left + "px"; box.style.top = p.top + "px";     // two whole numbers of pixels, nothing from the server
   }
   function popError(text) { const err = $("mmPopErr"); if (!err) return; setText(err, text); setCls(err, "hide", !text); draw(); }
-  function buildCard(box, w, mayRemove) {
+  // The two boxes that set a waypoint's icon and display: on a card (staff) and in the pin form.
+  function looksBoxes(box, icon, display, changed) {
+    const mk = (id, label, opts, cur) => {
+      const lab = el("label", "", label); lab.htmlFor = id;
+      const sel = el("select", "inp"); sel.id = id;
+      opts.forEach(([v, text]) => { const o = el("option", "", text); o.value = v; sel.append(o); });
+      sel.value = cur; sel.onchange = () => changed(sel);
+      box.append(lab, sel);
+      // The page's own dropdown (controls.js). It says "change" once, for a choice made: stepping
+      // through the list with the arrow keys saves nothing.
+      if (typeof themeSelect === "function") themeSelect(sel);
+    };
+    mk("mmWpIcon", "Icon", MAP_WP_ICON_IDS.map((i) => [i, mapCap(i)]), icon);
+    mk("mmWpDisplay", "Display", MAP_WP_DISPLAYS, display);
+  }
+  function buildCard(box, w, mayRemove, mayEdit) {
     box.setAttribute("aria-label", "Waypoint");
-    box.append(el("b", "", w.name), el("p", "mm-popmeta", mapWaypointBy(w)), el("p", "mm-popmeta", mapWaypointWhere(w)));
-    if (!mayRemove) box.append(el("p", "mm-popmeta", mapWaypointNote(w)));
+    const looks = el("p", "mm-popmeta mm-poplooks"); looks.append(iconCanvas({ id: "wp:" + w.icon, col: w.col }), el("strong", "", mapWaypointLooks(w)));
+    box.append(el("b", "", w.name), looks, el("p", "mm-popmeta", mapWaypointBy(w)), el("p", "mm-popmeta", mapWaypointWhere(w)));
+    if (mayEdit) looksBoxes(box, w.icon, w.display, (sel) => editWaypoint(w, sel));
+    if (!mayRemove && !mayEdit) box.append(el("p", "mm-popmeta", mapWaypointNote(w)));
     const err = el("p", "mm-err hide"); err.id = "mmPopErr"; err.setAttribute("role", "alert"); box.append(err);
     const row = el("div", "mm-poprow");
     if (mayRemove) {       // two presses: it goes for everyone, and a waypoint from the game can't be put back here
@@ -408,7 +510,30 @@
     const save = el("button", "btn mm-btn", "Save pin"); save.type = "button"; save.id = "mmPinSave"; save.onclick = savePin;
     const no = el("button", "btn mm-btn", "Cancel"); no.type = "button"; no.onclick = () => { pin = null; draw(); canvas.focus({ preventScroll: true }); };
     const row = el("div", "mm-poprow"); row.append(save, no);
-    box.append(el("b", "", "New pin"), lab, inp, el("p", "mm-popmeta", "X " + pin.x + " \u00b7 Z " + pin.z + " \u00b7 " + MAP_DIM_NAME[dim]), as, err, row);
+    const where = el("p", "mm-popmeta"); where.id = "mmPinWhere";       // its words (and the y, once the server has said) are set by paintPop
+    box.append(el("b", "", "New pin"), lab, inp);
+    looksBoxes(box, pin.icon, pin.display, (sel) => { if (sel.id === "mmWpIcon") pin.icon = sel.value; else pin.display = sel.value; draw(); });
+    box.append(where, as, err, row);
+  }
+  // What y a pin here would get: the server reads it from the drawn map (the page never sends one).
+  async function askPinY(mine) {
+    let y = null;
+    try { const a = await call("GET", "/api/map/height?dim=" + MAP_WP_SEND[dim] + "&x=" + mine.x + "&z=" + mine.z + "&world=" + encodeURIComponent(world)); if (Number.isInteger(a.y)) y = a.y; } catch (e) { /* no y: the pin is still a pin */ }
+    if (pin === mine) { pin.y = y; draw(); }
+  }
+  async function editWaypoint(w, sel) {
+    if (busy) { sel.value = sel.id === "mmWpIcon" ? w.icon : w.display; return; }
+    busy = true; sel.disabled = true;
+    try {
+      const a = await call("POST", "/api/map/waypoints/edit", Object.assign({ id: w.id, world }, sel.id === "mmWpIcon" ? { icon: sel.value } : { display: sel.value }));
+      if (a.world !== world) { busy = false; load(); return; }
+      takeWaypoints(a); sel.disabled = false; said(typeof a.message === "string" ? a.message : "Changed."); paintMenu();
+      const now = wps.find((q) => q.id === w.id); if (now && !seen(now)) { iconsOff.delete(now.icon); if (now.display !== "prominent") prefs.prom = false; savePrefs(); paintMenu(); }   // one just changed is never hidden by a filter
+    } catch (e) {
+      sel.disabled = false; sel.value = sel.id === "mmWpIcon" ? w.icon : w.display; popError(errText(e));
+      if (e.status === 404) { said(errText(e)); loadWaypoints(); canvas.focus({ preventScroll: true }); }
+    }
+    busy = false; draw();
   }
   async function savePin() {
     if (busy || !pin || pin.stage !== "name") return;
@@ -416,10 +541,11 @@
     if (!name) { popError(mapPinRule(wpMax)); $("mmPinName").focus({ preventScroll: true }); return; }
     busy = true; $("mmPinSave").disabled = true;
     try {
-      const a = await call("POST", "/api/map/waypoints/add", { name, dim: MAP_WP_SEND[dim], x: pin.x, z: pin.z, world });
+      const a = await call("POST", "/api/map/waypoints/add", { name, dim: MAP_WP_SEND[dim], x: pin.x, z: pin.z, icon: pin.icon, display: pin.display, world });
       if (a.world !== world) { pin = null; busy = false; said("The world changed while that was saving. Look at the map again."); load(); return; }
       takeWaypoints(a); pin = null;
-      const mine = a.waypoint && wps.find((w) => w.id === a.waypoint.id); if (mine) makersOff.delete(mine.maker);    // a pin just dropped is never hidden
+      const mine = a.waypoint && wps.find((w) => w.id === a.waypoint.id);
+      if (mine) { makersOff.delete(mine.maker); iconsOff.delete(mine.icon); if (mine.display !== "prominent") prefs.prom = false; savePrefs(); }    // a pin just dropped is never hidden
       const made = a.waypoint && markers().find((m) => m.id === "w:" + a.waypoint.id);
       if (made) { pop = made.id; target = { x: made.x, z: made.z, name: made.name, id: made.id }; }
       said(typeof a.message === "string" ? a.message : "Saved."); paintMenu();
@@ -444,10 +570,10 @@
     busy = false; draw();
   }
   function paintSign(o) {
-    const show = !!(o && target);
+    const start = origin === "point" && !!point && !target, show = !!(o && target) || start;
     setCls($("mmMeasure"), "hide", !show);
     if (!show) return;
-    const m = mapMeasure(o, target, dim);
+    const m = start ? mapMeasureStart(PHONE_MAP.matches) : mapMeasure(o, target, dim);
     setText($("mmMTitle"), m.title); setText($("mmMRoute"), m.route); setText($("mmMOther"), m.other);
   }
   function paintCoords() {
@@ -486,10 +612,15 @@
     if (PHONE_MAP.matches && prefs.menu) { setMenu(false); return; }   // a tap beside the sheet closes it
     if (!map) return;
     if (pin) {                        // dropping a pin: this click is where it goes; then it waits for its name
-      if (pin.stage === "place") { const b = blockAt(q); pin = { stage: "name", x: b.x, z: b.z }; draw(); }
+      if (pin.stage === "place") { const b = blockAt(q); pin = { stage: "name", x: b.x, z: b.z, icon: "pin", display: "normal", y: undefined }; askPinY(pin); draw(); }
       return;
     }
     sure = null;
+    const near0 = markers().map((m) => Math.hypot(sx(m.x) - q.px, sz(m.z) - q.pz)).filter((d) => d <= 16).sort((a, b) => a - b)[0];
+    const hits = (p) => !!p && mapHitsPoint(Math.hypot(sx(p.x) - q.px, sz(p.z) - q.pz), near0 === undefined ? null : near0);
+    // The start point again takes the measurement away; the clicked end point again, just the end.
+    if (origin === "point" && hits(point)) { clearMeasure(); return; }
+    if (target && target.id === "pt" && hits(target)) { target = null; draw(); return; }
     const near = markers().map((m) => ({ m, d: Math.hypot(sx(m.x) - q.px, sz(m.z) - q.pz) })).filter((c) => c.d <= 16).sort((a, b) => a.d - b.d)[0];
     const b = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id } : Object.assign(blockAt(q), { name: "Clicked point", id: "pt" });
     const flag = !!near && near.m.layer === "waypoints";               // a flag always opens its card
@@ -500,6 +631,15 @@
     pop = flag && target && target.id === near.m.id ? near.m.id : null;
     draw();
   }
+  // Three ways to take a measurement away: its start point again (click), the X on the sign, Escape.
+  function clearMeasure() { target = null; point = null; draw(); }
+  $("mmMClear").onclick = () => { clearMeasure(); canvas.focus({ preventScroll: true }); };
+  // Escape with a measurement up (a start alone counts) puts it away, wherever in the map the
+  // focus is; a card, a pin being dropped, the phone's sheet or an open dropdown goes first.
+  mm.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || pin || pop || !(target || point) || (PHONE_MAP.matches && prefs.menu) || (e.target.closest && e.target.closest(".tsel.open"))) return;
+    e.stopPropagation(); clearMeasure();
+  }, true);
   // Escape puts away a pin being dropped or an open card (and the sign to it) first; only then
   // does it leave the map.
   mm.addEventListener("keydown", (e) => {
@@ -529,7 +669,7 @@
     if (loading) { again = true; return; } loading = true;
     try {
       const a = await call("GET", "/api/map");
-      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff = new Set(); over = null; wpAdd = false; world = a.world; }
+      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff.clear(); over = null; wpAdd = false; world = a.world; }
       map = a.map; why = a.why || ""; loadedAt = Date.now();
       if (map && !map.dims[dim]) dim = MAP_DIMS.find((d) => map.dims[d]) || "over";
       if (!placed[dim]) setDim(dim); else { paintDims(); paintMenu(); draw(); }

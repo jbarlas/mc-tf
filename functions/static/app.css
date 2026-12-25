@@ -572,6 +572,10 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm-measure b { font: 10px/1.5 var(--pix); color: #fff4dc; text-shadow: 2px 2px 0 #2b1a0c; }
 .mm-measure span { font: 7px/1.8 var(--pix); color: #ffe9c4; text-shadow: 1px 1px 0 #2b1a0c; background: rgba(43,26,12,.58); padding: 1px 6px 0; overflow-wrap: anywhere; }
 .mm-measure span:empty { display: none; }
+.mm-measure, .mm.is-phone .mm-measure { padding-right: 38px; }
+.mm-mx { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; padding: 0; border: 0; cursor: pointer; pointer-events: auto; font: 9px/1 var(--pix); color: #fff4dc; background: #43280f; box-shadow: inset 0 0 0 2px #2b1a0c; touch-action: manipulation; }
+.mm-mx:hover { background: #5a3716; } .mm-mx:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.mm.is-phone .mm-measure { padding-right: 48px; min-height: 44px; box-sizing: border-box; } .mm.is-phone .mm-mx { width: 36px; height: 36px; top: 4px; right: 4px; }
 /* Waypoints: the card over a flag, and (owner and moderators) Drop pin with its form. */
 .mm-pinbtn { position: absolute; right: 8px; bottom: 8px; z-index: 1; }
 .mm.pinning .mm-measure { display: none; }
@@ -619,7 +623,20 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm-rl small { display: block; font-size: 10px; color: var(--light-soft); }
 .mm-rn { font: 7px/1 var(--pix); color: var(--light-soft); }
 .mm-makers { display: grid; gap: 4px; margin: 0 0 2px 18px; }
-.mm-mh { margin: 2px 0 0; font: 7px/1.5 var(--pix); color: var(--light-soft); }
+.mm-poplooks { display: flex; gap: 6px; align-items: center; } .mm-map .mm-poplooks canvas { position: static; width: 22px; height: 22px; image-rendering: pixelated; flex: none; cursor: auto; }
+/* Waypoint presets (Server settings > Worlds): one row a preset; two lines on a narrow screen. */
+.presets { display: grid; gap: 6px; margin: 0 0 8px; }
+.preset { display: grid; grid-template-columns: 27px 8px minmax(84px, .9fr) minmax(108px, .9fr) minmax(138px, .9fr) minmax(108px, 1.3fr) 34px; gap: 6px; align-items: center; }
+.preset .inp { width: 100%; min-width: 0; box-sizing: border-box; } .pre-ic { width: 27px; height: 27px; image-rendering: pixelated; }
+.pre-plus { font: 9px/1 var(--pix); color: var(--light-soft); } .pre-del { padding: 6px 0; min-width: 0; }
+.pre-try { margin: 8px 0; padding: 6px 8px; background: #000; color: #ffff55; font: 11px/1.6 var(--body); white-space: pre-line; overflow-wrap: anywhere; } .pre-try:empty { display: none; }
+#preCount { align-self: center; }
+@media (max-width: 700px) {
+  .preset { grid-template-columns: 27px 8px 1fr 1fr 34px; padding-bottom: 6px; box-shadow: 0 2px 0 rgba(255,255,255,.12); }
+  .preset select:nth-of-type(2), .preset .tsel ~ .tsel { grid-column: 3; } .preset .pre-name { grid-column: 4 / 6; } .pre-del { grid-column: 5; grid-row: 1; }
+}
+.mm-mh { display: grid; grid-template-columns: 8px 1fr auto; gap: 6px; align-items: center; width: 100%; margin: 2px 0 0; padding: 5px 6px; border: 0; cursor: pointer; text-align: left; background: rgba(0,0,0,.45); font: 7px/1.5 var(--pix); color: var(--light-soft); }
+.mm-mh:hover { box-shadow: inset 0 0 0 2px #9a9a9a; } .mm-mh:focus-visible { outline: 3px solid #fff3b0; outline-offset: 1px; }
 .mm-row.mm-maker { padding: 3px 6px; font-size: 11px; } .mm-maker .mm-rl { overflow-wrap: anywhere; }
 .mm-key { font: 11px/1.45 var(--body); color: var(--light-soft); margin: 8px 0 0; max-width: none; }
 /* Phone: the menu is a sheet from the bottom; the map keeps the whole screen behind it. */
@@ -632,6 +649,6 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm.is-phone .mm-measure { top: 56px; }
 .mm.is-phone .mm-pinhint { top: 56px; left: 8px; transform: none; }
 .mm.is-phone .mm-said { bottom: 60px; left: 8px; transform: none; }
-.mm.is-phone .mm-row, .mm.is-phone .mm-gh { min-height: 40px; }
+.mm.is-phone .mm-row, .mm.is-phone .mm-gh, .mm.is-phone .mm-mh { min-height: 40px; }
 .mm.is-phone .btn.mm-btn { min-height: 40px; } .mm.is-phone .mm-zoom .btn.mm-btn { min-width: 40px; }
 @media (prefers-reduced-motion: reduce) { .mm.is-phone .mm-panel, .mm.is-phone.menu-open .mm-panel { transition: none; } }

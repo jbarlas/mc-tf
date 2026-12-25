@@ -6,6 +6,8 @@ exports bucket:
 
     maptiles/<world>/<dim>/<level>/<x>_<z>.png   512x512 tiles; dim is over, nether or end;
                                              level 0 is one pixel a block, each level above halves it
+    maptiles/<world>/<dim>/h/<x>_<z>.png         the height of the top block of every column of a
+                                             level-0 tile (over and end only; see height_at)
     maptiles/<world>/markers.json                world spawn, portals people built, beds
     maptiles/<world>/map.json                    which tiles exist, and a version for each
 
@@ -26,6 +28,7 @@ import base64
 import json
 import re
 import struct
+import zlib
 from datetime import datetime, timezone
 
 GCS_HOST = "storage.googleapis.com"
@@ -110,6 +113,43 @@ def tile_object(world, dim, level, x, z, live=False):
 def tile_version(index, dim, level, x, z):
     """The version an index gives a tile, or None."""
     return ((index or {}).get("dims", {}).get(dim, {}).get("tiles", {}).get(str(level), {})).get(f"{x}_{z}")
+
+
+# Heights: beside each level-0 tile of the Overworld and the End the renderer keeps the y of the
+# top block of every column, as a PNG of the same size and kind as a tile (so the same upload
+# policy covers it): red and green hold y + HEIGHT_BASE (high byte, low byte), alpha 0 where
+# nothing is drawn. A pin dropped on the page takes its y from it. The Nether has none: under a
+# roof there is no one "surface".
+HEIGHT_DIMS = {"overworld": "over", "the_end": "end"}     # the game's name -> the map's
+HEIGHT_BASE = 2048
+
+
+def height_object(world, dim, x, z, live=False):
+    assert NAME_RE.fullmatch(world) and dim in HEIGHT_DIMS.values()
+    assert isinstance(x, int) and isinstance(z, int) and abs(x) < 10**6 and abs(z) < 10**6
+    return f"{PREFIX}{world}/{LIVE_FOLDER if live else ''}{dim}/h/{x}_{z}.png"
+
+
+def height_at(data, px, pz):
+    """The y stored for pixel (px, pz) of a heights tile, or None: not one of ours, or nothing
+    drawn there. The file came from the VM: it is read only if it is exactly what our writer
+    makes (one IDAT, filter 0 on the first row and 2 on the rest), and never past its size."""
+    if not is_tile(data) or not (0 <= px < TILE and 0 <= pz < TILE):
+        return None
+    try:
+        n, kind = struct.unpack_from(">I4s", data, 33)
+        if kind != b"IDAT" or 41 + n + 12 > len(data):
+            return None
+        row = 1 + TILE * 4
+        d = zlib.decompressobj()
+        raw = d.decompress(bytes(data[41:41 + n]), row * TILE)
+    except (struct.error, zlib.error):
+        return None
+    if not d.eof or d.unused_data or len(raw) != row * TILE or raw[0] != 0 or any(raw[r * row] != 2 for r in range(1, TILE)):
+        return None
+    at = 1 + px * 4
+    r, g, a = (sum(raw[j * row + at + k] for j in range(pz + 1)) & 255 for k in (0, 1, 3))   # filter "up": a running sum
+    return (r << 8 | g) - HEIGHT_BASE if a == 255 else None
 
 
 def clean_index(v):

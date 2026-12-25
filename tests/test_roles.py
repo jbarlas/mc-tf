@@ -217,6 +217,11 @@ MATRIX = [
     ("see waypoints",               "Y", "Y", "Y"),
     ("drop a pin",                  "N", "Y", "Y"),
     ("remove a waypoint",           "N", "Y", "Y"),
+    ("change a waypoint",           "N", "Y", "Y"),
+    ("change a game waypoint",      "N", "Y", "Y"),
+    ("ask a pin's height",          "N", "Y", "Y"),
+    ("set a world's presets",       "N", "N", "Y"),
+    ("reset a world's presets",     "N", "N", "Y"),
 ]
 MAP_PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0) + b"\0" * 48 + b"IEND\xaeB`\x82"
 MAP_BUCKET = {
@@ -345,7 +350,26 @@ class Matrix(Base):
                 "GET", "/api/map/tile", key, gtoken=id_token(email=email) if email else None,
                 args={"d": "over", "l": "0", "x": "0", "z": "0", "v": "7"}))
             return code, out == MAP_PNG and headers["Content-Type"] == "image/png"
-        if action in ("see waypoints", "drop a pin", "remove a waypoint"):
+        if action in ("set a world's presets", "reset a world's presets"):
+            own = [["cabin", "home", "normal", "{player}'s cabin"]]
+            if action.startswith("reset"):
+                cfg = json.loads(json.dumps(SECOND))
+                cfg["worlds"]["second"]["presets"] = own
+                self.api.inst["metadata"]["items"][-1]["value"] = json.dumps(cfg)
+            code, out = self.as_role(role, "POST", "/api/world/presets",
+                                     {"name": "second", "presets": None if action.startswith("reset") else own})
+            if code != 200:
+                self.assertEqual(out, {"error": "Only the owner can change a world's waypoint presets.",
+                                       "signin": {"state": "ok" if role == "moderator" else "needed"}})
+            return code, self.did("/setMetadata") and self.api.config()["worlds"]["second"].get("presets") == (
+                None if action.startswith("reset") else own)
+        if action == "ask a pin's height":
+            key, email = self.WHO[role]
+            out, code, _ = self.main.page(FakeRequest("GET", "/api/map/height", key, gtoken=id_token(email=email) if email else None,
+                                                      args={"dim": "overworld", "x": "5", "z": "6"}))
+            # No heights are drawn in this bucket: past the gate the answer is "none here".
+            return code, json.loads(out).get("y", "missing") is None
+        if action in ("see waypoints", "drop a pin", "remove a waypoint", "change a waypoint", "change a game waypoint"):
             stored, wrote, compute = {}, [], self.api   # the page's file in the bucket
 
             def cloud(method, url, timeout=15, **kw):
@@ -365,10 +389,19 @@ class Matrix(Base):
             if action == "drop a pin":
                 code = self.as_role(role, "POST", "/api/map/waypoints/add",
                                     {"name": "swamp hut", "dim": "overworld", "x": -420, "z": 330})[0]
+            elif action == "change a game waypoint":
+                stored["maps/world/waypoints-game.json"] = {"v": 1, "world": "world", "at": 1700000900, "list": [
+                    ["g0000000a", "old oak", "Friend_1", "overworld", 1, 64, 2, 1700000000, "pin", "normal", 0, 0]]}
+                code = self.as_role(role, "POST", "/api/map/waypoints/edit", {"id": "g0000000a", "display": "prominent"})[0]
+                return code, (wrote == ["maps/world/waypoints-page.json"] and self.did("/setMetadata")
+                              and list(stored["maps/world/waypoints-page.json"]["edits"]) == ["g0000000a"])
             else:
                 stored["maps/world/waypoints-page.json"] = {"v": 1, "world": "world", "gone": {}, "pins": [
                     ["p0000000a", "swamp hut", "moderator", "overworld", -420, None, 330, 1700000000]]}
-                code = self.as_role(role, "POST", "/api/map/waypoints/remove", {"id": "p0000000a"})[0]
+                if action == "change a waypoint":
+                    code = self.as_role(role, "POST", "/api/map/waypoints/edit", {"id": "p0000000a", "icon": "star"})[0]
+                else:
+                    code = self.as_role(role, "POST", "/api/map/waypoints/remove", {"id": "p0000000a"})[0]
             return code, wrote == ["maps/world/waypoints-page.json"]
         raise AssertionError(action)
 
@@ -445,6 +478,7 @@ class Matrix(Base):
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
                    "/api/map/waypoints", "/api/map/waypoints/add", "/api/map/waypoints/remove",
+                   "/api/map/waypoints/edit", "/api/map/height", "/api/world/presets",
                    "/api/world/create/cancel", "/api/backups/export/cancel",   # see tests/test_queue.py
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout",  # any valid key; see test_signin.Redirect
@@ -576,13 +610,13 @@ class Fields(Base):
                                             "online.names", "logs", "activity", "backup.list", "backup.now",
                                             "world.create", "world.rename", "backup.export",
                                             "map.view", "map.beds", "map.positions",
-                                            "waypoints.add", "waypoints.remove"})
+                                            "waypoints.add", "waypoints.remove", "waypoints.edit"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
         self.assertLess(can["moderator"], can["owner"])
         # What the brief says a moderator must never have.
         for perm in ("world.delete", "backup.restore", "budget.override", "budget.view", "roles.view",
-                     "world.adopt", "worlds.detail", "players.ops", "errors.detail"):
+                     "world.adopt", "worlds.detail", "players.ops", "errors.detail", "waypoints.presets.set"):
             self.assertEqual([r for r in ROLES if self.main.may(r, perm)], ["owner"], perm)
 
     def test_unknown_permission_or_role_is_refused(self):

@@ -576,9 +576,31 @@ def shade(ids, heights, depth, pal):
     return out
 
 
+HEIGHT_BASE = 2048          # a height is stored as y + this, in two bytes (functions/maps.py reads it)
+HEIGHT_DIMS = ("over", "end")   # under the Nether's roof there is no one "surface"
+
+
+def height_image(ids, heights, pal):
+    """The heights of a tile as an RGBA image of the same size: red and green hold y + HEIGHT_BASE
+    (high byte, low byte), alpha is 0 where nothing is drawn. The page reads a pin's y from it."""
+    known = np.asarray(pal.kind, np.uint8)[ids] != AIR
+    v = np.clip(heights.astype(np.int64) + HEIGHT_BASE, 0, 65535).astype(np.uint16)
+    out = np.zeros(ids.shape + (4,), np.uint8)
+    out[..., 0] = np.where(known, v >> 8, 0)
+    out[..., 1] = np.where(known, v & 255, 0)
+    out[..., 3] = np.where(known, 255, 0)
+    return out
+
+
 def draw_region(buf, dim, pal, stats=None, failed=None):
     """The 512x512 RGBA tile of one region file, or None if it holds no finished chunk.
     failed: see region_chunks; a chunk that cannot be drawn is added to it too."""
+    got = region_arrays(buf, dim, pal, stats, failed)
+    return shade(*got, pal) if got else None
+
+
+def region_arrays(buf, dim, pal, stats=None, failed=None):
+    """(ids, heights, depth) of one region file, 512x512 each, or None if it holds no finished chunk."""
     ids = np.zeros((TILE, TILE), np.uint16)
     heights = np.zeros((TILE, TILE), np.int32)
     depth = np.zeros((TILE, TILE), np.int32)
@@ -607,7 +629,7 @@ def draw_region(buf, dim, pal, stats=None, failed=None):
         stats["chunks"] = stats.get("chunks", 0) + done
     if not done:
         return None
-    return shade(ids, heights, depth, pal)
+    return ids, heights, depth
 
 
 # ---- PNG (our own writer and reader: RGBA, 8 bit, no interlace) ---------------------------
@@ -806,6 +828,17 @@ def _tile_path(out, dim, level, x, z):
     return os.path.join(out, dim, str(level), f"{x}_{z}.png")
 
 
+def _height_path(out, dim, x, z):
+    return os.path.join(out, dim, "h", f"{x}_{z}.png")
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def render(data, world, out, seconds=600, log=print, live=None):
     """Draw what changed. Returns a small summary (numbers only).
 
@@ -889,7 +922,9 @@ def render(data, world, out, seconds=600, log=print, live=None):
             was = seen.get(key) if isinstance(seen.get(key), list) else []
             # Unchanged since it was drawn, or since it was found to hold nothing to draw (a region
             # at the world's edge with no finished chunk: marked, so it isn't read again every run).
-            if was[:2] == mark and (key in tiles["0"] or was[2:] == [0]):
+            # (A tile drawn before heights were kept is drawn once more, to get its heights.)
+            if was[:2] == mark and (was[2:] == [0] or (key in tiles["0"] and (
+                    dim not in HEIGHT_DIMS or os.path.isfile(_height_path(out, dim, rx, rz))))):
                 continue
             if time.monotonic() > deadline:
                 summary["left"] += 1
@@ -928,7 +963,8 @@ def render(data, world, out, seconds=600, log=print, live=None):
             # The clock: this region's own limit, and never past the run's.
             _until[0] = min(deadline, time.monotonic() + REGION_SECONDS)
             try:
-                img = draw_region(buf, dim, pal, summary, failed) if buf else None
+                got = region_arrays(buf, dim, pal, summary, failed) if buf else None
+                img = shade(*got, pal) if got else None
             except OutOfTime:
                 if time.monotonic() > deadline:        # the run is out of time: this one is for next time
                     summary["left"] += 1
@@ -962,12 +998,12 @@ def render(data, world, out, seconds=600, log=print, live=None):
                 continue                               # the tile it has stays, and it is tried again
             if img is None:
                 tiles["0"].pop(key, None)
-                try:
-                    os.remove(_tile_path(out, dim, 0, rx, rz))
-                except OSError:
-                    pass
+                _remove(_tile_path(out, dim, 0, rx, rz))
+                _remove(_height_path(out, dim, rx, rz))
             else:
                 png = png_bytes(img)
+                if dim in HEIGHT_DIMS:       # first: a tile in the index always has its heights
+                    write_atomic(_height_path(out, dim, rx, rz), png_bytes(height_image(got[0], got[1], pal)))
                 write_atomic(_tile_path(out, dim, 0, rx, rz), png)
                 tiles["0"][key] = zlib.crc32(png)
                 summary["drawn"] += 1
@@ -987,10 +1023,8 @@ def render(data, world, out, seconds=600, log=print, live=None):
             del tiles["0"][key]
             seen.pop(key, None)
             dirty.add((x, z))
-            try:
-                os.remove(_tile_path(out, dim, 0, x, z))
-            except OSError:
-                pass
+            _remove(_tile_path(out, dim, 0, x, z))
+            _remove(_height_path(out, dim, x, z))
         for L in range(1, MAX_LEVEL + 1):                              # the zoomed-out levels above what changed
             below, here = tiles[str(L - 1)], tiles[str(L)]
             want = {(int(k.split("_")[0]) >> 1, int(k.split("_")[1]) >> 1) for k in below}

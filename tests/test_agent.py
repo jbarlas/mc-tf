@@ -268,5 +268,99 @@ class Render(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.a.DATA, "world", self.a.MARKER)))
 
 
+class RecordRequired(unittest.TestCase):
+    """vm.tf sets mc-settings-record=required: the start page pushes mc-config before every start,
+    so a boot without it (a VM Terraform replaced and booted) waits for it, never for mc-defaults."""
+
+    def setUp(self):
+        self.a = load_agent()
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.a.WORLD_ENV, self.a.APPLIED, self.a.RUN_DIR, self.a.DATA = (
+            os.path.join(d, "world.env"), os.path.join(d, "applied.json"), d, os.path.join(d, "data"))
+        os.mkdir(self.a.DATA)
+        self.a.time.sleep = lambda s: None
+        self.cmds = []
+        self.a.run = lambda cmd, timeout=None, **kw: self.cmds.append(cmd)
+        import json
+        self.defaults = json.dumps({"world": "world", "players": [{"name": "Seed_Player", "op": True}]})
+        self.saved = json.dumps({"v": 1, "rev": 9, "gen": 1234, "world": "world", "worlds": {"world": {}},
+                                 "players": [{"name": "OwnerName", "op": True}], "delete": []})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_waits_for_the_pages_settings_and_never_renders_the_seeds(self):
+        polls = []
+
+        def attrs(etag=None, wait=55):
+            polls.append(etag)
+            base = {"mc-defaults": self.defaults, "mc-settings-record": "required"}
+            if len(polls) >= 3:     # the page pushes it (someone opened the page, or pressed Start)
+                base["mc-config"] = self.saved
+            return base, f"e{len(polls)}"
+        self.a.get_attributes = attrs
+        self.a.do_render()
+        env = open(self.a.WORLD_ENV).read()
+        self.assertIn("WHITELIST=OwnerName", env)
+        self.assertNotIn("Seed_Player", env)
+        self.assertEqual(polls[1:], ["e1", "e2"])      # long-polls, from the etag it has
+        self.assertEqual(self.a.load_applied()["rev"], 9)
+        self.assertEqual(self.cmds, [])
+
+    def test_powers_off_when_they_never_come(self):
+        self.a.get_attributes = lambda etag=None, wait=55: (
+            {"mc-defaults": self.defaults, "mc-settings-record": "required"}, "e")
+        self.a.SETTINGS_WAIT = 0
+        with self.assertRaises(SystemExit):
+            self.a.do_render()
+        self.assertFalse(os.path.exists(self.a.WORLD_ENV))
+        self.assertIn(["systemctl", "poweroff"], self.cmds)
+
+    def test_an_invalid_mc_config_waits_too(self):
+        n = []
+
+        def attrs(etag=None, wait=55):
+            n.append(1)
+            return ({"mc-defaults": self.defaults, "mc-settings-record": "required",
+                     "mc-config": self.saved if len(n) > 1 else '{"v": 2}'}, "e")
+        self.a.get_attributes = attrs
+        self.a.do_render()
+        self.assertNotIn("Seed_Player", open(self.a.WORLD_ENV).read())
+
+    def test_without_the_flag_the_seeds_still_start_a_first_install(self):
+        self.a.get_attributes = lambda etag=None, wait=55: ({"mc-defaults": self.defaults}, "e")
+        self.a.do_render()
+        self.assertIn("WHITELIST=Seed_Player", open(self.a.WORLD_ENV).read())
+
+    def test_the_running_agent_never_applies_the_seeds_when_mc_config_goes(self):
+        applied = {"rev": 9, "world": "world", "players": [{"name": "OwnerName", "op": True}]}
+        self.a.save_applied(applied)
+        self.a.ARMED = self.a.WORLD_ENV
+        open(self.a.WORLD_ENV, "w").write("LEVEL=world\n")
+        self.a.BackupWatch.run = lambda watch: None
+        self.a.positions_loop = lambda: None
+        self.a.report = lambda *a, **k: None
+        for name in ("boot_step", "stats_step", "logs_step", "container_running"):
+            setattr(self.a, name, lambda *a, **k: False)
+        self.a.map_step = lambda *a, **k: False
+        applies = []
+        self.a.apply = lambda cfg, ap: applies.append(cfg) or (ap, None)
+
+        class Stop(Exception):
+            pass
+        calls = []
+
+        def attrs(etag=None, wait=55):
+            calls.append(1)
+            if len(calls) > 2:
+                raise Stop()
+            return {"mc-defaults": self.defaults, "mc-settings-record": "required"}, "e"
+        self.a.get_attributes = attrs
+        with self.assertRaises(Stop):
+            self.a.do_run()
+        self.assertEqual(applies, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,8 +19,12 @@ import zlib
 from unittest import mock
 
 import mapworld
-from helpers import HAVE_NUMPY, ROOT, load_map
+from helpers import FUNCTIONS, HAVE_NUMPY, ROOT, load_map
 from mapworld import I, IA, LA, B, L
+
+if FUNCTIONS not in sys.path:
+    sys.path.insert(0, FUNCTIONS)
+import maps  # noqa: E402 - the page's side (pure logic): it reads the heights the renderer writes
 
 NEEDS_NUMPY = unittest.skipUnless(HAVE_NUMPY, "numpy is not installed (mc-map needs it)")
 SEED = b"1234567890123"            # mapworld.level_dat's seed, as text
@@ -578,7 +582,60 @@ class Rendered(unittest.TestCase):
         want = {"map.json", "markers.json", "state.json"}
         for level in range(4):
             want |= {f"over/{level}/0_0.png", f"over/{level}/-1_-1.png", f"nether/{level}/0_0.png", f"end/{level}/0_0.png"}
+        want |= {"over/h/0_0.png", "over/h/-1_-1.png", "end/h/0_0.png"}    # heights: beside each level-0 tile, not the Nether's
         self.assertEqual(set(self.files), want)                     # and no tile for the empty region 5,5; no .tmp
+
+    # -- heights: the y of the top block, kept beside each level-0 tile for the page's pins --
+
+    def y(self, rel, x, z):
+        """What the page reads for one block of a heights file (functions/maps.py)."""
+        return maps.height_at(self.files[rel], x, z)
+
+    def test_heights_are_kept_beside_each_level_0_tile_and_never_for_the_nether(self):
+        index = json.loads(self.files["map.json"])["dims"]
+        for dim in ("over", "end"):
+            self.assertEqual(sorted(k for k in self.files if k.startswith(dim + "/h/")),
+                             sorted(f"{dim}/h/{key}.png" for key in index[dim]["tiles"]["0"]), dim)
+        self.assertEqual([k for k in self.files if k.startswith("nether/h")], [])
+        self.assertEqual([k for k in self.files if "/h/" in k and "5_5" in k], [])    # no tile, no heights
+        self.assertEqual((self.m.HEIGHT_DIMS, self.m.HEIGHT_BASE), (("over", "end"), 2048))
+        self.assertEqual((tuple(maps.HEIGHT_DIMS.values()), maps.HEIGHT_BASE), (self.m.HEIGHT_DIMS, self.m.HEIGHT_BASE))
+        self.assertEqual(maps.TILE, self.m.TILE)
+
+    def test_a_heights_file_is_a_tile_like_any_other_so_the_same_upload_policy_covers_it(self):
+        for name in ("over/h/0_0.png", "over/h/-1_-1.png", "end/h/0_0.png"):
+            data = self.files[name]
+            self.assertTrue(maps.is_tile(data), name)
+            self.assertLess(len(data), maps.MAX_TILE_BYTES // 10, name)
+            self.assertEqual(png_check(data), (512, 512, 8, 6, 512 * (1 + 512 * 4)), name)
+        for dim, d in json.loads(self.files["map.json"])["dims"].items():           # the index doesn't list them
+            self.assertEqual(sorted(d["tiles"]), ["0", "1", "2", "3"], dim)
+
+    def test_the_page_reads_the_height_of_the_top_block(self):
+        t = "over/h/0_0.png"
+        self.assertEqual([self.y(t, 0, z) for z in (0, 7, 8, 9, 15)], [63, 63, 64, 64, 64])     # the step up at z = 8
+        self.assertEqual({self.y(t, x, z) for x in range(2, 6) for z in range(2, 6)}, {62})     # the pond: the water's top
+        self.assertEqual((self.y(t, 1, 3), self.y(t, 6, 3)), (63, 63))                          # its banks
+        self.assertEqual({self.y(t, x, z) for x in (32, 40, 47) for z in (0, 15)}, {70})        # the modded block
+        self.assertEqual({self.y("over/h/-1_-1.png", x, z) for x in (496, 511) for z in (496, 511)}, {63})
+        self.assertEqual({self.y("end/h/0_0.png", x, z) for x in (0, 7) for z in (0, 15)}, {60})
+
+    def test_no_height_where_nothing_is_drawn(self):
+        t = "over/h/0_0.png"
+        for x, z in ((16, 0), (31, 15), (0, 16), (48, 0), (511, 511), (300, 200)):     # the unfinished chunk, no chunk at all
+            self.assertIsNone(self.y(t, x, z), (x, z))
+        self.assertEqual([self.y("over/h/-1_-1.png", x, z) for x, z in ((495, 496), (496, 495), (0, 0))], [None] * 3)
+        self.assertEqual([self.y("end/h/0_0.png", x, z) for x, z in ((8, 0), (15, 15), (0, 16))], [None] * 3)   # the void
+        for name in ("over/h/0_0.png", "over/h/-1_-1.png", "end/h/0_0.png"):           # drawn in the tile = has a height
+            heights, tile = self.tile(name), self.tile(name.replace("/h/", "/0/"))
+            self.assertTrue(((heights[..., 3] == 255) == (tile[..., 3] == 255)).all(), name)
+            self.assertEqual(sorted(set(heights[..., 3].reshape(-1).tolist())), [0, 255], name)
+            self.assertEqual(int(heights[..., 2].max()), 0, name)                      # blue is not used
+            self.assertEqual(int(heights[..., :3][heights[..., 3] == 0].max()), 0, name)
+
+    def test_only_a_block_inside_the_tile_has_a_height(self):
+        for x, z in ((-1, 0), (0, -1), (512, 0), (0, 512), (10**6, 0)):
+            self.assertIsNone(self.y("over/h/0_0.png", x, z), (x, z))
 
     def test_tiles_are_real_pngs(self):
         for name, data in self.files.items():
@@ -603,6 +660,50 @@ class Rendered(unittest.TestCase):
         import numpy as np
         img = np.random.default_rng(3).integers(0, 256, (512, 512, 4), dtype=np.uint8)
         self.assertTrue((self.m.png_read(self.m.png_bytes(img)) == img).all())
+
+    def test_a_damaged_heights_file_gives_no_height_and_no_error(self):
+        good = self.files["over/h/0_0.png"]
+        self.assertEqual(maps.height_at(good, 0, 0), 63)
+        self.assertEqual(maps.height_at(bytearray(good), 0, 0), 63)
+        n = struct.unpack_from(">I", good, 33)[0]
+        self.assertEqual(good[37:41], b"IDAT")
+        raw = zlib.decompress(good[41:41 + n])
+        row = 1 + 512 * 4
+
+        def rebuilt(pixels, *chunks):
+            """The same file around other pixel data (given whole, or as the bodies of several IDAT chunks)."""
+            parts = chunks or (zlib.compress(pixels, 6),)
+            return good[:33] + b"".join(struct.pack(">I", len(c)) + b"IDAT" + c + struct.pack(">I", zlib.crc32(b"IDAT" + c))
+                                        for c in parts) + good[-12:]
+        self.assertEqual(maps.height_at(rebuilt(raw), 0, 0), 63)     # so the damage below is what makes the difference
+        packed = zlib.compress(raw, 6)
+        up_first, none_later, sub = bytearray(raw), bytearray(raw), bytearray(raw)
+        up_first[0], none_later[300 * row], sub[row] = 2, 0, 1
+        bad = {
+            "empty": b"", "not a PNG": b"GIF89a" + bytes(200), "html": b"<!DOCTYPE html><script>alert(1)</script>" + bytes(100),
+            "half": good[:len(good) // 2], "no end": good[:-12], "header only": good[:33] + good[-12:],
+            "cut short inside the pixel data": good[:41 + n // 2] + good[-12:],
+            "a length past the end": good[:33] + struct.pack(">I", 2**31 - 1) + good[37:],
+            "a length of everything": good[:33] + struct.pack(">I", len(good)) + good[37:],
+            "garbage for pixel data": rebuilt(None, bytes(range(256)) * 8),
+            "pixel data in two chunks": rebuilt(None, packed[:len(packed) // 2], packed[len(packed) // 2:]),
+            "something else before the pixel data": good[:33] + struct.pack(">I", 3) + b"tEXt" + b"a\0b" + bytes(4) + good[33:],
+            "too few rows": rebuilt(raw[:-row]), "one byte short": rebuilt(raw[:-1]), "no rows": rebuilt(b""),
+            "first row filtered up": rebuilt(bytes(up_first)), "a later row not filtered": rebuilt(bytes(none_later)),
+            "a row filtered sub": rebuilt(bytes(sub)), "every row unfiltered": rebuilt((b"\0" + bytes(512 * 4)) * 512),
+            "256 wide": good[:16] + struct.pack(">II", 256, 512) + good[24:],
+            "a bomb": rebuilt(None, zlib.compress(bytes(40_000_000), 9)),
+        }
+        self.assertLess(len(bad["a bomb"]), maps.MAX_TILE_BYTES)     # small enough to be fetched: it must be refused here
+        for name, data in bad.items():
+            for x, z in ((0, 0), (511, 511), (3, 3)):
+                self.assertIsNone(maps.height_at(data, x, z), name)
+        for other in (None, "", 5, [good], good.decode("latin-1"), {"data": good}):
+            self.assertIsNone(maps.height_at(other, 0, 0))
+        began = time.monotonic()
+        for _ in range(20):
+            maps.height_at(bad["a bomb"], 511, 511)                  # never inflated past one tile's worth
+        self.assertLess(time.monotonic() - began, 5)
 
     def test_grass_and_the_step_up(self):
         t = "over/0/0_0.png"
@@ -737,6 +838,93 @@ class Rendered(unittest.TestCase):
 
 
 @NEEDS_NUMPY
+class HeightImage(unittest.TestCase):
+    """height_image: what is written to <dim>/h/<x>_<z>.png, and that functions/maps.py reads it back."""
+
+    def setUp(self):
+        self.m = load_map()
+
+    def arrays(self, top, **kw):
+        pal = self.m.Palette()
+        got = self.m.region_arrays(mapworld.region({(0, 0): mapworld.chunk(0, 0, top, **kw)}), "over", pal, {})
+        return got, pal
+
+    def test_every_height_a_world_can_have_comes_back_exactly(self):
+        import numpy as np
+        m = self.m
+        pal = m.Palette()
+        stone = pal.id("minecraft:stone")
+        rng = np.random.default_rng(7)
+        ids = np.full((512, 512), stone, np.uint16)
+        heights = rng.integers(-2048, 4097, (512, 512)).astype(np.int32)        # the page's own bounds for a y
+        edge = [-2048, -65, -64, -1, 0, 1, 62, 255, 256, 319, 320, 2047, 4096]
+        heights[0, :len(edge)] = edge
+        ids[5, :] = 0                                                           # a row of nothing
+        ids[:, 9] = 0
+        data = m.png_bytes(m.height_image(ids, heights, pal))
+        self.assertTrue(maps.is_tile(data))
+        self.assertEqual([maps.height_at(data, x, 0) for x in range(len(edge)) if x != 9], [y for x, y in enumerate(edge) if x != 9])
+        for x, z in [(0, 0), (511, 0), (0, 511), (511, 511), (200, 300), (8, 4), (10, 6)] + [
+                tuple(int(v) for v in rng.integers(0, 512, 2)) for _ in range(200)]:
+            want = None if x == 9 or z == 5 else int(heights[z, x])
+            self.assertEqual(maps.height_at(data, x, z), want, (x, z))
+
+    def test_the_picture(self):
+        import numpy as np
+        m = self.m
+        pal = m.Palette()
+        ids = np.zeros((512, 512), np.uint16)
+        heights = np.zeros((512, 512), np.int32)
+        ids[0, 0], heights[0, 0] = pal.id("minecraft:stone"), 74
+        ids[0, 1], heights[0, 1] = pal.id("minecraft:water"), -64
+        ids[0, 2], heights[0, 2] = pal.id("minecraft:lava"), 0
+        heights[0, 3] = 99                                                      # air: a height is not a block
+        ids[1, 0], heights[1, 0] = pal.id("somemod:odd_block"), 10**6           # far out of range: held, not wrapped round
+        ids[1, 1], heights[1, 1] = pal.id("minecraft:stone"), -10**6
+        img = m.height_image(ids, heights, pal)
+        self.assertEqual((img.shape, str(img.dtype)), ((512, 512, 4), "uint8"))
+        base = m.HEIGHT_BASE
+        self.assertEqual([tuple(int(v) for v in img[0, x]) for x in range(4)],
+                         [((74 + base) >> 8, (74 + base) & 255, 0, 255), ((base - 64) >> 8, (base - 64) & 255, 0, 255),
+                          (base >> 8, base & 255, 0, 255), (0, 0, 0, 0)])
+        self.assertEqual([tuple(int(v) for v in img[1, x]) for x in range(2)], [(255, 255, 0, 255), (0, 0, 0, 255)])
+        self.assertEqual(int(img[2:].max()), 0)
+        data = m.png_bytes(img)
+        self.assertEqual([maps.height_at(data, x, 0) for x in range(4)], [74, -64, 0, None])
+        self.assertEqual((maps.height_at(data, 0, 1), maps.height_at(data, 1, 1)), (65535 - base, -base))
+
+    def test_heights_of_a_real_chunk_below_zero_and_at_the_top(self):
+        for top, want in ((lambda x, z: (-40 - x, "minecraft:deepslate"), lambda x, z: -40 - x),
+                          (lambda x, z: (-64 if x < 8 else 319, "minecraft:stone"), lambda x, z: -64 if x < 8 else 319),
+                          (lambda x, z: (x * z - 60, "minecraft:stone") if (x + z) % 3 else None,
+                           lambda x, z: x * z - 60 if (x + z) % 3 else None)):
+            (ids, heights, depth), pal = self.arrays(top)
+            data = self.m.png_bytes(self.m.height_image(ids, heights, pal))
+            for x in range(16):
+                for z in range(16):
+                    self.assertEqual(maps.height_at(data, x, z), want(x, z), (x, z))
+            self.assertIsNone(maps.height_at(data, 16, 0))
+
+    def test_region_arrays_and_draw_region_are_the_same_reading(self):
+        m = self.m
+        buf = mapworld.region({(0, 0): mapworld.chunk(0, 0, lambda x, z: (63 + (x + z) % 5, "minecraft:grass_block")),
+                               (3, 2): mapworld.chunk(3, 2, lambda x, z: (62, "minecraft:water"), floor=lambda x, z: 50),
+                               (1, 0): mapworld.chunk(1, 0, mapworld.grass, status="minecraft:features")})
+        a, b, c, d = {}, {}, m.Palette(), m.Palette()
+        got = m.region_arrays(buf, "over", c, a)
+        img = m.draw_region(buf, "over", d, b)
+        self.assertEqual((a, c.ids), (b, d.ids))
+        self.assertEqual(a["chunks"], 2)
+        self.assertEqual([(x.shape, str(x.dtype)) for x in got], [((512, 512), "uint16"), ((512, 512), "int32"), ((512, 512), "int32")])
+        self.assertTrue((m.shade(*got, c) == img).all())
+        self.assertTrue(((m.height_image(got[0], got[1], c)[..., 3] == 255) == (img[..., 3] == 255)).all())
+        for dim in ("over", "nether", "end"):                                # nothing finished: neither has anything
+            for empty in (bytes(8192), b"", mapworld.region({(0, 0): mapworld.chunk(0, 0, mapworld.grass, status="minecraft:features")})):
+                self.assertIsNone(m.region_arrays(empty, dim, m.Palette(), {}))
+                self.assertIsNone(m.draw_region(empty, dim, m.Palette(), {}))
+
+
+@NEEDS_NUMPY
 class Markers(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -841,7 +1029,7 @@ class Incremental(World):
         tiles = self.json("map.json")["dims"]["over"]["tiles"]
         self.assertEqual({level: sorted(t) for level, t in tiles.items()}, {level: ["0_0"] for level in "0123"})
         self.assertEqual(sorted(k for k in all_files(self.out) if k.startswith("over/")),
-                         [f"over/{level}/0_0.png" for level in "0123"])
+                         [f"over/{level}/0_0.png" for level in "0123h"])     # its heights went with it
 
     def test_a_region_that_became_unreadable_loses_its_tile(self):
         self.render()
@@ -851,6 +1039,101 @@ class Incremental(World):
         self.assertEqual(s["drawn"], 0)
         self.assertNotIn("-1_-1", self.json("map.json")["dims"]["over"]["tiles"]["0"])
         self.assertFalse(os.path.exists(os.path.join(self.out, "over", "0", "-1_-1.png")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "over", "h", "-1_-1.png")))     # nor its heights
+
+    # -- heights (over/h, end/h): they follow their tile --
+
+    def heights(self):
+        return sorted(k for k in all_files(self.out) if "/h/" in k)
+
+    def y(self, rel, x, z):
+        with open(os.path.join(self.out, rel), "rb") as f:
+            return maps.height_at(f.read(), x, z)
+
+    def test_heights_follow_a_changed_region(self):
+        self.render()
+        self.assertEqual(self.heights(), ["end/h/0_0.png", "over/h/-1_-1.png", "over/h/0_0.png"])
+        self.assertEqual(self.y("over/h/-1_-1.png", 500, 500), 63)
+        files = all_files(self.out)
+        path = os.path.join(self.world, "region", "r.-1.-1.mca")
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, lambda x, z: (-12 + x, "minecraft:stone"))}))
+        os.utime(path, ns=(time.time_ns() + 5_000_000_000,) * 2)
+        self.assertEqual(self.render()["drawn"], 1)
+        self.assertEqual([self.y("over/h/-1_-1.png", 496 + x, 500) for x in (0, 11, 12, 15)], [-12, -1, 0, 3])   # below zero too
+        now = all_files(self.out)
+        self.assertEqual({k for k in now if "/h/" in k and now[k] != files[k]}, {"over/h/-1_-1.png"})
+        self.assertEqual([k for k in now if k.endswith(".tmp")], [])
+
+    def test_heights_go_when_the_region_goes(self):
+        self.render()
+        os.remove(os.path.join(self.world, "region", "r.-1.-1.mca"))
+        os.remove(os.path.join(self.world, "DIM1", "region", "r.0.0.mca"))
+        self.render()
+        self.assertEqual(self.heights(), ["over/h/0_0.png"])
+        self.assertEqual(self.json("map.json")["dims"]["end"]["tiles"]["0"], {})
+
+    def test_a_region_whose_chunks_are_no_longer_finished_loses_its_heights_with_its_tile(self):
+        self.render()
+        path = os.path.join(self.world, "region", "r.-1.-1.mca")
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, mapworld.grass, status="minecraft:features"),
+                                              (30, 31): mapworld.chunk(-2, -1, mapworld.grass, status="minecraft:features")}))
+        os.utime(path, ns=(time.time_ns() + 5_000_000_000,) * 2)
+        self.assertEqual(self.render()["drawn"], 0)
+        self.assertEqual(self.heights(), ["end/h/0_0.png", "over/h/0_0.png"])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "over", "0", "-1_-1.png")))
+
+    def test_a_tile_drawn_before_heights_were_kept_is_drawn_once_more(self):
+        """What a map drawn by the version before looks like: every tile, no h folder."""
+        self.render()
+        first = all_files(self.out)
+        for name in self.heights():
+            os.remove(os.path.join(self.out, name))
+        os.rmdir(os.path.join(self.out, "over", "h"))
+        os.rmdir(os.path.join(self.out, "end", "h"))
+        seen = self.watch()
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"], s["bad"]), (3, 0, 0))            # the Overworld's two and the End's; not the Nether's
+        self.assertEqual(sorted(seen["read"]), [os.path.join("world", "DIM1", "region", "r.0.0.mca")] + [
+            os.path.join("world", "region", n) for n in ("r.-1.-1.mca", "r.0.0.mca")])
+        self.assertEqual(all_files(self.out).keys(), first.keys())
+        again = all_files(self.out)
+        self.assertEqual({k: v for k, v in again.items() if k.endswith(".png")},
+                         {k: v for k, v in first.items() if k.endswith(".png")})   # the same pictures, the same heights
+        self.assertEqual(json.loads(again["map.json"])["dims"]["over"]["tiles"], json.loads(first["map.json"])["dims"]["over"]["tiles"])
+        for n in range(2):                                                        # and then never again
+            seen["read"].clear()
+            seen["draw"] = 0
+            self.assertEqual(self.render()["drawn"], 0, n)
+            self.assertEqual((seen["read"], seen["draw"]), ([], 0), n)
+
+    def test_one_missing_heights_file_redraws_only_its_own_tile(self):
+        self.render()
+        first = all_files(self.out)
+        os.remove(os.path.join(self.out, "over", "h", "-1_-1.png"))
+        seen = self.watch()
+        self.assertEqual(self.render()["drawn"], 1)
+        self.assertEqual(seen["read"], [os.path.join("world", "region", "r.-1.-1.mca")])
+        self.assertEqual(all_files(self.out)["over/h/-1_-1.png"], first["over/h/-1_-1.png"])
+        seen["read"].clear()
+        self.assertEqual((self.render()["drawn"], seen["read"]), (0, []))
+
+    def test_a_missing_heights_file_never_makes_a_region_with_nothing_to_draw_be_read_again(self):
+        self.edge()
+        self.render()
+        seen = self.watch()
+        self.assertEqual((self.render()["drawn"], seen["read"]), (0, []))         # 3,3 and 5,5 have no tile and so no heights
+        self.assertEqual([k for k in self.heights() if "3_3" in k or "5_5" in k], [])
+
+    def test_the_nether_never_gets_heights_and_is_not_redrawn_for_lack_of_them(self):
+        self.render()
+        seen = self.watch()
+        self.render()
+        self.assertEqual(seen["read"], [])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "nether", "h")))
+        # A file put there by hand is not the renderer's, and nothing of it is listed in the index.
+        mapworld.write(os.path.join(self.out, "nether", "h", "0_0.png"), b"x")
+        self.render()
+        self.assertNotIn("h", self.json("map.json")["dims"]["nether"]["tiles"])
 
     def test_broken_state_files_mean_a_fresh_start(self):
         self.render()
@@ -874,7 +1157,7 @@ class Incremental(World):
     def watch(self):
         """Count what the renderer reads and tries to draw: {"read": [file names], "drawn": n}."""
         seen = {"read": [], "draw": 0}
-        read_file, draw_region = self.m.read_file, self.m.draw_region
+        read_file, draw_region = self.m.read_file, self.m.region_arrays     # what render() calls for each region
 
         def reading(path, *a, **k):
             if path.endswith(".mca") and os.sep + "region" + os.sep in path:
@@ -884,8 +1167,8 @@ class Incremental(World):
         def drawing(*a, **k):
             seen["draw"] += 1
             return draw_region(*a, **k)
-        self.m.read_file, self.m.draw_region = reading, drawing
-        self.addCleanup(lambda: (setattr(self.m, "read_file", read_file), setattr(self.m, "draw_region", draw_region)))
+        self.m.read_file, self.m.region_arrays = reading, drawing
+        self.addCleanup(lambda: (setattr(self.m, "read_file", read_file), setattr(self.m, "region_arrays", draw_region)))
         return seen
 
     def test_a_region_with_nothing_to_draw_is_marked_and_not_read_again(self):
@@ -1870,7 +2153,8 @@ class PaperLayout(World):
         a, b = all_files(self.out), all_files(other)
         self.assertEqual({k: v for k, v in a.items() if k.endswith(".png")},
                          {k: v for k, v in b.items() if k.endswith(".png")})
-        self.assertEqual(len([k for k in a if k.startswith(("nether/", "end/"))]), 8)
+        self.assertEqual(sorted(k for k in a if k.startswith(("nether/", "end/"))),
+                         sorted([f"{dim}/{level}/0_0.png" for dim in ("nether", "end") for level in "0123"] + ["end/h/0_0.png"]))
         self.assertEqual(self.json("markers.json")["nether"], {"portals": [[12, 41, 25]], "beds": []})
 
     def test_another_worlds_dimensions_are_not_borrowed(self):
@@ -1892,7 +2176,7 @@ class CommandLine(World):
         summary = json.loads(r.stdout.splitlines()[-1])
         self.assertEqual((summary["drawn"], summary["left"], summary["bad"]), (4, 0, 0))
         files = all_files(self.out)
-        self.assertEqual(len(files), 19)
+        self.assertEqual(len(files), 22)                            # 16 tiles, 3 heights files, 3 JSON files
         for name, data in list(files.items()) + [("stdout", r.stdout)]:
             self.assertNotIn(SEED, data, name)
             self.assertNotIn(SEED_BIN, data, name)

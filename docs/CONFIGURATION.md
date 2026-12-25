@@ -87,9 +87,12 @@ cp backend.hcl.example backend.hcl             # your state bucket name (gitigno
 ./scripts/tf.sh output -raw start_link   # the one link: for you and your friends
 ```
 
-`apply` creates the VM running, so the first boot (Docker and Forge install, world generation)
-starts right away. It powers off by itself 30 minutes after the server is up if nobody joins. To
-watch it, run `$(./scripts/tf.sh output -raw logs_cmd)`.
+`apply` creates the VM running, so the first boot (Docker and Forge install) starts right away.
+Then **open the start link**: the page saves its settings (from `whitelist`, `ops` and
+`mc_difficulty` the first time) and hands them to the VM, which waits for them before it starts the
+server (and switches itself off after 20 minutes if nobody opens the page; press Start then). It
+powers off by itself 30 minutes after the server is up if nobody joins. To watch it, run
+`$(./scripts/tf.sh output -raw logs_cmd)`.
 
 Nothing in this repo contains your project ID, billing account, usernames, e-mail addresses,
 tokens or IPs. They live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and
@@ -330,7 +333,7 @@ in Terraform's output.
 | `backup_keep_hours` / `_days` / `_weeks` | `48` / `14` / `8` | retention; see [Backups](./ARCHITECTURE.md#backups) |
 | `export_max_gb` | `20` | largest world .zip download (1–500) |
 | `waypoints_per_player` | `100` | most [waypoints](./OPERATIONS.md#waypoints) one player may save in a world (1–1000); declared in `waypoints.tf` |
-| `waypoints_per_world` | `1000` | most a world may hold: the game's, plus pins from the page (1–2000) |
+| `waypoints_per_world` | `1000` | most a world may hold: the game's, plus pins from the page (1–1500) |
 | `enable_snapshots` / `snapshot_retention_days` | `false` / `3` | the old fixed daily schedule |
 | `budget_amount` / `budget_currency` | `15` / `USD` | alerts at 50% and 90%; the [budget lock](./OPERATIONS.md#budget-lock) at 100% |
 | `budget_alert_emails` | `[]` | extra alert recipients. Private |

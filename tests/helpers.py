@@ -136,7 +136,7 @@ def load_main(real_jwt=None, **env):
                        "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL,
                        "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": "",   # tests that want moderators pass MODERATOR_EMAILS
                        "PAGE_HOSTS": "page.example"})   # FakeRequest's default host; not on Cloud Run (no K_SERVICE)
-    for k in ("BACKUP_URL", "LOGS_BUCKET", "EXPORT_BUCKET", "PAGE_SA", "DISK", "K_SERVICE"):
+    for k in ("BACKUP_URL", "LOGS_BUCKET", "EXPORT_BUCKET", "PAGE_SA", "DISK", "K_SERVICE", "STATE_BUCKET"):
         os.environ.pop(k, None)
     os.environ.update(env)
     if FUNCTIONS not in sys.path:
@@ -237,7 +237,74 @@ class FakeCompute:
 
     def config(self):
         items = {i["key"]: i["value"] for i in self.inst["metadata"]["items"]}
-        return json.loads(items["mc-config"]) if "mc-config" in items else None
+        if "mc-config" not in items:
+            return None
+        # With a state bucket the page stamps its copy with the record's generation ("gen"); the settings are the rest.
+        return {k: v for k, v in json.loads(items["mc-config"]).items() if k != "gen"}
+
+
+class FakeGCSResponse:
+    def __init__(self, status_code, body=b"", headers=None):
+        self.status_code, self.content, self.headers = status_code, body, headers or {}
+        self.text = body.decode("utf-8", "replace")
+
+    def json(self):
+        return json.loads(self.content)
+
+
+class FakeGCS:
+    """Just enough of the Cloud Storage JSON API for functions/state.py: one bucket with object
+    versioning (every write is a new generation; earlier ones are kept) and ifGenerationMatch.
+    `fail`: a status code every call answers with, to imitate an outage."""
+
+    def __init__(self, bucket="mc-state-test"):
+        self.bucket = bucket
+        self.versions = {}   # name -> [(generation, bytes)], oldest first; the last is live
+        self.calls = []
+        self.fail = None
+        self.gen = 1000
+
+    def live(self, name):
+        v = self.versions.get(name)
+        return json.loads(v[-1][1]) if v else None
+
+    def generation(self, name):
+        v = self.versions.get(name)
+        return v[-1][0] if v else 0
+
+    def put(self, name, doc):
+        """A write from outside the page (another instance, a hand edit, a rollback)."""
+        self.gen += 1
+        body = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
+        self.versions.setdefault(name, []).append((self.gen, body))
+        return self.gen
+
+    def __call__(self, method, url, params=None, data=None, headers=None, **kw):
+        params = params or {}
+        self.calls.append((method, url, dict(params)))
+        if self.fail:
+            return FakeGCSResponse(self.fail, b"{}")
+        base = "https://storage.googleapis.com"
+        if method == "GET":
+            prefix = f"{base}/storage/v1/b/{self.bucket}/o/"
+            assert url.startswith(prefix), url
+            from urllib.parse import unquote
+            name = unquote(url[len(prefix):])
+            v = self.versions.get(name)
+            if not v:
+                return FakeGCSResponse(404, b"{}")
+            assert params.get("alt") == "media", params
+            return FakeGCSResponse(200, v[-1][1], {"x-goog-generation": str(v[-1][0])})
+        if method == "POST":
+            assert url == f"{base}/upload/storage/v1/b/{self.bucket}/o", url
+            assert params.get("uploadType") == "media"
+            name = params["name"]
+            want = int(params["ifGenerationMatch"])   # the page never writes without one
+            if want != self.generation(name):
+                return FakeGCSResponse(412, b"{}")
+            gen = self.put(name, bytes(data))
+            return FakeGCSResponse(200, json.dumps({"name": name, "generation": str(gen)}).encode())
+        raise AssertionError(f"unexpected GCS call {method} {url}")
 
 
 class FakeRequest:

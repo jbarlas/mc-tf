@@ -303,11 +303,14 @@ class RolesPane(unittest.TestCase):
     """#23: what moderators can and can't do is two short lists, and they agree with the server's table."""
     CAN = {"players": "add players", "stop": "stop the server", "world.switch": "switch, create and rename worlds",
            "world.create": "create", "world.rename": "rename", "backup.now": "take a backup",
-           "backup.export": "download the current world", "logs": "Logs", "activity": "Activity"}
+           "backup.export": "download the current world", "logs": "Logs", "activity": "Activity",
+           "waypoints.add": "drop pins on the map", "waypoints.edit": "change or remove any waypoint",
+           "waypoints.remove": "remove any waypoint"}
     CANT = {"players.ops": "operators", "world.delete": "delete worlds",
             "backup.restore": "restore a backup", "budget.view": "see the budget",
             "budget.override": "start past the budget limit", "roles.view": "see or change this list",
-            "roles.manage": "change this list", "queue.cancel.any": "cancel what someone else queued"}
+            "roles.manage": "change this list", "queue.cancel.any": "cancel what someone else queued",
+            "waypoints.presets.set": "change a world's waypoint presets"}
 
     def test_two_lists_that_match_what_the_server_allows(self):
         pane = section(read("index.html"), 'id="pane-roles"', "</section>")
@@ -869,3 +872,150 @@ class Drafts(unittest.TestCase):
         self.assertIn('$("createDiscard").onclick = () => { draftPut("create", null); resetCreate();', app)
         self.assertIn('$("renCancel").onclick = () => { draftPut("rename", null);', app)
         self.assertIn('{ $("pName").value = ""; draftPut("player", null); }', app)
+
+
+def server_waypoints():
+    """functions/waypoints.py: the server's rules, which the page's words must match."""
+    import sys
+    if os.path.join(ROOT, "functions") not in sys.path:
+        sys.path.insert(0, os.path.join(ROOT, "functions"))
+    import waypoints
+    return waypoints
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class WaypointPresets(unittest.TestCase):
+    """Server settings > Worlds > WAYPOINT PRESETS (owner): the +words of a world. The rules are
+    the server's (functions/waypoints.py); the page only answers before the round trip."""
+    OWNED = "{player}'s "
+
+    def problem(self, presets):
+        return js("presetProblem(%s)" % json.dumps(presets))
+
+    def test_an_icon_or_display_the_server_would_refuse_is_said_first(self):
+        wp = server_waypoints()
+        icons = json.dumps(list(wp.ICONS))
+        says = "+camp: pick one of the icons, and Normal or Prominent."
+        for bad in (["camp", "boat", "normal", "camp"], ["camp", "star", "big", "camp"], ["camp", "star", "", "camp"], ["camp", "", "normal", "camp"]):
+            self.assertEqual(js("presetProblem(%s, %s)" % (json.dumps([bad]), icons)), says, bad)
+            self.assertIsNone(wp.clean_presets([bad]), bad)
+        self.assertEqual(js("presetProblem(%s, %s)" % (json.dumps([["camp", "star", "prominent", "camp"]]), icons)), "")
+        self.assertIn("presetProblem(preEdit, MAP_WP_ICON_IDS)", open(os.path.join(STATIC, "app.js")).read())
+
+    def test_the_starting_seven_are_the_servers(self):
+        wp = server_waypoints()
+        self.assertEqual(js("PRESET_START"), [list(p) for p in wp.DEFAULT_PRESETS])
+        self.assertEqual(js("[PRESET_MAX, PRESET_OWNED]"), [wp.MAX_PRESETS, wp.OWNED])
+        self.assertEqual(len(js("PRESET_START")), 7)
+        self.assertEqual(js("PRESET_START[0]"), ["home", "home", "prominent", "{player}'s home"])
+        self.assertEqual(self.problem(js("PRESET_START")), "")
+        self.assertEqual(wp.clean_presets(js("PRESET_START")), js("PRESET_START"))
+        # The hint under the form says the same numbers as the rules.
+        hint = section(read("index.html"), '<p class="small" id="preHint">', "</p>")
+        self.assertIn("A word is 1 to 12 small letters or numbers.", hint)
+        self.assertIn("A name is up to %d letters, numbers, spaces, - _ or '" % wp.PRESET_NAME_MAX, hint)
+
+    def test_what_is_wrong_with_a_list_is_what_the_server_would_refuse(self):
+        wp = server_waypoints()
+        one = lambda word="shop", name="shop": [[word, "star", "normal", name]]
+        twelve = [["w%d" % i, "gem", "normal", "place %d" % i] for i in range(12)]
+        good = [[], js("PRESET_START"), twelve, one("a"), one("0"), one("abcdefghijkl"), one("x9"), one(name="Bob's-place_2"),
+                one(name=self.OWNED + "home"), one(name="x" * 20), one(name=self.OWNED + "x" * 20), one(name="a  b"), one(name="  shop  "),
+                one(name=self.OWNED + " den"), one(name="big"), one("bigger"), one("home") + one("home2")]
+        bad = [twelve + one(), one(""), one("Home"), one("SHOP"), one("ho me"), one("home!"), one("+home"), one("abcdefghijklm"), one("caf\u00e9"),
+               one("big"), one("normal"), one("shop") + one("shop"), js("PRESET_START") + one("home"),
+               one(name=""), one(name="   "), one(name="bad/name"), one(name="<b>x</b>"), one(name="a+b"), one(name="tab\there"), one(name="caf\u00e9"),
+               one(name="x" * 21), one(name=self.OWNED + "x" * 21), one(name=self.OWNED), one(name=self.OWNED.strip()),
+               one(name="my " + self.OWNED + "home"), one(name="{player}"), one(name="{Player}'s home"), one(name="{player}'shome"),
+               one(name=self.OWNED + self.OWNED + "home")]
+        for presets in good:
+            self.assertEqual(self.problem(presets), "", presets)
+            self.assertIsNotNone(wp.clean_presets(presets), presets)
+        for presets in bad:
+            self.assertTrue(self.problem(presets), presets)
+            self.assertIsNone(wp.clean_presets(presets), presets)
+        # The words: which preset, and what the rule is.
+        self.assertEqual(self.problem(twelve + one()), "At most 12 presets.")
+        self.assertEqual(self.problem(one("Home")), '"Home": a word is 1 to 12 small letters or numbers.')
+        self.assertEqual(self.problem(one("")), "A word is 1 to 12 small letters or numbers.")
+        self.assertEqual(self.problem(one("big")), "+big already sets the display. Pick another word.")
+        self.assertEqual(self.problem(one("normal")), "+normal already sets the display. Pick another word.")
+        self.assertEqual(self.problem(one("shop") + one("shop")), "There are two presets with the word shop.")
+        self.assertEqual(self.problem(one(name="x" * 21)), "+shop: a name is 1 to 20 letters, numbers, spaces, - _ or ', and may start with {player}'s.")
+        self.assertEqual(self.problem(js("PRESET_START") + one(name="<b>")), "+shop: a name is 1 to 20 letters, numbers, spaces, - _ or ', and may start with {player}'s.")   # the first thing wrong
+
+    def test_a_name_is_sent_as_the_server_keeps_it(self):
+        wp = server_waypoints()
+        names = ["shop", "  cow   pen ", self.OWNED + "home", self.OWNED + "  big   house ", "a  -  b", "x" * 20]
+        mine = js("%s.map(presetName)" % json.dumps(names))
+        self.assertEqual(mine, ["shop", "cow pen", "{player}'s home", "{player}'s big house", "a - b", "x" * 20])
+        theirs = [wp.clean_presets([["w", "pin", "normal", n]])[0][3] for n in names]
+        self.assertEqual(mine, theirs)
+        self.assertEqual(wp.clean_presets([["w", "pin", "normal", n] for n in mine][:1]), [["w", "pin", "normal", "shop"]])    # and it is the same sent twice
+        self.assertEqual(js("%s.map(presetName)" % json.dumps(mine)), mine)
+        # A tab or a line break at an end is not a space to the server; what the page sends has neither.
+        for name in ("\tshop", "shop\n", self.OWNED + "home\t"):
+            sent = js("presetName(%s)" % json.dumps(name))
+            self.assertEqual(self.problem([["w", "pin", "normal", name]]), "")
+            self.assertIsNotNone(wp.clean_presets([["w", "pin", "normal", sent]]), name)
+            self.assertNotRegex(sent, r"[\t\n]")
+
+    def test_the_line_that_says_what_a_player_gets(self):
+        self.assertEqual(js("presetTry(PRESET_START[0], 'mossy_fox')"), '!save +home makes "mossy_fox\'s home": home icon, prominent.')
+        self.assertEqual(js("presetTry(['shop', 'gem', 'normal', '  corner   shop '], 'mossy_fox')"), '!save +shop makes "corner shop": gem icon, normal.')
+        self.assertEqual(js("presetTry(['den', 'home', 'normal', \"{player}'s {player}\"], 'a')"), '!save +den makes "a\'s {player}": home icon, normal.')   # only the start stands for the player
+
+    def test_only_the_owner_is_offered_the_editor(self):
+        html, css, app = read("index.html"), read("app.css"), read("app.js")
+        self.assertIn('<button class="btn" id="preBtn" type="button" data-can="waypoints.presets.set">WAYPOINT PRESETS...</button>', html)
+        self.assertIn('<form class="warnbox calm" id="preBox" novalidate data-can="waypoints.presets.set">', html)
+        self.assertIn("[data-can]:not(.can) { display: none !important; }", css)          # what hides both from everyone else
+        self.assertIn('document.querySelectorAll("[data-can]").forEach((el) => setCls(el, "can", can(el.dataset.can)));', app)
+        # Offered for a world of the settings whose presets the server sent (it sends them to the owner only).
+        self.assertIn('setDis($("preBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk && Array.isArray(w.presets)));', app)
+        form = section(html, '<form class="warnbox calm" id="preBox"', "</form>")
+        for part in ('id="preList"', 'id="preAdd" type="button"', 'id="preCount"', 'id="preTry"', '<p class="err" id="preErr" role="status"></p>',
+                     'id="preSave" type="submit"', 'id="preReset" type="button"', 'id="preCancel" type="button"'):
+            self.assertIn(part, form, part)
+        self.assertNotRegex(form, r"(?i)\son\w+=|javascript:|<script|style=")           # nothing inline: the policy allows none
+
+    def test_words_and_names_reach_the_page_as_values_and_text(self):
+        app = read("app.js")
+        block = section(app, "// Waypoint presets (owner)", '$("delConfirm").onclick')
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "cssText", ".style", "setAttribute(\"style\"", "localStorage"):
+            self.assertNotIn(banned, block)
+        self.assertNotIn("innerHTML", read("map.js"))
+        self.assertNotIn("innerHTML", read("maptools.js"))
+        # A word and a name are an input's value; an icon's and a display's names are option text.
+        self.assertIn('const e = document.createElement("input"); e.className = "inp " + cls; e.value = val; e.maxLength = max;', block)
+        self.assertIn('const o = document.createElement("option"); o.value = v; o.textContent = text; e.append(o);', block)
+        self.assertIn('e.setAttribute("aria-label", label); e.dataset.pre = i + ":" + at;', block)       # a row's number and a field's: never a word
+        self.assertIn('setText($("preName"), worldTitle(st, selected));', block)
+        self.assertIn('setText($("preErr"), bad);', block)
+        self.assertIn('setText($("preTry"),', block)
+        self.assertIn('} catch (ex) { setText($("preErr"), ex.message); }', block)                       # what the server refuses, in its words, as text
+        # Every way text gets out of this block: .value, .textContent, setText, an aria-label.
+        writes = set(re.findall(r"\.(textContent|innerText|value|className|title|placeholder|href|src|id|name|type) = ", block))
+        self.assertEqual(writes, {"textContent", "value", "className", "type"})
+        self.assertEqual(sorted(set(re.findall(r'setAttribute\("([a-z-]+)"', block))), ["aria-label", "role"])
+        # What the server sent is read as untrusted before it is edited: only lists of four strings.
+        self.assertIn("preEdit = w.presets.filter((p) => Array.isArray(p) && p.length === 4 && p.every((f) => typeof f === \"string\")).map((p) => p.slice());", block)
+        self.assertIn("(MAP_WP_ICONS[icon] || MAP_WP_ICONS.pin).forEach(", block)                        # an icon the page doesn't know is drawn as the flag
+
+    def test_saving_sends_the_whole_list_to_the_one_route(self):
+        app = read("app.js")
+        block = section(app, "// Waypoint presets (owner)", '$("delConfirm").onclick')
+        self.assertIn('st = await call("POST", "/api/world/presets", { name: selected, presets: preEdit.map((p) => [p[0], p[1], p[2], presetName(p[3])]) });', block)
+        self.assertEqual(app.count("/api/world/presets"), 1)
+        self.assertEqual(block.count('call("'), 1)                                # nothing is sent until SAVE PRESETS
+        save = section(block, '$("preBox").onsubmit', "\n};")
+        # A list with something wrong is not sent, and the box stays with what was typed.
+        self.assertLess(save.index("if (presetProblem(preEdit)) { presetsSay(); return; }"), save.index('call("POST"'))
+        self.assertLess(save.index('call("POST"'), save.index('$("preBox").classList.remove("on"); render(); wSay(st.message || "Presets saved.");'))
+        self.assertIn('$("preReset").onclick = () => { preEdit = PRESET_START.map((p) => p.slice()); paintPresets(); };', block)
+        self.assertIn('setDis($("preAdd"), preEdit.length >= PRESET_MAX);', block)
+        self.assertIn('$("preCancel").onclick = () => $("preBox").classList.remove("on");', block)
+        # The page's scripts load in this order, and the editor draws with the map's own icons only when it is opened.
+        html = read("index.html")
+        self.assertLess(html.index("/static/tools.js"), html.index("/static/app.js"))
+        self.assertIn("/static/maptools.js", html)

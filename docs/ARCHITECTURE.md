@@ -20,14 +20,15 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
   runs [`itzg/minecraft-server`](https://github.com/itzg/docker-minecraft-server) (Forge by default),
   with its data on a separate persistent **world disk** mounted at `/mnt/world`.
 - **mc-agent** (`scripts/mc-agent.py`), the VM's settings agent. It reads world and player settings
-  from the `mc-config` metadata key, applies them with fixed commands, and reports back through
+  from the `mc-config` metadata key (a copy the page pushes; the record is in the state bucket, see
+  [Where the settings live](#where-the-settings-live)), applies them with fixed commands, and reports back through
   guest attributes: `mc/state` (progress, worlds), `mc/stats` (usage), `mc/boot` (start-up
   progress), `mc/backup` (the backup change marker) and `mclog/tail` (the log viewer).
 - **mc-autooff** (`scripts/autooff.sh`): powers the VM off once the server has stopped. See
   [Auto-off in detail](#auto-off-in-detail).
 - **The start page** (`page.tf`, `functions/main.py`, `functions/static/`): a 2nd-gen Cloud Function
-  (a Cloud Run service). It serves the title-screen page and its API, starts and stops the VM, and
-  writes settings to the VM's metadata.
+  (a Cloud Run service). It serves the title-screen page and its API, starts and stops the VM,
+  keeps the record of the settings in the state bucket and pushes a copy to the VM's metadata.
 - **Firebase Hosting** (`hosting.tf`, optional): a shorter `https://<name>.web.app` address that
   passes every request to the same Cloud Run service. See
   [A shorter address](./CONFIGURATION.md#a-shorter-address-optional-firebase-hosting).
@@ -55,6 +56,7 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
 | | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
 | | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
 | `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
+| `state.tf` | `google_storage_bucket.state` + custom role | **The settings record.** Versioned, `prevent_destroy`; only the page's account can read or write it |
 | `hosting.tf` | `google_firebase_hosting_site.page` + version + release | Off by default (`hosting_site_id`): the page at `https://<name>.web.app`. Holds no files; every request goes to the page's Cloud Run service |
 | `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
 | `main.tf` | providers, GCS backend, API enablement | |
@@ -103,9 +105,11 @@ every power-off, including Spot preemption.
   attributes the agent writes (`mc/state`, `mc/stats`, `mc/boot`, and `mclog/tail` while the log
   viewer is open), read at most every 10 s in one call. READY! means the server itself answered a
   status ping. The VM never calls anything: it has no service account.
-- **Settings:** world, player and role changes go from the page to the VM as JSON in metadata
-  (`mc-config`, `mc-roles`, `mc-export`). `mc-agent` validates them again and runs fixed commands
-  (`docker compose`, `rcon-cli`).
+- **Settings:** the page saves world and player changes to `settings.json` in the state bucket
+  (the record), then pushes an exact copy to the VM as JSON in metadata (`mc-config`; requests such
+  as `mc-export` go the same way). `mc-agent` validates it again and runs fixed commands
+  (`docker compose`, `rcon-cli`). Moderators are saved in `roles.json` and never reach the VM. See
+  [Where the settings live](#where-the-settings-live).
 - **Backups:** Cloud Scheduler calls the backup function every 5 minutes; it reads the VM's change
   marker and takes, prunes or restores snapshots. The page asks the same function for list, back up
   now, restore and download, and for the saved session logs.
@@ -436,14 +440,31 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   and else none. Everyone who may see the map sees it update: fresh tiles show roughly where
   people are building and exploring, whatever `show_positions_to_friends` says. Set
   `map_live_minutes = 0` if that is not wanted.
+- **Heights.** Beside each most-detailed tile of the Overworld and the End the renderer keeps the
+  height of the top block of every column: `maptiles/<world>/<over|end>/h/<x>_<z>.png`. It is a
+  PNG of the same shape as a tile, so the same upload policy covers it and nothing new is
+  granted. Red and green hold y + 2048 (high byte, low byte); alpha is 0 where nothing is drawn.
+  The Nether has none: under its roof there is no one surface. The file is written before its
+  tile and removed with it, and a tile drawn before heights were kept is redrawn once to get
+  them. The page uses it for one thing: the Y of a pin dropped on the map
+  (`GET /api/map/height`, and again when the pin is saved; the browser never sends a Y). Like a
+  tile it is fetched only for a tile the cleaned index names and only if it is a PNG of the
+  expected size. It is then read strictly (`maps.height_at`): only the exact layout our own
+  writer makes, never past its size, and anything else counts as no height. The file is never
+  sent to a browser. The live passes upload a redrawn tile's heights to the live folder with
+  the tile; the page reads a pin's height from the folder its tile is served from, and from the
+  session's if the live one is not there. Heights have no version of their own in the index,
+  so beside a live tile they can be one pass apart from it.
 
 Map tiles are small (a few MB for a well-travelled world; the live folder can hold a second
 copy of the tiles that changed) and are not expired by a lifecycle rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
 
 [Waypoints](#waypoints) are a layer of this map (`functions/static/map.js`, the words and the
 reading of the server's answer in `maptools.js`): the browser treats the list as untrusted like
-everything else, and builds the Drop pin and Remove buttons only for someone the server says may
-use them. Not built yet (stage 2): an "Allow spoilers on the map" setting kept with each world,
+everything else, and builds the Drop pin and Remove buttons and the Icon and Display boxes only
+for someone the server says may use them. A waypoint's icon is one of 14 bitmaps of our own, 7 by
+7 like the map's other icons (`MAP_WP_ICONS` in `maptools.js`): nothing of Mojang's, and nothing
+can be uploaded, so there is no picture to check. Not built yet (stage 2): an "Allow spoilers on the map" setting kept with each world,
 and a seed-based viewer.
 
 ## Endpoints
@@ -464,10 +485,13 @@ which Firebase Hosting keeps for itself.
 | `GET /api/logs` | key + a role that may read logs | The log viewer |
 | `GET /api/backups`, `POST /api/backups/now`, `/restore`, `/export`, `/download` | key + role | Backups (through the backup function) |
 | `POST /api/world/switch`, `/create`, `/delete`, `/rename` | key + role | Worlds (written to `mc-config`) |
+| `POST /api/world/presets` | key + owner | A world's [waypoint presets](#waypoints) (written to `mc-config` with the world's settings) |
 | `POST /api/players` | key + role | Allowlist and operators |
 | `POST /api/roles` | key + owner | Add or remove moderators (`mc-roles`) |
 | `GET /api/map/waypoints` | key | The current world's [waypoints](#waypoints) (`?world=`: owner only) |
 | `POST /api/map/waypoints/add`, `/remove` | key + owner or moderator | Drop a pin; remove any waypoint |
+| `POST /api/map/waypoints/edit` | key + owner or moderator | Change any waypoint's icon and display |
+| `GET /api/map/height` | key + owner or moderator | The Y a pin dropped at `?dim=&x=&z=` would get, from the map's [heights](#world-map); null if there is none |
 
 Every request but the public ones needs the key in a header, and the page's own `Origin`. A missing
 or wrong key, or an unknown route, gets the same 404. What each role may do is the `PERMS` table;
@@ -495,26 +519,103 @@ see [Moderators](./OPERATIONS.md#moderators).
   `mc-duckdns-token` (optional, its value added by hand, never in Terraform);
   `mc-session-key` (with sign-in set up; its value stored by `scripts/session-key.sh`, never in
   Terraform).
-- **VM metadata:** `mc-config` (world and player settings from the page; Terraform ignores it),
-  `mc-defaults` (the first allowlist and ops from tfvars), `mc-roles` (moderators added on the
-  page), `mc-export` (a pending .zip upload URL), `startup-script`.
+- **State bucket** `mc-state-<random>` (private, versioned, `prevent_destroy`): `settings.json`
+  (the record of the world and player settings) and `roles.json` (moderators added on the page),
+  with up to 50 earlier versions of each. See [Where the settings live](#where-the-settings-live).
+- **VM metadata:** `mc-config` (a copy of `settings.json` the page pushes for the agent; Terraform
+  ignores it), `mc-defaults` (the first allowlist and ops from tfvars: used only to make the record
+  the first time), `mc-export` (a pending .zip upload URL), `startup-script`. `mc-roles` (moderators,
+  before the state bucket) is read once to move it into `roles.json`, then removed.
 - **VM labels:** `mc-budget-lock`, `mc-restore`.
 - **Guest attributes** (gone when the VM stops): `mc/state`, `mc/stats`, `mc/boot`, `mc/backup`,
   `mclog/tail`.
 - **Terraform state:** a private, versioned GCS bucket in the project. It contains the generated
   tokens.
 - **The browser:** `localStorage` keeps the link's key (after the full link worked once), scene
-  settings, the Minecraft name for the character and the last start-up medians; `sessionStorage`
+  settings, the Minecraft name for the character, the last start-up medians and the world map's
+  own choices (which layers are on, what is folded, "Prominent only" and the names of the waypoint
+  icons switched off; never a player's name); `sessionStorage`
   holds the key during a Google sign-in and the skins fetched in that tab. The sign-in itself is the
   `__session` cookie (24 hours).
 - **The start page** holds no data of its own beyond memory: the in-memory start cap, the last 50
-  warnings and errors, cached Google certificates, the cached session key.
+  warnings and errors, cached Google certificates, the cached session key, and the settings and
+  moderators read from the state bucket (at most 10 and 5 seconds old).
+
+### Where the settings live
+
+The VM is the most disposable thing here: replacing it (`terraform apply -replace`, a change to a
+boot-disk field, a zone move, a delete in the console) wipes its metadata. So the settings the owner
+makes on the page are recorded off the VM, in the state bucket (`state.tf`, `functions/state.py`),
+and metadata only carries a copy to the agent, which has no credentials and reads it as before.
+
+- **The record:** `settings.json` holds exactly what `mc-config` holds (worlds and their settings,
+  the current world, players and ops, the delete queue, `rev`). `roles.json` holds the moderators
+  added on the page and their history. They are separate objects so that rolling the settings back
+  can never bring back a moderator the owner removed, and the VM never needs the addresses (anything
+  in metadata can be read from inside the VM).
+- **Writes:** read the object and its generation, change it, write it with `ifGenerationMatch`
+  (the commit point), then push `mc-config` with the metadata fingerprint, retried on a fresh read
+  if the fingerprint moved. A change made from an older copy is refused with "changed somewhere
+  else" (409) and nothing is written. If the push fails after the commit, nothing is lost.
+- **Precedence and recovery:** the record wins. On every status check the page compares
+  `mc-config` with the record and pushes the record again if they differ (the VM was replaced or
+  its metadata reset, a push failed, the record was rolled back). Start does the same before it
+  boots the VM. If the record can't be read, Start goes ahead on the VM's own copy, and is refused
+  only when the VM has none. A rolled-back record gets a `rev` above the one the agent last saw, so
+  the agent applies it, and an empty delete queue (an old version may list a world restored since).
+  A push that has to be retried reads the record again first, so it never puts an older version
+  back over a newer one another copy of the page pushed.
+- **A VM nobody started from the page** (Terraform boots a replaced VM itself, or a start from the
+  console): `vm.tf` sets `mc-settings-record = "required"`, and with it the agent never falls back to
+  `mc-defaults`. A boot without `mc-config` waits for the page to push it (opening the page does)
+  and powers the VM off after 20 minutes if it doesn't come; the running agent ignores an
+  `mc-config` that disappears instead of applying the seeds. Removed players and moderators
+  therefore stay removed whatever happens to the VM, even before anyone opens the page.
+- **The stamp:** the copy carries the generation of the record it came from (`gen`; both
+  validators drop keys they don't know). A copy without it and with a `rev` at least the record's
+  was written by older page code after the record (a downgrade, or the old revision for a moment
+  during a deploy), so the record takes it instead of overwriting the change.
+- **Migration:** on the first read with no `settings.json`, the page creates it (only if still
+  absent: generation 0) from the VM's `mc-config`, or from `mc-defaults` if there is none. Likewise
+  `roles.json` from `mc-roles`, after which `mc-roles` is removed from metadata. An object that
+  exists but isn't valid is never replaced or re-seeded: the page shows the VM's copy and refuses
+  changes until it is fixed (fails closed).
+- **Not covered by snapshots:** a disk restore brings back worlds, not the settings that describe
+  them. Settings versions are kept by time, so the version from the moment of a backup can be put
+  back by hand ([OPERATIONS.md](./OPERATIONS.md#settings-where-they-live-recovery-and-rollback)).
 
 ## Waypoints
 
 What players and moderators do with them is in [OPERATIONS.md](./OPERATIONS.md#waypoints). The code
 is `functions/waypoints.py` (the page, and the JSON the map draws, described at the top of the
 file), one section of `scripts/mc-agent.py` (the game), and `waypoints.tf`.
+
+**Icon and display.** Every waypoint has an icon (one of a fixed 14) and a display (`normal` or
+`prominent`), independent of each other. A preset is a word of the world (`+home`) that fills the
+two in when a waypoint is made, and names it if no name was typed; the waypoint does not remember
+its preset. The rules are written twice and kept identical, in `functions/waypoints.py` and in the
+agent.
+
+| Stored row | Fields |
+|---|---|
+| A game waypoint (12) | `[id, name, player, dim, x, y, z, at, icon, display, auto, edited]` |
+| A pin from the page (10) | `[id, name, role, dim, x, y or null, z, at, icon, display]` |
+| Either, as stored before icons (8) | the first eight; read as icon `pin`, display `normal`, `auto` 0, `edited` 0 |
+
+- `auto` is 1 for a waypoint saved without a name. Only the plain part of its name is stored
+  ("home", "home 2", "pin"). "mossy_fox's home" is put together when it is shown, and only for
+  someone who may see who made it (`waypoints.shown_name`).
+- `edited` is the time of the last change from the page that the agent wrote into the row (0: none).
+- An old row is rewritten in the long form the next time the agent saves the world's list. Nothing
+  has to be migrated by hand.
+
+**Presets** are kept with each world's settings (`presets` in `mc-config`: `[[word, icon,
+display, name]]`), so they need no new storage and no new grant, and the agent reads them from
+the settings it already reads. None stored means the seven every world starts with. A list is
+checked whole on the page and again by the agent (a word is `[a-z0-9]{1,12}`, not `big` or
+`normal`, no word twice; a known icon and display; a name of at most 20 valid characters after
+an optional `{player}'s `; at most 12): one that fails is refused, never repaired, and the agent
+then uses the starting seven. Only the owner may set them (`waypoints.presets.set`).
 
 **Three stored objects, one writer each.** The VM has no service account, so it can't write to the
 bucket, and the page must answer while the VM is off.
@@ -523,7 +624,7 @@ bucket, and the page must answer while the VM is off.
 |---|---|---|
 | `/mnt/world/mc-waypoints/<world>.json` on the world disk: the game's list | `mc-agent` | the agent, which publishes the current world's list in guest attribute `mc/waypoints` (it rides in the page's one guest read per 10 s) |
 | `maps/<world>/waypoints-game.json` in the exports bucket: a copy of that attribute | the backup function, in the every-minute job that already saves the log tail (one more guest read a minute) | the page, while the VM is off |
-| `maps/<world>/waypoints-page.json`: the page's pins, and the removals made on the page | the page | the page |
+| `maps/<world>/waypoints-page.json`: the page's pins, and the removals (`gone`) and icon and display changes (`edits`) made on the page to game waypoints | the page | the page |
 
 With one writer per object nothing is merged on write, so there is no lost update; the page merges
 on read. The page tells the agent what was removed, and how many pins count toward the world limit,
@@ -531,6 +632,16 @@ in the VM's own metadata (key `mc-waypoints`, written only by the page through t
 `set_metadata_key` as `mc-config`; Terraform ignores it). If that write fails, or more than 200
 removals are waiting, a later read of the list brings the key up to date (at most once a minute).
 The limits reach the agent in metadata `mc-waypoint-limits`, set by Terraform.
+
+**A change made on the page to a game waypoint.** The agent stays the only writer of the game's
+list, so the page does not touch the row. It keeps the change in its own file (`edits`:
+`{id: [icon, display, when]}`), shows it at once, and hands it to the agent in the same metadata
+key (`set`: `[[id, icon, display, when]]`, at most 200 a world at a time). The agent writes a
+change into the row only if its `when` is later than the row's `edited`, and stamps the row with
+it. So each change is applied once: what the maker does afterwards with `!wp` is not undone when
+the agent reads the same key again. The page gives every change a `when` later than the row's
+stamp and than the change it replaces, and forgets a change once the row's stamp has reached it or
+the waypoint is gone. A pin is the page's own and is changed in place.
 
 **What is granted** (`waypoints.tf`; conditions on the object name's start *and* end; no list):
 
@@ -543,19 +654,27 @@ The limits reach the agent in metadata `mc-waypoint-limits`, set by Terraform.
 **What is trusted, and what isn't**
 
 - **Chat.** A log line counts only when the whole line is the game's own chat line by a player and
-  starts with one of the three commands: vanilla's line, or Forge's from exactly the server's logger
+  starts with one of the five commands (`!save`, `!home`, `!wp`, `!unsave`, `!waypoints`): vanilla's line, or Forge's from exactly the server's logger
   (`net.minecraft.server.MinecraftServer`). Paper's and Fabric's line shapes are not accepted, so
   the commands do nothing on those server types. A line from any other logger never counts, so a
   mod that copies text into the log under its own name can't speak for a player; `/me`, `/say` and
   a message that merely contains a command don't match either. The sender must be on the page's
-  allowlist, and for `!unsave` the server must confirm they are online.
+  allowlist, and for `!unsave` and `!wp` the server must confirm they are online.
   What this does not stop: a mod that makes the *server itself* write `<name> text` on that logger,
   such as a chat bridge relaying outside messages in exactly that form, or a nickname mod. Such a
   line is indistinguishable from chat, so it can act as that player if they are allowed and (for
-  `!unsave`, and in effect for `!save`) online. The advice for owners is in
+  `!unsave` and `!wp`, and in effect for `!save`) online. The advice for owners is in
   [OPERATIONS.md](./OPERATIONS.md#waypoints).
 - **Names.** A waypoint's name must pass the rule (1-24 plain characters) before anything is done
-  with it, and is never echoed back when it doesn't.
+  with it, and is never echoed back when it doesn't. A `+` is not one of those characters.
+- **Options.** What follows the command is split at single spaces. A part that starts with `+`
+  is an option: the rest of it, in small letters, must be a whole word of `[a-z0-9]{1,12}`, or the
+  line does nothing and the answer does not repeat it. A word is only ever looked up in three
+  fixed places, in this order: the world's presets, the 14 icon names, the two displays (`big`,
+  `normal`). One that is in none of them saves and changes nothing; the answer names it ("There is
+  no +boat", which by then is known to be at most 12 small letters and digits) and lists the valid
+  ones. An option is never part of a file name, and reaches the console only inside that answer,
+  as JSON made by the encoder.
 - **The console.** The only commands sent are `data get entity <name> Pos|Dimension` and
   `tellraw <name> <json>`, as argument lists without a shell, with a name that passed the
   allowlist's name rule and JSON made by an encoder. The console's answers are matched whole and
@@ -563,10 +682,16 @@ The limits reach the agent in metadata `mc-waypoint-limits`, set by Terraform.
 - **The VM.** The page cleans the VM's list row by row, never lets it touch another world's copy,
   and ignores a list dated in the future. Anything on the VM can still publish a wrong list for the
   *current* world, as with `mc/state`.
-- **The browser.** The role is checked on every request (`waypoints.add`, `waypoints.remove` in
-  `PERMS`); friends only read. Who saved a waypoint is a player's name, so friends get it only when
-  `show_online_names_to_friends` is on. A pin stores the role, never an address. Names are returned
-  for the map to write with `textContent`.
+- **The browser.** The role is checked on every request (`waypoints.add`, `waypoints.remove`,
+  `waypoints.edit` and, for the owner alone, `waypoints.presets.set` in `PERMS`); friends only
+  read. An icon and a display sent by the browser must be one of the fixed values, and a pin's Y
+  is never taken from the browser. Who saved a waypoint is a player's name, so friends get it only
+  when `show_online_names_to_friends` is on. While it is off a friend is also sent no waypoint
+  whose icon is `home`, whoever made it, whatever it is called and whether the icon came from the
+  game or from a change on the page not yet written into the row (a home says where somebody
+  lives), and a waypoint saved without a name reaches them as its plain part only. A pin stores
+  the role, never an address. Names, and a preset's word and name, are put on the page with
+  `textContent` or as the value of an input.
 - **One instance.** The page file is changed under an in-process lock, which relies on the page
   running as one instance (`page.tf`), as its other in-memory state does.
 
@@ -762,11 +887,13 @@ anything made before the world's `created` time, including the old world's entry
   - The agent's new commands are fixed too: `save-off`, `save-all flush`, `save-on`.
 - **Least privilege.**
   - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
-    setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (world and player
-    settings) and getGuestAttributes (the VM's progress report).
+    setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (the copy of the world and
+    player settings) and getGuestAttributes (the VM's progress report). On the state bucket only, it
+    has objects get, create, delete (replacing an object needs delete; versioning keeps the
+    replaced one) and list (so a missing object is a 404, not a 403): nothing on any other bucket. The VM gets nothing new.
   - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
     whoever controls the start page's service account can effectively run code as root on the VM.
-    The page only ever rewrites its own `mc-config` key (with the metadata fingerprint, so it never
+    The page only ever rewrites its own keys such as `mc-config` (with the metadata fingerprint, so it never
     overwrites a concurrent change), the VM has no service account to escalate further, and the
     budget is the backstop. Treat the page's identity, its source and Terraform state as VM-admin.
   - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
@@ -783,7 +910,7 @@ anything made before the world's `created` time, including the old world's entry
     `enable-status=false` the server would never auto-stop.
   - RCON runs only inside the container. Its port is never published by Docker or opened in the firewall.
   - **World and player settings** go from the page to the VM as JSON in the `mc-config` metadata
-    key. On the VM, `mc-agent` ([scripts/mc-agent.py](../scripts/mc-agent.py)) validates everything again with the same rules
+    key (a copy of the record in the state bucket). On the VM, `mc-agent` ([scripts/mc-agent.py](../scripts/mc-agent.py)) validates everything again with the same rules
     (a test checks they match) and only ever runs fixed commands without a shell: `docker compose
     stop/up` and `rcon-cli` with `say`, `whitelist add/remove`, `op` or `deop`. It deletes only a
     real world folder (with `level.dat`, not a symlink, not a server folder like `config` or `mods`)
