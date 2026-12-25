@@ -29,7 +29,7 @@ jobs:
         run: |
           bash -n scripts/build-seedmap-wasm.sh scripts/seedmap/make-golden.sh
           python3 -m py_compile tests/browser/seed_server.py
-          for f in functions/static/seed.js functions/static/seedmap/engine.js functions/static/seedmap/client.js functions/static/seedmap/worker.js tests/browser/seed.mjs; do node --check "$f"; done
+          for f in functions/static/seed.js functions/static/mapview.js functions/static/seedmap/engine.js functions/static/seedmap/client.js functions/static/seedmap/worker.js tests/browser/seed.mjs; do node --check "$f"; done
       - name: Engine tests (the WebAssembly build against the native reference)
         run: python3 -m unittest discover -s tests -p 'test_seedmap.py' -v
       - name: Seed viewer in headless Chrome

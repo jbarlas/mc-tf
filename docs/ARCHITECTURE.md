@@ -221,8 +221,8 @@ every request and always backs the current disk up before replacing it.
 **WORLD MAP** on the title screen shows the current world from above: the terrain people have
 explored, world spawn, the Nether portals people built, and (if you allow it) where the online
 players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
-scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 16 pixels a block in; the same
-handling as the seed viewer, `functions/static/mapview.js`); click a marker or any point to measure to it. The distance sign also
+scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 16 pixels a block in; one
+handling shared with the seed viewer, `functions/static/mapview.js`); click a marker or any point to measure to it. The distance sign also
 says how far that is through the Nether (or, from the Nether, in the Overworld).
 
 - **What is on it.** Only what a player could already know by having been there. Terrain is

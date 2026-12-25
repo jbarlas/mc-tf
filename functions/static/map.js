@@ -21,6 +21,7 @@
   const on = new Set(prefs.on);
   let map = null, why = "", world = null, loadedAt = 0, loading = false;
   let dim = "over", s = 1, cx = 0, cz = 0, placed = {};      // placed: dimensions already centred
+  let view = null;                                             // the shared pan and zoom (mapview.js), wired below
   let origin = null, chose = false, point = null, target = null, hover = null;
   let W = 0, H = 0, dpr = 1, queued = false;
   const tiles = new Map(), waiting = [];                       // key -> {bmp, state}
@@ -146,7 +147,7 @@
     });
   }
   function setDim(d) {
-    dim = d; target = null; point = null; hover = null;
+    dim = d; target = null; point = null; hover = null; if (view) view.stop();
     if (!placed[d]) { const c = mapCenter(map, d); cx = c.x; cz = c.z; s = 1; remember(); }
     else { cx = placed[d].cx; cz = placed[d].cz; s = placed[d].s; }
     paintDims(); paintMenu(); chrome(); draw();
@@ -291,7 +292,7 @@
               get s() { return s; }, set s(n) { s = n; }, get W() { return W; }, get H() { return H; } };
   const blockAt = (q) => ({ x: Math.floor(cx + (q.px - W / 2) / s), z: Math.floor(cz + (q.pz - H / 2) / s) });
   function chrome() { setDis($("mmIn"), s >= MAP_MAX_S); setDis($("mmOut"), s <= MAP_MIN_S); }
-  const view = mapView(canvas, {
+  view = mapView(canvas, {
     v: V, min: MAP_MIN_S, max: MAP_MAX_S, edge: 30000000,
     changed() { remember(); chrome(); draw(); },
     hover(p) { hover = p; paintCoords(); },

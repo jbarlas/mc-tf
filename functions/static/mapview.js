@@ -1,30 +1,43 @@
 "use strict";
-// Moving about a map canvas: drag, wheel, pinch, the +/- buttons and the keyboard. One module, so
-// every map on the site feels the same. The handling and its numbers are the seed viewer's
-// (seed.js), taken as they are: the zoom is continuous (no steps, no easing), the wheel moves it
-// by exp(-deltaY * 0.0022) with one event capped at 400 px, a pinch scales from where it began,
-// and the spot under the pointer (or between the fingers) stays where it is.
+// Moving about a map canvas: drag, wheel, pinch, the +/- buttons and the keyboard. One module, used
+// by the world map (map.js) and the seed viewer (seed.js), so both feel the same. The handling and
+// its numbers began in the seed viewer and are as they were there: what the wheel and the trackpad
+// ask for is added up (a little per notch or per swipe) and paid out a few percent a frame, about
+// the pointer, so the map glides and never jumps; a pinch scales from where it began; the buttons
+// and keys go one whole level.
 //
-// The two pure functions are tested with node (tests/test_mapui.py).
+// The pure functions are tested with node (tests/test_mapui.py).
 
-const MAPVIEW_WHEEL = 0.0022, MAPVIEW_WHEEL_MOST = 400, MAPVIEW_KEY_PAN = 48, MAPVIEW_DRAG = 4;
+const MAPVIEW_KEY_PAN = 48, MAPVIEW_DRAG = 4;
+const MAPVIEW_ASK = 0.0016, MAPVIEW_ASK_PINCH = 0.008, MAPVIEW_ASK_MOST = 0.2;   // per wheel event (natural log of the scale)
+const MAPVIEW_OWED_MOST = 0.7, MAPVIEW_FRAME = 0.07, MAPVIEW_DONE = 0.002;       // 0.7 is one level (ln 2); a frame pays 7 % at most
 
-// The scale after one wheel event (deltaMode 1 counts lines, 2 pages).
-function mapWheelScale(s, deltaY, deltaMode) {
-  const px = deltaY * (deltaMode === 1 ? 33 : deltaMode === 2 ? 400 : 1);
-  if (!Number.isFinite(px)) return s;
-  return s * Math.exp(-Math.max(-MAPVIEW_WHEEL_MOST, Math.min(MAPVIEW_WHEEL_MOST, px)) * MAPVIEW_WHEEL);
+// What one wheel event asks for, as a change of ln(scale). A trackpad pinch arrives as a wheel with
+// Ctrl held and small numbers; a wheel notch is about 100. (deltaMode 1 counts lines, 2 pages.)
+function mapWheelAsk(deltaY, deltaMode, ctrlKey) {
+  const px = -deltaY * (deltaMode === 1 ? 33 : deltaMode === 2 ? 400 : 1) * (ctrlKey ? MAPVIEW_ASK_PINCH : MAPVIEW_ASK);
+  return Number.isFinite(px) ? Math.max(-MAPVIEW_ASK_MOST, Math.min(MAPVIEW_ASK_MOST, px)) : 0;
 }
-// The +/- buttons and keys: the whole level (a power of two) next to the nearest one.
-function mapZoomStep(s, dir) { return Math.pow(2, Math.round(Math.log2(s)) + dir); }
+// What is owed after another ask (never more than a level).
+function mapGlideOwed(left, ask) { return Math.max(-MAPVIEW_OWED_MOST, Math.min(MAPVIEW_OWED_MOST, left + ask)); }
+// One frame of the glide: [the step paid now, what is still owed].
+function mapGlideStep(left) {
+  const step = Math.max(-MAPVIEW_FRAME, Math.min(MAPVIEW_FRAME, left));
+  return [step, Math.abs(left - step) < MAPVIEW_DONE ? 0 : left - step];
+}
+// The +/- buttons and keys: one level, to the next whole one (never a level and a half from in between).
+function mapZoomStep(s, dir) { const l = Math.log2(s); return Math.pow(2, dir > 0 ? Math.floor(l + 0.01) + 1 : Math.ceil(l - 0.01) - 1); }
 
 // mapView(canvas, o) wires a canvas up. `o.v` is the view, read and written here:
 //   { cx, cz, s, W, H }   the block at the middle, screen pixels a block, the canvas size in CSS pixels
 // o.min, o.max: the limits of s.  o.edge: how far from 0 the middle may go.
-// o.changed(): the view moved (redraw).  o.hover(point or null): the block under the mouse.
-// o.pick(px, py): a press that did not move.  o.key(e): another key; true if it was used.
-// o.keys(on): the keyboard (true) or the pointer (false) is moving the map now.
-// Returns { zoomTo(s, px, py), zoomStep(dir), moveTo(cx, cz) }.
+// o.changed(zoomed): the view moved (redraw); `zoomed` when the scale changed.
+// o.hover(point or null): the block under the mouse.  o.pick(px, py): a press that did not move.
+// o.keys(on, left): the keyboard (true) or the pointer (false) is moving the map now; `left`
+//   when it is because the canvas lost the keyboard.
+// o.key(e): any other key (after o.keys(true)); true if it was used (its default is then prevented).
+// Returns { zoomTo(s, px, py), zoomStep(dir), moveTo(cx, cz), stop() }; stop() ends a wheel glide
+// (call it when the view is changed from outside, such as on another dimension).
 function mapView(cv, o) {
   const v = o.v, clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   const toWorld = (px, py) => [v.cx + (px - v.W / 2) / v.s, v.cz + (py - v.H / 2) / v.s];
@@ -33,15 +46,32 @@ function mapView(cv, o) {
     s = clamp(s, o.min, o.max); if (s === v.s) return;
     const w = toWorld(px, py);                                   // the spot under the pointer stays where it is
     v.s = s; moveTo(w[0] - (px - v.W / 2) / s, w[1] - (py - v.H / 2) / s);
-    o.changed();
+    o.changed(true);
   }
-  function zoomStep(dir) { zoomTo(mapZoomStep(v.s, dir), v.W / 2, v.H / 2); }
+  function zoomStep(dir) { stop(); zoomTo(mapZoomStep(v.s, dir), v.W / 2, v.H / 2); }
+  const glide = { left: 0, px: 0, py: 0, frame: 0 };
+  const still = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+  function stop() { glide.left = 0; }        // a press, a pinch, a button or another dimension ends a glide
+  function wheelZoom(e, px, py) {
+    const ask = mapWheelAsk(e.deltaY, e.deltaMode, e.ctrlKey);
+    if (still.matches) { stop(); zoomTo(v.s * Math.exp(ask), px, py); return; }   // asked for less motion: the same step, at once
+    glide.left = mapGlideOwed(glide.left, ask); glide.px = px; glide.py = py;
+    if (!glide.frame) glide.frame = requestAnimationFrame(glideOn);
+  }
+  function glideOn() {
+    glide.frame = 0;
+    const g = mapGlideStep(glide.left), before = v.s;
+    glide.left = g[1];
+    zoomTo(v.s * Math.exp(g[0]), glide.px, glide.py);
+    if (v.s === before) glide.left = 0;                                                // at the end of the range
+    if (glide.left) glide.frame = requestAnimationFrame(glideOn);
+  }
 
   // one finger or the mouse drags; two fingers pinch; a press that does not move is a click
   const down = new Map(); let drag = null, pinch = null;
   function pos(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
   cv.addEventListener("pointerdown", (e) => {
-    const p = pos(e); down.set(e.pointerId, p); o.keys(false);
+    const p = pos(e); down.set(e.pointerId, p); o.keys(false); stop();
     try { cv.setPointerCapture(e.pointerId); } catch (_) { /* a pointer that is already gone */ }
     if (down.size === 1) drag = { x: p[0], y: p[1], cx: v.cx, cz: v.cz, moved: false };
     else if (down.size === 2) { const q = Array.from(down.values()); pinch = { d: Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) || 1, s: v.s }; if (drag) drag.moved = true; }
@@ -55,7 +85,7 @@ function mapView(cv, o) {
     } else if (drag && down.size === 1) {
       const dx = p[0] - drag.x, dy = p[1] - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > MAPVIEW_DRAG) drag.moved = true;
-      if (drag.moved) { moveTo(drag.cx - dx / v.s, drag.cz - dy / v.s); o.changed(); }
+      if (drag.moved) { moveTo(drag.cx - dx / v.s, drag.cz - dy / v.s); o.changed(false); }
     } else if (e.pointerType === "mouse") { const w = toWorld(p[0], p[1]); o.keys(false); o.hover({ x: Math.round(w[0]), z: Math.round(w[1]) }); }
   });
   function up(e) {
@@ -71,18 +101,18 @@ function mapView(cv, o) {
   cv.addEventListener("pointerleave", () => o.hover(null));
   cv.addEventListener("wheel", (e) => {
     e.preventDefault();
-    const p = pos(e);
-    zoomTo(mapWheelScale(v.s, e.deltaY, e.deltaMode), p[0], p[1]);
+    const p = pos(e); wheelZoom(e, p[0], p[1]);
   }, { passive: false });
   cv.addEventListener("keydown", (e) => {
     const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    if (k) { e.preventDefault(); o.keys(true); moveTo(v.cx + k[0] * MAPVIEW_KEY_PAN / v.s, v.cz + k[1] * MAPVIEW_KEY_PAN / v.s); o.changed(); }
-    else if (e.key === "+" || e.key === "=") { e.preventDefault(); o.keys(true); zoomStep(1); }
-    else if (e.key === "-" || e.key === "_") { e.preventDefault(); o.keys(true); zoomStep(-1); }
-    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.keys(true); o.pick(v.W / 2, v.H / 2); }
+    o.keys(true);
+    if (k) { e.preventDefault(); moveTo(v.cx + k[0] * MAPVIEW_KEY_PAN / v.s, v.cz + k[1] * MAPVIEW_KEY_PAN / v.s); o.changed(false); }
+    else if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomStep(1); }
+    else if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomStep(-1); }
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.pick(v.W / 2, v.H / 2); }
     else if (o.key(e)) e.preventDefault();
   });
-  cv.addEventListener("blur", () => o.keys(false));
-  return { zoomTo, zoomStep, moveTo };
+  cv.addEventListener("blur", () => o.keys(false, true));
+  return { zoomTo, zoomStep, moveTo, stop };
 }

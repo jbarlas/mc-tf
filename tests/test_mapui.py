@@ -107,25 +107,39 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("mapTilesInView(5000, -5000, 0.25, 800, 800, 2)"), {"size": 2048, "x0": 1, "x1": 3, "z0": -4, "z1": -2})
 
     def test_zoom_is_the_seed_viewers(self):
-        # Continuous, by exp(-deltaY * 0.0022); one event counts for 400 px at most; lines and pages scaled.
-        w = lambda *a: run("mapWheelScale(%s)" % ", ".join(json.dumps(x) for x in a))
-        self.assertAlmostEqual(w(1, -100, 0), 1.2461, places=3)        # a mouse wheel notch in: about a quarter more
-        self.assertAlmostEqual(w(1, 100, 0), 0.8025, places=3)
-        self.assertAlmostEqual(w(2, -4, 0), 2 * 1.00884, places=3)     # one small trackpad event: under 1 %
-        self.assertAlmostEqual(w(1, -3, 1), w(1, -99, 0), places=9)    # lines
-        self.assertAlmostEqual(w(1, -1, 2), w(1, -400, 0), places=9)   # pages
-        self.assertAlmostEqual(w(1, -100000, 0), w(1, -400, 0), places=9)   # capped
-        self.assertAlmostEqual(w(1, 100000, 0), w(1, 400, 0), places=9)
-        self.assertLess(w(1, -400, 0), 2.5)                            # the most one event can do
-        self.assertEqual(run("[mapWheelScale(3, NaN, 0), mapWheelScale(3, 0, 0)]"), [3, 3])
-        # Forty small trackpad events are a gentle zoom, not forty levels.
-        self.assertLess(run("Array.from({length: 40}).reduce((s) => mapWheelScale(s, -4, 0), 1)"), 1.5)
-        # +/- : the whole level next to the nearest one.
-        self.assertEqual(run("[mapZoomStep(1, 1), mapZoomStep(1, -1), mapZoomStep(1.3, 1), mapZoomStep(1.5, -1), mapZoomStep(0.3, 1), mapZoomStep(11, 1)]"),
-                         [2, 0.5, 2, 1, 0.5, 16])
-        self.assertEqual(run("[MAPVIEW_WHEEL, MAPVIEW_WHEEL_MOST, MAPVIEW_KEY_PAN, MAPVIEW_DRAG]"), [0.0022, 400, 48, 4])
+        # What the wheel asks for is added up and paid out a few percent a frame (mapview.js).
+        ask = lambda *a: run("mapWheelAsk(%s)" % ", ".join(json.dumps(x) for x in a))
+        self.assertAlmostEqual(ask(-100, 0, False), 0.16)              # a wheel notch in: about 17 % in the end
+        self.assertAlmostEqual(ask(100, 0, False), -0.16)
+        self.assertAlmostEqual(ask(-6, 0, True), 0.048)                # a trackpad pinch: Ctrl held, small numbers
+        self.assertAlmostEqual(ask(-3, 1, False), ask(-99, 0, False))  # lines
+        self.assertEqual([ask(-100000, 0, False), ask(100000, 0, False), ask(-1, 2, False)], [0.2, -0.2, 0.2])   # capped; pages
+        self.assertEqual(run("[mapWheelAsk(NaN, 0, false), mapWheelAsk(0, 0, false)]"), [0, 0])
+        # Never more than a level owed, however hard the wheel is spun.
+        self.assertEqual(run("Array.from({length: 12}).reduce((left) => mapGlideOwed(left, mapWheelAsk(-400, 0, false)), 0)"), 0.7)
+        self.assertEqual(run("mapGlideOwed(-0.65, -0.2)"), -0.7)
+        # A frame pays 7 % at most; the last crumb is dropped.
+        self.assertEqual(run("[mapGlideStep(0.7), mapGlideStep(-0.7), mapGlideStep(0.05), mapGlideStep(0.0715)].map((g) => g.map((n) => +n.toFixed(9)))"),
+                         [[0.07, 0.63], [-0.07, -0.63], [0.05, 0], [0.07, 0]])
+        total = run("(() => { let left = 0.16, s = 1, n = 0; while (left) { const g = mapGlideStep(left); left = g[1]; s *= Math.exp(g[0]); n++; } return [s, n]; })()")
+        self.assertAlmostEqual(total[0], 1.1735, places=3)
+        self.assertEqual(total[1], 3)
+        # +/- : one level, to the next whole one (never a level and a half from in between).
+        self.assertEqual(run("[mapZoomStep(1, 1), mapZoomStep(1, -1), mapZoomStep(1.3, 1), mapZoomStep(1.5, -1), mapZoomStep(0.3, 1), mapZoomStep(11, 1), mapZoomStep(1.9, -1), mapZoomStep(2.000001, -1)]"),
+                         [2, 0.5, 2, 1, 0.5, 16, 1, 1])
+        self.assertEqual(run("[MAPVIEW_ASK, MAPVIEW_ASK_PINCH, MAPVIEW_ASK_MOST, MAPVIEW_OWED_MOST, MAPVIEW_FRAME, MAPVIEW_KEY_PAN, MAPVIEW_DRAG]"),
+                         [0.0016, 0.008, 0.2, 0.7, 0.07, 48, 4])
         # Zooming in goes well past one pixel a block; out as far as before.
         self.assertEqual(run("[MAP_MIN_S, MAP_MAX_S]"), [0.125, 16])
+
+    def test_both_maps_use_the_one_module(self):
+        seed, html = code(read("seed.js")), read("seed.html")
+        self.assertIn("view = mapView(cv, {", seed)
+        self.assertIn("if (view) view.stop();", seed)
+        self.assertIn("if (view) view.stop();", code(read("map.js")))
+        self.assertLess(html.index("/static/mapview.js"), html.index("/static/seed.js"))
+        for own in ('"wheel"', '"pointerdown"', '"pointermove"', '"keydown"', "requestAnimationFrame(glideOn)", "Arrow"):
+            self.assertFalse(own in seed, own)
 
     def test_measure_from_offers_only_starts_that_have_a_place_here(self):
         # (review) A start with no place in this dimension made every click do nothing.
@@ -288,7 +302,7 @@ class Screen(unittest.TestCase):
 
     def test_moving_about_is_the_shared_module(self):
         view = code(read("mapview.js"))
-        self.assertIn("const view = mapView(canvas, {", self.js)
+        self.assertIn("view = mapView(canvas, {", self.js)
         self.assertIn('$("mmIn").onclick = () => view.zoomStep(1); $("mmOut").onclick = () => view.zoomStep(-1);', self.js)
         self.assertIn('setDis($("mmIn"), s >= MAP_MAX_S); setDis($("mmOut"), s <= MAP_MIN_S);', self.js)
         # map.js listens to no pointer, wheel or key itself: one handling for every map.
@@ -296,12 +310,18 @@ class Screen(unittest.TestCase):
             self.assertFalse(own in self.js, own)
             self.assertIn(own, view)
         # The seed viewer's handling, as it is there.
-        for line in ("zoomTo(mapWheelScale(v.s, e.deltaY, e.deltaMode), p[0], p[1]);",
+        for line in ("const p = pos(e); wheelZoom(e, p[0], p[1]);",
+                     "const ask = mapWheelAsk(e.deltaY, e.deltaMode, e.ctrlKey);",
+                     "glide.left = mapGlideOwed(glide.left, ask); glide.px = px; glide.py = py;",
+                     "zoomTo(v.s * Math.exp(g[0]), glide.px, glide.py);",
                      "pinch = { d: Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) || 1, s: v.s }",
                      "zoomTo(pinch.s * Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) / pinch.d, (q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2);",
                      "if (Math.abs(dx) + Math.abs(dy) > MAPVIEW_DRAG) drag.moved = true;",
                      "moveTo(v.cx + k[0] * MAPVIEW_KEY_PAN / v.s, v.cz + k[1] * MAPVIEW_KEY_PAN / v.s)",
-                     "function zoomStep(dir) { zoomTo(mapZoomStep(v.s, dir), v.W / 2, v.H / 2); }",
+                     "function zoomStep(dir) { stop(); zoomTo(mapZoomStep(v.s, dir), v.W / 2, v.H / 2); }",
+                     # a press ends a glide; so does another dimension; less motion asked for: no glide
+                     "const p = pos(e); down.set(e.pointerId, p); o.keys(false); stop();",
+                     "if (still.matches) { stop(); zoomTo(v.s * Math.exp(ask), px, py); return; }",
                      '{ passive: false }', "e.preventDefault();"):
             self.assertIn(line, view, line)
         for banned in ("innerHTML", "eval(", "fetch(", "localStorage"):
