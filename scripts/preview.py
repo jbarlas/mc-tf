@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Click through the page on this machine, with the cloud faked.
 
-    python3 scripts/preview.py [port]      (default 8803)
+    python3 scripts/preview.py [port] [--map DIR]     (default port 8803)
     open http://localhost:8803/__preview   (the switches: who you are, what the server is doing)
 
 It serves the real page (functions/main.py and functions/static) the way the unit tests do
@@ -15,14 +15,19 @@ What is faked, and how it differs from the real thing:
   - who you are: picked on /__preview (friend, moderator, owner), not by Google sign-in;
   - the VM: START takes about 8 seconds, then Minecraft "answers"; STOP takes about 5;
   - a .zip download ends at a storage.googleapis.com link that doesn't exist;
-  - backups: a fixed list; BACK UP NOW and RESTORE answer "ok" and change nothing.
+  - backups: a fixed list; BACK UP NOW and RESTORE answer "ok" and change nothing;
+  - the world map: made up (a few flat-colour tiles, a spawn, portals, beds), or a folder that
+    scripts/mc-map/mc-map.py rendered (--map DIR); with two players online, their places are
+    made up too. "resting" is the server stopped by itself while the VM draws the map.
 """
 import html
 import json
 import os
+import struct
 import sys
 import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,14 +40,16 @@ import helpers  # noqa: E402
 from helpers import FakeCompute, FakeRequest, id_token, load_main  # noqa: E402
 import dev_server  # noqa: E402  (made-up skins and a fake Mojang)
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8803
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8803
+MAP_DIR = sys.argv[sys.argv.index("--map") + 1] if "--map" in sys.argv[:-1] else None   # a rendered map; else an invented one
 KEY = helpers.PAGE_KEY
 START_SECONDS, STOP_SECONDS, ZIP_SECONDS = 8, 5, 6
 
 MOD2 = "mod2@example.com"
 main = load_main(MODERATOR_EMAILS=helpers.MOD_EMAIL + "," + MOD2, OWNER_MINECRAFT_NAME="OwnerName",
                  BACKUP_URL="http://backup.invalid", EXPORT_BUCKET="preview", PAGE_SA="preview@example.iam.gserviceaccount.com",
-                 PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}")
+                 PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}",
+                 SHOW_POSITIONS_TO_FRIENDS=os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false"))
 main.skin._default_fetch = dev_server.fake_fetch
 main.skin.IP_RATE_PER_MIN = main.skin.IP_LOOKUPS_PER_MIN = 100000
 main.dns_tick = lambda target: None
@@ -59,10 +66,77 @@ PLAYERS = [{"name": "OwnerName", "op": True}, {"name": "BlockFan_42", "op": Fals
 BACKUPS = [{"name": "mc-world-20261224-090000-hourly", "at": NOW - 3600, "reason": "hourly", "world": "world", "mb": 2210, "live": True, "ready": True},
            {"name": "mc-world-20261223-231500-shutdown", "at": NOW - 40000, "reason": "shutdown", "world": "world", "mb": 2190, "live": False, "ready": True}]
 
-S = {"who": "owner", "online": 0, "since": 0.0, "made": {"world": 1840, "creative-build": 312, "hardcore-2026": 96},
+POSITIONS = [{"name": "OwnerName", "dim": "over", "x": 40, "y": 70, "z": -60},
+             {"name": "BlockFan_42", "dim": "nether", "x": 20, "y": 60, "z": 30}]
+S = {"who": "owner", "rest": False, "online": 0, "since": 0.0, "made": {"world": 1840, "creative-build": 312, "hardcore-2026": 96},
      "zip": None, "copied": False}   # copied: a folder "copied in by hand" takes the next new world's name
 LOCK = threading.Lock()
 fake = None
+
+
+def _png(colour_at):
+    """A 512x512 RGBA tile of 16x16-block squares; colour_at(i, j) -> (r, g, b, a) for square i, j."""
+    rows = []
+    for j in range(32):
+        row = b"\x00" + b"".join(bytes(colour_at(i, j)) * 16 for i in range(32))
+        rows.append(row * 16)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b""))
+
+
+def invented_map():
+    """{object name under maptiles/<world>/: bytes}: a made-up map, enough to try every control."""
+    def land(tx, tz, dim):
+        def colour(i, j):
+            x, z = tx * 32 + i, tz * 32 + j
+            h = (x * 73856093 ^ z * 19349663 ^ (x // 5) * 83492791 ^ (z // 7) * 2654435761) & 0xFFFF
+            if dim == "nether":
+                return (217, 112, 42, 255) if h % 9 == 0 else (110 - h % 12, 42, 42, 255)
+            if dim == "end":
+                return (219, 222, 158, 255) if x * x + z * z < 500 else (0, 0, 0, 0)
+            if (x - 6) ** 2 + (z + 9) ** 2 < 60 or h % 31 == 0:
+                return (52, 84, 171, 255)
+            if x * x + z * z > 2300:
+                return (0, 0, 0, 0)                  # not explored: nothing drawn
+            return (95 + h % 22, 150 + h % 25, 62, 255)
+        return _png(colour)
+    files, index = {}, {}
+    for dim in ("over", "nether", "end"):
+        index[dim] = {"at": int(time.time()) - 7200, "tiles": {str(lv): {} for lv in range(4)}}
+        for tx in (-1, 0):
+            for tz in (-1, 0):
+                data = land(tx, tz, dim)
+                files[f"{dim}/0/{tx}_{tz}.png"] = data
+                index[dim]["tiles"]["0"][f"{tx}_{tz}"] = zlib.crc32(data)
+    files["map.json"] = json.dumps({"v": 1, "at": int(time.time()) - 7200, "left": 0, "dims": index}).encode()
+    files["markers.json"] = json.dumps({
+        "v": 1, "at": int(time.time()) - 7200, "spawn": {"x": 8, "y": 64, "z": -24},
+        "over": {"portals": [[100, 64, 200], [-300, 70, 40]], "beds": [[104, 64, 201], [-60, 66, 90]]},
+        "nether": {"portals": [[12, 41, 25]], "beds": []}, "end": {"portals": [], "beds": []}}).encode()
+    return files
+
+
+INVENTED = None if MAP_DIR else invented_map()
+
+
+def bucket(name, limit):
+    """The map's files, as the page reads them from the bucket (the one world that has a map: "world")."""
+    rel = name[len("maptiles/world/"):] if name.startswith("maptiles/world/") else None
+    if rel is None or ".." in rel:
+        return None
+    if INVENTED is not None:
+        return INVENTED.get(rel)
+    try:
+        with open(os.path.join(MAP_DIR, rel), "rb") as f:
+            return f.read(limit + 1)
+    except OSError:
+        return None
+
+
+main._gcs_bytes = bucket
 
 
 def reset(status="TERMINATED"):
@@ -126,12 +200,13 @@ def tick():
         exp = {"id": req["id"], "state": "zipping" if now - S["zip"][1] < ZIP_SECONDS else "done"}
     fake.guest = {"v": 1, "at": int(now), "rev": cfg["rev"], "world": world, "phase": "error" if error else "idle", "error": error,
                   "worlds": [{"name": n, "mb": abs(mb), "played": NOW - 3600, "made": mb > 0} for n, mb in S["made"].items()],
-                  "others": [], "disk": {"used_mb": 6100, "total_mb": 20000}, "export": exp}
+                  "others": [], "disk": {"used_mb": 6100, "total_mb": 20000}, "export": exp,
+                  "down": S["rest"], "map": {"state": "drawing", "at": int(now)} if S["rest"] else None}
     main._guest_cache[:] = [0.0, None]
 
 
 main.ping_cached = lambda host, port: ({"online": S["online"], "max": 10, "version": "1.20.1"}
-                                       if fake.inst["status"] == "RUNNING" and time.time() - S["since"] > 2 else None)
+                                       if fake.inst["status"] == "RUNNING" and not S["rest"] and time.time() - S["since"] > 2 else None)
 main.call_backup = lambda action, timeout=30, **args: ({"ok": True, "backups": BACKUPS, "restore": None} if action == "list"
                                                        else {"ok": True, "skipped": False, "name": BACKUPS[0]["name"]})
 
@@ -150,7 +225,9 @@ def switches():
         f'<p><a href="/#k={KEY}"><b>Open the page</b></a> (in this tab or another; the switches apply at its next status check, within 10 seconds, or on reload)</p>',
         row("I am:", "who", [(w, t, S["who"] == w) for w, t in (("friend", "friend"), ("moderator", "moderator"),
                                                                  ("moderator2", "a second moderator"), ("owner", "owner"))]),
-        row("Server:", "server", [("off", "off", st == "TERMINATED"), ("on", "on (ready)", st == "RUNNING"), ("stopping", "stopping", st == "STOPPING")])
+        row("Server:", "server", [("off", "off", st == "TERMINATED"), ("on", "on (ready)", st == "RUNNING" and not S["rest"]),
+                                  ("resting", "resting (stopped by itself; the VM draws the map)", st == "RUNNING" and S["rest"]),
+                                  ("stopping", "stopping", st == "STOPPING")])
         + f"<p>now: {html.escape(st)}. START on the page takes about {START_SECONDS} s here.</p>",
         row("Players online:", "online", [(str(n), str(n), S["online"] == n) for n in (0, 2)]),
         row("Next new world's folder was copied in by hand:", "copied", [("0", "no", not S["copied"]), ("1", "yes (the server refuses it)", S["copied"])]),
@@ -166,7 +243,7 @@ def switches():
 
 def flip(q):
     if "reset" in q:
-        S.update(who="owner", online=0, copied=False)
+        S.update(who="owner", rest=False, online=0, copied=False)
         reset()
     if "cold" in q or "unseen" in q:
         main._world_report[0] = None
@@ -181,6 +258,9 @@ def flip(q):
         S["who"] = q["who"][0]
     if "server" in q:
         v = q["server"][0]
+        S["rest"] = v == "resting"
+        if v == "resting":
+            v = "on"
         if v == "off":
             if fake.inst["status"] != "TERMINATED":
                 fake.inst["lastStopTimestamp"] = datetime.fromtimestamp(time.time(), timezone.utc).isoformat()
@@ -238,6 +318,14 @@ class Handler(BaseHTTPRequestHandler):
             req = FakeRequest(method, u.path, self.headers.get("X-Key"), raw=raw, headers=fwd, host=self.headers.get("Host") or "",
                               cookies=cookies, args={k: v[0] for k, v in parse_qs(u.query).items()})
             body, status, headers = main.page(req)
+            if u.path == "/api/status" and status == 200 and S["online"] and not S["rest"] and fake.inst["status"] == "RUNNING":
+                # No game server answers here: the names and (for who may see them) the places a running one would give.
+                j = json.loads(body)
+                if j.get("ready"):
+                    j["online_players"] = [p["name"] for p in POSITIONS]
+                    if "map.positions" in j.get("can", []):
+                        j["positions"] = POSITIONS
+                    body = json.dumps(j)
             tick()   # notes a start or stop the request just asked for
         self.send(status, body, headers.items() if isinstance(headers, dict) else headers)
 

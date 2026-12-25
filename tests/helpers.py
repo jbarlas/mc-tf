@@ -158,6 +158,20 @@ def load_agent():
     return mod
 
 
+HAVE_NUMPY = importlib.util.find_spec("numpy") is not None   # mc-map needs it; its tests skip without it
+if os.environ.get("REQUIRE_NUMPY") and not HAVE_NUMPY:       # CI's renderer step: skipping there would hide everything
+    raise RuntimeError("REQUIRE_NUMPY is set and numpy is not installed")
+
+
+def load_map():
+    """scripts/mc-map/mc-map.py as a module (needs numpy: guard with skipUnless(HAVE_NUMPY, ...))."""
+    path = os.path.join(ROOT, "scripts", "mc-map", "mc-map.py")
+    spec = importlib.util.spec_from_file_location("mc_map", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class FakeCompute:
     """Just enough of the Compute API for main.py, keyed on the URL suffix."""
 

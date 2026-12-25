@@ -26,7 +26,7 @@ from helpers import PAGE_KEY as KEY, ROOT, FakeRequest, load_main
 STATIC = os.path.join(ROOT, "functions", "static")
 SEEDMAP = os.path.join(STATIC, "seedmap")
 BUILD = os.path.join(ROOT, "scripts", "build-seedmap-wasm.sh")
-OURS = ("seed.js", "seedmap/engine.js", "seedmap/client.js", "seedmap/worker.js")   # every script the screen runs
+OURS = ("seed.js", "mapview.js", "seedmap/engine.js", "seedmap/client.js", "seedmap/worker.js")   # every script the screen runs
 
 
 def read(*parts, binary=False):
@@ -390,7 +390,7 @@ class Page(unittest.TestCase):
         html = self.get()[0].decode()
         want = {"/static/seedmap/worker.js": "text/javascript; charset=utf-8", "/static/seedmap/engine.js": "text/javascript; charset=utf-8",
                 "/static/seedmap/client.js": "text/javascript; charset=utf-8", "/static/seedmap/cubiomes.wasm": "application/wasm",
-                "/static/seed.js": "text/javascript; charset=utf-8", "/static/seed.css": "text/css; charset=utf-8",
+                "/static/seed.js": "text/javascript; charset=utf-8", "/static/mapview.js": "text/javascript; charset=utf-8", "/static/seed.css": "text/css; charset=utf-8",
                 "/static/seedmap/LICENSE-cubiomes.txt": "text/plain; charset=utf-8"}
         refs = dict(re.findall(r'(?:href|src)="(/static/[^"?]+)\?v=([0-9a-f]{10})"', html))
         self.assertEqual(len(re.findall(r'(?:href|src)="/static/', html)), len(re.findall(r'(?:href|src)="/static/[^"?]+\?v=[0-9a-f]{10}"', html)))
@@ -413,7 +413,7 @@ class Page(unittest.TestCase):
             self.assertNotIn(banned, html, banned)
         self.assertNotRegex(html, r"\son[a-z]+\s*=")                               # no event handler written into the markup
         self.assertEqual(re.findall(r"<script[^>]*>", html), ['<script src="/static/seedmap/engine.js" defer>', '<script src="/static/seedmap/client.js" defer>',
-                                                              '<script src="/static/seed.js" defer>'])
+                                                              '<script src="/static/mapview.js" defer>', '<script src="/static/seed.js" defer>'])
         self.assertIn('<meta name="robots" content="noindex,nofollow">', html)
         self.assertIn('<meta name="referrer" content="no-referrer">', html)
         self.assertIn('<a class="btn sm" id="backLink" href="/">Back</a>', html)
@@ -444,7 +444,7 @@ class Page(unittest.TestCase):
         self.assertIn('window.history.replaceState(null, "", window.location.pathname)', read("seed.js"))
         # one fetch in the whole screen: the worker loading the engine's own file, from this origin only
         self.assertEqual({n: read(*n.split("/")).count("fetch(") for n in OURS},
-                         {"seed.js": 0, "seedmap/engine.js": 0, "seedmap/client.js": 0, "seedmap/worker.js": 1})
+                         {"seed.js": 0, "mapview.js": 0, "seedmap/engine.js": 0, "seedmap/client.js": 0, "seedmap/worker.js": 1})
         worker = read("seedmap", "worker.js")
         self.assertIn('const res = await fetch(own(a.wasm), { credentials: "omit", redirect: "error" });', worker)
         self.assertIn('if (u.origin !== self.location.origin || u.pathname.indexOf("/static/seedmap/") !== 0) throw', worker)

@@ -468,33 +468,12 @@
 
   // ---------- moving about ----------
   function moveTo(cx, cz) { S.cx = clamp(cx, -EDGE, EDGE); S.cz = clamp(cz, -EDGE, EDGE); }
-  function zoomTo(s, px, py) {
-    s = clamp(s, MIN_S, MAX_S); if (s === S.s) return;
-    const w = toWorld(px, py);                                   // the spot under the pointer stays where it is
-    S.s = s; moveTo(w[0] - (px - S.W / 2) / s, w[1] - (py - S.H / 2) / s);
-    syncChrome(); replan();
-  }
-  /* The buttons and keys: one level, to the next whole one (never a level and a half from in between). */
-  function zoomStep(dir) { glide.left = 0; const l = Math.log2(S.s); zoomTo(Math.pow(2, dir > 0 ? Math.floor(l + 0.01) + 1 : Math.ceil(l - 0.01) - 1), S.W / 2, S.H / 2); }
-  /* The wheel and the trackpad: what they ask for is added up (a little per notch or per swipe)
-     and paid out a few percent a frame, about the pointer, so the map glides and never jumps. */
-  const glide = { left: 0, px: 0, py: 0, frame: 0 };
-  function wheelZoom(e, px, py) {
-    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
-    // a trackpad pinch arrives as a wheel with Ctrl held and small numbers; a wheel notch is about 100
-    const ask = clamp(-e.deltaY * unit * (e.ctrlKey ? 0.008 : 0.0016), -0.2, 0.2);
-    glide.left = clamp(glide.left + ask, -0.7, 0.7); glide.px = px; glide.py = py;      // 0.7 is one level (ln 2)
-    if (!glide.frame) glide.frame = requestAnimationFrame(glideOn);
-  }
-  function glideOn() {
-    glide.frame = 0;
-    const step = clamp(glide.left, -0.07, 0.07), before = S.s;
-    glide.left = Math.abs(glide.left - step) < 0.002 ? 0 : glide.left - step;
-    zoomTo(S.s * Math.exp(step), glide.px, glide.py);
-    if (S.s === before) glide.left = 0;                                                // at the end of the range
-    if (glide.left) glide.frame = requestAnimationFrame(glideOn);
-  }
+  /* Drag, wheel, pinch, the buttons and the keys are mapview.js, shared with the world map so the
+     two always feel the same. Wired up in wire(), once the canvas is there. */
+  let view = null;
+  function zoomStep(dir) { view.zoomStep(dir); }
   function setDim(dim) {
+    if (view) view.stop();
     if (dim === S.dim || DIMS.indexOf(dim) < 0) return;
     // the same place on the other side of a portal; the End starts at its middle
     if (S.dim === "over" && dim === "nether") moveTo(S.cx / 8, S.cz / 8);
@@ -582,55 +561,18 @@
       }
     });
 
-    // one finger or the mouse drags; two fingers pinch; a press that does not move is a click
-    const down = new Map(); let drag = null, pinch = null;
-    function pos(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
-    cv.addEventListener("pointerdown", function (e) {
-      const p = pos(e); down.set(e.pointerId, p); S.keys = false;
-      try { cv.setPointerCapture(e.pointerId); } catch (_) { /* a pointer that is already gone */ }
-      if (down.size === 1) drag = { x: p[0], y: p[1], cx: S.cx, cz: S.cz, moved: false };
-      else if (down.size === 2) { const q = Array.from(down.values()); pinch = { d: Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) || 1, s: S.s }; if (drag) drag.moved = true; }
-    });
-    cv.addEventListener("pointermove", function (e) {
-      const p = pos(e);
-      if (down.has(e.pointerId)) down.set(e.pointerId, p);
-      if (pinch && down.size >= 2) {
-        const q = Array.from(down.values());
-        zoomTo(pinch.s * Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) / pinch.d, (q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2);
-      } else if (drag && down.size === 1) {
-        const dx = p[0] - drag.x, dy = p[1] - drag.y;
-        if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-        if (drag.moved) { moveTo(drag.cx - dx / S.s, drag.cz - dy / S.s); replan(); }
-      } else if (e.pointerType === "mouse") { const w = toWorld(p[0], p[1]); S.hover = { x: Math.round(w[0]), z: Math.round(w[1]) }; S.keys = false; invalidate(); }
-    });
-    function up(e) {
-      const was = drag, pinched = !!pinch;
-      down.delete(e.pointerId);
-      if (down.size < 2) pinch = null;
-      if (down.size === 1) { const q = Array.from(down.values())[0]; drag = { x: q[0], y: q[1], cx: S.cx, cz: S.cz, moved: true }; return; }   // one finger left: carry on dragging
-      drag = null;
-      if (e.type !== "pointerup" || !was || was.moved || pinched) return;
-      const p = pos(e); pickAt(p[0], p[1]);
-    }
-    cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
-    cv.addEventListener("pointerleave", function () { S.hover = null; invalidate(); });
-    cv.addEventListener("wheel", function (e) {
-      e.preventDefault();
-      const p = pos(e); wheelZoom(e, p[0], p[1]);
-    }, { passive: false });
-    cv.addEventListener("keydown", function (e) {
-      const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
-      S.keys = true; S.hover = null;
-      if (k) { e.preventDefault(); moveTo(S.cx + k[0] * 48 / S.s, S.cz + k[1] * 48 / S.s); replan(); }
-      else if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomStep(1); }
-      else if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomStep(-1); }
-      else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickAt(S.W / 2, S.H / 2); }
-      else if (e.key === "m" || e.key === "M") { e.preventDefault(); stepMarker(e.shiftKey ? -1 : 1); }
-      else if (e.key === "Escape") { S.point = null; S.target = null; invalidate(); }
-      else invalidate();
-    });
-    cv.addEventListener("blur", function () { S.keys = false; invalidate();
+    // one finger or the mouse drags; two fingers pinch; a press that does not move is a click (mapview.js)
+    view = mapView(cv, {
+      v: S, min: MIN_S, max: MAX_S, edge: EDGE,
+      changed: function (zoomed) { if (zoomed) syncChrome(); replan(); },
+      hover: function (p) { S.hover = p; invalidate(); },
+      pick: pickAt,
+      keys: function (on, left) { S.keys = on; if (on) S.hover = null; if (left) invalidate(); },
+      key: function (e) {
+        if (e.key === "m" || e.key === "M") { stepMarker(e.shiftKey ? -1 : 1); return true; }
+        if (e.key === "Escape") { S.point = null; S.target = null; }
+        invalidate(); return false;
+      },
     });
     if (window.ResizeObserver) new ResizeObserver(invalidate).observe(cv); else window.addEventListener("resize", invalidate);
   }

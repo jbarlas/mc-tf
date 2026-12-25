@@ -40,6 +40,10 @@ worlds. It reports progress back through guest attributes (``mc/state``).
   changed, prunes old snapshots, and restores the disk from one. See
   "Backups" below and backup.tf.
 
+The world map ("World map" below, functions/maps.py, scripts/mc-map/mc-map.py): the VM draws tiles
+after a session and uploads them with a signed policy; the page serves them, behind the key,
+from the private bucket. Player positions ride in the status.
+
 The functions talk to the Compute Engine REST API with their own service
 accounts, which hold narrow permissions on this one VM and its world disk
 (see page.tf / budget.tf / backup.tf).
@@ -71,6 +75,7 @@ from google.auth.transport.requests import AuthorizedSession
 
 import skin
 import backups
+import maps
 import waypoints
 
 PROJECT = os.environ["PROJECT"]
@@ -121,7 +126,8 @@ class NotFound(ComputeError):
     """HTTP 404 from the API (e.g. no guest attribute written yet)."""
 
 
-def _api(method, url, timeout=15, **kwargs):
+def _authed():
+    """The one session that carries this function's own credentials."""
     global _session
     with _session_lock:
         if _session is None:
@@ -129,7 +135,11 @@ def _api(method, url, timeout=15, **kwargs):
                 scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
             _session = AuthorizedSession(creds)
-    resp = _session.request(method, url, timeout=timeout, **kwargs)
+        return _session
+
+
+def _api(method, url, timeout=15, **kwargs):
+    resp = _authed().request(method, url, timeout=timeout, **kwargs)
     if resp.status_code == 404:
         raise NotFound(f"{method} {url.rsplit('/', 1)[-1]}: HTTP 404")
     if resp.status_code >= 400:
@@ -223,6 +233,8 @@ MAX_DELETE = 20
 CONFIG_KEY = "mc-config"
 DEFAULTS_KEY = "mc-defaults"
 EXPORT_KEY = "mc-export"  # a request for the agent to zip the current world (see "Backups")
+MAP_KEY = "mc-map"        # the signed upload policy for the map tiles (see "World map")
+WAKE_KEY = "mc-wake"      # "start the server again": Start pressed while the VM is on but the server has stopped
 
 
 def valid_world_name(name):
@@ -440,7 +452,7 @@ def save_config(inst, cfg):
 
 def set_metadata_key(inst, key, value):
     """Write one of the page's own metadata keys; every other item stays as it is."""
-    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, waypoints.SYNC_KEY)
+    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY, waypoints.SYNC_KEY)
     meta = inst.get("metadata") or {}
     items = [i for i in meta.get("items") or [] if i.get("key") != key]
     items.append({"key": key, "value": value})
@@ -478,6 +490,8 @@ def with_detail(text, code, role):
 STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
 # The agent's progress on a world .zip (mc-export). Fixed codes, like AGENT_ERRORS.
 EXPORT_STATES = ("zipping", "uploading", "done", "failed", "no_space", "too_big")
+# The agent's progress on the map after the server stopped. Fixed codes.
+MAP_STATES = ("drawing", "uploading", "done", "kept", "failed", "stopped")
 
 
 def _int(v, lo=0, hi=2**53):
@@ -498,7 +512,12 @@ def clean_state(v):
     world = v.get("world")
     error = v.get("error") if v.get("error") in AGENT_ERRORS else ""
     exp = v.get("export") if isinstance(v.get("export"), dict) else {}
+    mp = v.get("map") if isinstance(v.get("map"), dict) else {}
     return {
+        # The server has stopped by itself and the VM is still on (drawing the map, or about to
+        # switch itself off). Start then wakes the server instead of the VM.
+        "down": v.get("down") is True,
+        "map": {"state": mp["state"], "at": _int(mp.get("at")) or 0} if mp.get("state") in MAP_STATES else None,
         "export": {"id": exp["id"], "state": exp["state"]}
         if isinstance(exp.get("id"), str) and backups.EXPORT_ID_RE.fullmatch(exp["id"])
         and exp.get("state") in EXPORT_STATES else None,
@@ -563,6 +582,32 @@ def clean_stats(v):
         "month_seconds": _int(v.get("month_seconds"), 0, 32 * 86400) or 0,
         "spark": [0] * (SPARK_DAYS - len(spark)) + spark,
     }
+
+
+MAX_POSITIONS = 40
+POS_DIMS = ("over", "nether", "end")
+WORLD_LIMIT = 30_000_000
+
+
+def clean_positions(v):
+    """Guest attribute mc/pos: where the online players are. Names by USER_RE, a dimension from
+    the fixed three, whole numbers inside the world's limits; anything else is dropped."""
+    if not isinstance(v, dict) or v.get("v") != 1 or not _int(v.get("at"), 1, 2**40):
+        return None
+    players, seen = [], set()
+    for p in (v.get("players") if isinstance(v.get("players"), list) else [])[:MAX_POSITIONS]:
+        name = p.get("name") if isinstance(p, dict) else None
+        if not isinstance(name, str) or not USER_RE.fullmatch(name) or name.lower() in seen or p.get("dim") not in POS_DIMS:
+            continue
+        x, y, z = (_int(p.get(k), -lim, lim) for k, lim in (("x", WORLD_LIMIT), ("y", 4096), ("z", WORLD_LIMIT)))
+        if None in (x, y, z):
+            continue
+        seen.add(name.lower())
+        players.append({"name": name, "dim": p["dim"], "x": x, "y": y, "z": z})
+    return {"at": v["at"], "players": players}
+
+
+_pos_cache = [None]    # the last valid mc/pos seen (read along with mc/state)
 
 
 # Compute Engine allows only ~10 guest-attribute reads per minute per VM, and
@@ -648,6 +693,7 @@ def _read_guest(with_logs=False):
     items = {(i.get("namespace"), i.get("key")): i.get("value") for i in (found if isinstance(found, list) else [])
              if isinstance(i, dict)}
     _boot_cache[0] = _guest_json(items, ("mc", "boot"), clean_boot)
+    _pos_cache[0] = _guest_json(items, ("mc", "pos"), clean_positions)
     WAYPOINTS.seen(items)   # mc/waypoints: the game's list for the map (functions/waypoints.py)
     state = _guest_json(items, ("mc", "state"), clean_state)
     # "absent" only when the answer was read and holds no report at all; one that is there
@@ -949,6 +995,8 @@ START_COOLDOWN = int(os.environ.get("START_COOLDOWN_SECONDS", "300"))
 MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
 FRIENDS_CAN_SWITCH = os.environ.get("FRIENDS_CAN_SWITCH", "false").lower() == "true"
 SHOW_ONLINE_NAMES = os.environ.get("SHOW_ONLINE_NAMES_TO_FRIENDS", "true").lower() == "true"
+# Where online players are, on the map. Friends get it only if they are shown the names too.
+SHOW_POSITIONS = os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false").lower() == "true" and SHOW_ONLINE_NAMES
 PROFILE = " ".join(x for x in (os.environ.get("MC_TYPE", "").title(), os.environ.get("MC_VERSION", "")) if x)
 # What a friend has to install, from the configuration (so it reads the same asleep or running):
 # the server type (FORGE, VANILLA, ...) and the pinned version. Anything unexpected is sent as "".
@@ -1550,6 +1598,15 @@ PERMS = {
     "backup.now": _STAFF,
     "backup.restore": _OWNER,
     "backup.export": _STAFF,        # zip the current world and download it
+    # The world map (stage 1). Everything on it by default is something a player could already
+    # know by having been there: explored terrain, world spawn, portals people built.
+    "map.view": _ALL,               # the map of the current world
+    "map.beds": _STAFF,             # beds point at people's bases: never sent to friends
+    "map.positions": _STAFF,        # where online players are; friends too if SHOW_POSITIONS (see may())
+    # Stage 2 hook, not built yet (the design: design/map-layers):
+    #   "map.spoilers.set": _OWNER  -- "Allow spoilers on the map" is stored with each WORLD (a new
+    #       world starts off; see clean_world), and the seed leaves only through one endpoint that
+    #       checks that world's setting. Nothing in stage 1 reads or sends a seed for the map.
     # Waypoints on the map. Seeing them needs no line: whoever may open the page sees them.
     "waypoints.add": _STAFF,        # drop a pin on the page; friends add in the game with !save
     "waypoints.remove": _STAFF,     # remove any waypoint on the page (moderation)
@@ -1559,7 +1616,7 @@ PERMS = {
 def may(role, perm):
     """May `role` do `perm`? Unknown permissions raise; unknown roles may do nothing."""
     allowed = PERMS[perm]
-    if perm == "world.switch" and FRIENDS_CAN_SWITCH:
+    if (perm == "world.switch" and FRIENDS_CAN_SWITCH) or (perm == "map.positions" and SHOW_POSITIONS):
         allowed = _ALL
     return role in allowed
 
@@ -1882,6 +1939,18 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     allowed = {p["name"].lower() for p in cfg["players"]}
     names = [n for n in stats["online"] if n.lower() in allowed] if live and ping and ping["online"] else []
     out["online_players"] = names if may(role, "online.names") or SHOW_ONLINE_NAMES else []
+    # The server stopped by itself and the VM is still on: the page offers Start (which wakes it).
+    out["resting"] = bool(fresh and gs["down"] and not ping)
+    # The map: is it set up, and is the VM drawing it right now? (Fixed codes; the same for everyone.)
+    out["map"] = {"on": map_ready(), "job": gs["map"]["state"] if fresh and gs["map"] else None}
+    if may(role, "map.positions"):
+        # Where the online players are, for the map: only names on the allowlist that are shown
+        # as online above, only while the report is from this boot and less than a minute old.
+        pos = _pos_cache[0]
+        shown = {n.lower() for n in names}
+        out["positions"] = ([p for p in pos["players"] if p["name"].lower() in shown]
+                            if pos and live and time.time() - pos["at"] < 90
+                            and pos["at"] >= _parse_ts(inst.get("lastStartTimestamp")) else [])
     out["can"] = permissions(role)
     # Sizes and last-played come from the VM. With no report from this boot, the last one
     # seen is shown with its time: only for those figures, never to list or act on a world.
@@ -2067,6 +2136,7 @@ def do_start(inst, role):
         labels.pop(LOCK_LABEL, None)
         set_labels(inst, labels)
 
+    inst = hand_over_map_policy(inst)
     extra = ""
     current_spot = (inst.get("scheduling") or {}).get("provisioningModel") == "SPOT"
     if current_spot != WANT_SPOT:
@@ -2090,6 +2160,21 @@ def start_vm(role):
         inst = get_instance()
         status = inst.get("status")
         if status in RUNNING_STATES:
+            gs = guest_state() if status == "RUNNING" else None
+            if guest_fresh(inst, gs) and gs["down"]:
+                # The server stopped by itself and the VM hasn't switched off yet (it may be
+                # drawing the map): ask the agent to start the server again. Never a wait.
+                # The same gates as a start of the stopped VM: the budget lock, then the hourly cap.
+                if (inst.get("labels") or {}).get(LOCK_LABEL) == "true" and not may(role, "budget.override"):
+                    return 403, {"error": "Monthly budget reached; the owner has to start it."}
+                now = int(time.time())
+                if now - parse_wake(metadata_items(inst).get(WAKE_KEY)) > 30:   # else: already asked, a press changes nothing
+                    if not may(role, "start.unlimited"):
+                        limited = check_rate_limit(dict(inst, lastStartTimestamp=None))   # the hourly cap only
+                        if limited:
+                            return 429, {"error": limited[0], "retry_at": limited[1]}
+                    set_metadata_key(inst, WAKE_KEY, json.dumps({"v": 1, "at": now}, separators=(",", ":")))
+                return 200, {"message": "Starting the server again.", "waking": True, **describe(inst, role, gs=gs)}
             return 200, {"message": "Already running.", **describe(inst, role)}
         if status in BUSY_STATES:
             return 409, {"error": f"Server is {status.lower()}; try again in a minute."}
@@ -2167,6 +2252,9 @@ def world_switch(role, body):
             return _bad("There's no world with that name.", 404)
         if name == cfg["world"]:
             if inst.get("status") in RUNNING_STATES:
+                if guest_fresh(inst, gs) and gs["down"]:   # the server has stopped itself: Start wakes it
+                    return 200, {"message": f"{world_title(cfg, name)} is the current world. Press Start to play.",
+                                 **describe(inst, role, gs=gs, cfg=cfg)}
                 return 200, {"message": f"Already playing {world_title(cfg, name)}.", **describe(inst, role, gs=gs, cfg=cfg)}
             if inst.get("status") in BUSY_STATES:
                 return _bad(f"Server is {inst.get('status').lower()}; try again in a minute.", 409)
@@ -2953,6 +3041,167 @@ def export_download(role, body):
     return 200, {"url": url, "name": name, "minutes": EXPORT_GET_SECONDS // 60}
 
 
+# --------------------------------------------------------------------------
+# World map
+# --------------------------------------------------------------------------
+# The VM draws the map after a session (scripts/mc-map/mc-map.py) and uploads it to maptiles/<world>/ in
+# the exports bucket with the policy below. The page reads it back with its own service account
+# and serves it behind the key: GET /api/map (what exists, and the markers this caller may see)
+# and GET /api/map/tile (one PNG). The rules are in maps.py.
+#
+# The upload policy is readable by anything that can read the VM's metadata (the server process
+# and its mods, project viewers), like the export link above. All it allows is writing PNG and
+# JSON objects in the started world's folder under maptiles/, each at most a megabyte, for two
+# days: that world's map pictures and marker numbers. (A world switched to during the session is
+# drawn but not uploaded until a session that starts on it.) It cannot read, list or delete, or touch exports/ or
+# logs/. What comes back is checked before anyone is shown it.
+#
+# No seed here: nothing in this section reads, stores or sends one.
+
+MAP_CACHE_SECONDS = 30          # how long the index and markers of a world are reused
+MAP_TILE_CACHE_BYTES = 48_000_000
+MAP_FETCHES_PER_MINUTE = 240    # bucket reads for tiles, all viewers together; status and Start never wait on these
+_map_lock = threading.Lock()
+_map_docs = {}                  # world -> (time, index, markers)
+_map_tiles = collections.OrderedDict()   # (world, dim, level, x, z, version) -> bytes
+_map_tile_bytes = [0]
+_map_fetches = collections.deque()
+
+
+def map_ready():
+    return bool(EXPORT_BUCKET and PAGE_SA)
+
+
+def parse_wake(raw):
+    try:
+        w = json.loads(raw) if raw else None
+    except ValueError:
+        return 0
+    return (_int(w.get("at"), 1, 2**40) or 0) if isinstance(w, dict) and w.get("v") == 1 else 0
+
+
+def hand_over_map_policy(inst):
+    """Before a start: put a fresh upload policy in the VM's metadata. Returns the instance to go
+    on with. A start never fails because of the map: any problem is logged and the start goes on."""
+    if not map_ready():
+        return inst
+    try:
+        world = load_config(inst)[0]["world"]   # the policy is for the world being started, and no other
+        try:   # the one from an earlier start still has days left: nothing to do, and Start is that much quicker
+            old = json.loads(metadata_items(inst).get(MAP_KEY) or "null")
+            if (isinstance(old, dict) and old.get("v") == 2 and old.get("bucket") == EXPORT_BUCKET and old.get("world") == world
+                    and (_int(old.get("exp"), 1, 2**40) or 0) - time.time() > maps.POLICY_SECONDS / 2):
+                return inst
+        except ValueError:
+            pass
+        doc = maps.upload_policy(sign_blob, PAGE_SA, EXPORT_BUCKET, world, time.time())
+        set_metadata_key(inst, MAP_KEY, json.dumps(doc, separators=(",", ":"), sort_keys=True))
+        return get_instance()     # the metadata fingerprint moved
+    except Exception as exc:  # noqa: BLE001 - never in the way of Start
+        log_event("warn", f"map upload policy not handed over: {type(exc).__name__}")
+        try:
+            return get_instance()
+        except ComputeError:
+            return inst
+
+
+def _gcs_bytes(name, limit):
+    """An object of the exports bucket, or None if it isn't there or is larger than limit."""
+    resp = _authed().request("GET", f"https://storage.googleapis.com/storage/v1/b/{EXPORT_BUCKET}/o/"
+                                   f"{quote(name, safe='')}?alt=media", timeout=15, stream=True)
+    try:
+        if resp.status_code == 404:
+            return None
+        if resp.status_code >= 400:
+            raise ComputeError(f"GET map object: HTTP {resp.status_code}")
+        data = resp.raw.read(limit + 1, decode_content=True)
+        return data if len(data) <= limit else None
+    finally:
+        resp.close()
+
+
+def _gcs_json(name):
+    raw = _gcs_bytes(name, maps.MAX_JSON_BYTES)
+    try:
+        return json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        return None
+
+
+def map_docs(world):
+    """(index, markers) of a world's map, cleaned; (None, None) if there is no map yet."""
+    with _map_lock:
+        kept = _map_docs.get(world)
+        if kept and time.time() - kept[0] < MAP_CACHE_SECONDS:
+            return kept[1], kept[2]
+    index = maps.clean_index(_gcs_json(maps.object_name(world, "map.json")))
+    markers = maps.clean_markers(_gcs_json(maps.object_name(world, "markers.json"))) if index else None
+    with _map_lock:
+        if len(_map_docs) > 40:
+            _map_docs.clear()
+        _map_docs[world] = (time.time(), index, markers)
+    return index, markers
+
+
+def map_details(role):
+    """GET /api/map: the map of the current world. Friends and staff alike see only that one."""
+    no = denied(role, "map.view", "see the map")
+    if no:
+        return no
+    cfg, _ = load_config(get_instance())
+    world = cfg["world"]
+    out = {"world": world, "world_title": world_title(cfg, world), "map": None}
+    if not map_ready():
+        return 200, dict(out, why="off")
+    index, markers = map_docs(world)
+    if not index:
+        return 200, dict(out, why="none")
+    return 200, dict(out, map=maps.view(index, markers, may(role, "map.beds")))
+
+
+def map_tile(role, args):
+    """GET /api/map/tile?d=&l=&x=&z=&v=: (status, body, headers). Only a tile the cleaned index
+    names is ever fetched, so a caller can't make the page read anything else from the bucket."""
+    if not may(role, "map.view") or not map_ready():
+        return _json(404, {"error": "Not found."})
+    req = maps.tile_request(args)
+    if not req:
+        return _json(400, {"error": "Bad request."})
+    dim, level, x, z, asked = req
+    world = load_config(get_instance())[0]["world"]
+    index, _ = map_docs(world)
+    ver = ((index or {}).get("dims", {}).get(dim, {}).get("tiles", {}).get(str(level), {})).get(f"{x}_{z}")
+    if ver is None:
+        return _json(404, {"error": "Not found."})
+    key = (world, dim, level, x, z, ver)
+    with _map_lock:
+        data = _map_tiles.get(key)
+        if data is not None:
+            _map_tiles.move_to_end(key)
+        else:
+            now = time.time()
+            while _map_fetches and now - _map_fetches[0] > 60:
+                _map_fetches.popleft()
+            if len(_map_fetches) >= MAP_FETCHES_PER_MINUTE:
+                body, code, headers = _json(429, {"error": "The map is busy. Try again in a moment."})
+                return body, code, {**headers, "Retry-After": "10"}
+            _map_fetches.append(now)
+    if data is None:
+        data = _gcs_bytes(maps.tile_object(world, dim, level, x, z), maps.MAX_TILE_BYTES)
+        if not maps.is_tile(data):
+            return _json(404, {"error": "Not found."})
+        with _map_lock:
+            if key not in _map_tiles:
+                _map_tiles[key] = data
+                _map_tile_bytes[0] += len(data)
+            while _map_tile_bytes[0] > MAP_TILE_CACHE_BYTES and _map_tiles:
+                _map_tile_bytes[0] -= len(_map_tiles.popitem(last=False)[1])
+    # Asked for by its current version: this browser may keep it for good (a redrawn tile gets a
+    # new version, so a new address). Never "public": tiles are behind the key.
+    cache = "private, max-age=31536000, immutable" if asked == ver else NO_STORE
+    return data, 200, {**SECURITY_HEADERS, "Content-Type": "image/png", "Cache-Control": cache}
+
+
 # ---- HTTP plumbing -----------------------------------------------------------
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -3154,6 +3403,7 @@ ACTIONS = {
     "/api/map/waypoints/remove": WAYPOINTS.remove,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
+           ("GET", "/api/map"), ("GET", "/api/map/tile"),
            ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
            ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
@@ -3279,6 +3529,12 @@ def _page(request):
         return signout()
     if path == "/api/skin":  # anyone with the key; answers with an image, not JSON
         return skin_response(request)
+    if path == "/api/map/tile":  # an image too
+        try:
+            return map_tile(role, request.args)
+        except ComputeError as exc:
+            log_event("error", f"map tile: {exc}")
+            return _json(502, {"error": FRIEND_ERROR})
 
     code, out = _dispatch(request, path, role)
     if signin is not None:
@@ -3299,6 +3555,8 @@ def _dispatch(request, path, role):
             return logs_view(role, previous=request.args.get("prev") == "1")
         if path == "/api/backups":
             return backups_list(role)
+        if path == "/api/map":
+            return map_details(role)
         if path == "/api/map/waypoints":
             return WAYPOINTS.list(role, request.args.get("world"))
         if path == "/api/start":

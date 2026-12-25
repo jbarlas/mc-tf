@@ -119,6 +119,7 @@ Code comments and some messages say "README, *section*". Those sections have mov
 | A shorter address | [CONFIGURATION.md](docs/CONFIGURATION.md#a-shorter-address-optional-firebase-hosting) |
 | Fixed server name | [CONFIGURATION.md](docs/CONFIGURATION.md#fixed-server-name-optional-duckdns) |
 | Backups | [ARCHITECTURE.md](docs/ARCHITECTURE.md#backups) (how it works), [OPERATIONS.md](docs/OPERATIONS.md#restore-and-download) (restore, download) |
+| World map | [ARCHITECTURE.md](docs/ARCHITECTURE.md#world-map) |
 | Security model | [ARCHITECTURE.md](docs/ARCHITECTURE.md#security-model) |
 
 ## Credits

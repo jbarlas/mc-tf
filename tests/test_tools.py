@@ -802,7 +802,7 @@ class Queued(unittest.TestCase):
         self.assertIn("if (creating || !st) return;", section(app, "function submitCreate(confirmed) {", "\n}\n"))   # no double send
         html = read("index.html")
         self.assertIn('<ul class="queue hide" id="queueList" aria-label="Waiting for the server"></ul>', html)
-        self.assertLess(html.index('id="queueList"'), html.index('role="tablist"'))   # above the tabs: seen from every tab
+        self.assertLess(html.index('id="queueList"'), html.index('<div class="tabs" role="tablist"'))   # above the tabs: seen from every tab
         q = section(app, "function renderQueue() {", "\n}\n")
         self.assertIn('if (!changed("queue", rows)) return;', q)   # an idle page changes nothing
         self.assertNotIn("innerHTML", q)

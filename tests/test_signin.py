@@ -56,7 +56,7 @@ class OwnerIsTheGoogleAccount(Base):
 
     def test_the_key_alone_is_a_friend(self):
         st = self.status(KEY)
-        self.assertEqual((st["role"], st["can"], st["signin"]), ("friend", ["start"], {"state": "needed"}))
+        self.assertEqual((st["role"], st["can"], st["signin"]), ("friend", ["map.view", "start"], {"state": "needed"}))
         for gone in ("players", "worlds", "budget", "activity", "moderators"):
             self.assertNotIn(gone, st)
         for path, body in OWNER_POSTS:
@@ -82,7 +82,7 @@ class OwnerIsTheGoogleAccount(Base):
 
     def test_any_other_google_account_is_a_friend(self):
         st = self.status(KEY, id_token(email="someone@example.com"))
-        self.assertEqual((st["role"], st["can"], st["signin"]), ("friend", ["start"], {"state": "denied"}))
+        self.assertEqual((st["role"], st["can"], st["signin"]), ("friend", ["map.view", "start"], {"state": "denied"}))
         self.assertEqual(call(self.main, "POST", "/api/stop", KEY, {}, id_token(email="someone@example.com"))[0], 403)
         self.assertEqual(call(self.main, "POST", "/api/start", KEY, gtoken=id_token(email="someone@example.com"))[0], 200)
 

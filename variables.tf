@@ -169,6 +169,12 @@ variable "show_online_names_to_friends" {
   default     = true
 }
 
+variable "show_positions_to_friends" {
+  description = "World map: show friends (start link) WHERE the online players are. Off (the default): only the owner and moderators see player markers. Needs show_online_names_to_friends too; with that off this does nothing."
+  type        = bool
+  default     = false
+}
+
 variable "duckdns_domains" {
   description = "Optional fixed server name(s): subdomains you claimed at duckdns.org, without .duckdns.org, e.g. [\"myserver\", \"my-server\"]. All are pointed at the VM in one update; the first is the name shown on the page. Empty = off. The token goes in Secret Manager by hand (README, Fixed server name)."
   type        = list(string)

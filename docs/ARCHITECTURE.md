@@ -283,10 +283,71 @@ removes it from the metadata when the .zip is fetched. The worst it allows is on
 | `mc-backup-scheduler` | invoke the backup function | that one Cloud Run service |
 | `mc-start-page` | invoke the backup function | that one Cloud Run service |
 | | objects: create, get | the `exports/` prefix of the exports bucket (IAM condition); no list, delete or overwrite |
+| | objects: create, get, delete | the `maptiles/` prefix of the same bucket (IAM condition): the world map's tiles. Replacing a redrawn tile needs delete; no list |
 | | signBlob | its own service account only (to sign the two URLs; no key file exists) |
 
 The page itself has no snapshot or disk permission. It can only ask the function, which validates
 every request and always backs the current disk up before replacing it.
+
+## World map
+
+**WORLD MAP** on the title screen shows the current world from above: the terrain people have
+explored, world spawn, the Nether portals people built, and (if you allow it) where the online
+players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
+scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 16 pixels a block in; one
+handling shared with the seed viewer, `functions/static/mapview.js`); click a marker or any point to measure to it. The distance sign also
+says how far that is through the Nether (or, from the Nether, in the Overworld).
+
+- **What is on it.** Only what a player could already know by having been there. Terrain is
+  drawn from the chunks that exist in the save; land nobody has been to is shown as a dark
+  fog ("Unexplored" in the menu), never guessed at. Portals come
+  from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
+  is worked out from the world's seed, and the seed is never read, stored or sent for the map.
+- **Beds** are a layer only the owner and moderators get (they point at people's bases). The
+  page never sends bed positions to friends.
+- **Player positions** go to the owner and moderators. Friends see them only with
+  `show_positions_to_friends = true` (default `false`), and only while
+  `show_online_names_to_friends` is on too. Positions are whole block coordinates of players on
+  the allowlist who are online right now, about 20 seconds old; nothing is kept.
+- **When it is drawn.** After the server stops by itself (auto-off with nobody online), before
+  the VM switches off: the VM draws the tiles that changed, uploads them and then powers down.
+  This adds a few minutes of VM time to a session (limited to about 13 minutes, usually far
+  less after the first time). Pressing **Start** during that time starts the server again at
+  once: the map never makes anyone wait. A session ended with **Stop server**, or by a Spot
+  preemption, draws no map; the next session that ends by itself catches up. The stamp on the
+  map says how old the terrain is.
+- **How it gets there without giving the VM credentials.** The VM still has no service
+  account. When someone presses Start, the page signs two upload policies (Cloud Storage signed
+  POST policies, good for two days) and leaves them in the VM's metadata: one for PNG tiles and
+  one for the two JSON files. All they allow is writing objects of exactly those types, each at
+  most 1 MB, in the started world's own folder `maptiles/<world>/` in the private exports
+  bucket: no reading, listing or deleting, no other world, nothing outside that folder (the
+  waypoint files under `maps/` are out of reach). A world switched to during a session is drawn
+  but uploaded only after a session that starts on it.
+- **What a leaked policy can do.** Like the export link, anything that can read the VM's
+  metadata (the server and its mods, project viewers) can read the policies until they expire.
+  With them it could overwrite that one world's map pictures and marker numbers, and it could
+  write any number of new objects of up to 1 MB there: a signed policy limits each object, not
+  how many, and nothing under `maptiles/` expires, so that is a storage-cost exposure (the
+  agent itself uploads at most 3,000 files and 150 MB a session). Nothing uploaded is trusted:
+  the page serves a tile only if its own cleaned index names it and it is a PNG of the one
+  expected size, always as `image/png`, and rebuilds the marker list from plain numbers. If
+  you ever see `maptiles/` grow, delete the folder and the next session redraws it. A policy
+  cannot be taken back one by one: removing the page's `page_maps` role binding (`backup.tf`)
+  stops every policy at once, until it is put back. A form field the policy does not name (a
+  `Content-Encoding`, say) is refused by Cloud Storage.
+- **Where it runs.** The renderer (`scripts/mc-map/mc-map.py`, our own reader of the save
+  format, Python and numpy) runs on the VM in a container of its own with no network, a
+  read-only file system and the current world mounted read-only. Its image is built on the VM
+  from `scripts/mc-map/Dockerfile` (Python and numpy pinned by digest and hash).
+- **Serving.** The page reads tiles back from the bucket and serves them behind the same key as
+  everything else (`/api/map`, `/api/map/tile`); the bucket stays private.
+
+Map tiles are small (a few MB for a well-travelled world) and are not expired by a lifecycle
+rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
+
+Not built yet (stage 2): waypoints, an "Allow spoilers on the map" setting kept with each world,
+and a seed-based viewer.
 
 ## Endpoints
 
