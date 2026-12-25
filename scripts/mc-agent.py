@@ -1912,6 +1912,7 @@ MAP_LIVE_SETTLE = 15                       # seconds a region file must have bee
 MAP_LIVE_REGION_BYTES = 64_000_000         # a larger region file waits for the full pass
 MAP_LIVE_CPUS = "0.5"
 MAP_LIVE_MEMORY = "384m"
+MAP_LIVE_FOLDER = "live/"            # under maptiles/<world>/: what the live passes upload (see _upload_map)
 MAP_LIVE_FREE = 512_000_000          # no pass with less memory than this to spare on the VM
 MAP_LIVE_PASS_BYTES = 256_000_000    # region files read from the disk in one pass, at most
 MAP_LIVE_FILES = 20000                     # the most the live passes of one boot upload: files, and bytes in all
@@ -1938,13 +1939,9 @@ def parse_live(raw):
 
 
 def has_map(world):
-    """Has a tile of this world ever been uploaded?"""
-    try:
-        with open(os.path.join(MAPS, f".uploaded-{world}.json")) as f:
-            sent = json.load(f)
-        return isinstance(sent, dict) and any(isinstance(k, str) and k.endswith(".png") for k in sent)
-    except (OSError, ValueError):
-        return False
+    """Has a tile of this world ever been uploaded (by a live pass or the one after a session)?"""
+    return any(isinstance(k, str) and k.endswith(".png")
+               for live in (False, True) for k in upload_record(world, live)[1])
 
 
 def server_lagging():
@@ -1985,7 +1982,7 @@ def run_live(world, policy, stop):
             return
         count = {"files": 0, "bytes": 0}
         upload_map(world, policy, out, stop, MAP_LIVE_UPLOAD_SECONDS, count=count,
-                   most=(MAP_LIVE_FILES - _live["files"], MAP_LIVE_BYTES - _live["bytes"]))
+                   most=(MAP_LIVE_FILES - _live["files"], MAP_LIVE_BYTES - _live["bytes"]), live=True)
         _live["files"] += count["files"]
         _live["bytes"] += count["bytes"]
         if count["files"]:
@@ -2143,22 +2140,35 @@ def post_body(fields, key, ctype, data, boundary):
 _upload_lock = threading.Lock()      # one upload at a time: a live pass's last file and the full pass never interleave
 
 
-def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=None, count=None, most=None):
+def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=None, count=None, most=None, live=False):
     with _upload_lock:
-        return _upload_map(world, policy, out, stop, seconds, connect, count, most)
+        return _upload_map(world, policy, out, stop, seconds, connect, count, most, live)
 
 
-def _upload_map(world, policy, out, stop, seconds, connect, count, most):
+def upload_record(world, live=False):
+    """(path, what it holds) of the record of what has been uploaded: {file name: crc}. Beside,
+    not inside, the folder mc-map writes."""
+    path = os.path.join(MAPS, (".live-uploaded-" if live else ".uploaded-") + world + ".json")
+    try:
+        with open(path) as f:
+            sent = json.load(f)
+        return path, sent if isinstance(sent, dict) else {}
+    except (OSError, ValueError):
+        return path, {}
+
+
+def _upload_map(world, policy, out, stop, seconds, connect, count, most, live=False):
     """Upload the files that changed since they were last uploaded. Returns True if all of them
     went up (False: out of time, stopped, or Cloud Storage refused one). count: a dict whose
-    "files" and "bytes" are added to. most: (files, bytes) this call may send, instead of a job's."""
-    record_path = os.path.join(MAPS, f".uploaded-{world}.json")   # beside, not inside, the folder mc-map writes
-    try:
-        with open(record_path) as f:
-            sent = json.load(f)
-        sent = sent if isinstance(sent, dict) else {}
-    except (OSError, ValueError):
-        sent = {}
+    "files" and "bytes" are added to. most: (files, bytes) this call may send, instead of a job's.
+
+    live: a pass beside the running game. Its files go to maptiles/<world>/live/, never over the
+    set the pass after a session uploads (maptiles/<world>/): the page can then give one set to
+    some people and the other to others (the owner's setting "Live map updates for friends"). A
+    file that is the same as the one in the session's set is not uploaded again."""
+    record_path, sent = upload_record(world, live)
+    settled = upload_record(world)[1] if live else {}
+    folder = MAP_LIVE_FOLDER if live else ""
     connect = connect or (lambda: http.client.HTTPSConnection("storage.googleapis.com", timeout=60))
     if policy["world"] != world:      # the policy is for one world's folder: this one waits for its own
         return False
@@ -2175,14 +2185,14 @@ def _upload_map(world, policy, out, stop, seconds, connect, count, most):
             if data is None:
                 continue
             crc = zlib.crc32(data)
-            if sent.get(name) == crc:
+            if sent.get(name) == crc or (live and settled.get(name) == crc):
                 continue
             if n >= most_files or total + len(data) > most_bytes:   # the rest goes up after a later session
                 log("map upload: this session's limit reached")
                 ok = False
                 break
             boundary = "mcmap" + os.urandom(12).hex()
-            body = post_body(kind["fields"], f"maptiles/{world}/{name}", kind["type"], data, boundary)
+            body = post_body(kind["fields"], f"maptiles/{world}/{folder}{name}", kind["type"], data, boundary)
             status = None
             for attempt in (0, 1):   # one more try on a new connection (an idle one may have been closed)
                 try:

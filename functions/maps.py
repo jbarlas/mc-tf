@@ -89,15 +89,27 @@ def upload_policy(sign, signer_email, bucket, world, now, seconds=POLICY_SECONDS
     return {"v": 2, "bucket": bucket, "world": world, "prefix": prefix, "exp": int(now) + int(seconds), **kinds}
 
 
-def object_name(world, name):
+# Two sets of files for a world. maptiles/<world>/ is what the pass after a session uploads;
+# maptiles/<world>/live/ is what the passes beside the running game upload (only what differs).
+# Who is given which is the page's decision (main.map_live_for): the bucket keeps both, so
+# turning live updates off for friends takes effect at once and cannot be got round by asking.
+LIVE_FOLDER = "live/"
+
+
+def object_name(world, name, live=False):
     assert NAME_RE.fullmatch(world) and name in ("map.json", "markers.json")
-    return f"{PREFIX}{world}/{name}"
+    return f"{PREFIX}{world}/{LIVE_FOLDER if live else ''}{name}"
 
 
-def tile_object(world, dim, level, x, z):
+def tile_object(world, dim, level, x, z, live=False):
     assert NAME_RE.fullmatch(world) and dim in DIMS and 0 <= level <= MAX_LEVEL
     assert isinstance(x, int) and isinstance(z, int) and abs(x) < 10**6 and abs(z) < 10**6
-    return f"{PREFIX}{world}/{dim}/{level}/{x}_{z}.png"
+    return f"{PREFIX}{world}/{LIVE_FOLDER if live else ''}{dim}/{level}/{x}_{z}.png"
+
+
+def tile_version(index, dim, level, x, z):
+    """The version an index gives a tile, or None."""
+    return ((index or {}).get("dims", {}).get(dim, {}).get("tiles", {}).get(str(level), {})).get(f"{x}_{z}")
 
 
 def clean_index(v):

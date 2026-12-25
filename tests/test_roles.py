@@ -217,6 +217,7 @@ MATRIX = [
     ("see waypoints",               "Y", "Y", "Y"),
     ("drop a pin",                  "N", "Y", "Y"),
     ("remove a waypoint",           "N", "Y", "Y"),
+    ("change the map settings",     "N", "N", "Y"),
 ]
 MAP_PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0) + b"\0" * 48 + b"IEND\xaeB`\x82"
 MAP_BUCKET = {
@@ -320,6 +321,9 @@ class Matrix(Base):
             return code, self.asked == ["restore"] and self.did("/setLabels")
         if action == "add a moderator":
             code = self.as_role(role, "POST", "/api/roles", {"action": "add", "email": "helper@example.org"})[0]
+            return code, self.did("/setMetadata")
+        if action == "change the map settings":
+            code = self.as_role(role, "POST", "/api/map/settings", {"friends_live": False})[0]
             return code, self.did("/setMetadata")
         if action == "remove a moderator":
             self.api.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps(
@@ -444,6 +448,7 @@ class Matrix(Base):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
+                   "/api/map/settings",
                    "/api/map/waypoints", "/api/map/waypoints/add", "/api/map/waypoints/remove",
                    "/api/world/create/cancel", "/api/backups/export/cancel",   # see tests/test_queue.py
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
@@ -575,7 +580,7 @@ class Fields(Base):
         self.assertEqual(can["moderator"], {"start", "start.unlimited", "stop", "world.switch", "players",
                                             "online.names", "logs", "activity", "backup.list", "backup.now",
                                             "world.create", "world.rename", "backup.export",
-                                            "map.view", "map.beds", "map.positions",
+                                            "map.view", "map.beds", "map.positions", "map.live",
                                             "waypoints.add", "waypoints.remove"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])

@@ -740,11 +740,12 @@ class MapRoutes(PageBase):
 
     def test_only_the_two_documents_are_read_and_they_are_reused(self):
         self.get("/api/map")
-        self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/markers.json"])
+        self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/markers.json", "maptiles/world/live/map.json"])
         for role in ROLES:
             self.get("/api/map", role)
         self.tile()
-        self.assertEqual(self.reads[:2] + self.reads[3:], ["maptiles/world/map.json", "maptiles/world/markers.json"])
+        self.assertEqual(self.reads[:3], ["maptiles/world/map.json", "maptiles/world/markers.json", "maptiles/world/live/map.json"])
+        self.assertEqual(self.reads[3:], ["maptiles/world/over/0/0_0.png"])   # the documents once, then the tile
         # ... for MAP_CACHE_SECONDS, then read again.
         at, idx, mk, seen = self.main._map_docs["world"]
         self.assertEqual(seen, 0)                                     # the VM has said nothing about the map yet
@@ -836,7 +837,7 @@ class MapRoutes(PageBase):
             for role in ROLES:
                 code, out = self.get("/api/map", role)
                 self.assertEqual((code, out["map"], out["why"]), (200, None, "none"), (name, role))
-            self.assertEqual(self.reads, ["maptiles/world/map.json"], name)   # markers aren't read without an index
+            self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/live/map.json"], name)   # markers aren't read without an index
             out, code, _ = self.tile()
             self.assertEqual((code, json.loads(out)), (404, NOT_FOUND), name)
             self.assertEqual(self.tile_reads(), [], name)
@@ -933,7 +934,7 @@ class Tiles(PageBase):
                 self.assertEqual((code, json.loads(out)), (404, NOT_FOUND), over)
                 self.assertEqual(headers["Content-Type"], "application/json")
         self.assertEqual(self.tile_reads(), [])
-        self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/markers.json"])
+        self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/markers.json", "maptiles/world/live/map.json"])
         self.assertEqual(len(self.main._map_fetches), 0)   # and it doesn't use up the fetch allowance
 
     def test_only_objects_under_the_worlds_map_folder_are_ever_read(self):
@@ -944,7 +945,7 @@ class Tiles(PageBase):
         for over in tries:
             self.tile("owner", **over)
         for name in self.reads:
-            self.assertRegex(name, r"^maptiles/world/(map\.json|markers\.json|(over|nether|end)/[0-3]/-?\d+_-?\d+\.png)\Z")
+            self.assertRegex(name, r"^maptiles/world/(live/)?(map\.json|markers\.json|(over|nether|end)/[0-3]/-?\d+_-?\d+\.png)\Z")
         self.assertEqual(sorted(self.tile_reads()),
                          ["maptiles/world/over/0/-1_2.png", "maptiles/world/over/0/0_0.png", "maptiles/world/over/0/5_5.png"])
 
@@ -2267,7 +2268,7 @@ class LiveSettings(unittest.TestCase):
     def test_an_apply_never_wipes_a_stop_request_and_owns_the_live_setting(self):
         vm = self.read("vm.tf")
         line = next(ln for ln in vm.splitlines() if "ignore_changes" in ln and "mc-config" in ln)
-        for key in ("mc-config", "mc-export", "mc-roles", "mc-map", "mc-wake", "mc-stop", "mc-waypoints"):
+        for key in ("mc-config", "mc-export", "mc-roles", "mc-map", "mc-wake", "mc-stop", "mc-map-set", "mc-waypoints"):
             self.assertIn(f'metadata["{key}"]', line, key)
         self.assertNotIn('metadata["mc-map-live"]', line)             # terraform's own: a changed variable reaches the VM
 
@@ -2276,6 +2277,187 @@ class LiveSettings(unittest.TestCase):
         main = load_main(MAP_LIVE_MINUTES="5")                        # tostring(5)
         self.addCleanup(lambda: os.environ.pop("MAP_LIVE_MINUTES", None))
         self.assertEqual(main.MAP_LIVE_MINUTES, 5)
+
+
+class FriendsLive(PageBase):
+    """The owner's setting "Live map updates for friends" (Server settings > Map). The live passes
+    upload beside the set from the last pass after a session; who is given which is decided here,
+    on the server, for every answer that could give the live map away."""
+
+    LIVE_AT = 1700000900
+
+    def setUp(self):
+        super().setUp()
+        # A live pass since the session's set: the tile at 0,0 was redrawn (TILE_2 now), a region
+        # at 9,9 is new, and someone built a portal.
+        dims = index()["dims"]
+        dims["over"] = {"at": self.LIVE_AT, "tiles": {"0": {"0_0": 70, "-1_2": 9, "5_5": 1, "9_9": 3}, "1": {"0_0": 80}}}
+        self.bucket.update({
+            "maptiles/world/live/map.json": json.dumps(index(dims, at=self.LIVE_AT)).encode(),
+            "maptiles/world/live/markers.json": json.dumps(dict(MARKERS, at=self.LIVE_AT, over={
+                "portals": [[100, 70, -200], [900, 64, 900]], "beds": [[12, 65, 40]]})).encode(),
+            "maptiles/world/live/over/0/0_0.png": TILE_2, "maptiles/world/live/over/0/9_9.png": TILE_2,
+            "maptiles/world/live/over/1/0_0.png": TILE_2})
+
+    def setting(self, on):
+        self.api.inst["metadata"]["items"] = [i for i in self.api.inst["metadata"]["items"] if i["key"] != "mc-map-set"]
+        if on is not None:
+            self.api.inst["metadata"]["items"].append({"key": "mc-map-set", "value": on if isinstance(on, str) else json.dumps({"v": 1, "friends_live": on})})
+        self.main._map_docs.clear()
+        self.main._map_tiles.clear()
+        self.reads.clear()
+
+    def test_it_is_on_unless_the_owner_turned_it_off(self):
+        m = self.main
+        for raw, want in ((None, True), (True, True), (False, False), ("garbage", True), ("{", True), ("[]", True), ('"off"', True),
+                          ('{"v": 2, "friends_live": false}', True), ('{"friends_live": false}', True),
+                          ('{"v": 1, "friends_live": 0}', True), ('{"v": 1, "friends_live": "false"}', True),
+                          ('{"v": 1}', True), ('{"v": 1, "friends_live": null}', True)):
+            self.setting(raw)
+            self.assertEqual(m.map_settings(self.api.inst), {"friends_live": want}, raw)
+            self.assertIs(m.map_live_for("friend", self.api.inst), want, raw)
+            for role in ("moderator", "owner"):                       # staff: always
+                self.assertIs(m.map_live_for(role, self.api.inst), True, raw)
+            self.assertIs(m.map_live_for("nobody", self.api.inst), False, raw)
+        self.assertEqual((m.MAP_SET_KEY, m.PERMS["map.live"], m.PERMS["map.settings"]), ("mc-map-set", m._STAFF, m._OWNER))
+
+    def test_on_everyone_is_given_the_live_map(self):
+        for on in (None, True):
+            self.setting(on)
+            views = {role: self.get("/api/map", role)[1]["map"] for role in ROLES}
+            for role, view in views.items():
+                self.assertEqual(view["at"], self.LIVE_AT, role)
+                self.assertEqual(view["dims"]["over"]["tiles"]["0"], {"0_0": 70, "-1_2": 9, "5_5": 1, "9_9": 3}, role)
+                self.assertIn([900, 64, 900], view["markers"]["over"]["portals"], role)
+            self.assertNotIn("beds", views["friend"]["markers"]["over"])      # (what friends never see is still not sent)
+            for role in ROLES:
+                self.assertEqual(self.tile(role, v="70")[:2], (TILE_2, 200), role)        # the redrawn tile, from the live set
+                self.assertEqual(self.tile(role, x="9", z="9", v="3")[:2], (TILE_2, 200), role)
+                self.assertEqual(self.tile(role, x="-1", z="2", v="9")[:2], (TILE_2, 200), role)   # not redrawn: the session's
+            self.assertEqual(sorted(set(self.tile_reads())), ["maptiles/world/live/over/0/0_0.png", "maptiles/world/live/over/0/9_9.png",
+                                                              "maptiles/world/over/0/-1_2.png"])
+
+    def test_off_friends_are_given_the_last_sessions_map_and_staff_the_live_one(self):
+        self.setting(False)
+        friend = self.get("/api/map", "friend")[1]["map"]
+        self.assertEqual(friend["at"], 1700000000)
+        self.assertEqual(friend["dims"]["over"]["at"], 1700000000)
+        self.assertEqual((friend["dims"]["over"]["tiles"]["0"], friend["dims"]["over"]["tiles"]["1"]), ({"0_0": 7, "-1_2": 9, "5_5": 1}, {"0_0": 8}))
+        self.assertEqual(friend["markers"]["over"]["portals"], [[100, 70, -200]])
+        self.assertNotIn("900", json.dumps(friend))
+        self.assertNotIn(str(self.LIVE_AT), json.dumps(friend))
+        self.assertEqual(self.tile("friend", v="7")[:2], (TILE, 200))                  # as it was when the server last stopped
+        self.assertEqual([n for n in self.reads if "/live/" in n], [])                 # nothing of the live set is even read for a friend
+        for role in ("moderator", "owner"):
+            view = self.get("/api/map", role)[1]["map"]
+            self.assertEqual((view["at"], view["dims"]["over"]["tiles"]["0"]["0_0"]), (self.LIVE_AT, 70), role)
+            self.assertEqual(self.tile(role, v="70")[:2], (TILE_2, 200), role)
+
+    def test_off_a_friend_cannot_get_a_live_tile_by_asking_for_it(self):
+        self.setting(False)
+        self.assertEqual(self.tile("moderator", v="70")[:2], (TILE_2, 200))            # (it is in the page's own cache now)
+        self.reads.clear()
+        for v in ("70", "7", None, "0"):                               # whatever version is asked for: the session's picture
+            out, code, headers = self.tile("friend", v=v)
+            self.assertEqual((code, out), (200, TILE), v)
+        self.assertEqual(self.tile("friend", v="7")[2]["Cache-Control"], "private, max-age=31536000, immutable")
+        self.assertEqual(self.tile("friend", v="70")[2]["Cache-Control"], "private, no-store")
+        self.assertEqual(self.tile("friend", l="1", v="80")[0], TILE)
+        self.assertEqual(self.tile("friend", x="9", z="9", v="3")[1], 404)             # a region explored since: not there for a friend
+        self.assertEqual([n for n in self.reads if "/live/" in n], [])
+
+    def test_off_the_status_tells_a_friend_nothing_of_the_live_map(self):
+        self.load(status="RUNNING", MAP_LIVE_MINUTES="5")
+        self.api.guest = state(time.time(), mapv=1700000950)
+        self.setting(None)
+        for role in ROLES:
+            self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": True, "job": None, "v": 1700000950, "live": 5}, role)
+        self.setting(False)
+        self.assertEqual(self.get("/api/status", "friend")[1]["map"], {"on": True, "job": None, "v": 0, "live": 0})
+        for role in ("moderator", "owner"):
+            self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": True, "job": None, "v": 1700000950, "live": 5}, role)
+        # The setting itself is the owner's to see: nobody else is told it exists.
+        for on in (None, True, False):
+            self.setting(on)
+            self.assertEqual(self.get("/api/status", "owner")[1]["map_settings"], {"friends_live": on is not False})
+            for role in ("friend", "moderator"):
+                out = self.get("/api/status", role)[1]
+                self.assertNotIn("map_settings", out)
+                self.assertNotIn("friends_live", json.dumps(out))
+            for role in ROLES:
+                self.assertNotIn("friends_live", json.dumps(self.get("/api/map", role)[1]))
+
+    def test_after_a_session_its_pass_is_the_newer_one_for_everyone(self):
+        # The pass after the server stops uploads the whole map to the session's set: newer than any live pass.
+        dims = index()["dims"]
+        dims["over"]["tiles"]["0"]["0_0"] = 71
+        self.bucket["maptiles/world/map.json"] = json.dumps(index(dims, at=self.LIVE_AT + 500)).encode()
+        self.bucket["maptiles/world/markers.json"] = json.dumps(dict(MARKERS, at=self.LIVE_AT + 500)).encode()
+        for on in (True, False):
+            self.setting(on)
+            for role in ROLES:
+                view = self.get("/api/map", role)[1]["map"]
+                self.assertEqual((view["at"], view["dims"]["over"]["tiles"]["0"]["0_0"]), (self.LIVE_AT + 500, 71), role)
+                self.assertNotIn([900, 64, 900], view["markers"]["over"]["portals"])
+                self.assertEqual(self.tile(role, v="71")[:2], (TILE, 200), role)
+            self.assertEqual([n for n in self.tile_reads() if "/live/" in n], [])
+
+    def test_a_new_world_whose_only_map_is_a_live_one(self):
+        for name in [n for n in self.bucket if "/live/" not in n]:
+            del self.bucket[name]
+        self.setting(True)
+        self.assertEqual(self.get("/api/map", "friend")[1]["map"]["at"], self.LIVE_AT)
+        self.assertEqual(self.tile("friend", v="70")[:2], (TILE_2, 200))
+        self.setting(False)
+        out = self.get("/api/map", "friend")[1]
+        self.assertEqual((out["map"], out["why"]), (None, "none"))     # for a friend there is no map until the server has stopped once
+        self.assertEqual(self.tile("friend", v="70")[1], 404)
+        self.assertEqual(self.get("/api/map", "owner")[1]["map"]["at"], self.LIVE_AT)
+
+    def test_only_the_owner_changes_it(self):
+        for role in ("friend", "moderator"):
+            code, out = self.post("/api/map/settings", role, {"friends_live": False})
+            self.assertEqual(code, 403, role)
+            self.assertEqual(self.api.wrote("mc-map-set"), 0)
+        code, out = self.request("POST", "/api/map/settings", "owner", key="wrong", body={"friends_live": False})[1], None
+        self.assertEqual(code, 404)
+        for body in ({}, {"friends_live": "false"}, {"friends_live": 0}, {"friends_live": None}, {"friends": False}):
+            self.assertEqual(self.post("/api/map/settings", "owner", body)[0], 400, body)
+        self.assertEqual(self.api.wrote("mc-map-set"), 0)
+        code, out = self.post("/api/map/settings", "owner", {"friends_live": False})
+        self.assertEqual((code, out["message"]), (200, "Friends see the map as it was when the server last stopped."))
+        self.assertEqual(out["map_settings"], {"friends_live": False})
+        self.assertEqual(json.loads(self.api.meta("mc-map-set")), {"v": 1, "friends_live": False})
+        self.assertEqual(self.get("/api/map", "friend")[1]["map"]["at"], 1700000000)   # at once
+        self.assertEqual(self.post("/api/map/settings", "owner", {"friends_live": False})[0], 200)   # already so: nothing written
+        self.assertEqual(self.api.wrote("mc-map-set"), 1)
+        code, out = self.post("/api/map/settings", "owner", {"friends_live": True})
+        self.assertEqual((code, out["message"]), (200, "Friends see the map update while people play."))
+        self.assertEqual(self.api.wrote("mc-map-set"), 2)
+        self.assertEqual(self.get("/api/map", "friend")[1]["map"]["at"], self.LIVE_AT)
+
+    def test_the_setting_is_in_server_settings_and_nowhere_on_the_map(self):
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "functions", "static")
+        with open(os.path.join(root, "index.html")) as f:
+            html = f.read()
+        with open(os.path.join(root, "app.js")) as f:
+            app = f.read()
+        self.assertIn('data-tab="map" data-can="map.settings">MAP</button>', html)
+        pane = html.split('id="pane-map"', 1)[1].split('<div class="pane"', 1)[0].split("</section>", 1)[0]
+        self.assertIn('<input type="checkbox" id="mapFriendsLive"', pane)
+        self.assertIn("Live map updates for friends</label>", pane)
+        self.assertEqual(html.count("mapFriendsLive"), 1)
+        self.assertEqual(html.count("Live map updates for friends"), 1)
+        self.assertLess(html.index('id="ownerScreen"'), html.index('id="pane-map"'))
+        self.assertIn('call("POST", "/api/map/settings", { friends_live: want })', app)
+        for name in ("map.js", "maptools.js", "mapview.js"):          # the map itself: no control, no word of it
+            with open(os.path.join(root, name)) as f:
+                src = f.read()
+            for word in ("friends_live", "map_settings", "mapFriendsLive", "/api/map/settings", "for friends"):
+                self.assertNotIn(word, src, (name, word))
+        screen = html.split('id="mapScreen"', 1)[1].split("</section>", 1)[0]
+        for word in ("mapFriendsLive", "Live map updates", "map.settings"):
+            self.assertNotIn(word, screen)
 
 
 class NoSeed(PageBase):

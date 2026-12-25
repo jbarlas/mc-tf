@@ -234,6 +234,7 @@ MAX_DELETE = 20
 CONFIG_KEY = "mc-config"
 DEFAULTS_KEY = "mc-defaults"
 EXPORT_KEY = "mc-export"  # a request for the agent to zip the current world (see "Backups")
+MAP_SET_KEY = "mc-map-set"  # the owner's map settings (Server settings > Map); see map_settings
 MAP_KEY = "mc-map"        # the signed upload policy for the map tiles (see "World map")
 STOP_KEY = "mc-stop"      # "stop the server": Stop pressed; the agent stops it, draws the map, then switches the VM off
 STOP_GIVE_UP = 45         # seconds: a second Stop after this long without the server going down stops the VM itself
@@ -456,7 +457,7 @@ def save_config(inst, cfg):
 
 def set_metadata_key(inst, key, value):
     """Write one of the page's own metadata keys; every other item stays as it is."""
-    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY, STOP_KEY, waypoints.SYNC_KEY)
+    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, MAP_SET_KEY, WAKE_KEY, STOP_KEY, waypoints.SYNC_KEY)
     meta = inst.get("metadata") or {}
     items = [i for i in meta.get("items") or [] if i.get("key") != key]
     items.append({"key": key, "value": value})
@@ -1784,6 +1785,9 @@ PERMS = {
     "map.view": _ALL,               # the map of the current world
     "map.beds": _STAFF,             # beds point at people's bases: never sent to friends
     "map.positions": _STAFF,        # where online players are; friends too if SHOW_POSITIONS (see may())
+    "map.live": _STAFF,             # the map as it changes while people play (it shows where they are building and
+                                    # exploring); friends too unless the owner turned that off (see map_live_for)
+    "map.settings": _OWNER,         # Server settings > Map
     # Stage 2 hook, not built yet (the design: design/map-layers):
     #   "map.spoilers.set": _OWNER  -- "Allow spoilers on the map" is stored with each WORLD (a new
     #       world starts off; see clean_world), and the seed leaves only through one endpoint that
@@ -2137,8 +2141,13 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     # v: changes when the map does (an open map page asks for the details again and fetches only
     # the tiles whose version moved). live: minutes between updates while the server runs; 0 = only
     # when it stops.
+    # Someone who is not given the live map (a friend, with "Live map updates for friends" off)
+    # is told nothing about it: no version that moves while people play, no interval.
+    live_map = map_live_for(role, inst)
+    if may(role, "map.settings"):
+        out["map_settings"] = map_settings(inst)
     out["map"] = {"on": map_ready(), "job": gs["map"]["state"] if fresh and gs["map"] else None,
-                  "v": mapv, "live": MAP_LIVE_MINUTES}
+                  "v": mapv if live_map else 0, "live": MAP_LIVE_MINUTES if live_map else 0}
     if may(role, "map.positions"):
         # Where the online players are, for the map: only names on the allowlist that are shown
         # as online above, only while the report is from this boot and less than a minute old.
@@ -3385,19 +3394,73 @@ def _gcs_json(name):
         return None
 
 
-def map_docs(world):
-    """(index, markers) of a world's map, cleaned; (None, None) if there is no map yet."""
+def map_settings(inst):
+    """The owner's map settings, from the page's own metadata key. friends_live: are friends
+    given the map as it changes while people play (True unless it was turned off)?"""
+    try:
+        d = json.loads(metadata_items(inst).get(MAP_SET_KEY) or "null")
+    except ValueError:
+        d = None
+    off = isinstance(d, dict) and d.get("v") == 1 and d.get("friends_live") is False
+    return {"friends_live": not off}
+
+
+def map_live_for(role, inst):
+    """Is this role given the live map (index, tiles, markers, the version that moves)? Staff
+    always; friends by the owner's setting. Everyone else gets the set from the last pass after
+    a session, and is told nothing of the other."""
+    return may(role, "map.live") or (may(role, "map.view") and map_settings(inst)["friends_live"])
+
+
+def map_settings_change(role, body):
+    """POST /api/map/settings {"friends_live": true|false}: the owner's switch. At once."""
+    no = denied(role, "map.settings", "change the map settings")
+    if no:
+        return no
+    want = body.get("friends_live")
+    if not isinstance(want, bool):
+        return _bad("Bad request.")
+    with _action_lock:
+        inst = get_instance()
+        if map_settings(inst)["friends_live"] != want:
+            set_metadata_key(inst, MAP_SET_KEY, json.dumps({"v": 1, "friends_live": want}, separators=(",", ":")))
+            inst = get_instance()
+            log_event("info", f"map settings: live updates for friends {'on' if want else 'off'}")
+        return 200, {"message": "Friends see the map update while people play." if want else
+                                "Friends see the map as it was when the server last stopped.",
+                     **describe(inst, role)}
+
+
+def _map_pair(world, live):
+    """(index, markers) of one of a world's two sets (see maps.LIVE_FOLDER), cleaned and kept a
+    little while; (None, None) if that set has no index."""
+    slot = (world, "live") if live else world
     with _map_lock:
-        kept = _map_docs.get(world)
+        kept = _map_docs.get(slot)
         if kept and time.time() - kept[0] < MAP_CACHE_SECONDS and kept[3] == _map_live[0]:
             return kept[1], kept[2]
         seen = _map_live[0]
-    index = maps.clean_index(_gcs_json(maps.object_name(world, "map.json")))
-    markers = maps.clean_markers(_gcs_json(maps.object_name(world, "markers.json"))) if index else None
+    index = maps.clean_index(_gcs_json(maps.object_name(world, "map.json", live)))
+    markers = maps.clean_markers(_gcs_json(maps.object_name(world, "markers.json", live))) if index else None
     with _map_lock:
         if len(_map_docs) > 40:
             _map_docs.clear()
-        _map_docs[world] = (time.time(), index, markers, seen)
+        _map_docs[slot] = (time.time(), index, markers, seen)
+    return index, markers
+
+
+def map_docs(world, live=False):
+    """(index, markers) of a world's map; (None, None) if there is no map yet. live: for someone
+    who is given the live map: whichever index is newer, the live passes' or the last session's
+    (after a session its pass is), and likewise the markers."""
+    index, markers = _map_pair(world, False)
+    if not live:
+        return index, markers
+    lindex, lmarkers = _map_pair(world, True)
+    if lindex and (not index or lindex["at"] > index["at"]):
+        index = lindex
+    if lmarkers and (not markers or lmarkers["at"] > markers["at"]):
+        markers = lmarkers
     return index, markers
 
 
@@ -3406,12 +3469,13 @@ def map_details(role):
     no = denied(role, "map.view", "see the map")
     if no:
         return no
-    cfg, _ = load_config(get_instance())
+    inst = get_instance()
+    cfg, _ = load_config(inst)
     world = cfg["world"]
     out = {"world": world, "world_title": world_title(cfg, world), "map": None}
     if not map_ready():
         return 200, dict(out, why="off")
-    index, markers = map_docs(world)
+    index, markers = map_docs(world, map_live_for(role, inst))
     if not index:
         return 200, dict(out, why="none")
     return 200, dict(out, map=maps.view(index, markers, may(role, "map.beds")))
@@ -3426,11 +3490,16 @@ def map_tile(role, args):
     if not req:
         return _json(400, {"error": "Bad request."})
     dim, level, x, z, asked = req
-    world = load_config(get_instance())[0]["world"]
-    index, _ = map_docs(world)
-    ver = ((index or {}).get("dims", {}).get(dim, {}).get("tiles", {}).get(str(level), {})).get(f"{x}_{z}")
+    inst = get_instance()
+    world = load_config(inst)[0]["world"]
+    live = map_live_for(role, inst)
+    index, _ = map_docs(world, live)
+    ver = maps.tile_version(index, dim, level, x, z)
     if ver is None:
         return _json(404, {"error": "Not found."})
+    # Which set holds this version of the tile: the last session's, unless this caller is given
+    # the live map and a live pass has redrawn the tile since.
+    from_live = live and maps.tile_version(_map_pair(world, False)[0], dim, level, x, z) != ver
     key = (world, dim, level, x, z, ver)
     with _map_lock:
         data = _map_tiles.get(key)
@@ -3445,7 +3514,7 @@ def map_tile(role, args):
                 return body, code, {**headers, "Retry-After": "10"}
             _map_fetches.append(now)
     if data is None:
-        data = _gcs_bytes(maps.tile_object(world, dim, level, x, z), maps.MAX_TILE_BYTES)
+        data = _gcs_bytes(maps.tile_object(world, dim, level, x, z, from_live), maps.MAX_TILE_BYTES)
         if not maps.is_tile(data):
             return _json(404, {"error": "Not found."})
         with _map_lock:
@@ -3657,6 +3726,7 @@ ACTIONS = {
     "/api/backups/export/cancel": export_cancel,
     "/api/backups/download": export_download,
     "/api/roles": roles_change,
+    "/api/map/settings": map_settings_change,
     "/api/map/waypoints/add": WAYPOINTS.add,
     "/api/map/waypoints/remove": WAYPOINTS.remove,
 }

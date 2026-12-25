@@ -404,9 +404,24 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   from `scripts/mc-map/Dockerfile` (Python and numpy pinned by digest and hash).
 - **Serving.** The page reads tiles back from the bucket and serves them behind the same key as
   everything else (`/api/map`, `/api/map/tile`); the bucket stays private.
+- **Who sees the live map.** A map that updates while people play shows roughly where they are
+  building and exploring (new tiles appear along someone's path), which the positions setting
+  alone does not hide. So the owner has a switch for it: **Server settings › Map › Live map
+  updates for friends**, on by default. It is only there, for the owner; the map screen has no
+  control for it and says nothing of it. Off: friends are given the map as the pass after the
+  last session left it, and the owner and moderators still see it update. This is decided on
+  the server, not in the browser: the live passes upload to a folder of their own
+  (`maptiles/<world>/live/`, only the files that differ), beside the set the pass after a
+  session uploads (`maptiles/<world>/`), and for each request the page picks the set by role.
+  A friend with the switch off gets the session's index, markers and tiles whatever version is
+  asked for, a status whose map version never moves and whose update interval is 0, and no
+  hint that another set exists. Whoever is given the live map gets the newer of the two
+  indexes (after a session, its pass is the newer one) and each tile from whichever folder
+  holds that version. The switch is stored in the page's own metadata key `mc-map-set` and
+  takes effect at the next request.
 
-Map tiles are small (a few MB for a well-travelled world) and are not expired by a lifecycle
-rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
+Map tiles are small (a few MB for a well-travelled world; the live folder can hold a second
+copy of the tiles that changed) and are not expired by a lifecycle rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
 
 [Waypoints](#waypoints) are a layer of this map (`functions/static/map.js`, the words and the
 reading of the server's answer in `maptools.js`): the browser treats the list as untrusted like

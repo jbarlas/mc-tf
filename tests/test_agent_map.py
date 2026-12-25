@@ -2039,7 +2039,7 @@ class RunLive(MapCase):
 
     def setUp(self):
         super().setUp()
-        self.calls, self.told = [], []
+        self.calls, self.told, self.lives = [], [], []
         self.drawn, self.uploaded, self.sent = True, True, (3, 100)
         self.stop = threading.Event()
         self.a.report_again = lambda: self.told.append(self.a._live["v"])
@@ -2050,7 +2050,8 @@ class RunLive(MapCase):
                 raise self.drawn
             return self.drawn
 
-        def upload(world, policy, out, stop, seconds, count=None, most=None):
+        def upload(world, policy, out, stop, seconds, count=None, most=None, live=False):
+            self.lives.append(live)
             self.calls.append(("upload", world, policy, out, stop, seconds, most))
             if isinstance(self.uploaded, Exception):
                 raise self.uploaded
@@ -2166,11 +2167,15 @@ class RunLiveAndUpload(MapCase):
 
     def test_only_what_changed_goes_up_and_the_version_moves_only_then(self):
         self.a.run_live("world", self.policy, self.stop)
-        self.assertEqual(self.gcs.keys(), ["maptiles/world/over/0/0_0.png", "maptiles/world/over/1/0_0.png", "maptiles/world/map.json"])
+        # (the owner's setting) A live pass uploads beside the session's set, never over it.
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/over/0/0_0.png", "maptiles/world/live/over/1/0_0.png",
+                                           "maptiles/world/live/map.json"])
         self.assertEqual((self.a._live["files"], self.a._live["bytes"]), (3, 8 + 8 + 17))
         first = self.a._live["v"]
         self.assertTrue(first)
-        self.assertTrue(os.path.exists(os.path.join(self.a.MAPS, ".uploaded-world.json")))   # this world has a map now
+        self.assertTrue(os.path.exists(os.path.join(self.a.MAPS, ".live-uploaded-world.json")))   # this world has a map now
+        self.assertFalse(os.path.exists(os.path.join(self.a.MAPS, ".uploaded-world.json")))      # (the session's set: untouched)
+        self.assertTrue(self.a.has_map("world"))
         self.gcs.requests.clear()
         self.a._live["v"] = 5                                        # (so a move would show)
         self.a.run_live("world", self.policy, self.stop)             # nothing drawn anew: nothing sent, nothing said
@@ -2178,14 +2183,40 @@ class RunLiveAndUpload(MapCase):
         self.tile("over/0/0_0.png", b"tile one, redrawn")
         self.tile("map.json", b'{"v":1,"dims":{"over":{}}}')
         self.a.run_live("world", self.policy, self.stop)
-        self.assertEqual(self.gcs.keys(), ["maptiles/world/over/0/0_0.png", "maptiles/world/map.json"])   # the index last
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/over/0/0_0.png", "maptiles/world/live/map.json"])   # the index last
         self.assertGreaterEqual(self.a._live["v"], first)
         self.assertEqual((self.a._live["files"], len(self.told)), (5, 2))
+
+    def test_a_file_the_sessions_set_already_has_is_not_uploaded_again(self):
+        # (the owner's setting) Only what differs from the session's set goes to the live folder.
+        out = os.path.join(self.a.MAPS, "world")
+        names = self.a.map_files(out)
+        self.assertGreater(len(names), 1)
+        record = {}
+        for name in names:
+            if os.path.exists(os.path.join(out, name)):
+                with open(os.path.join(out, name), "rb") as f:
+                    record[name] = zlib.crc32(f.read())
+        changed = next(n for n in names if n.endswith(".png"))
+        record[changed] ^= 1                                           # the session's set has another picture there
+        write(os.path.join(self.a.MAPS, ".uploaded-world.json"), json.dumps(record).encode())
+        count = {"files": 0, "bytes": 0}
+        self.assertTrue(self.a.upload_map("world", self.policy, out, self.stop, 60, count=count, live=True))
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/" + changed])
+        self.assertEqual(count["files"], 1)
+        with open(os.path.join(self.a.MAPS, ".uploaded-world.json")) as f:
+            self.assertEqual(json.load(f), record)                     # the session's record is not a live pass's to write
+        # The pass after the session still uploads to the session's own folder.
+        self.gcs.requests.clear()
+        self.assertTrue(self.a.upload_map("world", self.policy, out, self.stop, 60))
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/" + changed])
+        self.assertEqual((self.a.MAP_LIVE_FOLDER, self.a.upload_record("x-live")[0].endswith("/.uploaded-x-live.json"),
+                          self.a.upload_record("x", True)[0].endswith("/.live-uploaded-x.json")), ("live/", True, True))
 
     def test_the_boots_allowance_ends_the_uploads(self):
         self.a._live["files"] = self.a.MAP_LIVE_FILES - 1
         self.a.run_live("world", self.policy, self.stop)
-        self.assertEqual(self.gcs.keys(), ["maptiles/world/over/0/0_0.png"])
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/over/0/0_0.png"])
         self.assertEqual(self.a._live["files"], self.a.MAP_LIVE_FILES)
         self.assertIn("map upload: this session's limit reached", self.logs)
         self.gcs.requests.clear()
