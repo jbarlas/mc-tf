@@ -341,15 +341,25 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   already saves by itself, so the renderer reads the region files as they are and is careful
   instead. It does not wait for a file to be left alone: the game writes the files of the
   places people are playing in every few seconds, so a wait would leave exactly those regions
-  undrawn for as long as someone is there. A file is read in one go, and once more if it
-  changed meanwhile; the game writes a chunk's data before it points the file's header at it,
-  and each chunk is one compressed block with its own checksum, so a read during a write gets
-  the chunk as it was or as it is, or one that fails. A chunk caught half
-  written fails its checks like any damaged chunk (and a whole chunk found in another chunk's
-  place in the file counts as one), and then the region keeps the tile it has
-  (and a dimension its markers) and is read again next pass. If the file has not changed by
-  then and reads the same way, the chunk is damaged rather than half written, and the region
-  is drawn without it. A pass that finds nothing new writes and uploads nothing. The map is
+  undrawn for as long as someone is there. What it does:
+  - A file is read in one go, and once more if it changed meanwhile, inside the same limits
+    (64 MB a file, 256 MB a pass, re-reads counted).
+  - Every chunk the file's header names must be there to draw. One that is not counts as a
+    doubtful read whatever it looked like: a stream that fails its checksum or does not end, a
+    length or a kind that cannot be (the place's sectors were given to another chunk between
+    the header and the data being read), a whole chunk that belongs in another place.
+  - After a doubtful read the region keeps the tile it has (and a dimension its markers) and
+    is read again next pass. A region with no tile yet is drawn from what could be read, and
+    read again too.
+  - If the very same chunks are missing at the next read, changed file or not, they are damaged
+    or beyond this reader's limits rather than half written, and the region is drawn without
+    them. So one chunk that never reads cannot keep a busy region from being drawn.
+  - A file written in the 2 seconds before it was read is read once more next pass even if it
+    looks unchanged: where file times move in steps, a write can hide behind the time already
+    seen.
+  - A pass that finds nothing new writes and uploads nothing.
+
+  The map is
   then as old as the wait for the next pass and little more, because the game does not keep
   changes back for its 5-minute autosave: it writes changed and newly generated chunks to
   their region files continuously. Measured on Forge 47.4.32 for Minecraft 1.20.1 in the

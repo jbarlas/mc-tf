@@ -1477,12 +1477,163 @@ class Live(World):
         self.render()
         self.torn_region()
         self.assertEqual(self.live()["torn"], 1)                     # once: it may have been half written
-        marks = self.state()
-        self.assertIn("-1_-1", marks["torn"]["over"])
-        s = self.live()                                              # unchanged since: it is what it is
+        self.assertEqual(self.state()["torn"]["over"]["-1_-1"], {"f": [30 + 32 * 31]})   # which chunk it was
+        s = self.live()                                              # the same chunk again: it is what it is
         self.assertEqual((s["torn"], s["read"], s["bad"]), (0, 1, 1))
-        self.assertNotIn("-1_-1", self.state()["torn"]["over"])
         self.assertEqual(self.live()["read"], 0)                     # marked: left alone from now on
+
+    def test_a_chunk_that_never_reads_does_not_keep_a_busy_region_from_being_drawn(self):
+        # (review of #60, 4) A chunk beyond this reader's limits fails at every read, and the file of a
+        # place people play in changes before every pass: the old tile was kept for as long as they played.
+        self.render()
+        path = self.region()
+
+        def rewrite(block):
+            mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, lambda x, z: (63, block)),
+                                                  (30, 31): mapworld.chunk(-2, -1, lambda x, z: (63, "minecraft:sand"))}))
+            self.tear(path, 30, 31)
+            self.age(path, 50 - rewrite.n)                           # (another time of writing each pass)
+            rewrite.n += 1
+        rewrite.n = 0
+        rewrite("minecraft:stone")
+        s = self.live()
+        self.assertEqual((s["torn"], s["drawn"]), (1, 0))            # the first time: doubted, the tile kept
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500])[:3], SAND)
+        for block, colour in (("minecraft:grass_block", GRASS), ("minecraft:sand", SAND), ("minecraft:grass_block", GRASS)):
+            rewrite(block)
+            s = self.live()
+            self.assertEqual((s["torn"], s["drawn"], s["bad"]), (0, 1, 1), block)     # the same chunk missing: drawn without it
+            self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500])[:3], colour, block)
+        # Another chunk failing as well is a new doubt.
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, sand), (30, 31): mapworld.chunk(-2, -1, sand)}))
+        self.tear(path, 30, 31)
+        self.tear(path, 31, 31)
+        self.age(path, 40)
+        s = self.live()
+        self.assertEqual((s["torn"], s["drawn"]), (1, 0))
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500])[:3], GRASS)
+
+    def test_a_place_whose_sectors_went_to_another_chunk_is_doubted_not_drawn_as_a_hole(self):
+        # (review of #60, 1) The game moved a chunk to new sectors and gave the old ones away between our
+        # reading the header and the data. What is found there is a length that cannot be, or bytes from
+        # the middle of another chunk. It was left out without a word: the tile drawn with a hole, and kept.
+        self.render()
+        path = self.region()
+        whole = mapworld.region({(31, 31): mapworld.chunk(-1, -1, sand), (30, 31): mapworld.chunk(-2, -1, sand)})
+        want = self.tile("over/0/-1_-1.png").copy()
+        marks = self.state()["over"]["-1_-1"]
+        rng = random.Random(60)
+
+        def spoil(how):
+            buf = bytearray(whole)
+            off = chunk_offset(buf, 30, 31)
+            if how == "a bigger chunk's header":
+                struct.pack_into(">IB", buf, off, 3 * 4096, 2)       # longer than this place's sectors
+            elif how == "bytes from the middle of another chunk":
+                buf[off:off + 4096] = bytes(rng.randrange(256) for _ in range(4096))
+            elif how == "no length":
+                struct.pack_into(">IB", buf, off, 0, 2)
+            elif how == "a header that points past the end":
+                set_header(buf, 30, 31, len(buf) // 4096 + 7, 1)
+            elif how == "a kind there is none of":
+                buf[off + 4] = 77
+            return bytes(buf)
+        for i, how in enumerate(("a bigger chunk's header", "bytes from the middle of another chunk", "no length",
+                                 "a header that points past the end", "a kind there is none of")):
+            mapworld.write(path, spoil(how))
+            self.age(path, 50 - i)
+            stats, failed = {}, []
+            self.m.draw_region(spoil(how), "over", self.m.Palette(), stats, failed)
+            self.assertEqual(failed, [30 + 32 * 31], how)            # named, whatever it looked like
+            st = self.state()
+            st.get("torn", {}).get("over", {}).pop("-1_-1", None)    # (each kind as if seen for the first time)
+            with open(os.path.join(self.out, "state.json"), "w") as f:
+                json.dump(st, f)
+            s = self.live()
+            self.assertEqual((s["torn"], s["drawn"], s["read"]), (1, 0, 1), how)
+            self.assertTrue((self.tile("over/0/-1_-1.png") == want).all(), how)       # no hole: the tile it had
+            self.assertEqual(self.state()["over"]["-1_-1"], marks, how)                # not marked: read again
+        # With no tile yet the same read draws what is there, and is read again all the same.
+        for seed in range(40):                                       # (random bytes, many times: never silent)
+            buf = bytearray(whole)
+            off = chunk_offset(buf, 30, 31)
+            buf[off:off + 4096] = bytes(random.Random(seed).randrange(256) for _ in range(4096))
+            failed = []
+            self.m.draw_region(bytes(buf), "over", self.m.Palette(), {}, failed)
+            self.assertEqual(failed, [30 + 32 * 31], seed)
+
+    def test_a_stream_that_is_cut_short_is_not_a_chunk(self):
+        # (review of #60, 3) A zlib or gzip stream that does not end never has its checksum looked at.
+        m = self.m
+        raw = mapworld.chunk(0, 0, mapworld.grass)
+        for kind, packed in ((2, zlib.compress(raw)), (1, gzip.compress(raw))):
+            self.assertEqual(m._inflate(packed, kind), raw)
+            for cut in (len(packed) - 1, len(packed) - 4, len(packed) - 9, len(packed) // 2, 10):
+                with self.assertRaises(m.NbtError, msg=(kind, cut)):
+                    m._inflate(packed[:cut], kind)
+            self.assertEqual(m._inflate(packed + b"\0" * 500, kind), raw)     # (what follows the stream in its sector is not its business)
+
+    def test_reading_a_file_again_stays_inside_the_limits(self):
+        # (review of #60, 2; and the regular review) The second read had no limit of its own and was not counted.
+        path, real, calls = self.region("r.0.0.mca"), self.m.read_file, []
+        small = os.path.getsize(path)
+        grown = mapworld.region({(x, z): mapworld.chunk(x, z, lambda a, b: (63 + (a * 7 + b * 13) % 40, "minecraft:stone"))
+                                 for x in range(32) for z in range(8)})
+        self.assertGreater(len(grown), small + 4096)
+
+        def read(p, *a):
+            buf = real(p, *a)
+            if p == path:
+                calls.append(a)
+                if len(calls) == 1:                                  # the file grows right behind the first read
+                    mapworld.write(path, grown)
+            return buf
+        self.m.read_file = read
+        s = self.live(bytes=small + 100, regions=1, near={"over": [(8, 8)]})
+        self.assertEqual(calls, [(small + 100,)])                    # read once, with the limit; too large now to read again
+        self.assertNotIn("again", s)
+        self.assertEqual(self.live(bytes=small + 100)["left"] >= 1, True)             # and left for the full pass from now on
+        # What a pass may read in all counts the second read too.
+        calls.clear()
+        mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(0, 0, sand)}))
+        size = os.path.getsize(path)
+        self.age(path, 30)
+
+        def read2(p, *a):
+            buf = real(p, *a)
+            if p == path:
+                calls.append(a)
+                if len(calls) == 1:
+                    mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(0, 0, mapworld.grass)}))   # the same size
+            return buf
+        self.m.read_file = read2
+        s = self.live(total=size + 10, regions=1, near={"over": [(8, 8)]})
+        self.assertEqual((len(calls), s.get("again", 0)), (1, 0))    # a second read would pass the total: not made
+        self.m.read_file = real
+        self.age(path, 30)
+        calls.clear()
+        self.m.read_file = read2
+        s = self.live(total=2 * size + 10, regions=2, near={"over": [(8, 8)]})
+        self.assertEqual((len(calls), s["again"]), (2, 1))           # room for it: made, and counted
+        self.assertEqual(calls[1], (64_000_000,))
+        self.m.read_file = real
+
+    def test_a_file_written_a_moment_ago_is_read_once_more_next_pass(self):
+        # (regular review of #60) The game writes a chunk and then the header. Where file times move in
+        # steps, both writes can carry a time already seen, and a read between them would never be redone.
+        path = self.region("r.0.0.mca")
+        self.assertEqual(self.live(fresh=2)["drawn"], 4)
+        mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(0, 0, sand)}))   # written this very second
+        s = self.live(fresh=2)
+        self.assertEqual((s["read"], s["drawn"]), (1, 1))
+        self.assertNotEqual(self.state()["over"].get("0_0", [])[:1], [os.stat(path).st_mtime_ns])   # not marked yet
+        version = self.over()["0_0"]
+        self.age(path, 5)                                            # (the next pass comes minutes later)
+        s = self.live(fresh=2)
+        self.assertEqual((s["read"], s["drawn"]), (1, 1))            # read once more, the file unchanged or not
+        self.assertEqual(self.over()["0_0"], version)                # the same picture: nothing to upload
+        self.assertEqual(self.live(fresh=2)["read"], 0)              # settled and marked
+        self.assertEqual(self.m.LIVE_FRESH_SECONDS, 2)
 
     def test_a_live_pass_with_nothing_new_writes_nothing_to_upload(self):
         # (review) The two JSON files carried the time of the pass, so every pass uploaded both and
@@ -1638,13 +1789,13 @@ class Live(World):
         got = self.run_main("--live")
         self.assertEqual(got["nice"], [19])
         self.assertEqual(got["sched"], [(0, 5, ("param", 0))])       # this process, SCHED_IDLE
-        self.assertEqual(got["render"], [{"seconds": 600, "live": {"settle": 0, "regions": 24, "bytes": 64_000_000, "near": {}, "total": 256_000_000}}])
+        self.assertEqual(got["render"], [{"seconds": 600, "live": {"settle": 0, "regions": 24, "bytes": 64_000_000, "near": {}, "total": 256_000_000, "fresh": 2}}])
         self.assertEqual(json.loads(got["out"]), {"drawn": 0})
         got = self.run_main("--seconds", "45", "--live", "--settle", "7", "--regions", "3", "--max-bytes", "1000",
                             "--near", "over:10:-20;nether:1:2;bad")
         self.assertEqual(got["render"], [{"seconds": 45, "live": {"settle": 7, "regions": 3, "bytes": 1000,
                                                                    "near": {"over": [(10, -20)], "nether": [(1, 2)]},
-                                                                   "total": 256_000_000}}])
+                                                                   "total": 256_000_000, "fresh": 2}}])
         self.assertEqual(got["alarm"], 45 + 90)                      # the last resort is still set
         got = self.run_main("--live", "--pass-bytes", "5000")
         self.assertEqual(got["render"][0]["live"]["total"], 5000)
