@@ -191,11 +191,26 @@ resource "google_compute_instance" "minecraft_server_instance" {
 
   tags = [local.network_tag]
 
-  // No service_account block: the VM needs no Google API access at all.
+  // By default there is NO service account here: the VM needs no Google API
+  // access at all, so nothing running on it can call a Google API.
+  // web_chat = true gives that up in one narrow place (chat.tf): the VM then
+  // runs as mc-vm-chat, whose token is scoped to Datastore/Firestore and whose
+  // only grant is the chat database. Anything running as root on the VM, and
+  // anything that can reach its metadata server, can get that token.
+  // Adding or removing this block needs the VM stopped: an apply stops a
+  // running server (players are dropped; the shutdown script saves the world)
+  // and starts it again, and leaves a stopped one stopped.
+  dynamic "service_account" {
+    for_each = local.chat ? [google_service_account.vm_chat[0].email] : []
+    content {
+      email  = service_account.value
+      scopes = local.chat_vm_scopes
+    }
+  }
 
   // `metadata.startup-script` (unlike `metadata_startup_script`) updates in place:
   // editing the script does not destroy and recreate the VM. Changes apply on next boot.
-  metadata = {
+  metadata = merge({
     enable-oslogin = "TRUE"
     // mc-agent reports progress to the start page here (guest attribute mc/state).
     enable-guest-attributes = "TRUE"
@@ -215,12 +230,15 @@ resource "google_compute_instance" "minecraft_server_instance" {
       autooff_script = file("${path.module}/scripts/autooff.sh")
       agent_script   = file("${path.module}/scripts/mc-agent.py")
       // The world map renderer and the recipe for its container image (scripts/mc-map).
-      map_script       = file("${path.module}/scripts/mc-map/mc-map.py")
+      // Gzipped and base64-encoded: the whole startup script is one metadata value (256 KB at
+      // most), and the renderer is the one big part the boot can do without. The script unpacks it.
+      map_script_gz    = base64gzip(file("${path.module}/scripts/mc-map/mc-map.py"))
       map_dockerfile   = file("${path.module}/scripts/mc-map/Dockerfile")
       map_requirements = file("${path.module}/scripts/mc-map/requirements.txt")
     })
     shutdown-script = file("${path.module}/scripts/shutdown.sh")
-  }
+    // mc-chat (only when web_chat = true): which database mc-agent relays the chat to.
+  }, local.chat_vm_metadata)
 
   // Initial scheduling only. After creation the start page owns it: before each
   // start it sets Spot (or standard, if var.spot = false) and falls back to

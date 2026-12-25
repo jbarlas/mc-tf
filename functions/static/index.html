@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="robots" content="noindex,nofollow">
 <link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" id="iconSvg">
@@ -14,12 +14,14 @@
 <link rel="preload" href="/static/textures/dirt.png" as="image">
 <link rel="stylesheet" href="/static/controls.css">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/chat.css">
 <script src="/static/hearts.js" defer></script>
 <script src="/static/scene.js" defer></script>
 <script src="/static/title.js" defer></script>
 <script src="/static/controls.js" defer></script>
 <script src="/static/progress.js" defer></script>
 <script src="/static/tools.js" defer></script>
+<script src="/static/chat.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/maptools.js" defer></script>
 <script src="/static/mapview.js" defer></script>
@@ -405,6 +407,18 @@
     <div class="pane" id="pane-roles">
       <h3>OWNER</h3>
       <p class="muted lead">You. Owners are set with <code>owner_emails</code> in <code>terraform.tfvars</code>.</p>
+      <!-- Web chat (shown when the feature is on): the name the owner sends as, and the switch for everyone's sending. -->
+      <div class="hide" id="rolesChat">
+        <h3>WEB CHAT</h3>
+        <p class="small chat-owner" id="chatOwnerName"></p>
+        <div class="chat-switch" role="group" aria-labelledby="chatOffLabel" data-can="chat.off">
+          <span id="chatOffLabel">WEB CHAT SENDING</span>
+          <button class="btn" id="chatOnBtn" type="button" aria-pressed="false">ON</button>
+          <button class="btn" id="chatOffBtn" type="button" aria-pressed="false">OFF</button>
+        </div>
+        <p class="small" data-can="chat.off">Off: nobody can send from this page, you included. Reading still works.</p>
+        <p class="err" id="chatOffErr" role="alert"></p>
+      </div>
       <h3>MODERATORS</h3>
       <ul class="players mods" id="modList"></ul>
       <p class="small hide" id="tfvarsNote"><b>TFVARS</b>: set in <code>terraform.tfvars</code>; remove it there.</p>
@@ -426,6 +440,7 @@
             <li>take a backup, and download the current world</li>
             <li>read Logs and Activity</li>
             <li>drop pins on the map, and change or remove any waypoint</li>
+            <li class="hide" id="canChat">send chat from this page, once you link their Minecraft name here</li>
           </ul>
         </div>
         <div>
@@ -457,6 +472,56 @@
     <div class="row-actions"><button class="btn stop" id="confirmYes" type="button">STOP ANYWAY</button><button class="btn" id="confirmNo" type="button">CANCEL</button></div>
   </div>
 </section>
+
+<!-- ================= CHAT =================
+     One bar on the bottom edge of every screen (chat.js, chat.css): bottom right on a wide screen,
+     full width on a phone. OPEN raises the panel out of the bar; the bar and its button never move.
+     Hidden until the server says this visitor may read the chat (status.chat). -->
+<div class="chat-shade" id="chatShade" aria-hidden="true"></div>
+<section class="chat hide" id="chat" aria-label="Server chat and who is online">
+  <div class="chat-panel" id="chatPanel" hidden>
+    <span class="chat-grip" aria-hidden="true"></span>
+    <div class="chat-main">
+      <div class="chat-body">
+        <div class="chat-feed" id="chatFeed" role="log" aria-label="Chat from the game" aria-live="off" tabindex="0"></div>
+        <div class="chat-empty hide" id="chatEmpty">
+          <p class="empty-t" id="chatEmptyT"></p>
+          <p class="empty-s" id="chatEmptyS"></p>
+          <button class="btn go hide" id="chatStart" type="button">START SERVER</button>
+        </div>
+        <button class="minibtn chat-new hide" id="chatNew" type="button" aria-label="New lines: jump to the newest">NEW</button>
+      </div>
+      <!-- Who is playing: with the bar on the page this is the one place that says it (the
+           corner text is hidden). -->
+      <aside class="chat-on hide" id="chatOn" aria-labelledby="chatOnHd">
+        <h3 id="chatOnHd">ONLINE</h3>
+        <ul class="hide" id="chatOnNames"></ul>
+        <p class="count hide" id="chatOnCount"></p>
+      </aside>
+    </div>
+    <form class="chat-send hide" id="chatForm" novalidate>
+      <label class="offscreen" for="chatInput">Message to the players</label>
+      <input class="inp" id="chatInput" type="text" maxlength="100" autocomplete="off" enterkeyhint="send" aria-describedby="chatStatus chatLeft">
+      <button class="btn go" id="chatSend" type="submit" disabled>SEND</button>
+    </form>
+  </div>
+  <header class="chat-hd" id="chatBar">
+    <span class="dot" id="chatDot" aria-hidden="true"></span>
+    <h2 id="chatTitle">CHAT</h2>
+    <span class="chip red hide" id="chatUnread"></span>
+    <p class="who" id="chatWho"></p>
+    <!-- Open, the bar is the panel's one bottom row: one thing to say (the name the players see,
+         or what is in the way), the characters left, and for a visitor who could sign in, the button. -->
+    <p class="say hide" id="chatStatus" role="status" aria-live="polite"></p>
+    <span class="left hide" id="chatLeft"></span>
+    <button class="btn gsign hide" id="chatSignin" type="button">SIGN IN</button>
+    <button class="btn" id="chatToggle" type="button" aria-expanded="false" aria-controls="chatPanel">OPEN</button>
+  </header>
+</section>
+<!-- The two scripts that are loaded only when a chat can be read (chat.js, chat-push.js take the
+     addresses from here). Nothing in a template is fetched or run; they are here so the server
+     stamps them with their version like every other file. -->
+<template id="chatLazy"><a data-lazy="push" href="/static/chat-push.js"></a><a data-lazy="sdk" href="/static/chatpush/firebase.js"></a></template>
 
 <!-- The walkable scene. It is drawn behind every screen (they have a z-index; this has none), and it
      comes last in the document so that Tab reaches the menu first and the scene after it. -->

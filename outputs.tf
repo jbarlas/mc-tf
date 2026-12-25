@@ -20,6 +20,11 @@ output "owner_signin" {
   value = var.google_oauth_client_id != "" && nonsensitive(length(var.owner_emails) > 0) ? "on" : "OFF: set google_oauth_client_id and owner_emails (README \"Owner sign-in\")"
 }
 
+output "web_chat" {
+  description = "The Firestore database the web chat uses, or OFF (docs/WEB-CHAT.md)."
+  value       = local.chat ? "on: database ${local.chat_database}" : "OFF: set web_chat = true (docs/WEB-CHAT.md)"
+}
+
 locals {
   gcloud_vm = "--zone ${var.gcp_zone} --project ${var.gcp_project} --configuration ${var.gcloud_configuration}"
   vm_name   = google_compute_instance.minecraft_server_instance.name

@@ -18,6 +18,12 @@ Signing in with Google is optional and only used to check whether you are the se
 
 The seed viewer (`/seed`) works out its maps in your browser. A seed you type there is not sent to the server, not stored and not kept in the address. A link made with its "Copy link" button carries the seed after the `#`, a part of the address browsers never send. Only if you type a seed into the path yourself (`/seed/your-seed`) does that one request, and the hosting log of it, contain what you typed.
 
+## Game chat on the page
+
+If the owner has turned the web chat on, what players say in the game chat, and when they join, leave, die or make an advancement, is also shown on this page, only to the owner and moderators who have signed in. Nobody else with the page link sees it. Players are told so in the game when they join. A message the owner or a moderator sends from the page is shown in the game under their Minecraft name.
+
+The chat is held in a Google Firestore database only while the server is running and is deleted when it stops (anything left behind is deleted automatically within about a day). The owner's and moderators' browsers read it directly from Google with a shared sign-in that names no person. No email address reaches the game, other browsers or Firebase. The page's log records that a named moderator sent a message, not what it said.
+
 ## Questions or removal
 
 Ask the server owner directly to have your name or any record removed.

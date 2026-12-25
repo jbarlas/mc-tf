@@ -1,0 +1,45 @@
+// Security rules for the web chat database (chat.tf deploys this file; docs/WEB-CHAT.md).
+//
+// The page function signs a token only for the signed-in owner and
+// moderators, so only their browsers come here. Friends on the shared link
+// get no chat at all and never reach Firestore. A token holder may only READ, and only two things: the pointer to
+// the current session and that session's lines. Nothing here lets a browser change
+// anything: the VM agent and the page function do every write with their own
+// service accounts, which go through IAM and never through these rules.
+//
+// Whatever is not matched below is refused. That includes the outgoing web
+// messages (sessions/{sid}/out), which no browser ever needs to see.
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // A viewer is a browser holding the token the page function hands out
+    // (GET /api/chat/token, owner and moderators only): signed in, carrying
+    // the mc_chat claim, and not past the time the page put in the token.
+    // `until` is at most 20 minutes ahead, so a removed moderator stops
+    // reading within 20 minutes even if their browser never asks the page
+    // again. A token without the claims fails the comparison and is refused.
+    //
+    // What these rules can NOT do: count. A token holder can query as often as
+    // they like until `until` (docs/WEB-CHAT.md, Cost, worst case). And they
+    // can't tell who signed the token: any service account of this project
+    // that can sign as itself could make one. Only the page's can (chat.tf).
+    function viewer() {
+      return request.auth != null
+        && request.auth.token.mc_chat == true
+        && request.time.toMillis() < request.auth.token.until;
+    }
+
+    // Which session is running now. One fixed document, so `get` only: there
+    // is nothing to list.
+    match /meta/current {
+      allow get: if viewer();
+    }
+
+    // The lines of a session (get, and list for the live query).
+    match /sessions/{sid}/lines/{line} {
+      allow read: if viewer();
+    }
+  }
+}

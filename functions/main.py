@@ -80,6 +80,7 @@ import skin
 import backups
 import maps
 import state
+import chat
 import waypoints
 
 PROJECT = os.environ["PROJECT"]
@@ -1848,13 +1849,15 @@ def caller_role(request):
 # {"v": 1, "moderators": [addresses], "history": [{"at", "op": "add"|"remove", "email"}]}.
 # Its own object, not part of settings.json: rolling the settings back never brings back a
 # removed moderator. Without a state bucket (the tests' default) it is still mc-roles.
+# Web chat (functions/chat.py) keeps two more things there: "names": {address: Minecraft name}, the
+# name each moderator chats as, and "chat_off": true while the owner has sending from the page off.
 # Merged with moderator_emails from terraform.tfvars: those stay until they are taken out there.
 ROLES_KEY = "mc-roles"
 MAX_MODERATORS = 20          # tfvars and page together
 ROLE_HISTORY = 20            # changes kept for Activity
 ROLES_CACHE_SECONDS = 5      # how stale the list a role check uses can be
 EMAIL_RE = re.compile(r"[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}\Z")
-EMPTY_ROLES = {"moderators": [], "history": []}
+EMPTY_ROLES = {"moderators": [], "history": [], "names": {}, "chat_off": False}
 # What the role check uses: [time, list]. The time is when the read that produced it STARTED
 # (or, for the owner's own change, when the write finished): a read that started earlier can't
 # replace it, so the cache never moves backwards (a status poll racing a removal can't bring the
@@ -1879,7 +1882,7 @@ def parse_roles(raw):
     except ValueError:
         r = None
     if not isinstance(r, dict) or r.get("v") != 1:
-        return {"moderators": [], "history": []}
+        return {"moderators": [], "history": [], "names": {}, "chat_off": False}
     mods, seen = [], set()
     for e in r.get("moderators") if isinstance(r.get("moderators"), list) else []:
         e = clean_email(e)
@@ -1891,7 +1894,19 @@ def parse_roles(raw):
         if (isinstance(h, dict) and h.get("op") in ("add", "remove") and clean_email(h.get("email"))
                 and _int(h.get("at"), 1, 2**40)):
             history.append({"at": h["at"], "op": h["op"], "email": clean_email(h["email"])})
-    return {"moderators": mods, "history": history[:ROLE_HISTORY]}
+    # A name only for somebody who is a moderator now (here or in terraform.tfvars): removing one drops theirs.
+    names = chat.clean_names(r.get("names"), (seen | SEED_KEYS) - OWNER_KEYS, clean_email, email_key, USER_RE, OWNER_MC_NAME)
+    return {"moderators": mods, "history": history[:ROLE_HISTORY], "names": names, "chat_off": r.get("chat_off") is True}
+
+
+def roles_doc(roles):
+    """The roles document as it is stored, from its parts (what parse_roles returns, changed).
+    What is stored is what reads back: nothing invalid, and no name for somebody who isn't a
+    moderator any more. The chat's two keys are there only when they say something, so a
+    deployment without web chat stores exactly {"v", "moderators", "history"}."""
+    r = parse_roles(json.dumps({**roles, "v": 1}))
+    return {"v": 1, "moderators": r["moderators"], "history": r["history"],
+            **({"names": r["names"]} if r["names"] else {}), **({"chat_off": True} if r["chat_off"] else {})}
 
 
 def roles_text(inst=None, fresh=False):
@@ -1906,7 +1921,7 @@ def roles_text(inst=None, fresh=False):
         if text is not None:
             return text, gen
         inst = inst or get_instance()
-        doc = dict(parse_roles(metadata_items(inst).get(ROLES_KEY)), v=1)
+        doc = roles_doc(parse_roles(metadata_items(inst).get(ROLES_KEY)))   # the chat's names and switch come along
         try:
             gen = _roles_record.put(doc, 0)
         except state.Conflict:   # made meanwhile
@@ -1979,6 +1994,17 @@ def remember_roles(roles):
         _roles_cache[:] = [time.time(), roles]
 
 
+def change_roles(inst, roles, gen):
+    """The one way a change to the roles document is saved (moderators here; the chat's names
+    and switch in functions/chat.py): as roles_doc() shapes it, through save_roles (the record
+    with its generation, or mc-roles when there is no state bucket), and the role check uses
+    it from now on. `gen`: from the roles_text(fresh=True) the change was made from. Caller
+    holds _action_lock. Raises SettingsConflict / SettingsUnavailable, nothing written."""
+    doc = roles_doc(roles)
+    save_roles(inst, doc, gen)
+    remember_roles(parse_roles(json.dumps(doc)))
+
+
 def page_moderator_keys():
     return {email_key(e) for e in page_roles()["moderators"]} if SIGNIN_READY else set()
 
@@ -1993,6 +2019,8 @@ def roles_change(role, body):
         return no
     if not SIGNIN_READY:
         return _bad("Google sign-in isn't set up.", 409)
+    if body.get("action") == "link":   # a moderator's Minecraft name, for web chat
+        return CHAT.link(role, body)
     action, email = body.get("action"), clean_email(body.get("email"))
     if action not in ("add", "remove"):
         return _bad("Bad request.")
@@ -2022,9 +2050,8 @@ def roles_change(role, body):
             email = listed[0]
             mods = [m for m in mods if email_key(m) != key]
         history = ([{"at": int(time.time()), "op": action, "email": email}] + roles["history"])[:ROLE_HISTORY]
-        new = {"v": 1, "moderators": mods, "history": history}
-        save_roles(inst, new, gen)
-        remember_roles(parse_roles(json.dumps(new)))
+        # dict(roles, ...): the chat's names and switch stay; a removed moderator's name goes (roles_doc).
+        change_roles(inst, dict(roles, moderators=mods, history=history), gen)
         print(f"roles: the owner {'added' if action == 'add' else 'removed'} a moderator")  # Cloud Logging; no address
         done = f"{email} is now a moderator." if action == "add" else f"{email} is no longer a moderator."
         inst = get_instance()
@@ -2083,6 +2110,10 @@ PERMS = {
     "waypoints.remove": _STAFF,     # remove any waypoint on the page (moderation)
     "waypoints.edit": _STAFF,       # change any waypoint's icon and display on the page; its maker does in the game with !wp
     "waypoints.presets.set": _OWNER,   # a world's presets: the +words players type with !save
+    # Web chat (functions/chat.py).
+    "chat.read": _STAFF,            # signed-in staff only, whatever SHOW_ONLINE_NAMES says: the link alone never shows chat
+    "chat.send": _STAFF,            # and only with a Minecraft name linked to the account
+    "chat.off": _OWNER,             # the switch that stops sending from the page for everyone
 }
 
 
@@ -2440,6 +2471,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
                             if pos and live and time.time() - pos["at"] < 90
                             and pos["at"] >= _parse_ts(inst.get("lastStartTimestamp")) else [])
     out["can"] = permissions(role)
+    out["chat"] = CHAT.status(inst, role, cfg, page_roles(inst), tick=dns)   # None: web chat isn't set up
     # Sizes and last-played come from the VM. With no report from this boot, the last one
     # seen is shown with its time: only for those figures, never to list or act on a world.
     kept = None if gs else last_world_report()
@@ -2510,6 +2542,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         out["moderators"] = ([{"email": e, "tfvars": True} for e in sorted(MODERATOR_EMAILS)]
                              + [{"email": e, "tfvars": False} for e in sorted(added["moderators"])
                                 if email_key(e) not in SEED_KEYS])
+        CHAT.moderators(out["moderators"], added, cfg)   # + "mc", "mc_ok": the name each chats as
         out["role_changes"] = added["history"]
         out["max_moderators"] = MAX_MODERATORS
     return out
@@ -4078,6 +4111,10 @@ ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups")
            ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
 ROUTES |= {("GET", "/api/map/waypoints"), ("GET", "/api/map/height")}
+# Web chat (functions/chat.py). Without CHAT_DATABASE and CHAT_API_KEY it has no routes at all.
+CHAT = chat.Page(globals(), os.environ.get("CHAT_DATABASE"), os.environ.get("CHAT_API_KEY"))
+ACTIONS.update(CHAT.actions())
+ROUTES |= CHAT.routes()
 
 
 def client_ip(request):
@@ -4160,7 +4197,7 @@ def _page(request):
     # HEAD is answered like GET (same status and headers; the web server leaves the body off).
     get = request.method in ("GET", "HEAD")
     if get and path == "/":
-        return INDEX_HTML, 200, dict(INDEX_HEADERS)
+        return INDEX_HTML, 200, {**INDEX_HEADERS, **CHAT.index_headers}
     if get and path == "/privacy":   # public: the same for everyone, no key
         return PRIVACY_HTML, 200, dict(PRIVACY_HEADERS)
     if get and path == "/seed":      # public: the same for everyone, no key, and it asks the server nothing
@@ -4231,6 +4268,8 @@ def _dispatch(request, path, role):
             return WAYPOINTS.list(role, request.args.get("world"))
         if path == "/api/map/height":
             return WAYPOINTS.height(role, request.args)
+        if request.method == "GET" and path.startswith("/api/chat"):
+            return CHAT.get(request, path, role)
         if path == "/api/start":
             return denied(role, "start", "start the server") or start_vm(role)
         if path == "/api/stop":

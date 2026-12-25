@@ -25,7 +25,7 @@ jobs:
       - name: Check scripts and function source
         run: |
           bash -n scripts/autooff.sh scripts/shutdown.sh scripts/tf.sh
-          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py functions/maps.py functions/state.py functions/waypoints.py scripts/mc-agent.py scripts/mc-map/mc-map.py scripts/preview.py scripts/make-favicon.py scripts/make-character.py design/v2-character/build.py design/v2-character/dev_server.py design/v2-character/live_server.py design/v2-character/hosting_server.py
+          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py functions/maps.py functions/state.py functions/waypoints.py functions/chat.py scripts/mc-agent.py scripts/mc-map/mc-map.py scripts/preview.py scripts/make-favicon.py scripts/make-character.py design/v2-character/build.py design/v2-character/dev_server.py design/v2-character/live_server.py design/v2-character/hosting_server.py
           node --check functions/static/title.js
           node --check functions/static/hearts.js
           node --check functions/static/character.js
@@ -40,6 +40,11 @@ jobs:
           node --check functions/static/maptools.js
           node --check functions/static/mapview.js
           node --check functions/static/map.js
+          node --check functions/static/chat.js
+          node --check functions/static/chat-push.js
+          # The vendored Firebase bundle (functions/static/chatpush/firebase.js) is built by
+          # scripts/build-chat-push.sh from a pinned npm version. Rebuilding it needs the npm
+          # registry, so it is not rebuilt or compared here.
       - name: Unit tests (no cloud access; Google modules are stubbed)
         run: python3 -m unittest discover -s tests -v
       - name: Tests with the real, pinned packages (google-auth with real RSA signatures; the app as functions-framework builds it; still no cloud access)

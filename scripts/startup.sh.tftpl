@@ -58,10 +58,23 @@ systemctl daemon-reload
 # The world map renderer (mc-map.py) and the recipe for its image. mc-agent runs it in a
 # container of its own after the server has stopped; nothing is built or run here.
 install -d -m 0755 /usr/local/share/mc-map
-cat > /usr/local/sbin/mc-map <<'MC_MAP_SCRIPT'
-${map_script}
-MC_MAP_SCRIPT
-chmod 0644 /usr/local/sbin/mc-map
+# The renderer arrives gzipped and base64-encoded (terraform's base64gzip): this whole script is
+# one metadata value, which GCE limits to 256 KB, and written out plainly the renderer would
+# take a fifth of that. (The agent above stays plain text: the boot depends on it, and it should
+# be readable in the instance's metadata.) It is unpacked beside its place and moved in only if
+# every step worked. If not, the boot carries on without a map script, old or new: the map is
+# then simply not drawn, as when drawing itself fails; the game is not held up for a picture.
+if base64 -d <<'MC_MAP_SCRIPT_GZ' | gunzip > /usr/local/sbin/mc-map.new && [ -s /usr/local/sbin/mc-map.new ]; then
+${map_script_gz}
+MC_MAP_SCRIPT_GZ
+  chmod 0644 /usr/local/sbin/mc-map.new
+  # (Docker leaves an empty folder where a file it was asked to mount was missing.)
+  if [ -d /usr/local/sbin/mc-map ]; then rmdir /usr/local/sbin/mc-map || true; fi
+  mv -f /usr/local/sbin/mc-map.new /usr/local/sbin/mc-map
+else
+  echo "ERROR: the map renderer could not be unpacked: no world map will be drawn until this is fixed (the boot goes on)"
+  rm -f /usr/local/sbin/mc-map.new /usr/local/sbin/mc-map || true
+fi
 cat > /usr/local/share/mc-map/Dockerfile <<'MC_MAP_DOCKERFILE'
 ${map_dockerfile}
 MC_MAP_DOCKERFILE
@@ -116,6 +129,154 @@ fi
 systemctl enable --now docker
 mark docker
 
+# --- 2b. Keep containers away from the metadata server (but not its DNS) ----
+# With the web chat set up, the VM has a service account, and anything that can
+# reach the metadata server (169.254.169.254, port 80) can ask for its token.
+# The agent needs that (it runs on the host); the game server and its mods
+# never do, and they are the least trusted code here.
+# The same address is also the VM's DNS resolver (port 53), and containers ask
+# it directly: without it the server can't download its jar or mods or check a
+# login with Mojang, and the map image can't be built. So, for packets from
+# containers to that address: DNS (udp and tcp port 53) passes, everything
+# else is dropped. This is the same whatever /etc/resolv.conf looks like: with
+# systemd-resolved on the host (127.0.0.53) Docker hands containers the real
+# upstream servers instead, which here is again 169.254.169.254.
+# The three rules live in a chain of their own, MC-METADATA, which is replaced
+# whole each time (iptables-restore swaps it in one step: never a moment with
+# the chain half filled, and never a question of what order older rules are
+# in). It is jumped to, for that one address, from two places:
+#   * raw PREROUTING: every packet that ARRIVES on an interface, Docker's
+#     bridges included (the default one and any network made later), before
+#     any routing or any of Docker's own rules. It doesn't depend on how
+#     Docker sets up its firewall (iptables chains or its nftables backend):
+#     a drop here is final. The host's own requests leave through OUTPUT and
+#     never pass PREROUTING, and nothing from outside is ever addressed to a
+#     link-local address, so nothing else is affected.
+#   * DOCKER-USER, the chain Docker runs first for forwarded container
+#     traffic when it uses iptables. A second layer; it only counts below if
+#     FORWARD really jumps to it (the chain can exist and be ignored).
+# An earlier version put a plain DROP for the address straight into those two
+# chains (which also cut DNS off); any such rule still there is taken out.
+# What isn't covered: a container on the HOST network (it is the host, as far
+# as the firewall can tell) or one allowed to change the firewall (privileged,
+# NET_ADMIN). The compose file below has no such container, and the map
+# renderer runs with no network at all.
+# IPv4 only: the VM's subnet is IPv4-only, so there is no IPv6 metadata
+# address to reach (fd20:ce::254 exists only on subnets with IPv6 turned on),
+# and Docker's bridges have no IPv6 unless someone sets it up.
+# iptables rules don't survive a reboot, so this runs on every boot, twice:
+# from a unit ordered before docker.service (at boot Docker starts before this
+# script and may restart a container that was killed with the VM), and here.
+# Rules being there is not the proof, though: before the server starts (4.)
+# a throwaway container tries both things, a name lookup and the metadata port.
+MD_IP=169.254.169.254
+cat > /usr/local/sbin/mc-metadata-block <<'MC_BLOCK_SCRIPT'
+#!/bin/sh
+# Containers and the metadata server: DNS passes, the rest is dropped.
+#   mc-metadata-block                install (safe to run again)
+#   mc-metadata-block check raw      exit 0 if the raw PREROUTING layer is complete
+#   mc-metadata-block check docker   exit 0 if the DOCKER-USER layer is complete AND in use
+# See the startup script for why.
+IP=169.254.169.254
+CHAIN=MC-METADATA
+ipt() { iptables -w 5 "$@"; }
+
+# $1 = table, $2 = the chain that jumps to ours
+fill() {
+  # One step: (re)makes the chain with exactly these rules, in this order.
+  printf '%s\n' "*$1" ":$CHAIN - [0:0]" \
+    "-A $CHAIN -p udp -m udp --dport 53 -j RETURN" \
+    "-A $CHAIN -p tcp -m tcp --dport 53 -j RETURN" \
+    "-A $CHAIN -j DROP" COMMIT | iptables-restore -w 5 --noflush || return 1
+  ipt -t "$1" -C "$2" -d "$IP" -j "$CHAIN" 2>/dev/null || ipt -t "$1" -I "$2" 1 -d "$IP" -j "$CHAIN" || return 1
+  # The earlier version's plain DROP (only now that ours is in front of it).
+  n=0
+  while [ $n -lt 10 ] && ipt -t "$1" -C "$2" -d "$IP" -j DROP 2>/dev/null; do
+    ipt -t "$1" -D "$2" -d "$IP" -j DROP || return 1
+    n=$((n + 1))
+  done
+}
+
+# Every rule, and nothing else, and the drop last; jumped to; no old plain DROP left.
+complete() {
+  ipt -t "$1" -C "$2" -d "$IP" -j "$CHAIN" 2>/dev/null || return 1
+  ipt -t "$1" -C "$CHAIN" -p udp -m udp --dport 53 -j RETURN 2>/dev/null || return 1
+  ipt -t "$1" -C "$CHAIN" -p tcp -m tcp --dport 53 -j RETURN 2>/dev/null || return 1
+  ipt -t "$1" -C "$CHAIN" -j DROP 2>/dev/null || return 1
+  rules=$(ipt -t "$1" -S "$CHAIN" 2>/dev/null | grep '^-A ') || return 1
+  [ "$(printf '%s\n' "$rules" | wc -l)" -eq 3 ] || return 1
+  case "$(printf '%s\n' "$rules" | tail -n 1)" in *"-j DROP") ;; *) return 1 ;; esac
+  ! ipt -t "$1" -C "$2" -d "$IP" -j DROP 2>/dev/null
+}
+
+case "$1:$2" in
+  check:raw) complete raw PREROUTING ;;
+  # A chain Docker doesn't jump to does nothing, whatever is in it.
+  check:docker) ipt -C FORWARD -j DOCKER-USER 2>/dev/null && complete filter DOCKER-USER ;;
+  :)
+    rc=0
+    fill raw PREROUTING || rc=1
+    ipt -N DOCKER-USER 2>/dev/null || true   # Docker keeps a DOCKER-USER chain it finds, and its rules
+    fill filter DOCKER-USER || rc=1
+    exit $rc ;;
+  *) echo "usage: mc-metadata-block [check raw|docker]" >&2; exit 2 ;;
+esac
+MC_BLOCK_SCRIPT
+chmod 0755 /usr/local/sbin/mc-metadata-block
+cat > /etc/systemd/system/mc-metadata-block.service <<'EOF'
+[Unit]
+Description=Keep containers away from the metadata server
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mc-metadata-block
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable mc-metadata-block || echo "WARNING: mc-metadata-block could not be enabled for the next boot"
+
+# Does this VM have a service account, i.e. a token to take? Only the metadata
+# server saying 404 counts as "no"; no answer counts as "yes".
+MD_SA=yes
+SA_ANSWER=$(curl -s -m 5 -o /dev/null -D - -H 'Metadata-Flavor: Google' \
+  "http://$MD_IP/computeMetadata/v1/instance/service-accounts/default/email" | head -n 1 || true)
+case "$SA_ANSWER" in *" 404"*) MD_SA=no ;; esac
+# The block could not be proven. Without it a container could take the VM's
+# token, so on a VM that has one the server is not started: better no game
+# tonight than a mod with the chat database's key. Not starting it is not
+# enough, though: Docker may already have restarted the server container left
+# from before the reboot, so that one is stopped first (it saves the world on
+# the way out). A VM with no service account has no token to take and carries
+# on as it always did.
+md_unproven() {
+  if [ "$MD_SA" = no ]; then
+    echo "WARNING: containers are not proven blocked from the metadata server: $1 (this VM has no service account: carrying on)"
+  else
+    echo "ERROR: containers are not proven blocked from the metadata server: $1. This VM has a service account: stopping the server container if there is one, and not starting it"
+    docker stop -t 60 mc >/dev/null 2>&1 || true
+    exit 1
+  fi
+}
+
+/usr/local/sbin/mc-metadata-block || echo "WARNING: mc-metadata-block could not put every rule in place"
+MD_RULES=no
+if /usr/local/sbin/mc-metadata-block check raw; then
+  MD_RULES=yes
+  echo "metadata block: rules in raw PREROUTING"
+fi
+# Docker is running by now: if it uses this chain, FORWARD jumps to it.
+if /usr/local/sbin/mc-metadata-block check docker; then
+  MD_RULES=yes
+  echo "metadata block: rules in DOCKER-USER, which FORWARD jumps to"
+else
+  echo "metadata block: DOCKER-USER is not in use, or its rules are not complete (not counted)"
+fi
+[ "$MD_RULES" = yes ] || md_unproven "the rules could not be put in place"
+
 # --- 3. Write the compose file (regenerated each boot from terraform vars) --
 cat > "$MNT/compose.yml" <<'EOF'
 services:
@@ -153,6 +314,60 @@ mark pulled
 # boot, or after it changed): now, so that it is never built beside a running game. It can't fail
 # or hold up the boot for long; without it the map waits for the pass after the server stops.
 timeout 240 /usr/bin/python3 -I /usr/local/sbin/mc-agent map-image || true
+# The proof of 2b: try it. The same few lines of shell run twice in a throwaway
+# container made from the server's own image (just pulled: nothing new is
+# downloaded, and --pull never makes sure), with bash instead of the server as
+# the entrypoint. Each run looks a name up (the one a login needs) and tries
+# the metadata server's port:
+#   * on the host's network, where nothing is blocked: the port must OPEN.
+#     That shows the test itself works (the image has bash and timeout, bash
+#     can open a connection, the metadata server answers here).
+#   * on the network the server's own container is on (the compose file's,
+#     found from the container left by an earlier boot; Docker's default
+#     bridge on a first boot, when there is no container yet): the port must
+#     stay SHUT. Names are looked up differently on the two (a compose network
+#     goes through Docker's own resolver), which is why the server's is used.
+# Anything else there (docker failed, no output, the first run didn't connect)
+# is "the test broke", and counts the same as "not blocked".
+# The name lookup is judged apart from that, and never stops the boot: with
+# no DNS nobody can join, but refusing to start would protect nothing. It only
+# has to be loud, and say which it is: lookups fail from the bridge alone (the
+# rules above, or Docker's DNS, are in the way), or from the host's network
+# too (DNS is simply not answering right now; the port test is unaffected,
+# since it uses the address, not a name).
+# The address is written out in the test: it is the fixed link-local one.
+MC_IMAGE='${mc_image}'
+md_probe() {
+  timeout 60 docker run --rm --pull never --network "$1" --entrypoint /bin/bash "$MC_IMAGE" -c '
+    echo MC_PROBE_RAN
+    if timeout 5 getent hosts sessionserver.mojang.com >/dev/null 2>&1; then echo MC_PROBE_DNS_OK; else echo MC_PROBE_DNS_FAIL; fi
+    if timeout 3 bash -c "exec 3<>/dev/tcp/169.254.169.254/80" 2>/dev/null; then echo MC_PROBE_OPEN; else echo MC_PROBE_SHUT; fi
+  ' 2>/dev/null || true
+}
+MD_NET=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' mc 2>/dev/null | head -n 1 | cut -d' ' -f1 || true)
+case "$MD_NET" in ""|*[!A-Za-z0-9_.-]*) MD_NET=bridge ;; esac
+docker network inspect "$MD_NET" >/dev/null 2>&1 || MD_NET=bridge
+echo "metadata block: testing from a container on the network '$MD_NET'"
+MD_CONTROL=$(md_probe host)
+MD_TEST=$(md_probe "$MD_NET")
+case "$MD_CONTROL" in
+  *MC_PROBE_OPEN*)
+    case "$MD_TEST" in
+      *MC_PROBE_OPEN*) md_unproven "a test container reached it" ;;
+      *MC_PROBE_RAN*MC_PROBE_SHUT*) echo "metadata block: proven (a test container could not reach the metadata server)" ;;
+      *) md_unproven "the test container did not run" ;;
+    esac ;;
+  *) md_unproven "the test itself did not work (its check from the host's network did not connect)" ;;
+esac
+case "$MD_TEST" in
+  *MC_PROBE_DNS_OK*) echo "containers can look names up" ;;
+  *MC_PROBE_DNS_FAIL*)
+    case "$MD_CONTROL" in
+      *MC_PROBE_DNS_OK*) echo "WARNING: containers CANNOT look names up (the host's network can): downloads and logins will fail until this is fixed. Starting the server anyway" ;;
+      *) echo "WARNING: name lookups are not answering right now (from the host's network either): downloads and logins fail until they do. Starting the server anyway" ;;
+    esac ;;
+  *) echo "WARNING: could not test whether containers can look names up. Starting the server anyway" ;;
+esac
 docker compose -f "$MNT/compose.yml" up -d
 mark up
 # Arm the fast auto-off path now that this boot's container is running.

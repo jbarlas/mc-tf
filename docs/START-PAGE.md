@@ -76,6 +76,18 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   with Tab or the arrow keys; Escape, leaving or pressing hides it, and it stays on the screen at
   the edges. Nothing on the page uses `title`. On a touch screen buttons show no tooltip (what it
   would say is also on the page in words); a tap on a chart day or a badge shows its tooltip.
+- **Chat** (only if the owner turned on [web chat](./WEB-CHAT.md)): a bar at the bottom of every
+  screen. For the signed-in owner and moderators it holds the current session's game chat, joins,
+  leaves, deaths and advancements, each line as it is written; it remembers in this browser
+  whether you left it open, and counts unread lines while closed. For everyone else the same
+  window is titled ONLINE and shows who is online, as the page always has, with the line "Chat is
+  for the owner and moderators. Sign in.": no chat line, no unread count. The owner and
+  moderators can type: their message shows in the game as `[web] <linked Minecraft name>: text`.
+  The owner links that name to each moderator in Server settings › Roles; it can be any name on the
+  allowlist, so it is the owner who vouches that it is the moderator's own. Messages go out one
+  every 2 seconds at most; type faster and up to 5 wait in the bar as "sending…", in order. One
+  that hasn't reached the game after 30 seconds is marked NOT SENT. Nothing is kept after the
+  server stops.
 - **Loading screen:** after Start (or a world switch) the page follows the real steps: settings
   saved and picked up by the VM, players warned in chat, world saved and stopped, VM waking, world
   generating or loading, then ready.

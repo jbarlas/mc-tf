@@ -1,0 +1,158 @@
+/* Web chat (chat.js): one bar on the bottom edge of every screen, bottom right on a wide screen
+   and full width on a phone. OPEN raises the panel out of the bar: the chat and, beside it, who
+   is online. The bar and its button stay where they are (the panel grows up and to the left).
+   The bar is its own layer on <body>: it assumes nothing about which screens exist. Colours, fonts and the dirt texture are the page's own (app.css). Nothing here
+   moves or fades, so there is nothing to switch off for reduced motion. */
+
+/* Above every screen (.screen is 5), below the dog's surprise (12) and the tooltips (60). */
+.chat { position: fixed; right: 16px; bottom: 0; z-index: 9; width: clamp(400px, 50vw - 342px, 560px); max-width: calc(100vw - 32px);
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 8px; color: var(--light); font: 13px/1.5 var(--body);
+  background: #2e2016 var(--tex-dirt) 0 0 / 48px 48px repeat; image-rendering: pixelated;
+  box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #4b3a2c, 0 6px 0 rgba(0,0,0,.35); }
+.chat::before { content: ""; position: absolute; inset: 4px; background: rgba(0,0,0,.5); pointer-events: none; }
+.chat > * { position: relative; }
+.chat.open { width: 760px; height: min(492px, calc(100vh - 16px)); height: min(492px, calc(100dvh - 16px)); }
+body.boot .chat { opacity: 0; }
+
+/* the bar */
+.chat-hd { display: flex; align-items: center; gap: 8px; min-height: 44px; flex: none; }
+.chat-hd h2 { margin: 0; font: 11px/1 var(--pix); color: #ffd36b; }
+.chat-hd .who { flex: 1; min-width: 0; margin: 0; font: 11px/1.3 var(--body); color: var(--light-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-hd .who.said { color: #e9e3d3; }
+/* open: the bar is the panel's one bottom row. One thing to say, the characters left, CLOSE. */
+.chat-hd .say { flex: 1; min-width: 0; margin: 0; font: 11px/1.35 var(--body); color: var(--light-soft); overflow-wrap: anywhere; }
+.chat-hd .say b { color: #b9f3ff; } .chat-hd .say.bad { color: #ffb4a8; }
+.chat-hd .left { flex: none; font: 11px/1.35 var(--body); color: var(--light-soft); white-space: nowrap; } .chat-hd .left.bad { color: #ffb4a8; }
+.chat-hd .gsign { min-width: 0; gap: 8px; }
+.chat-hd .gsign .gmark { width: 22px; height: 22px; box-shadow: 0 0 0 1px #111; }
+.chat-hd .gsign .gmark img { width: 15px; height: 15px; }
+.chat-hd .btn { flex: none; min-width: 66px; min-height: 44px; }
+.chat .btn { font-size: 9px; padding: 10px; }   /* the page's small stone button */
+.chat .btn[aria-expanded="true"] { color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
+.chat .dot.on { background: #46c34a; } .chat .dot.wait { background: #f1b62b; }
+.chat .chip { display: inline-block; text-shadow: none; }
+.chat .chip.red { background: #a83a30; } .chat .chip.web { background: #1d5d6b; color: #b9f3ff; }
+
+/* the panel */
+.chat-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.chat-panel[hidden] { display: none; }
+.chat-grip { display: none; align-self: center; width: 56px; height: 6px; background: #8a8a8a; box-shadow: inset 0 0 0 2px #000; }
+.chat-main { flex: 1; min-height: 0; display: flex; gap: 8px; }
+.chat-body { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+.chat-feed, .chat-empty { flex: 1; min-width: 0; min-height: 0; background: #000; border: 2px solid #555; }
+.chat-feed { display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding: 4px 0; scrollbar-color: #777 #000; }
+.chat-feed > * { flex: none; }
+.chat .chat-feed > :first-child { margin-top: auto; }   /* a few lines sit at the bottom, by the message box */
+.chat-feed:focus-visible { border-color: #fff3b0; outline: none; }
+.chat-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; padding: 18px; text-align: center; }
+.chat-empty .btn { min-height: 44px; padding: 10px 14px; }
+.chat .empty-t { margin: 0; font: 10px/1.6 var(--pix); color: var(--light); }
+.chat .empty-s { margin: 0; max-width: 260px; font: 12px/1.5 var(--body); color: #a9a394; }
+.chat-new { position: absolute; right: 12px; bottom: 10px; color: #ffffa0; box-shadow: inset 0 0 0 2px #ffffa0; }
+
+/* who is online: a strip beside the feed */
+.chat-on { flex: none; width: 170px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px; background: #000; border: 2px solid #555; scrollbar-color: #777 #000; }
+.chat-on h3 { margin: 0 0 8px; font: 9px/1.4 var(--pix); color: #ffd36b; }
+.chat-on ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.chat-on li { margin: 0; padding: 2px 0 2px 14px; font: 13px/1.4 var(--body); color: #fff; overflow-wrap: anywhere;
+  background: linear-gradient(#46c34a, #46c34a) 0 .55em / 8px 8px no-repeat; }
+.chat-on p { margin: 0 0 8px; font: 13px/1.4 var(--body); color: #e9e3d3; }
+
+/* Not signed in as the owner or a moderator: the same bar, titled ONLINE, and a small panel
+   with who is online and nothing of the chat. */
+.chat.only-on { width: clamp(440px, 50vw - 342px, 560px); }   /* room for "World · 2 playing · auto-off 15 min" beside ONLINE */
+.chat.open.only-on { height: auto; max-height: min(492px, calc(100vh - 16px)); }
+/* Its one sentence ("Chat is for the owner and moderators. Sign in.") doesn't fit beside ONLINE,
+   SIGN IN and CLOSE in a bar this narrow: it stands on its own line above them. */
+.chat.open.only-on .chat-hd { flex-wrap: wrap; }
+.chat.open.only-on .chat-hd .say { order: -1; flex: 0 0 100%; }
+.chat.open.only-on .chat-hd h2 { margin-right: auto; }
+.chat.only-on .chat-main { flex: 0 1 auto; }
+.chat.only-on .chat-on { flex: 1; width: auto; max-height: 300px; }
+.chat.only-on .chat-body:not(:has(.chat-empty:not(.hide))) { display: none; }
+.chat.only-on .chat-empty { min-height: 150px; }
+
+/* lines */
+.chat .ln { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 6px; margin: 0; padding: 3px 8px 3px 6px; border-left: 3px solid transparent;
+  font: 13px/1.45 var(--body); color: #e9e3d3; overflow-wrap: anywhere; }
+.chat .ln time { font: 11px/1.7 var(--body); color: #8f897c; }
+.chat .ln b { color: #fff; font-weight: 700; }
+.chat .ln.join, .chat .ln.leave { color: #ffef3a; border-left-color: #b9a51c; }
+.chat .ln.death { color: #ffb4a8; border-left-color: #d9453b; }
+.chat .ln.adv { color: #b6ff8f; border-left-color: #4f9a35; }
+.chat .ln.web { border-left-color: #3aa6bd; background: rgba(58,166,189,.12); }
+.chat .ln.web b { color: #b9f3ff; }
+.chat .ln.pending { opacity: .75; }
+.chat .ln .sending { font: 11px/1.4 var(--body); font-style: normal; color: #8fd7e6; white-space: nowrap; }
+.chat .ln.failed { color: #ffb4a8; border-left-color: #d9453b; }
+.chat .ln .chip { vertical-align: 1px; }
+.chat .ln .minibtn { vertical-align: 1px; }
+
+/* under the feed: the message box */
+.chat-send { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; flex: none; }
+.chat-send .inp { min-height: 44px; }
+.chat-send .btn { min-width: 70px; min-height: 44px; }
+.chat-send .btn:disabled { color: #d6d6d6; filter: brightness(.8); text-shadow: 1px 1px 0 #222; }
+.chat-shade { display: none; }
+
+/* With the bar on the page, the white "2 online · auto-off ..." line in the bottom right corner
+   would say what the panel says: it is hidden. Without the bar the page is as it always was. */
+body.has-chat #cornerStatus { display: none; }
+/* The menu screens end above the bar wherever it could reach under them, so DONE is never
+   behind it. (Closed, the bar is 400 px; it is wider only on screens where it stays clear of
+   the 620 px settings column: 50vw - 342px.) */
+@media (max-width: 1460px) { body.has-chat .menu-screen { padding-bottom: 80px; } }
+/* A menu screen with the panel open on a wide screen: the panel is at most 45% of the height,
+   and the screen can scroll far enough to bring its last control above the panel, so nothing
+   in Server settings is out of reach while the chat is open. */
+@media (min-width: 701px) and (min-height: 501px) {
+  body.chat-open:has(.menu-screen.on) .chat.open:not(.only-on) { height: min(492px, 45vh); }
+  body.has-chat.chat-open .menu-screen { padding-bottom: calc(min(492px, 45vh) + 16px); }
+}
+/* The world map: its Drop pin button and the line it says things on stand in the bottom of the
+   map, where the bar is; they stand above the bar instead. On a narrower window the bar
+   reaches the coordinates in the bottom left too. (A phone's screens end above the bar anyway.) */
+@media (min-width: 701px) {
+  body.has-chat .mm-pinbtn, body.has-chat .mm-said { bottom: 72px; }
+}
+@media (min-width: 701px) and (max-width: 1000px) {
+  body.has-chat .mm-coords { bottom: 72px; } body.has-chat .mm-stamp { bottom: 100px; }
+}
+/* A short, wide window (a phone on its side): closed, the bar is only CHAT and its button, so
+   it stays clear of the buttons in the middle; open, the panel stops below the top-right buttons. */
+@media (max-height: 500px) and (min-width: 701px) {
+  .chat { padding-top: 6px; padding-bottom: 6px; }
+  .chat:not(.open) { width: auto; }
+  .chat:not(.open) .who { display: none; }
+  .chat.open { height: calc(100vh - 64px); height: calc(100dvh - 64px); gap: 6px; }
+  .chat.open .chat-panel { gap: 6px; }
+  .chat-on { width: 150px; }
+  body.has-chat .menu-screen { padding-bottom: 64px; }
+}
+
+/* Phones: the bar is the whole bottom edge, 64 px tall and clear of the home indicator. Every
+   screen ends where the bar begins and the corner texts stand on top of it, so nothing is
+   behind it. Open, the panel is a sheet over a dimmed page. */
+@media (max-width: 700px) {
+  body.has-chat { --chat-h: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .chat, .chat.open { left: 0; right: 0; width: auto; max-width: none; padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .chat.open { height: min(572px, calc(100vh - 56px)); height: min(572px, calc(100dvh - 56px)); }
+  .chat.open .chat-grip { display: block; }
+  .chat-send .inp { font-size: 16px; }   /* smaller, and iOS zooms the page on focus */
+  .chat.only-on, .chat.open.only-on { width: auto; max-height: min(572px, calc(100vh - 56px)); }
+  /* who is online: a short row above the feed; the names wrap, and scroll past three rows */
+  .chat-main { flex-direction: column; gap: 6px; }
+  .chat-on { order: -1; width: auto; max-height: 92px; padding: 6px 8px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+  .chat-on h3, .chat-on ul, .chat-on p { margin: 0; }
+  .chat-on ul { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; }
+  .chat-on li { min-width: 0; }
+  .chat.only-on .chat-on { max-height: 200px; }
+  body.has-chat.chat-open .chat-shade { display: block; position: fixed; inset: 0; z-index: 8; background: rgba(0,0,0,.45); }
+  body.has-chat .screen { bottom: var(--chat-h); }
+  body.has-chat .menu-screen { padding-bottom: 16px; }
+  body.has-chat .corner:not(.top) { bottom: calc(8px + var(--chat-h)); }
+  body.has-chat .corner.privacy { bottom: calc(24px + var(--chat-h)); }
+  body.has-chat .corner.seedlink { bottom: calc(14px + var(--chat-h)); }
+}
+@media (max-width: 520px) { body.has-chat .corner.top { bottom: calc(40px + var(--chat-h)); max-width: 94vw; } }
+@media (pointer: coarse) { .chat .minibtn { min-width: 44px; min-height: 40px; } }

@@ -29,6 +29,10 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                     save in chat (!save, !home, !wp, !unsave, !waypoints),
                     one file per world on the world disk, and publishes the
                     current world's list in guest attribute mc/waypoints.
+                    For the page's chat (only when metadata key mc-chat sets
+                    it up) it copies chat, join, leave, death and advancement
+                    lines to a Firestore database, and says the page's
+                    messages in the game with `tellraw @a`.
 
 Security notes
   * mc-config is written by the start page's service account (setMetadata) and
@@ -52,7 +56,15 @@ Security notes
     most once per 10 minutes); the agent answers with fixed messages. For a
     world download it zips the current world and uploads it to the one signed
     URL the page put in `mc-export` (checked to be a storage.googleapis.com
-    exports/ object). The VM still has no service account.
+    exports/ object).
+  * Web chat: see "web chat" below. The VM has a service account only for
+    this (one Firestore database); its token comes from the metadata server
+    and is kept in memory. The startup script lets containers use that
+    address for DNS and nothing else, so the game and its mods can't take the
+    token. Only whole log lines of five fixed kinds by allowlisted, online
+    players leave the VM; a web message is checked again here and sent as
+    plain text parts. RUN_DIR/chat.json notes the session (ids and names of
+    who was told about the page, no chat) so an agent restart carries it on.
   * Deletion only removes a direct child of /mnt/world/data that is a real
     directory (not a symlink) holding level.dat, plus its _nether/_the_end
     siblings, and never the current world or the one being switched to.
@@ -84,6 +96,7 @@ import os
 import re
 import http.client
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1263,40 +1276,13 @@ def read_int_file(path):
         return 0
 
 
-class BackupWatch:
-    """Runs in its own thread: keeps the change marker and watches the server log.
+class LogTail:
+    """Follows the server log: each call gives the complete lines added since the one before."""
 
-    The marker (`chg`) is the unix time the world last changed as far as the
-    agent can tell: a player was online at the minute's check, a player joined
-    (server log), or the agent switched, created or deleted a world. The backup
-    function snapshots only when it has moved. `req` is the time of the last
-    accepted !backup from an operator. Both go out in guest attribute mc/backup.
-    """
-
-    def __init__(self, log_path=None, chg_file=None):
-        self.lock = threading.Lock()
+    def __init__(self, log_path=None):
         self.log_path = log_path or SERVER_LOG
-        self.chg_file = chg_file or CHG_FILE
-        self.chg = read_int_file(self.chg_file)
-        self.req = 0
-        self.ops = frozenset()
-        self.dirty = True
         self._seen_log = False
         self._ino, self._pos, self._buf, self._skip = None, 0, b"", False
-        self._wait_reply = 0.0
-
-    def set_ops(self, players):
-        self.ops = frozenset(p["name"].lower() for p in players if p["op"])
-
-    def mark_changed(self, now=None):
-        with self.lock:
-            self.chg = max(self.chg, int(now or time.time()))
-            self.dirty = True
-            chg = self.chg
-        try:
-            write_atomic(self.chg_file, f"{chg}\n", 0o600)
-        except OSError as exc:
-            log(f"change marker not saved: {exc}")
 
     def read_lines(self):
         """Complete lines added to the server log since the last call.
@@ -1330,6 +1316,40 @@ class BackupWatch:
             rest, self._skip = b"", True
         self._buf = rest
         return [ln.decode("utf-8", "replace").rstrip("\r") for ln in lines if len(ln) <= 4096]
+
+
+class BackupWatch(LogTail):
+    """Runs in its own thread: keeps the change marker and watches the server log.
+
+    The marker (`chg`) is the unix time the world last changed as far as the
+    agent can tell: a player was online at the minute's check, a player joined
+    (server log), or the agent switched, created or deleted a world. The backup
+    function snapshots only when it has moved. `req` is the time of the last
+    accepted !backup from an operator. Both go out in guest attribute mc/backup.
+    """
+
+    def __init__(self, log_path=None, chg_file=None):
+        LogTail.__init__(self, log_path)
+        self.lock = threading.Lock()
+        self.chg_file = chg_file or CHG_FILE
+        self.chg = read_int_file(self.chg_file)
+        self.req = 0
+        self.ops = frozenset()
+        self.dirty = True
+        self._wait_reply = 0.0
+
+    def set_ops(self, players):
+        self.ops = frozenset(p["name"].lower() for p in players if p["op"])
+
+    def mark_changed(self, now=None):
+        with self.lock:
+            self.chg = max(self.chg, int(now or time.time()))
+            self.dirty = True
+            chg = self.chg
+        try:
+            write_atomic(self.chg_file, f"{chg}\n", 0o600)
+        except OSError as exc:
+            log(f"change marker not saved: {exc}")
 
     def handle_line(self, line, now):
         if WAYPOINTS:
@@ -1928,6 +1948,856 @@ class WaypointBook:
 
 
 WAYPOINTS = None  # the running WaypointBook (None in `render` and in tests)
+
+
+# ---- web chat: the game's chat on the page, and the page's messages in the game ------
+# The page shows the current session's chat and lets the owner and moderators answer. The two
+# sides meet in a small Firestore database of their own (contract: meta/current,
+# sessions/{sid}/lines, sessions/{sid}/out). This agent is the only writer of lines; the page
+# function is the only writer of out; browsers only read.
+#
+# Switched on by metadata key `mc-chat` = {"v":1,"project":"..","database":".."}. Without it
+# nothing here runs: no thread, no token, no request (the VM may have no service account).
+# The access token is the VM's own, from the metadata server; nothing else is stored.
+#
+# What goes out is decided line by line, whole lines only (fullmatch), on the strict head the
+# waypoints use (WP_LOG_HEAD: the server thread, the game's own logger or none). Five kinds:
+# chat, join, leave, death, advancement. Everything else in the log (errors, addresses, command
+# output, a mod's lines that look like chat) matches nothing and is dropped. The name must be on
+# the allowlist and, except for a join, online as far as the lines seen say. A death counts only
+# if its wording is one of the game's own (CHAT_DEATHS). Text is cleaned and capped; a line that
+# isn't chat and has an address in it is dropped whatever else it says.
+#
+# What comes in (an out document) is checked again here: 16 hex id, an allowlisted name, 1-100
+# characters on one line, recent. It is sent with `tellraw @a` as two plain text parts made by
+# json.dumps: no click or hover events, no selectors, nothing the text could turn into. At most
+# CHAT_SENDS a minute whatever the page asks for (a backstop: the page function's own limit
+# is lower and is the one people meet), and never the same id twice: the ids handled in the
+# last CHAT_DONE_KEEP seconds are remembered, also across an agent restart.
+#
+# The relay reads the log itself (its own LogTail and thread), so nothing slow that the backup
+# watch does (console questions, the once-a-minute checks) holds a chat line up.
+#
+# A session lasts as long as the server run. So that restarting the agent in the middle of a
+# game doesn't empty the page's chat, the session is noted in RUN_DIR/chat.json (gone at every
+# boot): the same container run and the same session still named in the database means carry
+# on where it was. Lines logged while the agent was down are not caught up on.
+CHAT_PROJECT_RE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]\Z")
+CHAT_DB_RE = re.compile(r"[a-z][a-z0-9-]{2,61}[a-z0-9]\Z")
+CHAT_SID_RE = re.compile(r"[a-z0-9]{8,32}\Z")
+CHAT_OUT_ID_RE = re.compile(r"[0-9a-f]{16}\Z")
+CHAT_DOC_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")   # a document id we are willing to put in a delete
+CHAT_KINDS = ("chat", "join", "leave", "death", "adv", "web")
+CHAT_KEEP = 200            # lines in the database, and the most waiting to be written
+CHAT_TEXT = 256
+CHAT_OUT_TEXT = 100
+CHAT_MAX_LINE = 700        # a log line longer than this is no chat line (chat itself stops at 256)
+CHAT_BATCH = 50            # lines in one commit when they bunch up
+CHAT_POLL, CHAT_POLL_IDLE = 1, 5      # seconds between looks at `out`: someone online / nobody
+CHAT_RUN_EVERY = 5         # seconds between looks at the container
+CHAT_OUT_BATCH = 10
+# Seconds: how old, and how far ahead, an out message may be when it is about to be said. The
+# page tells its writer "not sent" after 30 s, and that must be true: the age is measured right
+# before the console command, which itself gets CHAT_SAY_TIMEOUT, and 12 + 10 is well under 30.
+CHAT_OUT_OLD, CHAT_OUT_EARLY = 12, 120
+CHAT_SAY_TIMEOUT = 10
+CHAT_DONE_KEEP = 150       # seconds an out id is remembered after it was said or dropped
+CHAT_DONE_MOST = 500       # ... and how many at most
+CHAT_FRESH = 15            # seconds since the database last answered for the session to count as live
+# Web messages sent into the game per rolling minute. The page function allows 30 a minute for
+# the whole page; its minute and this one don't start together, so this is set higher: nothing
+# the page let through honestly is dropped here, and a flood past the page still stops.
+CHAT_SENDS = 40
+CHAT_HTTP = 5              # seconds, every request
+CHAT_TOKEN_BACKOFF = 30
+CHAT_STOP_SECONDS = 8      # what a SIGTERM gets to clean up
+CHAT_LOOK = 0.5            # seconds between the relay's looks at the server log
+CHAT_NOTICE = "Chat here also shows on the server's web page, to the owner and moderators who sign in there."
+_CHAT_NAME = r"([A-Za-z0-9_]{3,16})"
+# Who or what did it, and with what: a mob's or player's name, and an item as the game writes
+# it. Letters, digits, space, - _ and ' only: no dot or colon, so never an address.
+_CHAT_E = r"[A-Za-z0-9_][A-Za-z0-9_' -]{0,39}"
+_CHAT_I = r"\[[A-Za-z0-9_' -]{1,40}\]"
+# The game's own death sentences (what follows the name). Nothing else is a death.
+CHAT_DEATHS = (
+    r"was slain by {E}(?: using {I})?",
+    r"was shot by {E}(?: using {I})?",
+    r"was shot by a skull from {E}(?: using {I})?",
+    r"was fireballed by {E}(?: using {I})?",
+    r"was pummeled by {E}(?: using {I})?",
+    r"was impaled by {E}(?: with {I})?",
+    r"was smashed by {E}(?: with {I})?",
+    r"was killed by {E} using (?:magic|{I})",
+    r"was killed by magic(?: whilst trying to escape {E})?",
+    r"was killed by even more magic",
+    r"was killed(?: whilst fighting {E})?",
+    r"was killed(?: by {I})? whilst trying to hurt {E}",
+    r"was killed by \[Intentional Game Design\]",
+    r"blew up",
+    r"was blown up by {E}(?: using {I})?",
+    r"hit the ground too hard(?: whilst trying to escape {E})?",
+    r"fell from a high place",
+    r"fell off a ladder",
+    r"fell off some (?:twisting |weeping )?vines",
+    r"fell off scaffolding",
+    r"fell while climbing",
+    r"was doomed to fall(?: by {E}(?: using {I})?)?",
+    r"fell too far and was finished by {E}(?: using {I})?",
+    r"fell out of the world",
+    r"didn't want to live in the same world as {E}",
+    r"left the confines of this world(?: whilst fighting {E})?",
+    r"drowned(?: whilst trying to escape {E})?",
+    r"died from dehydration(?: whilst trying to escape {E})?",
+    r"died(?: because of {E})?",
+    r"experienced kinetic energy(?: whilst trying to escape {E})?",
+    r"went up in flames",
+    r"walked into fire whilst fighting {E}",
+    r"burned to death",
+    r"was burned to a crisp whilst fighting {E}(?: wielding {I})?",
+    r"tried to swim in lava(?: to escape {E})?",
+    r"discovered the floor was lava",
+    r"walked into the danger zone due to {E}",
+    r"suffocated in a wall(?: whilst fighting {E})?",
+    r"was squished too much",
+    r"was squashed by {E}",
+    r"was squashed by a falling (?:anvil|block)(?: whilst fighting {E})?",
+    r"was skewered by a falling stalactite(?: whilst fighting {E})?",
+    r"was impaled on a stalagmite(?: whilst fighting {E})?",
+    r"starved to death(?: whilst fighting {E})?",
+    r"was pricked to death",
+    r"walked into a cactus whilst trying to escape {E}",
+    r"was poked to death by a sweet berry bush(?: whilst trying to escape {E})?",
+    r"was stung to death(?: by {E}(?: using {I})?)?",
+    r"froze to death",
+    r"was frozen to death by {E}",
+    r"was struck by lightning(?: whilst fighting {E})?",
+    r"withered away(?: whilst fighting {E})?",
+    r"went off with a bang(?: whilst fighting {E}| due to a firework fired from {I} by {E})?",
+    r"was roasted in dragon's breath(?: by {E})?",
+    r"was obliterated by a sonically-charged shriek(?: whilst trying to escape {E}(?: wielding {I})?)?",
+)
+# All used with fullmatch on one log line.
+CHAT_SAID_RE = re.compile(WP_LOG_HEAD + r"(?:\[Not Secure\] )?<" + _CHAT_NAME + r"> (.*)\Z")
+CHAT_CAME_RE = re.compile(WP_LOG_HEAD + _CHAT_NAME + r"(?: \(formerly known as [A-Za-z0-9_]{3,16}\))?"
+                          r" (joined|left) the game\Z")
+CHAT_ADV_RE = re.compile(WP_LOG_HEAD + _CHAT_NAME + r" (has (?:made the advancement|completed the challenge"
+                         r"|reached the goal) \[[^\[\]]{1,80}\])\Z")
+CHAT_DEATH_RE = re.compile(WP_LOG_HEAD + _CHAT_NAME + " ("
+                           + "|".join(d.replace("{E}", _CHAT_E).replace("{I}", _CHAT_I) for d in CHAT_DEATHS)
+                           + r")\Z")
+_CHAT_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"
+
+
+def parse_chat(raw):
+    """Metadata key mc-chat: (project, database), or None when the chat isn't set up."""
+    try:
+        v = json.loads(raw) if isinstance(raw, str) and len(raw) <= 400 else None
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(v, dict) or type(v.get("v")) is not int or v["v"] != 1:
+        return None
+    project, database = v.get("project"), v.get("database")
+    if not (isinstance(project, str) and CHAT_PROJECT_RE.fullmatch(project)
+            and isinstance(database, str) and CHAT_DB_RE.fullmatch(database)):
+        return None
+    return project, database
+
+
+def chat_clean(s, cap=None):
+    """Chat text as plain text on one line: no escape sequences, control or direction characters.
+    Unlike clean_text it leaves addresses alone: what a player typed is theirs to show."""
+    s = CTRL_RE.sub("", ANSI_RE.sub("", s.replace("\t", " "))).strip()
+    return s if cap is None else s[:cap]
+
+
+def chat_parse(line):
+    """(kind, name, text) if this whole log line is one of the five kinds the page may show."""
+    if len(line) > CHAT_MAX_LINE:
+        return None
+    m = CHAT_SAID_RE.fullmatch(line)
+    if m:
+        text = chat_clean(m.group(2), CHAT_TEXT)
+        return ("chat", m.group(1), text) if text else None
+    m = CHAT_CAME_RE.fullmatch(line)
+    if m:
+        return ("join" if m.group(2) == "joined" else "leave", m.group(1), "")
+    m = CHAT_ADV_RE.fullmatch(line)
+    kind = "adv"
+    if not m:
+        m, kind = CHAT_DEATH_RE.fullmatch(line), "death"
+    if not m:
+        return None
+    text = chat_clean(m.group(2), CHAT_TEXT)
+    # Only a player's own chat may carry something that looks like an address.
+    if not text or text != m.group(2) or IP4_RE.search(text) or IP6_RE.search(text) or IP_PEER_RE.search(text):
+        return None
+    return kind, m.group(1), text
+
+
+def chat_out_valid(oid, f, allowed, now):
+    """An out document's (name, text) if it may be said in the game, else None. `allowed` maps
+    lower-case names to the allowlist's spelling. The page function checked all of this; the
+    game is told nothing on its word alone."""
+    if not (isinstance(oid, str) and CHAT_OUT_ID_RE.fullmatch(oid)) or f.get("id") != oid:
+        return None
+    name, text, t = f.get("name"), f.get("text"), f.get("t")
+    who = allowed.get(name.lower()) if isinstance(name, str) and USER_RE.fullmatch(name) else None
+    if not who or type(t) is not int or not isinstance(text, str) or len(text) > CHAT_OUT_TEXT * 4:
+        return None
+    if not (now - CHAT_OUT_OLD) * 1000 <= t <= (now + CHAT_OUT_EARLY) * 1000:
+        return None
+    if any(ch in text for ch in _CHAT_BREAKS):
+        return None
+    text = chat_clean(text.replace("\u00a7", ""))   # no section sign: the game reads it as a colour code
+    return (who, text) if 1 <= len(text) <= CHAT_OUT_TEXT else None
+
+
+TIMED_OUT = object()   # run_maybe: the command was started and not heard from in time
+
+
+def run_maybe(args, timeout):
+    """Like run(), but tells apart a command that never started (None) from one that started
+    and didn't finish in time (TIMED_OUT): the second may well have done what it was for."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        log(f"{args[:5]}: no answer in {timeout} s")
+        return TIMED_OUT
+    except OSError as exc:
+        log(f"{args[:3]}: {exc}")
+        return None
+
+
+def system_stopping():
+    """True when the whole VM is going down (not just this agent being restarted)."""
+    r = run(["systemctl", "is-system-running"], 2)
+    return bool(r) and r.stdout.strip() == "stopping"
+
+
+def chat_say(who, text):
+    """A web message to everyone in the game: two plain text parts, nothing else. "yes" if the
+    server took it, "no" if it certainly didn't (not running, not ready), "unknown" if the
+    command was sent and no answer came: players may have seen it."""
+    assert USER_RE.fullmatch(who) and 1 <= len(text) <= CHAT_OUT_TEXT
+    msg = json.dumps([{"text": f"[web] {who}: ", "color": "aqua"}, {"text": text, "color": "white"}])
+    r = run_maybe(["docker", "exec", "mc", "rcon-cli", "tellraw", "@a", msg], CHAT_SAY_TIMEOUT)   # one argument, like tell()
+    if r is TIMED_OUT:
+        return "unknown"
+    return "yes" if r and r.returncode == 0 else "no"
+
+
+def chat_notice(player):
+    """One line to a player who just joined. True if the server took it. Never raises."""
+    try:
+        if USER_RE.fullmatch(player):
+            r = run(["docker", "exec", "mc", "rcon-cli", "tellraw", player,
+                     json.dumps({"text": CHAT_NOTICE, "color": "yellow"})], 15)
+            return bool(r and r.returncode == 0)
+    except Exception as exc:  # noqa: BLE001 - a notice is never worth more than a log line
+        log(f"chat: notice not sent ({type(exc).__name__})")
+    return False
+
+
+def chat_seed(run):
+    """Who was online already, lower case, when the relay first meets a server run: what the
+    play-time ledger has open, if it is about this same run (it survives an agent restart)."""
+    led = _stats["led"]
+    if not led or not run or led.get("run") != run:
+        return set()
+    return {k for k in list(led["open"]) if USER_RE.fullmatch(k)}
+
+
+def fs_fields(d):
+    """Firestore's REST encoding: whole numbers and strings; a dict is passed as it is (fs_time)."""
+    return {k: v if isinstance(v, dict) else {"integerValue": str(v)} if type(v) is int else {"stringValue": str(v)}
+            for k, v in d.items()}
+
+
+def fs_time(seconds):
+    return {"timestampValue": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))}
+
+
+def fs_plain(fields):
+    """The strings and whole numbers of a Firestore document; anything else is left out."""
+    out = {}
+    for k, v in (fields.items() if isinstance(fields, dict) else ()):
+        if not isinstance(v, dict):
+            continue
+        if isinstance(v.get("stringValue"), str):
+            out[k] = v["stringValue"]
+        elif type(v.get("integerValue")) in (str, int) and re.fullmatch(r"-?[0-9]{1,18}", str(v["integerValue"])):
+            out[k] = int(v["integerValue"])   # REST sends whole numbers as strings
+    return out
+
+
+class ChatDown(Exception):
+    """The database (or the token for it) can't be had right now. Carries no message text."""
+
+
+class ChatStore:
+    """Just enough of Firestore's REST API: commit, runQuery and get, with the VM's own token.
+    Every failure becomes ChatDown and one short log line per kind of failure (never a token,
+    never a message)."""
+
+    def __init__(self, project, database):
+        self.root = f"projects/{project}/databases/{database}/documents"
+        self.url = "https://firestore.googleapis.com/v1/" + self.root
+        self.deadline = None      # set while the agent is stopping: no request may run past it
+        self._token, self._token_until, self._token_retry = None, 0.0, 0.0
+        self._said = None
+
+    def doc(self, path):
+        return self.root + "/" + path
+
+    def down(self, kind):
+        if kind != self._said:   # once per kind of trouble, again after it has worked in between
+            self._said = kind
+            log(f"chat: {kind}")
+        return ChatDown(kind)
+
+    def _left(self):
+        left = CHAT_HTTP if self.deadline is None else min(CHAT_HTTP, self.deadline - time.monotonic())
+        if left < 0.2:
+            raise ChatDown("out of time")
+        return left
+
+    def token(self):
+        now = time.monotonic()
+        if self._token and now < self._token_until:
+            return self._token
+        self._token = None
+        if now < self._token_retry:
+            raise ChatDown("no access token")
+        try:
+            req = urllib.request.Request(MD + "/service-accounts/default/token", headers=HDR)
+            with urllib.request.urlopen(req, timeout=self._left()) as r:
+                d = json.loads(r.read(20000))
+            token, life = d["access_token"], d["expires_in"]
+            if not (isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9._~+/=-]{20,4096}", token)
+                    and type(life) in (int, float) and life > 0):
+                raise ValueError("token")
+        except urllib.error.HTTPError as exc:
+            kind = f"no access token (the metadata server answered {exc.code})"
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
+            kind = f"no access token ({type(exc).__name__})"
+        else:
+            self._token, self._token_until = token, now + max(0, life - 60)
+            return token
+        self._token_retry = now + CHAT_TOKEN_BACKOFF
+        raise self.down(kind)
+
+    def _call(self, method, url, body=None):
+        token = self.token()
+        req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), method=method,
+                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self._left()) as r:
+                out = json.loads(r.read(4_000_000) or b"null")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404 and method == "GET":
+                self._said = None
+                return None
+            if exc.code == 401:
+                self._token = None
+            raise self.down(f"the database answered {exc.code}")
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+            raise self.down(f"the database can't be reached ({type(exc).__name__})")
+        self._said = None
+        return out
+
+    def commit(self, writes):
+        """All of `writes` or none: {"update": {"name", "fields"}} and {"delete": name}."""
+        self._call("POST", self.url + ":commit", {"writes": writes})
+
+    def run_query(self, parent, collection, order=None, limit=CHAT_OUT_BATCH, names_only=False, desc=False):
+        """Documents of one collection under `parent` ("" = the top), as Firestore returns them."""
+        q = {"from": [{"collectionId": collection}], "limit": limit}
+        if order:
+            q["orderBy"] = [{"field": {"fieldPath": order}, "direction": "DESCENDING" if desc else "ASCENDING"}]
+        if names_only:
+            q["select"] = {"fields": [{"fieldPath": "__name__"}]}
+        rows = self._call("POST", self.url + ("/" + parent if parent else "") + ":runQuery", {"structuredQuery": q})
+        return [r["document"] for r in rows if isinstance(r, dict) and isinstance(r.get("document"), dict)] \
+            if isinstance(rows, list) else []
+
+    def get(self, path):
+        """One document's plain fields, or None if there is no such document."""
+        d = self._call("GET", self.url + "/" + path)
+        return fs_plain(d.get("fields")) if isinstance(d, dict) else None
+
+
+class ChatRelay:
+    """The game's chat to the page and the page's messages to the game.
+
+    Its own three threads, started the first time the chat is on: one reads the server log
+    (read_log: decides and queues, never waits), one writes queued lines to the database in
+    order (write_step), and one follows the server run, keeps the session, fetches and sends
+    the page's messages and tells joiners (step). The main loop only says what the settings
+    are (sync).
+    """
+
+    def __init__(self, make_store=None, threads=True, log_path=None):
+        self.lock = threading.RLock()
+        self._cv = threading.Condition(self.lock)
+        self._io = threading.Lock()        # held while a session starts or ends, and by each commit of lines
+        self._wake, self._pause = threading.Event(), threading.Event()
+        self.make_store, self.threads, self._started = make_store or ChatStore, threads, False
+        self.log_path, self._tail = log_path, None
+        self._want = None                  # (project, database) the settings ask for; None = off
+        self.cfg, self.store = None, None  # what the relay's thread is working with
+        self.allowed = {}                  # the allowlist: lower case -> its own spelling
+        self.online = set()                # lower case, from join and leave lines
+        self.run, self._checked = None, None   # the server run last seen (container start time, "" = stopped)
+        self.sid, self.n = None, 0         # this run's session and the last line number written
+        self.queue = []                    # lines waiting for the writer, oldest first
+        self._ending = None                # (store, sid, n) of a session still to be taken out of the database
+        self._notices = []                 # (name, key) of joiners to tell about the page
+        self._told = set()                 # who has been told, this session (lower case)
+        self._ok_at = float("-inf")        # monotonic time the database last answered for this session
+        self._done = {}                    # out ids handled (said or dropped) -> when; kept CHAT_DONE_KEEP s
+        self._pending = set()              # ... whose line (and delete) is still in the queue
+        self._sends = []                   # times of the last sends, for the cap
+        self._noted = {}                   # what was last logged when (one line a minute per kind)
+        self._closing = False
+
+    @property
+    def enabled(self):
+        return self._want is not None
+
+    # -- from the main loop --
+
+    def set_players(self, players):
+        allowed = {p["name"].lower(): p["name"] for p in players or [] if USER_RE.fullmatch(p["name"])}
+        with self.lock:
+            self.allowed = allowed
+
+    def sync(self, attrs, players):
+        """Every turn of the main loop: the allowlist, and whether the chat is set up. Never raises."""
+        try:
+            self.set_players(players)
+            want = None if self._closing else parse_chat(attrs.get("mc-chat"))
+            if want != self._want:
+                log("chat: " + ("on" if want else "off"))
+                self._want = want
+                self._wake.set()
+            if want and not self._started:
+                self._started = True
+                if self.threads:
+                    self.start()
+        except Exception as exc:  # noqa: BLE001 - the chat never stops the settings loop
+            log(f"chat: {type(exc).__name__}")
+
+    def start(self):
+        """The first time the chat is on: the three threads, and a tidy end on SIGTERM."""
+        try:
+            signal.signal(signal.SIGTERM, self.on_signal)
+            signal.signal(signal.SIGINT, self.on_signal)
+        except (ValueError, OSError) as exc:   # not the main thread: carry on without
+            log(f"chat: no stop handler ({type(exc).__name__})")
+        threading.Thread(target=self.run_log, name="chat-log", daemon=True).start()
+        threading.Thread(target=self.run_writer, name="chat-writer", daemon=True).start()
+        threading.Thread(target=self.run_relay, name="chat-relay", daemon=True).start()
+
+    def on_signal(self, signum, frame):
+        """SIGTERM or SIGINT, in the main thread. The clean-up is done right here rather than
+        handed to another thread and waited for: the main thread may have been stopped while it
+        held this relay's lock (re-entrant, so it is no obstacle here; it would be one there).
+        close() keeps to its time limit, then the agent exits."""
+        if self._closing:
+            return
+        self.close()
+        sys.exit(0)
+
+    def close(self, limit=CHAT_STOP_SECONDS):
+        """The agent is stopping. If the VM is going down, end the session (the page must not
+        show a chat nobody is behind); if only the agent is, e.g. a restart, leave the session
+        as it is for the next agent to pick up. `limit` seconds at most. Never raises."""
+        try:
+            self._closing, self._want = True, None
+            deadline = time.monotonic() + limit
+            for store in {self.store, (self._ending or (None,))[0]} - {None}:
+                store.deadline = deadline   # no request runs past it, however many there are
+            if system_stopping():
+                self._end(wait=limit / 4)
+            elif self.sid:
+                with self.lock:
+                    self._save()
+                log("chat: the agent is stopping, the server is not: the session is kept")
+        except Exception as exc:  # noqa: BLE001
+            log(f"chat: stop: {type(exc).__name__}")
+
+    # -- the log thread --
+
+    def run_log(self):
+        while True:
+            wait = CHAT_LOOK
+            try:
+                self.read_log()
+            except Exception as exc:  # noqa: BLE001 - keep reading
+                log(f"chat: log: {type(exc).__name__}")
+                wait = 5
+            self._pause.wait(wait)   # never set: a sleep
+
+    def read_log(self, now=None):
+        """One look at the server log. Lines from before the chat was on (or from while it was
+        off) are never shown: the reader starts at the end of the log each time it is switched on."""
+        if self._want is None:
+            self._tail = None
+            return
+        if self._tail is None:
+            self._tail = LogTail(self.log_path)
+        for line in self._tail.read_lines():
+            self.handle_line(line, time.time() if now is None else now)
+
+    def handle_line(self, line, now):
+        """One new log line. Never raises and never waits for the network or the console."""
+        try:
+            if self._want is None:
+                return
+            got = chat_parse(line)
+            if got:
+                self.take(*got, now)
+        except Exception as exc:  # noqa: BLE001 - never the line itself in the log
+            log(f"chat: line: {type(exc).__name__}")
+
+    def take(self, kind, name, text, now):
+        with self.lock:
+            who = self.allowed.get(name.lower())
+            if not who:
+                return False   # not on the allowlist: not shown, not counted as online
+            key = who.lower()
+            if kind == "join":
+                self.online.add(key)
+                # Told once a session, and only while there is a page to speak of.
+                if self.sid and key not in self._told and len(self._notices) < 50:
+                    self._notices.append((name, key))   # the name as the server wrote it: that is who to tell
+            elif key not in self.online:
+                return False   # chat, a death or a goodbye from someone who never came in
+            elif kind == "leave":
+                self.online.discard(key)
+            self._push({"k": kind, "who": who, "text": text, "t": int(now * 1000)})
+        if kind == "join":
+            self._wake.set()
+        return True
+
+    def _push(self, item, sid=None):
+        """Queue a line for the writer (under the lock). False without a session, or not `sid`'s."""
+        if self.sid is None or (sid is not None and sid != self.sid):
+            return False
+        self.queue.append(item)
+        while len(self.queue) > CHAT_KEEP:   # the database is away: the oldest go, as they would there
+            self._pending.discard(self.queue.pop(0).get("id"))
+        self._cv.notify_all()
+        return True
+
+    def _note(self, text):
+        """An agent-event line for the owner, at most one a minute per kind (never message text)."""
+        now = time.monotonic()
+        if now - self._noted.get(text, float("-inf")) >= 60:
+            self._noted[text] = now
+            log("chat: " + text)
+
+    # -- the session's note on disk (see "web chat" above) --
+
+    def _save(self):
+        """(under the lock) Note the session for an agent that starts after this one."""
+        if self.sid is None or self.cfg is None:
+            return
+        try:
+            os.makedirs(RUN_DIR, exist_ok=True)
+            write_atomic(os.path.join(RUN_DIR, "chat.json"), json.dumps(
+                {"v": 1, "db": list(self.cfg), "run": self.run, "sid": self.sid, "n": self.n,
+                 "told": sorted(self._told), "done": [[k, int(t)] for k, t in self._done.items()]}), 0o600)
+        except OSError as exc:
+            self._note(f"session not noted ({type(exc).__name__})")
+
+    def _saved(self):
+        """The note, if every part of it is what this agent would have written for this database."""
+        try:
+            with open(os.path.join(RUN_DIR, "chat.json")) as f:
+                v = json.loads(f.read(100000))
+        except (OSError, ValueError, RecursionError):
+            return None
+        if not isinstance(v, dict) or type(v.get("v")) is not int or v["v"] != 1 or v.get("db") != list(self.cfg or ()):
+            return None
+        run, sid, n, told, done = v.get("run"), v.get("sid"), v.get("n"), v.get("told"), v.get("done")
+        if not (isinstance(done, list) and len(done) <= CHAT_DONE_MOST
+                and all(isinstance(d, list) and len(d) == 2 and isinstance(d[0], str) and CHAT_OUT_ID_RE.fullmatch(d[0])
+                        and type(d[1]) is int and 0 <= d[1] < 10 ** 11 for d in done)):
+            return None
+        if not (isinstance(run, str) and RUN_RE.fullmatch(run) and isinstance(sid, str) and CHAT_SID_RE.fullmatch(sid)
+                and type(n) is int and 0 <= n < 10 ** 9 and isinstance(told, list) and len(told) <= MAX_PLAYERS * 2
+                and all(isinstance(k, str) and USER_RE.fullmatch(k) and k == k.lower() for k in told)):
+            return None
+        return {"run": run, "sid": sid, "n": n, "told": told, "done": {k: t for k, t in done}}
+
+    def _forget(self):
+        try:
+            os.remove(os.path.join(RUN_DIR, "chat.json"))
+        except OSError:
+            pass
+
+    # -- the writer thread --
+
+    def run_writer(self):
+        wait = 0
+        while True:
+            with self._cv:
+                if not self.queue:
+                    self._cv.wait(5)
+            try:
+                ok = self.write_step()
+            except Exception as exc:  # noqa: BLE001
+                ok = False
+                log(f"chat: writer: {type(exc).__name__}")
+            wait = 0 if ok else min(30, max(1, wait * 2))
+            if wait:
+                self._pause.wait(wait)
+
+    def write_step(self):
+        """Write the oldest waiting lines (up to CHAT_BATCH) in one commit. Line n goes in with
+        the delete of line n - CHAT_KEEP, and a web line with the delete of its out document.
+        False if the database didn't take them (they stay queued)."""
+        with self._io:
+            with self.lock:
+                sid, store, n, batch = self.sid, self.store, self.n, self.queue[:CHAT_BATCH]
+            if sid is None or not batch:
+                return True
+            writes = []
+            for it in batch:
+                n += 1
+                line = {"n": n, "t": it["t"], "k": it["k"], "who": it["who"], "text": it["text"],
+                        "expireAt": fs_time(it["t"] // 1000 + 86400)}
+                if it["k"] == "web":
+                    line["id"] = it["id"]
+                writes.append({"update": {"name": store.doc(f"sessions/{sid}/lines/{n:010d}"), "fields": fs_fields(line)}})
+                if n > CHAT_KEEP:
+                    writes.append({"delete": store.doc(f"sessions/{sid}/lines/{n - CHAT_KEEP:010d}")})
+                if it.get("out"):
+                    writes.append({"delete": it["out"]})
+            try:
+                store.commit(writes)
+            except ChatDown:
+                return False
+            self._ok_at = time.monotonic()
+            with self.lock:
+                self.n = n
+                done = {id(it) for it in batch}
+                self.queue = [it for it in self.queue if id(it) not in done]
+                self._pending.difference_update(it.get("id") for it in batch)
+                self._save()
+            return True
+
+    # -- the relay's own thread --
+
+    def run_relay(self):
+        while True:
+            try:
+                wait = self.step()
+            except Exception as exc:  # noqa: BLE001
+                log(f"chat: {type(exc).__name__}")
+                wait = CHAT_POLL_IDLE
+            self._wake.wait(wait)
+            self._wake.clear()
+
+    def step(self, now=None):
+        """One turn; returns the seconds to wait before the next. `now` is for tests: left out,
+        the clock is read where it is used, since asking docker can take a while."""
+        if self._closing:
+            return CHAT_POLL_IDLE   # whatever is left is close()'s to decide
+        want = self._want
+        if want != self.cfg:   # switched on, off, or pointed at another database
+            self._end()
+            self.cfg, self.store = want, (self.make_store(*want) if want else None)
+            self.run, self._checked = None, None
+        if self.cfg is None:
+            return CHAT_POLL_IDLE
+        mono = time.monotonic()
+        if self._checked is None or mono - self._checked >= CHAT_RUN_EVERY:
+            self._checked = mono
+            self.look(container_run())
+        if self.sid is not None:
+            self.poll(time.time if now is None else now)
+        self.notices()
+        return CHAT_POLL if self.sid is not None and self.online else CHAT_POLL_IDLE
+
+    def look(self, run):
+        """Follow the server run: a new start time is a new session, a stopped container ends it."""
+        if run is None:
+            return   # docker didn't say: assume nothing
+        if run != self.run:
+            seed = chat_seed(run)
+            with self.lock:
+                # The first run this relay meets may have players in it already; a later one starts empty.
+                self.online = (self.online | seed) if self.run is None and run else seed
+            self.run = run
+            self._end()
+        with self._io:
+            if self._finish() and run and self.sid is None and not self._closing:
+                self._begin()
+
+    def _begin(self):
+        """A session for this server run (with _io held). If an agent before this one left a
+        note about this same run and the database still names its session, that session goes
+        on; otherwise whatever session is there is cleared out and a new one is named."""
+        store = self.store
+        try:
+            old = (store.get("meta/current") or {}).get("sid")
+            note = self._saved()
+            if note and note["run"] == self.run and note["sid"] == old:
+                # The note may be a commit behind: the newest line in the database decides too.
+                top = store.run_query(f"sessions/{old}", "lines", order="n", limit=1, names_only=True, desc=True)
+                last = top[0]["name"].rsplit("/", 1)[-1] if top and isinstance(top[0].get("name"), str) else ""
+                n = max(note["n"], int(last) if re.fullmatch(r"[0-9]{10}", last) else 0)
+                sid, told, done, how = old, set(note["told"]), note["done"], "resumed"
+            else:
+                if isinstance(old, str) and CHAT_SID_RE.fullmatch(old):
+                    self.wipe(store, old)
+                sid, n, told, done, how = os.urandom(8).hex(), 0, set(), None, "started"
+                store.commit([{"update": {"name": store.doc("meta/current"),
+                                          "fields": fs_fields({"sid": sid, "at": int(time.time())})}}])
+        except ChatDown:
+            return False   # tried again at the next look
+        self._ok_at = time.monotonic()
+        with self.lock:
+            self.sid, self.n, self.queue, self._told = sid, n, [], told
+            if done is not None:   # what the agent before this one said or dropped just now
+                self._done = dict(done, **self._done)
+            self._pending.clear()
+            self._notices.clear()
+            self._save()
+        log(f"chat: session {how}")
+        return True
+
+    def _end(self, wait=10):
+        """Stop the session here at once, then take it out of the database (tried again later if
+        that fails; the page function also clears a session whose VM is gone)."""
+        got = self._io.acquire(timeout=wait)   # let a commit in flight finish first, if it will
+        try:
+            with self.lock:
+                if self.sid:
+                    self._ending = (self.store, self.sid, self.n)
+                    self._forget()
+                self.sid, self.queue, self._told = None, [], set()
+                self._pending.clear()
+            return self._finish()
+        finally:
+            if got:
+                self._io.release()
+
+    def _finish(self):
+        """Take an ended session out of the database. True when nothing is left to do."""
+        if not self._ending:
+            return True
+        store, sid, n = self._ending
+        try:
+            # First, in one commit: no session any more, and the lines we know we wrote.
+            writes = [{"update": {"name": store.doc("meta/current"),
+                                  "fields": fs_fields({"sid": "", "at": int(time.time())})}}]
+            writes += [{"delete": store.doc(f"sessions/{sid}/lines/{i:010d}")}
+                       for i in range(max(1, n - CHAT_KEEP + 1), n + 1)]
+            store.commit(writes)
+            self.wipe(store, sid)   # then whatever else is there (out messages nobody fetched)
+        except ChatDown:
+            return False
+        self._ending = None
+        log("chat: session ended")
+        return True
+
+    def wipe(self, store, sid):
+        """Delete every line and out document of a session, a page of names at a time."""
+        for coll in ("lines", "out"):
+            prefix = store.doc(f"sessions/{sid}/{coll}/")
+            for _ in range(20):
+                docs = store.run_query(f"sessions/{sid}", coll, limit=CHAT_KEEP, names_only=True)
+                names = [d["name"] for d in docs if isinstance(d.get("name"), str) and d["name"].startswith(prefix)
+                         and CHAT_DOC_RE.fullmatch(d["name"][len(prefix):])]
+                if not names:
+                    break
+                store.commit([{"delete": name} for name in names])
+                if len(docs) < CHAT_KEEP:
+                    break
+
+    def notices(self):
+        """Tell who just joined, once a session each, and only when the page really has the
+        chat: a session, and the database answering within the last CHAT_FRESH seconds.
+        Otherwise the notice is dropped (they are told at a later join)."""
+        while True:
+            with self.lock:
+                if not self._notices:
+                    return
+                name, key = self._notices.pop(0)
+                if self.sid is None or key in self._told or time.monotonic() - self._ok_at > CHAT_FRESH:
+                    continue
+            if chat_notice(name):
+                with self.lock:
+                    if self.sid is not None:
+                        self._told.add(key)
+                        self._save()
+
+    def poll(self, clock):
+        """Fetch the page's waiting messages, oldest first, and deal with each. `clock` is
+        time.time (or, in tests, a fixed time): it is read again for every message."""
+        store, sid = self.store, self.sid
+        try:
+            docs = store.run_query(f"sessions/{sid}", "out", order="t", limit=CHAT_OUT_BATCH)
+        except ChatDown:
+            return
+        self._ok_at = time.monotonic()
+        for d in docs:
+            self.out_one(store, sid, d, clock)
+
+    def out_one(self, store, sid, d, clock):
+        """Say one out message in the game, or throw it away. Either way its document goes:
+        with the web line in one commit when it was (or may have been) said, on its own when
+        it certainly wasn't."""
+        name, prefix = d.get("name"), store.doc(f"sessions/{sid}/out/")
+        if not isinstance(name, str) or not name.startswith(prefix) or not CHAT_DOC_RE.fullmatch(name[len(prefix):]):
+            return   # not a name to put in a delete; the session's end (or its expiry) takes it
+        oid = name[len(prefix):]
+        capped = False
+        # The time is taken here, right before the message is (or isn't) said: the ones before it
+        # in this batch may each have kept the console busy for seconds.
+        now = clock() if callable(clock) else clock
+        with self.lock:
+            if oid in self._pending:
+                return   # said already; its line and its delete are waiting for the writer
+            self._done = {k: t for k, t in self._done.items() if now - t < CHAT_DONE_KEEP}
+            # An id handled already is never said again: the page may write the same one twice
+            # (a browser that didn't hear the answer asks again with the same id).
+            msg = None if oid in self._done else chat_out_valid(oid, fs_plain(d.get("fields")), self.allowed, now)
+            if msg:
+                self._sends = [t for t in self._sends if now - t < 60]
+                if len(self._sends) >= CHAT_SENDS:
+                    msg, capped = None, True   # over the cap: dropped, not kept for later
+                else:
+                    self._sends.append(now)
+            if CHAT_OUT_ID_RE.fullmatch(oid) and oid not in self._done:
+                while len(self._done) >= CHAT_DONE_MOST:
+                    del self._done[next(iter(self._done))]   # the oldest
+                self._done[oid] = now   # before it is said: never twice, whatever happens next
+                self._save()
+        said = chat_say(*msg) if msg else "no"
+        if capped:
+            self._note(f"a web message was not sent: over the limit of {CHAT_SENDS} a minute")
+        elif msg and said == "no":
+            self._note("a web message was not sent: the server did not take it")
+        elif said == "unknown":
+            # Players may have seen it: a line that says so beats a "not sent" that may be untrue.
+            self._note("the server did not answer a web message in time: it is shown as sent")
+        if said != "no":
+            with self.lock:
+                if self._push({"k": "web", "who": msg[0], "text": msg[1], "t": int(now * 1000), "id": oid,
+                               "out": name}, sid):
+                    self._pending.add(oid)
+                    return
+        try:
+            store.commit([{"delete": name}])
+        except ChatDown:
+            pass   # still there at the next look, and dropped then
+
+
+CHAT = None  # the running ChatRelay (None in `render`, `mark` and in tests)
 
 
 # ---- backups: the world .zip -------------------------------------------------------
@@ -2987,10 +3857,12 @@ def do_run():
         do_render()
         applied = load_applied() or {"rev": 0, "world": "world", "players": []}
     etag, error = None, applied.get("error")  # e.g. a world refused at boot by render
-    global WATCH, WAYPOINTS
+    global WATCH, WAYPOINTS, CHAT
     WAYPOINTS = WaypointBook()
     WATCH = BackupWatch()
     WATCH.set_ops(applied["players"])
+    CHAT = ChatRelay()   # does nothing (no thread, no request) until metadata key mc-chat sets it up
+    CHAT.set_players(applied["players"])
     threading.Thread(target=WATCH.run, name="backup-watch", daemon=True).start()
     threading.Thread(target=positions_loop, name="positions", daemon=True).start()
     if container_running():
@@ -3037,6 +3909,7 @@ def do_run():
                 WAYPOINTS.sync(attrs, cfg, applied)
         except Exception as exc:  # noqa: BLE001 - the map's waypoints never stop the settings loop
             log(f"waypoints: {exc}")
+        CHAT.sync(attrs, applied["players"])   # the allowlist, and mc-chat coming or going (never raises)
         exp = parse_export(attrs.get("mc-export"))
         # Not while Minecraft is still starting: a request made with the server off waits for it.
         if exp and exp["id"] != last_export and not starting and not (exporting and exporting.is_alive()):

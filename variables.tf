@@ -389,3 +389,27 @@ variable "hosting_site_id" {
     error_message = "hosting_site_id is 6 to 30 lowercase letters, digits and hyphens (it becomes <id>.web.app), or null."
   }
 }
+
+variable "web_chat" {
+  description = "Show the game chat on the start page, and let the signed-in owner and moderators send into the game (docs/WEB-CHAT.md). Off by default. On: a small Firestore database, a browser API key and a service account for the VM that can use that one database and nothing else. Turn Identity Platform on in the console first (once; it can't be undone). The apply stops and starts a running VM to attach the service account."
+  type        = bool
+  default     = false
+}
+
+variable "chat_database_id" {
+  description = "Name of the Firestore database that holds the current session's chat (only used when web_chat = true). Changing it makes a new, empty database."
+  type        = string
+  default     = "mc-chat"
+
+  validation {
+    // "(default)" never matches: the project's default database is left alone.
+    condition     = can(regex("^[a-z][a-z0-9-]{2,61}[a-z0-9]$", var.chat_database_id))
+    error_message = "chat_database_id is 4 to 63 lowercase letters, digits and hyphens, starting with a letter and not ending in a hyphen. It can't be \"(default)\"."
+  }
+}
+
+variable "chat_location" {
+  description = "Firestore location for the chat database, e.g. \"us-west1\" or \"nam5\" (https://cloud.google.com/firestore/docs/locations). null = gcp_region. Set it only if Firestore has no location named like your region. It can't be changed afterwards without making a new database."
+  type        = string
+  default     = null
+}
