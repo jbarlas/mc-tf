@@ -513,12 +513,22 @@ and metadata only carries a copy to the agent, which has no credentials and read
   (the commit point), then push `mc-config` with the metadata fingerprint, retried on a fresh read
   if the fingerprint moved. A change made from an older copy is refused with "changed somewhere
   else" (409) and nothing is written. If the push fails after the commit, nothing is lost.
-- **Precedence and recovery:** the record always wins. On every status check the page compares
+- **Precedence and recovery:** the record wins. On every status check the page compares
   `mc-config` with the record and pushes the record again if they differ (the VM was replaced or
   its metadata reset, a push failed, the record was rolled back). Start does the same before it
-  boots the VM, and refuses to start if the record can't be read, so the VM never boots on the
-  tfvars defaults. A rolled-back record gets a `rev` above the one the agent last saw, so the agent
-  applies it. Removed players and moderators therefore stay removed whatever happens to the VM.
+  boots the VM. If the record can't be read, Start goes ahead on the VM's own copy, and is refused
+  only when the VM has none. A rolled-back record gets a `rev` above the one the agent last saw, so
+  the agent applies it.
+- **A VM nobody started from the page** (Terraform boots a replaced VM itself, or a start from the
+  console): `vm.tf` sets `mc-settings-record = "required"`, and with it the agent never falls back to
+  `mc-defaults`. A boot without `mc-config` waits for the page to push it (opening the page does)
+  and powers the VM off after 20 minutes if it doesn't come; the running agent ignores an
+  `mc-config` that disappears instead of applying the seeds. Removed players and moderators
+  therefore stay removed whatever happens to the VM, even before anyone opens the page.
+- **The stamp:** the copy carries the generation of the record it came from (`gen`; both
+  validators drop keys they don't know). A copy without it and with a `rev` at least the record's
+  was written by older page code after the record (a downgrade, or the old revision for a moment
+  during a deploy), so the record takes it instead of overwriting the change.
 - **Migration:** on the first read with no `settings.json`, the page creates it (only if still
   absent: generation 0) from the VM's `mc-config`, or from `mc-defaults` if there is none. Likewise
   `roles.json` from `mc-roles`, after which `mc-roles` is removed from metadata. An object that

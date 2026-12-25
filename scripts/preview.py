@@ -56,6 +56,7 @@ MOD2 = "mod2@example.com"
 main = load_main(MODERATOR_EMAILS=helpers.MOD_EMAIL + "," + MOD2, OWNER_MINECRAFT_NAME="OwnerName",
                  BACKUP_URL="http://backup.invalid", EXPORT_BUCKET="preview", PAGE_SA="preview@example.iam.gserviceaccount.com",
                  PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}", SESSION_KEY_SECRET="preview",
+                 STATE_BUCKET="preview-state",   # the settings record, in the tests' fake bucket (reset() empties it)
                  SHOW_POSITIONS_TO_FRIENDS=os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false"),
                  MAP_LIVE_MINUTES=os.environ.get("MAP_LIVE_MINUTES", "5"))
 main.skin._default_fetch = dev_server.fake_fetch
@@ -185,6 +186,11 @@ def reset(status="TERMINATED"):
     fake = FakeCompute(main, status=status, items=items)
     fake.inst["lastStopTimestamp"] = "2020-01-02T00:00:00+00:00"   # its last run ended long ago
     main._api = cloud
+    # The settings record: made from the mc-config above on the first read, as on a real upgrade.
+    main._gcs_request = helpers.FakeGCS("preview-state")
+    main._settings.forget()
+    main._roles_record.forget()
+    main._roles_cache[:] = [0.0, None]
     STORED.clear()
     STORED.update(invented_waypoints())
     for kept in (main.WAYPOINTS._page, main.WAYPOINTS._copy, main.WAYPOINTS._changes, main.WAYPOINTS._caught_up):

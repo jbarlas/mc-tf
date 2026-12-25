@@ -14,6 +14,10 @@ and lets the page's account read and replace objects in it. Nothing else to do:
   moderators ([OPERATIONS.md](./OPERATIONS.md#settings-where-they-live-recovery-and-rollback)).
 - `metadata["mc-roles"]` stays in the VM's `ignore_changes` for this release, so the apply can't
   remove the key before the page has moved it.
+- The apply also sets `mc-settings-record = "required"` on the VM: from then on a boot without the
+  page's `mc-config` waits for it (open the page) instead of using the tfvars seeds, and powers off
+  after 20 minutes. On a first install, open the page after the apply (as the setup steps say) so
+  the first boot isn't kept waiting.
 
 ## Upgrading to 24-hour sign-in
 

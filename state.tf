@@ -50,6 +50,12 @@ resource "google_storage_bucket" "state" {
     }
   }
 
+  // Anything deleted (a version pruned above, or one the page's account deletes: see the
+  // role below) can still be restored for 30 days.
+  soft_delete_policy {
+    retention_duration_seconds = 2592000
+  }
+
   // The settings outlive everything else here, including a `terraform destroy`
   // (take this out by hand first if you really mean to delete them).
   lifecycle {
@@ -62,6 +68,10 @@ resource "google_storage_bucket" "state" {
 // Read and replace the page's own records: get, create, and delete (replacing an
 // object needs delete; with versioning on, the replaced version is kept anyway).
 // No list, no IAM, nothing on any other bucket.
+// Accepted: delete also lets this account delete an earlier version by its
+// generation, so a compromised page could erase the rollback history (it can
+// already rewrite the live settings, and is root on the VM through setMetadata).
+// Soft delete above keeps anything deleted restorable for 30 days by the owner.
 resource "google_project_iam_custom_role" "state_objects" {
   role_id     = "minecraftStateObjects"
   title       = "Minecraft settings record"

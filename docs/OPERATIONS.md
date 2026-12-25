@@ -247,15 +247,21 @@ moderators in `roles.json`, in the state bucket (`./scripts/tf.sh output -raw st
 VM's `mc-config` metadata is only a copy the page pushes for the agent
 ([ARCHITECTURE.md](./ARCHITECTURE.md#where-the-settings-live)).
 
-- **The VM was replaced or its metadata reset:** nothing to do. The next status check (open the
-  page) or Start puts the settings back on the VM from the record. Players and moderators you
-  removed stay removed; the tfvars `whitelist`, `ops` and `mc_difficulty` are not used again.
+- **The VM was replaced or its metadata reset:** nothing to do. Opening the page (any status
+  check) or pressing Start puts the settings back on the VM from the record. Players and
+  moderators you removed stay removed; the tfvars `whitelist`, `ops` and `mc_difficulty` are not
+  used again. If Terraform boots the new VM itself, the server doesn't start on the seeds: the
+  agent waits for the page's settings (`mc-settings-record = "required"` in `vm.tf`), so open the
+  page within 20 minutes or the VM switches itself off again (press Start later). The same holds
+  for a start from the console or `start_cmd` on a VM that has lost its settings; a VM that still
+  has them starts straight away.
 - **"The settings changed somewhere else at the same moment":** two changes raced (for example
   during a deploy, when two copies of the page run for a moment). Nothing was saved; look again
   and repeat the change.
 - **"The saved settings can't be read right now":** Cloud Storage didn't answer. The page shows
-  the VM's copy, refuses changes and refuses to start a stopped VM until it can read them again.
-  The function logs say why (`settings:`).
+  the VM's copy and refuses changes until it can read them again. Start still works, on the copy
+  the VM already holds (the page's last push); only a VM with no copy at all can't be started
+  then. The function logs say why (`settings:`).
 
 **Rolling settings back** (a wrong removal, a delete queued for the wrong world). Every save is a
 version; the last 50 are kept (the last 5 always, the others up to 90 days):
@@ -267,8 +273,10 @@ gcloud storage cat gs://$B/settings.json#GENERATION              # look before y
 gcloud storage cp gs://$B/settings.json#GENERATION gs://$B/settings.json
 ```
 
-Within about 10 seconds the page reads it, gives it a new `rev` and pushes it to the VM (running
-or not). Do the same with `roles.json` for the moderators; the two are separate on purpose, so a
+The page picks it up the next time it is opened (a status check, at most 10 seconds after the
+copy) or at the next Start: it gives it a new `rev` and pushes it to the VM, running or not. If
+nobody opens the page, the VM keeps the old copy until then. Do the same with `roles.json` for the
+moderators; the two are separate on purpose, so a
 settings rollback never brings back a moderator you removed. Don't hand-edit the live object
 without increasing `rev`, and keep it valid JSON with `"v": 1`: the page refuses to use (or
 replace) an object it can't validate.
@@ -277,6 +285,14 @@ replace) an object it can't validate.
 still listed until you delete it; one deleted since shows up under Worlds once the VM reports it).
 To put the settings back to the moment of the backup as well, pick the `settings.json` version
 whose time is just before the backup's and copy it back as above.
+
+A deleted version (pruned by the lifecycle rules, or deleted by hand or by a compromised page)
+stays restorable for 30 days through soft delete: `gcloud storage ls --soft-deleted gs://$B/**`,
+then `gcloud storage restore`.
+
+**Downgrading** the page and upgrading again: changes the older page made (straight in the VM's
+`mc-config`) are kept, because a copy the page didn't stamp with a higher `rev` than the record
+counts as newer. A copy with a lower `rev` (an older VM's defaults, say) never wins.
 
 The bucket has `prevent_destroy`: `terraform destroy` stops at it. Remove that line from
 `state.tf` first if you really mean to delete the settings.

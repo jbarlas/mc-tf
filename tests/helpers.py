@@ -237,7 +237,10 @@ class FakeCompute:
 
     def config(self):
         items = {i["key"]: i["value"] for i in self.inst["metadata"]["items"]}
-        return json.loads(items["mc-config"]) if "mc-config" in items else None
+        if "mc-config" not in items:
+            return None
+        # With a state bucket the page stamps its copy with the record's generation ("gen"); the settings are the rest.
+        return {k: v for k, v in json.loads(items["mc-config"]).items() if k != "gen"}
 
 
 class FakeGCSResponse:

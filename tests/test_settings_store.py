@@ -53,9 +53,11 @@ class Base(unittest.TestCase):
             items.append({"key": key, "value": value if isinstance(value, str) else json.dumps(value)})
         self.api.inst["metadata"] = {"fingerprint": "f-outside", "items": items}
 
-    def vm_copy(self):
+    def vm_copy(self, stamp=False):
+        """The VM's mc-config: the settings, without the page's generation stamp (stamp=True: as it is)."""
         raw = self.meta().get("mc-config")
-        return json.loads(raw) if raw else None
+        doc = json.loads(raw) if raw else None
+        return doc if stamp or doc is None else {k: v for k, v in doc.items() if k != "gen"}
 
     def record(self):
         return self.gcs.live("settings.json")
@@ -280,6 +282,67 @@ class VMReplaced(Base):
         self.assertEqual(self.vm_copy(), rec)
 
 
+class Stamp(Base):
+    """The VM's copy carries the generation of the record it came from, so the page can tell its
+    own copies from ones older page code wrote (a downgrade, or the old revision during a deploy)."""
+
+    def setUp(self):
+        super().setUp()
+        self.gcs.put("settings.json", SAVED)
+        self.set_meta("mc-config", SAVED)
+        self.status()
+
+    def test_the_copy_is_stamped_with_the_records_generation(self):
+        self.call("POST", "/api/players", {"action": "add", "name": "Someone"})
+        self.assertEqual(self.vm_copy(stamp=True)["gen"], self.gcs.generation("settings.json"))
+        self.assertNotIn("gen", self.record())
+
+    def test_a_change_older_page_code_made_after_the_record_is_kept(self):
+        # Downgraded, the old page removed Newcomer straight in metadata (no stamp, a higher rev).
+        older = dict(SAVED, rev=8, players=[{"name": "OwnerName", "op": True}])
+        self.set_meta("mc-config", older)
+        self.stale()
+        self.status()                                   # upgraded again
+        self.assertEqual(self.record(), older)          # the removal is kept, not undone
+        self.assertEqual(self.vm_copy(), older)
+        self.call("POST", "/api/start", {})
+        self.assertEqual([p["name"] for p in self.vm_copy()["players"]], ["OwnerName"])
+
+    def test_an_older_copy_with_a_lower_rev_still_loses(self):
+        self.set_meta("mc-config", dict(SAVED, rev=3, players=TFVARS_PLAYERS))
+        self.stale()
+        self.status()
+        self.assertEqual(self.record(), SAVED)
+        self.assertEqual(self.vm_copy(), SAVED)
+
+    def test_migration_from_a_copy_the_validator_tidies_is_not_a_rollback(self):
+        # mc-config with something the validator drops: the record is the tidied form, same rev.
+        self.gcs.versions.clear()
+        self.set_meta("mc-config", dict(SAVED, extra="dropped"))
+        self.stale()
+        events = []
+        real = self.main.log_event
+        self.main.log_event = lambda level, msg: events.append(msg) or real(level, msg)
+        self.status()
+        self.status()
+        self.assertEqual(self.record(), SAVED)
+        self.assertEqual(self.record()["rev"], 7)       # not bumped
+        self.assertFalse([e for e in events if "earlier version" in e or "older version" in e], events)
+
+
+class StartDuringOutage(Base):
+    def test_start_uses_the_vms_copy_when_the_record_cant_be_read(self):
+        self.gcs.put("settings.json", SAVED)
+        self.set_meta("mc-config", SAVED)
+        self.status()
+        self.gcs.fail = 503
+        self.stale()
+        code, st = self.call("POST", "/api/start", {})
+        self.assertEqual(code, 200, st)                  # a blip doesn't block a start...
+        self.assertIn("/start", [c[1] for c in self.api.calls])
+        self.assertEqual(self.vm_copy(), SAVED)          # ...and the VM boots on the page's last copy
+
+
 class Roles(Base):
     def roles(self):
         return self.gcs.live("roles.json")
@@ -345,6 +408,53 @@ class Roles(Base):
         self.assertNotIn(HELPER, json.dumps(self.record()))
 
 
+# ---- The existing world, player and queue suites, run again with the bucket on --------------
+# They check the VM's mc-config (FakeCompute.config(), which leaves out the stamp), so they also
+# prove the copy the agent reads is what the old metadata-only page would have written.
+import test_main   # noqa: E402
+import test_queue  # noqa: E402
+
+
+def with_bucket(cls):
+    class WithBucket(cls):
+        env = {**cls.env, "STATE_BUCKET": BUCKET}
+
+        def setUp(self):
+            self.gcs = FakeGCS(BUCKET)   # the cloud: kept when a test reloads the page function
+            super().setUp()
+            if hasattr(self, "main"):
+                self.main._gcs_request = self.gcs
+
+        def fresh(self, *a, **kw):   # test_queue: a new cloud, so a new (empty) bucket too
+            self.gcs = FakeGCS(BUCKET)
+            super().fresh(*a, **kw)
+
+        def load(self, **env):   # test_queue: every (re)load of main gets the same bucket
+            super().load(**env)
+            self.main._gcs_request = self.gcs
+
+        def cfg(self):           # test_queue reads the VM's copy raw: the settings without the stamp
+            return {k: v for k, v in super().cfg().items() if k != "gen"}
+
+        def tearDown(self):
+            super().tearDown()
+            cfg = self.api.config()
+            if cfg is not None and self.gcs.live("settings.json") is not None:
+                self.assertEqual(cfg, self.gcs.live("settings.json"))   # the VM's copy is the record
+    WithBucket.__name__ = WithBucket.__qualname__ = cls.__name__ + "WithBucket"
+    return WithBucket
+
+
+WorldsWithBucket = with_bucket(test_main.Worlds)
+FixesWithBucket = with_bucket(test_main.Fixes)
+PlayersWithBucket = with_bucket(test_main.Players)
+FriendNoAdoptWithBucket = with_bucket(test_main.FriendNoAdopt)
+CreateWhileOffWithBucket = with_bucket(test_queue.CreateWhileOff)
+ColdStartWithBucket = with_bucket(test_queue.ColdStart)
+AuthorsWithBucket = with_bucket(test_queue.Authors)
+NamesWithBucket = with_bucket(test_queue.Names)
+
+
 class NoBucket(unittest.TestCase):
     """Without STATE_BUCKET (an older deployment's environment, and the other tests) the page
     works exactly as before: mc-config and mc-roles in metadata are the record."""
@@ -389,6 +499,16 @@ class Terraform(unittest.TestCase):
         self.assertIn("google_service_account.page.email", grants[0][1])
         self.assertIn("google_storage_bucket.state.name", grants[0][1])
         self.assertNotIn("google_project_iam_member", tf)     # nothing project-wide
+
+    def test_deleted_versions_can_still_be_recovered(self):
+        tf = self.read("state.tf")
+        self.assertRegex(tf, r"soft_delete_policy \{\s*retention_duration_seconds = 2592000")
+
+    def test_the_vm_waits_for_the_pages_settings(self):
+        vm = self.read("vm.tf")
+        self.assertRegex(vm, r'mc-settings-record\s*=\s*"required"')
+        agent = self.read("scripts/mc-agent.py")
+        self.assertIn('RECORD_KEY = "mc-settings-record"', agent)
 
     def test_only_the_page_is_told_about_the_bucket(self):
         self.assertIn("STATE_BUCKET", self.read("page.tf"))

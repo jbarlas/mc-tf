@@ -200,6 +200,10 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // mc-agent reports progress to the start page here (guest attribute mc/state).
     enable-guest-attributes = "TRUE"
     mc-defaults             = local.mc_defaults
+    // The start page keeps the settings record (state.tf) and pushes mc-config before every
+    // start: a boot without mc-config waits for it instead of using mc-defaults, and powers off
+    // if it doesn't come (mc-agent.py, RECORD_KEY). Covers a VM Terraform replaced and booted.
+    mc-settings-record = "required"
     // How many waypoints a player and a world may have (waypoints.tf); read by mc-agent.
     mc-waypoint-limits = local.waypoint_limits
     // The map while the server runs: how often, and the most players online for a pass (read by mc-agent).

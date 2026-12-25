@@ -466,8 +466,7 @@ def save_config(inst, cfg):
     if STATE_BUCKET:
         items = metadata_items(inst)
         _, gen = _settings_for_write(items, cfg["rev"] - 1)
-        _put_settings(cfg, gen)
-        push_config(inst, cfg)
+        push_config(inst, cfg, _put_settings(cfg, gen))
         return cfg
     set_metadata_key(inst, CONFIG_KEY, config_json(cfg))
     return cfg
@@ -578,12 +577,15 @@ def _put_settings(cfg, gen):
         raise SettingsUnavailable(f"settings.json: {exc}") from None
 
 
-def push_config(inst, cfg, must=False):
-    """Copy cfg into mc-config for the VM agent. A failed write (usually the fingerprint: some
-    other metadata changed meanwhile) is tried again on a fresh read; it is only a copy, so
-    writing it again is always safe. Returns the instance as it now is. must=False: never
-    raises (the next status check copies it); must=True: raises if it couldn't be written."""
-    value = config_json(cfg)
+def push_config(inst, cfg, gen, must=False):
+    """Copy cfg into mc-config for the VM agent, stamped with the generation of the record it
+    came from ("gen": both validators drop keys they don't know, and only the page reads it, to
+    tell its own copies from ones older page code wrote). A failed write (usually the
+    fingerprint: some other metadata changed meanwhile) is tried again on a fresh read; it is
+    only a copy, so writing it again is always safe. Returns the instance as it now is.
+    must=False: never raises (the next status check copies it); must=True: raises if it
+    couldn't be written."""
+    value = config_json(dict(cfg, gen=gen))
     last = None
     for _ in range(PUSH_TRIES):
         try:
@@ -601,21 +603,22 @@ def push_config(inst, cfg, must=False):
     return inst
 
 
-def same_copy(raw, cfg):
-    """Is `raw` (mc-config as the VM has it) the same document as cfg?"""
-    try:
-        return raw is not None and json.loads(raw) == cfg
-    except ValueError:
-        return False
-
-
-def _meta_rev(raw):
+def _meta_doc(raw):
+    """mc-config as the VM has it, if it is a settings document at all (v 1, a whole rev)."""
     try:
         c = json.loads(raw) if raw else None
     except ValueError:
         return None
-    rev = c.get("rev") if isinstance(c, dict) and c.get("v") == 1 else None
-    return rev if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0 else None
+    if not isinstance(c, dict) or c.get("v") != 1:
+        return None
+    rev = c.get("rev")
+    return c if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0 else None
+
+
+def same_copy(raw, cfg):
+    """Does `raw` (mc-config as the VM has it) hold the same settings as cfg (the stamp aside)?"""
+    c = _meta_doc(raw)
+    return c is not None and {k: v for k, v in c.items() if k != "gen"} == cfg
 
 
 def config_drift(inst, cfg):
@@ -628,18 +631,26 @@ def config_drift(inst, cfg):
 def sync_config(inst, must=False):
     """Make mc-config a copy of the record again: after the VM was replaced or its metadata
     reset (it then holds no mc-config, or the defaults), after a copy that failed, or after
-    settings.json was rolled back to an earlier version. The record always wins. Also takes
-    the moderators out of metadata once roles.json holds them. Caller holds _action_lock.
-    must=True (just before a start): raises if mc-config can't be made right, so the VM never
-    boots on anything but the record. Returns the instance as it now is."""
+    settings.json was rolled back to an earlier version. The record wins, with one exception:
+    a copy older page code wrote after the record's version (no stamp, a rev at least the
+    record's: a downgrade, or the old revision for a moment during a deploy) is newer than
+    the record, so the record takes it. Also takes the moderators out of metadata once
+    roles.json holds them. Caller holds _action_lock.
+    must=True (just before a start): raises if the VM would otherwise boot on anything but
+    the record; if the record can't be read but the VM holds a copy, it boots on that copy.
+    Returns the instance as it now is."""
     if not STATE_BUCKET:
         return inst
     items = metadata_items(inst)
+    raw = items.get(CONFIG_KEY)
+    defaults = parse_defaults(items.get(DEFAULTS_KEY))
     try:
-        cfg, gen = settings_record(items, parse_defaults(items.get(DEFAULTS_KEY)), fresh=True)
-    except SettingsUnavailable:
-        if must:
+        cfg, gen = settings_record(items, defaults, fresh=True)
+    except SettingsUnavailable as exc:
+        if must and _meta_doc(raw) is None:
             raise
+        if must:
+            log_event("warn", f"settings: couldn't read the saved settings ({exc}); starting on the VM's copy")
         return inst
     if ROLES_KEY in items:
         try:
@@ -649,21 +660,28 @@ def sync_config(inst, must=False):
             log_event("warn", f"moderators: couldn't move the old list yet ({type(exc).__name__})")
     if same_copy(metadata_items(inst).get(CONFIG_KEY), cfg):
         return inst
-    meta_rev = _meta_rev(items.get(CONFIG_KEY))
-    if meta_rev is not None and meta_rev >= cfg["rev"]:
-        # The record went back (a rollback): a rev the agent hasn't seen yet, or it would keep what it has.
-        new = dict(cfg, rev=meta_rev + 1)
+    meta = _meta_doc(raw)
+    if meta is not None and meta["rev"] >= cfg["rev"]:
+        if "gen" not in meta:
+            older = effective_config(raw, defaults)
+            if older == cfg:     # the same settings, only written differently (by older code)
+                return inst
+            # Older page code changed the settings after the record's version: keep that change.
+            new, why = dict(older, rev=meta["rev"]), "kept changes an older version of the page made"
+        else:
+            # The record went back (a rollback): a rev the agent hasn't seen yet, or it would keep what it has.
+            new, why = dict(cfg, rev=meta["rev"] + 1), "the saved settings went back to an earlier version; the VM gets that version"
         try:
-            _put_settings(new, gen)
+            gen = _put_settings(new, gen)
         except ComputeError:
             if must:
                 raise
             return inst
         cfg = new
-        log_event("warn", "settings: the saved settings went back to an earlier version; the VM gets that version")
-    elif items.get(CONFIG_KEY) is None:
+        log_event("warn", "settings: " + why)
+    elif raw is None:
         log_event("warn", "settings: the VM had no copy of the settings (replaced or reset); restored from the saved ones")
-    return push_config(inst, cfg, must=must)
+    return push_config(inst, cfg, gen, must=must)
 
 
 # --------------------------------------------------------------------------
@@ -1867,7 +1885,7 @@ def parse_roles(raw):
 
 def roles_text(inst=None, fresh=False):
     """(raw roles document, generation). roles.json, made on the first read from mc-roles (or
-    empty), after which mc-roles is taken out of the metadata. No state bucket: mc-roles itself
+    empty); sync_config then takes mc-roles out of the metadata. No state bucket: mc-roles itself
     (generation None). A roles.json that isn't valid stays as it is and counts as nobody
     (parse_roles): it is never made again from mc-roles. Raises ComputeError."""
     if not STATE_BUCKET:
@@ -1883,8 +1901,8 @@ def roles_text(inst=None, fresh=False):
         except state.Conflict:   # made meanwhile
             text, gen = _roles_record.get(fresh=True)
             return text, gen
+        # mc-roles itself comes off the VM in sync_config (the next status check), under _action_lock.
         print("roles: moved the moderator list into the state bucket")  # Cloud Logging; no address
-        _drop_metadata_roles(inst)
         return config_json(doc), gen
     except state.Unavailable as exc:
         raise SettingsUnavailable(f"roles.json: {exc}") from None
