@@ -339,7 +339,12 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   `save-all flush`. That command makes the game's main thread write every loaded chunk before
   the next tick, a pause everyone online feels, and it would come every few minutes. The game
   already saves by itself, so the renderer reads the region files as they are and is careful
-  instead: a file changed in the last 15 seconds is left for the next pass; a chunk caught half
+  instead. It does not wait for a file to be left alone: the game writes the files of the
+  places people are playing in every few seconds, so a wait would leave exactly those regions
+  undrawn for as long as someone is there. A file is read in one go, and once more if it
+  changed meanwhile; the game writes a chunk's data before it points the file's header at it,
+  and each chunk is one compressed block with its own checksum, so a read during a write gets
+  the chunk as it was or as it is, or one that fails. A chunk caught half
   written fails its checks like any damaged chunk (and a whole chunk found in another chunk's
   place in the file counts as one), and then the region keeps the tile it has
   (and a dimension its markers) and is read again next pass. If the file has not changed by
@@ -351,7 +356,7 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   pinned server image (a local container with no players; a block changed through the console
   and the chunk read back from the region file, 8 times): on disk after 1 to 7 seconds, and a
   newly generated chunk after 1 second. Sending a plain `save-all` as well made no difference
-  (1 to 7 seconds, 4 times), so there is no setting for a faster autosave: it would cost ticks
+  (1 to 7 seconds, 4 times), so no faster-autosave variable is added: it would cost ticks
   and gain nothing. With `map_live_minutes = 2` the map shows terrain about 2 to 3 minutes old.
 - **So that it is never felt in the game.** One pass at a time, never beside the full pass, an
   export or a world switch. The renderer's container gets half a processor at the lowest

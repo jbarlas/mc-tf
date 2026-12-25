@@ -787,8 +787,11 @@ def render(data, world, out, seconds=600, log=print, live=None):
 
     live: None for the full pass after the server has stopped, or, for a pass while the game is
     running and writing these files, {"settle": seconds, "regions": n, "bytes": n}:
-      - a region file changed in the last `settle` seconds is left for the next pass (the game
-        may still be writing it);
+      - a region file is read whenever it has changed, however lately: the game writes the files
+        of the places people are in every few seconds, so waiting for a quiet moment would leave
+        exactly those out for good. What makes that safe is below, not waiting. (`settle`, seconds
+        a file must have been left alone, is still honoured if given; the agent gives 0.) A file
+        that changed while it was being read is read once more;
       - at most `regions` region files are read, none larger than `bytes`;
       - a region where a chunk could not be read (caught half written) keeps the tile it has and
         is tried again next pass, and a dimension where that happened in a marker file keeps the
@@ -876,6 +879,20 @@ def render(data, world, out, seconds=600, log=print, live=None):
                 read_bytes += st.st_size
             bad_before = summary["bad"]
             buf = read_file(path)
+            if live:
+                # Written while it was read? Then once more, for a copy from one moment if there
+                # is one to be had. Either way the mark is from before the read that is used, so
+                # a write since then makes the next pass read the file again.
+                for _ in range(2):
+                    try:
+                        st2 = os.stat(path)
+                    except OSError:
+                        break
+                    if [st2.st_mtime_ns, st2.st_size] == mark:
+                        break
+                    mark = [st2.st_mtime_ns, st2.st_size]
+                    summary["again"] = summary.get("again", 0) + 1
+                    buf = read_file(path)
             # The clock: this region's own limit, and never past the run's.
             _until[0] = min(deadline, time.monotonic() + REGION_SECONDS)
             try:
@@ -1072,7 +1089,7 @@ def main(argv):
         if "--live" in argv:
             # The game is running beside this: take the lowest place for the processor there is.
             # (Neither needs a privilege; both only ever give way.)
-            live = {"settle": int(opt("--settle", "15")), "regions": int(opt("--regions", "24")),
+            live = {"settle": int(opt("--settle", "0")), "regions": int(opt("--regions", "24")),
                     "bytes": int(opt("--max-bytes", "64000000")), "near": parse_near(opt("--near", "")),
                     "total": int(opt("--pass-bytes", "256000000"))}
             try:

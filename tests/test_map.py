@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -1088,6 +1089,10 @@ LIVE = {"settle": 0, "regions": 24, "bytes": 64_000_000}
 
 
 @NEEDS_NUMPY
+def sand(x, z):
+    return 70, "minecraft:sand"
+
+
 class Live(World):
     """A pass beside the running game (render(..., live={...})): the game is writing these files."""
 
@@ -1168,7 +1173,77 @@ class Live(World):
 
     # -- a file the game may still be writing --
 
+    def test_a_region_someone_is_playing_in_is_drawn_at_every_pass(self):
+        # (review of #60) The game writes the file of the place a player is in every few seconds. With
+        # a wait for a quiet moment it was left out at every pass, for as long as they played there.
+        path = self.region("r.0.0.mca")
+        self.assertEqual(self.live()["drawn"], 4)
+        for i in range(4):                                           # four passes; the file written just before each
+            block = sand if i % 2 == 0 else mapworld.grass
+            mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(0, 0, block), (1, 0): mapworld.chunk(1, 0, block)}))
+            os.utime(path)                                           # this very second
+            s = self.live()
+            self.assertEqual((s["read"], s["drawn"], s["left"], s["torn"]), (1, 1, 0, 0), i)
+            self.assertEqual(tuple(self.tile("over/0/0_0.png")[8, 8])[:3], SAND if i % 2 == 0 else GRASS, i)
+        self.assertEqual(self.live()["read"], 0)                     # and when it stops changing, it is left alone
+
+    def test_a_file_rewritten_all_the_time_while_passes_run(self):
+        # The same with a writer that never stops (a whole new file every few milliseconds, far
+        # busier than the game): every pass ends, reads the file, and what is drawn is always one
+        # of the two pictures whole, never a mix or a broken tile.
+        path = self.region("r.0.0.mca")
+        files = [mapworld.region({(x, z): mapworld.chunk(x, z, block) for x in range(4) for z in range(4)})
+                 for block in (sand, mapworld.grass)]
+        stop, n = threading.Event(), [0]
+        mapworld.write(path, files[0])
+        self.assertEqual(self.live()["torn"], 0)                     # (a tile is there before the writing starts)
+
+        def writer():
+            while not stop.is_set():
+                with open(path, "r+b") as f:                         # in place, as the game writes: no rename
+                    f.write(files[n[0] % 2])
+                n[0] += 1
+                stop.wait(0.003)
+        th = threading.Thread(target=writer, daemon=True)
+        th.start()
+        try:
+            reads = torn = 0
+            for i in range(12):
+                s = self.live()
+                reads += s["read"]
+                torn += s["torn"]
+                self.assertEqual(s["left"], 0, i)
+                self.assertGreaterEqual(s["read"], 1, i)             # never put off
+                tile = self.tile("over/0/0_0.png")
+                seen = {tuple(tile[z * 16 + 8, x * 16 + 8])[:3] for x in range(4) for z in range(4)}
+                self.assertIn(seen, ({SAND}, {GRASS}, {SAND, GRASS}), i)    # whole chunks of one or the other: nothing else
+        finally:
+            stop.set()
+            th.join(5)
+        self.assertGreater(n[0], 12)
+        self.assertGreaterEqual(reads, 12)
+        self.live()                                                  # the writer has stopped: one last look,
+        s = self.live()
+        self.assertEqual((s["read"], s["torn"]), (0, 0))             # and the file is settled and marked
+
+    def test_a_file_that_changes_while_it_is_read_is_read_once_more(self):
+        path, real, n = self.region("r.0.0.mca"), self.m.read_file, [0]
+
+        def read(p, *a):
+            buf = real(p, *a)
+            if p == path and n[0] < 1:                               # the game writes it right behind the first read
+                n[0] += 1
+                mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(0, 0, sand)}))
+            return buf
+        self.m.read_file = read
+        s = self.live()
+        self.assertEqual(s["again"], 1)
+        self.assertEqual(tuple(self.tile("over/0/0_0.png")[8, 8])[:3], SAND)      # what is there now, not the copy from before
+        self.m.read_file = real
+        self.assertEqual(self.live()["read"], 0)                     # marked as it was at the read that was used
+
     def test_a_file_changed_just_now_is_left_for_the_next_pass(self):
+        # (The rule is still in mc-map for whoever asks for it; the agent asks for no wait.)
         path = self.region("r.0.0.mca")
         os.utime(path)                                               # written this very second
         seen = self.watch()
@@ -1563,7 +1638,7 @@ class Live(World):
         got = self.run_main("--live")
         self.assertEqual(got["nice"], [19])
         self.assertEqual(got["sched"], [(0, 5, ("param", 0))])       # this process, SCHED_IDLE
-        self.assertEqual(got["render"], [{"seconds": 600, "live": {"settle": 15, "regions": 24, "bytes": 64_000_000, "near": {}, "total": 256_000_000}}])
+        self.assertEqual(got["render"], [{"seconds": 600, "live": {"settle": 0, "regions": 24, "bytes": 64_000_000, "near": {}, "total": 256_000_000}}])
         self.assertEqual(json.loads(got["out"]), {"drawn": 0})
         got = self.run_main("--seconds", "45", "--live", "--settle", "7", "--regions", "3", "--max-bytes", "1000",
                             "--near", "over:10:-20;nether:1:2;bad")

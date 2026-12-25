@@ -786,14 +786,14 @@ class Draw(MapCase):
         tail = args[args.index("mc-map:0123456789abcdef"):]
         self.assertEqual(tail, ["mc-map:0123456789abcdef", "python", "-I", "/mc-map.py", "render", "--data", "/data",
                                 "--world", "world", "--out", "/out", "--seconds", "45",
-                                "--live", "--settle", "15", "--regions", "24", "--max-bytes", "64000000",
+                                "--live", "--settle", "0", "--regions", "24", "--max-bytes", "64000000",
                                 "--pass-bytes", "256000000"])
         self.assertLess(args.index("--cpu-shares"), args.index("mc-map:0123456789abcdef"))   # docker's flags, not mc-map's
         self.assertNotIn("shell", kw)
 
     def test_the_live_numbers(self):
         a = self.a
-        self.assertEqual((a.MAP_LIVE_SECONDS, a.MAP_LIVE_UPLOAD_SECONDS, a.MAP_LIVE_REGIONS, a.MAP_LIVE_SETTLE), (45, 60, 24, 15))
+        self.assertEqual((a.MAP_LIVE_SECONDS, a.MAP_LIVE_UPLOAD_SECONDS, a.MAP_LIVE_REGIONS, a.MAP_LIVE_SETTLE), (45, 60, 24, 0))   # (review of #60) no wait: see test_map.Live
         self.assertEqual((a.MAP_LIVE_REGION_BYTES, a.MAP_LIVE_CPUS, a.MAP_LIVE_MEMORY), (64_000_000, "0.5", "384m"))
         self.assertEqual((a.MAP_LIVE_FREE, a.MAP_LIVE_PASS_BYTES), (512_000_000, 256_000_000))
         self.assertGreater(a.MAP_LIVE_FREE, 384_000_000)                 # more than a pass may ever use
