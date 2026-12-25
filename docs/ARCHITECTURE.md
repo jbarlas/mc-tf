@@ -404,24 +404,16 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   from `scripts/mc-map/Dockerfile` (Python and numpy pinned by digest and hash).
 - **Serving.** The page reads tiles back from the bucket and serves them behind the same key as
   everything else (`/api/map`, `/api/map/tile`); the bucket stays private.
-- **Who sees the live map.** A map that updates while people play shows roughly where they are
-  building and exploring (new tiles appear along someone's path), which the positions setting
-  alone does not hide. So the owner has a switch for it: **Server settings › Map › Live map
-  updates for friends**, on by default. It is only there, for the owner; the map screen has no
-  control for it and says nothing of it. Off: friends are given the map as the pass after the
-  last session left it, and the owner and moderators still see it update. This is decided on
-  the server, not in the browser: the live passes upload to a folder of their own
+- **Two sets of files.** The live passes upload to a folder of their own
   (`maptiles/<world>/live/`, only the files that differ), beside the set the pass after a
-  session uploads (`maptiles/<world>/`), and for each request the page picks the set by role.
-  A friend with the switch off gets the session's index, markers and tiles whatever version is
-  asked for, a status whose map version never moves and whose update interval is 0, and no
-  hint that another set exists. Whoever is given the live map gets the newer of the two
-  indexes (after a session, its pass is the newer one) and each tile from whichever folder
-  holds that version. A tile from the live folder is served only if its bytes are the
-  version the index names (the version is their checksum); otherwise the session's tile is
-  served if it is that version, and else none. The switch is stored in the page's own metadata
-  key `mc-map-set` and takes effect at the next request; a value there that the page cannot
-  read (only the page writes it) counts as off, and is logged, until the switch is saved again.
+  session uploads (`maptiles/<world>/`), so a pass cut short while people play never spoils
+  the map that is there. The page gives everyone the newer of the two indexes (after a
+  session, its pass is the newer one) and each tile from whichever folder holds that version.
+  A tile from the live folder is served only if its bytes are the version the index names (the
+  version is their checksum); otherwise the session's tile is served if it is that version,
+  and else none. Everyone who may see the map sees it update: fresh tiles show roughly where
+  people are building and exploring, whatever `show_positions_to_friends` says. Set
+  `map_live_minutes = 0` if that is not wanted.
 
 Map tiles are small (a few MB for a well-travelled world; the live folder can hold a second
 copy of the tiles that changed) and are not expired by a lifecycle rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.

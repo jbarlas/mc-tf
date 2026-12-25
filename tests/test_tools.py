@@ -307,8 +307,7 @@ class RolesPane(unittest.TestCase):
     CANT = {"players.ops": "operators", "world.delete": "delete worlds",
             "backup.restore": "restore a backup", "budget.view": "see the budget",
             "budget.override": "start past the budget limit", "roles.view": "see or change this list",
-            "roles.manage": "change this list", "queue.cancel.any": "cancel what someone else queued",
-            "map.settings": "change the map settings"}
+            "roles.manage": "change this list", "queue.cancel.any": "cancel what someone else queued"}
 
     def test_two_lists_that_match_what_the_server_allows(self):
         pane = section(read("index.html"), 'id="pane-roles"', "</section>")
@@ -568,7 +567,7 @@ class Keyboard(unittest.TestCase):
     def test_tools_tabs_are_tabs(self):
         html, app, css = read("index.html"), read("app.js"), read("app.css")
         bar = section(html, '<div class="tabs" role="tablist" aria-label="Tools">', "</div>")
-        self.assertEqual((bar.count('role="tab"'), bar.count('aria-selected="true"'), bar.count('aria-selected="false" tabindex="-1"')), (9, 1, 8))
+        self.assertEqual((bar.count('role="tab"'), bar.count('aria-selected="true"'), bar.count('aria-selected="false" tabindex="-1"')), (8, 1, 7))
         self.assertNotIn("aria-pressed", bar)
         self.assertIn('x.setAttribute("aria-selected", x === t ? "true" : "false"); x.tabIndex = x === t ? 0 : -1;', app)
         self.assertIn('pane.setAttribute("role", "tabpanel"); pane.setAttribute("aria-labelledby", t.id);', app)

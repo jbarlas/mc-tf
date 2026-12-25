@@ -234,7 +234,6 @@
       <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="activity" data-can="activity">ACTIVITY</button>
       <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="logs" data-can="logs">LOGS</button>
       <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="roles" data-can="roles.view">ROLES</button>
-      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="map" data-can="map.settings">MAP</button>
     </div>
 
     <div class="pane on" id="pane-worlds">
@@ -426,22 +425,11 @@
             <li>cancel what someone else queued</li>
             <li>see the budget, or start past the budget limit</li>
             <li>see or change this list</li>
-            <li>change the map settings</li>
           </ul>
         </div>
       </div>
       <p class="small">Added or removed here, it works at once. If your Google sign-in app is still in Testing, also add their Google address under <b>Audience &rsaquo; Test users</b> in the Google Cloud console (Google Auth Platform), or Google won't let them sign in.</p>
       <p class="small">Moderators marked <b>TFVARS</b> come from <code>moderator_emails</code> in <code>terraform.tfvars</code>: to remove one, take it out there and run <code>./scripts/tf.sh apply</code>. Steps: README, "Moderators".</p>
-    </div>
-
-    <!-- The owner's map settings. Only here: the map itself shows none of this, to anyone. -->
-    <div class="pane" id="pane-map">
-      <h3>WORLD MAP</h3>
-      <label class="check"><input type="checkbox" id="mapFriendsLive" aria-describedby="mapFriendsNote"> Live map updates for friends</label>
-      <p class="muted lead" id="mapFriendsNote">On: everyone sees the map update while people play. Off: friends see the map as it was when the server last stopped; you and the moderators still see it update. A map that updates while people play shows roughly where they are building and exploring.</p>
-      <p class="err" id="mapSetErr" role="status"></p>
-      <p class="toast pane-say" id="mapSetToast" role="status"></p>
-      <p class="small">Set in <code>terraform.tfvars</code>, not here: how often the map updates (<code>map_live_minutes</code>) and whether friends see where players are (<code>show_positions_to_friends</code>).</p>
     </div>
   </div>
   <button class="btn wide done" type="button" data-done>DONE</button>

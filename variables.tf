@@ -176,7 +176,7 @@ variable "show_positions_to_friends" {
 }
 
 variable "map_live_minutes" {
-  description = "World map: how often, in minutes, the map is brought up to date while the server is running (only the parts that changed; see docs/ARCHITECTURE.md, World map). 0 = only when the server stops. 2 to 60 otherwise. Whether friends get the live updates is the owner's switch on the page (Server settings > Map; on by default)."
+  description = "World map: how often, in minutes, the map is brought up to date while the server is running (only the parts that changed; see docs/ARCHITECTURE.md, World map). 0 = only when the server stops. 2 to 60 otherwise."
   type        = number
   default     = 5
   validation {

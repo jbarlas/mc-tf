@@ -91,8 +91,8 @@ def upload_policy(sign, signer_email, bucket, world, now, seconds=POLICY_SECONDS
 
 # Two sets of files for a world. maptiles/<world>/ is what the pass after a session uploads;
 # maptiles/<world>/live/ is what the passes beside the running game upload (only what differs).
-# Who is given which is the page's decision (main.map_live_for): the bucket keeps both, so
-# turning live updates off for friends takes effect at once and cannot be got round by asking.
+# The page gives everyone the newer of the two (main.map_docs). The live passes never write over
+# the session's set, so a pass cut short while people play cannot spoil the map that is there.
 LIVE_FOLDER = "live/"
 
 

@@ -297,7 +297,7 @@ function render() {
   // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
   const tabs = Array.from(document.querySelectorAll(".tabs .btn")).filter((t) => (!t.dataset.can || can(t.dataset.can)) && !t.classList.contains("hide"));
   setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
-  syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderMapSettings(); renderSignin(); paintZip(); followZip();
+  syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
   layoutScene();
   document.dispatchEvent(new Event("mcstatus"));   // map.js: players move, the map may have been redrawn
 }
@@ -336,20 +336,6 @@ function renderRoles() {
   const full = st && st.max_moderators && mods.length >= st.max_moderators;
   $("modNote").textContent = !mods.length ? "No moderators yet." : full ? "That's the most there can be (" + st.max_moderators + "). Remove one to add another." : "";
 }
-// Server settings > Map (the owner). The box follows the server's answer, not the click.
-let mapSetBusy = false;
-function renderMapSettings() {
-  if (st && st.map_settings && !mapSetBusy) $("mapFriendsLive").checked = !!st.map_settings.friends_live;
-}
-$("mapFriendsLive").onchange = async () => {
-  const box = $("mapFriendsLive"), want = box.checked;
-  $("mapSetErr").textContent = ""; $("mapSetToast").textContent = "";
-  mapSetBusy = true; box.disabled = true;
-  try { st = await call("POST", "/api/map/settings", { friends_live: want }); $("mapSetToast").textContent = st.message || "Saved."; }
-  catch (e) { $("mapSetErr").textContent = errText(e); }
-  mapSetBusy = false; box.disabled = false;
-  render();
-};
 async function roleAction(action, email) {
   $("modErr").textContent = ""; $("modToast").textContent = "";
   try { st = await call("POST", "/api/roles", { action, email }); render(); $("modToast").textContent = st.message || "Done."; return true; }

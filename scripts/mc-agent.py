@@ -2163,9 +2163,9 @@ def _upload_map(world, policy, out, stop, seconds, connect, count, most, live=Fa
     "files" and "bytes" are added to. most: (files, bytes) this call may send, instead of a job's.
 
     live: a pass beside the running game. Its files go to maptiles/<world>/live/, never over the
-    set the pass after a session uploads (maptiles/<world>/): the page can then give one set to
-    some people and the other to others (the owner's setting "Live map updates for friends"). A
-    file that is the same as the one in the session's set is not uploaded again."""
+    set the pass after a session uploads (maptiles/<world>/): a pass cut short while people play
+    cannot spoil the map that is there, and the page serves the newer of the two. A file that is
+    the same as the one in the session's set is not uploaded again."""
     record_path, sent = upload_record(world, live)
     settled = upload_record(world)[1] if live else {}
     folder = MAP_LIVE_FOLDER if live else ""

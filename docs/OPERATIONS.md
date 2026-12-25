@@ -130,19 +130,6 @@ arrive several times a day, so a failed step is retried by the next one.
   hours) closes it again.
 - From the CLI, `$(./scripts/tf.sh output -raw start_cmd)` always works for you.
 
-## Map settings
-
-**Server settings › Map** (owner only) has one switch, **Live map updates for friends**, on by
-default. On, everyone sees the map update while people play. Off, friends see the map as it was
-when the server last stopped; you and the moderators still see it update. Turn it off if you
-would rather friends could not tell from fresh map tiles where others are building or exploring
-right now. It takes effect at once and is enforced by the page's server, not hidden in the
-browser. The map itself has no control for this and does not mention it.
-
-Two related settings are in `terraform.tfvars`, not on the page: `map_live_minutes` (how often
-the map updates; 0 = only when the server stops) and `show_positions_to_friends` (player markers
-for friends).
-
 ## Moderators
 
 A moderator is a helper who signs in with their own Google account, on the same link as everyone.

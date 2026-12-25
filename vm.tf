@@ -236,7 +236,7 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // mc-map is the upload policy for the map tiles, signed by the page at each start; mc-wake is
     // the page asking the agent to start the server again while the VM is still on (see "World map").
     // mc-waypoints is what the page tells the agent about waypoints (functions/waypoints.py).
-    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"], metadata["mc-map"], metadata["mc-wake"], metadata["mc-stop"], metadata["mc-map-set"], metadata["mc-waypoints"]]
+    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"], metadata["mc-map"], metadata["mc-wake"], metadata["mc-stop"], metadata["mc-waypoints"]]
   }
 
   depends_on = [google_project_service.apis]

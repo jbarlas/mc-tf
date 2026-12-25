@@ -2167,7 +2167,7 @@ class RunLiveAndUpload(MapCase):
 
     def test_only_what_changed_goes_up_and_the_version_moves_only_then(self):
         self.a.run_live("world", self.policy, self.stop)
-        # (the owner's setting) A live pass uploads beside the session's set, never over it.
+        # A live pass uploads beside the session's set, never over it.
         self.assertEqual(self.gcs.keys(), ["maptiles/world/live/over/0/0_0.png", "maptiles/world/live/over/1/0_0.png",
                                            "maptiles/world/live/map.json"])
         self.assertEqual((self.a._live["files"], self.a._live["bytes"]), (3, 8 + 8 + 17))
@@ -2188,7 +2188,7 @@ class RunLiveAndUpload(MapCase):
         self.assertEqual((self.a._live["files"], len(self.told)), (5, 2))
 
     def test_a_file_the_sessions_set_already_has_is_not_uploaded_again(self):
-        # (the owner's setting) Only what differs from the session's set goes to the live folder.
+        # Only what differs from the session's set goes to the live folder.
         out = os.path.join(self.a.MAPS, "world")
         names = self.a.map_files(out)
         self.assertGreater(len(names), 1)
