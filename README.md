@@ -66,6 +66,11 @@ from the prototype in `design/v2-character/` (edit there, then run the script).
   real `<select>` (which stays as the source of truth). It works with the keyboard (arrows, Home/End,
   Enter, Esc, type to jump), screen readers (combobox/listbox roles) and touch. Any `<select>` added
   to the page later is themed automatically by `themeControls()`.
+- **Help text on hover:** one tooltip in the page's style, never the browser's grey box. Anything
+  with a `data-tip` attribute gets it (`themeTooltips()`): on hover, and on keyboard focus reached
+  with Tab or the arrow keys; Escape, leaving or pressing hides it, and it stays on the screen at
+  the edges. Nothing on the page uses `title`. On a touch screen buttons show no tooltip (what it
+  would say is also on the page in words); a tap on a chart day or a badge shows its tooltip.
 - **Loading screen:** after Start (or a world switch) the page follows the real steps: settings
   saved and picked up by the VM, players warned in chat, world saved and stopped, VM waking, world
   generating or loading, then ready.
