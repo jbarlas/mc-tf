@@ -198,6 +198,8 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // mc-agent reports progress to the start page here (guest attribute mc/state).
     enable-guest-attributes = "TRUE"
     mc-defaults             = local.mc_defaults
+    // How many waypoints a player and a world may have (waypoints.tf); read by mc-agent.
+    mc-waypoint-limits = local.waypoint_limits
     startup-script = templatefile("${path.module}/scripts/startup.sh.tftpl", {
       mc_image       = var.mc_image
       mc_env         = local.mc_env
@@ -225,7 +227,8 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // page: an apply must never reset them.
     // mc-export is the page's request for a world .zip (see backup.tf).
     // mc-roles holds the moderators the owner added on the page (Server settings > Roles).
-    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"]]
+    // mc-waypoints is what the page tells the agent about waypoints (functions/waypoints.py).
+    ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"], metadata["mc-waypoints"]]
   }
 
   depends_on = [google_project_service.apis]

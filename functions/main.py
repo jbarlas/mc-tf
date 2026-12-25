@@ -71,6 +71,7 @@ from google.auth.transport.requests import AuthorizedSession
 
 import skin
 import backups
+import waypoints
 
 PROJECT = os.environ["PROJECT"]
 ZONE = os.environ["ZONE"]
@@ -585,6 +586,7 @@ def _read_guest(with_logs=False):
     items = {(i.get("namespace"), i.get("key")): i.get("value") for i in (found if isinstance(found, list) else [])
              if isinstance(i, dict)}
     _boot_cache[0] = _guest_json(items, ("mc", "boot"), clean_boot)
+    WAYPOINTS.seen(items)   # mc/waypoints: the game's list for the map (functions/waypoints.py)
     return (_guest_json(items, ("mc", "state"), clean_state), _guest_json(items, ("mc", "stats"), clean_stats),
             _guest_json(items, ("mclog", "tail"), clean_logs, MAX_GUEST_LOG) if with_logs else None)
 
@@ -1468,6 +1470,9 @@ PERMS = {
     "backup.now": _STAFF,
     "backup.restore": _OWNER,
     "backup.export": _STAFF,        # zip the current world and download it
+    # Waypoints on the map. Seeing them needs no line: whoever may open the page sees them.
+    "waypoints.add": _STAFF,        # drop a pin on the page; friends add in the game with !save
+    "waypoints.remove": _STAFF,     # remove any waypoint on the page (moderation)
 }
 
 
@@ -2695,6 +2700,11 @@ def _body(request):
     return data if isinstance(data, dict) else None
 
 
+# Waypoints (functions/waypoints.py): the game's list, the page's pins, and the three routes.
+# The limits are settings (waypoints.tf: waypoints_per_player, waypoints_per_world).
+WAYPOINTS = waypoints.Page(globals(), EXPORT_BUCKET, os.environ.get("WAYPOINTS_PER_PLAYER"),
+                           os.environ.get("WAYPOINTS_PER_WORLD"))
+
 ACTIONS = {
     "/api/world/switch": world_switch,
     "/api/world/create": world_create,
@@ -2706,11 +2716,14 @@ ACTIONS = {
     "/api/backups/export": export_start,
     "/api/backups/download": export_download,
     "/api/roles": roles_change,
+    "/api/map/waypoints/add": WAYPOINTS.add,
+    "/api/map/waypoints/remove": WAYPOINTS.remove,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
            ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
            ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
+ROUTES |= {("GET", "/api/map/waypoints")}
 
 
 def client_ip(request):
@@ -2840,6 +2853,8 @@ def _dispatch(request, path, role):
             return logs_view(role, previous=request.args.get("prev") == "1")
         if path == "/api/backups":
             return backups_list(role)
+        if path == "/api/map/waypoints":
+            return WAYPOINTS.list(role, request.args.get("world"))
         if path == "/api/start":
             return denied(role, "start", "start the server") or start_vm(role)
         if path == "/api/stop":
@@ -3244,6 +3259,7 @@ LOG_INDEX = "logs/index.json"
 GCS_URL = "https://storage.googleapis.com"
 _saved_log = [0, ""]  # [session, digest of its lines] as last written by this instance
 _logs_mutex = threading.Lock()
+_saved_waypoints = {}  # world -> digest of the game's waypoint list as last copied by this instance
 
 
 def log_object(session):
@@ -3285,6 +3301,10 @@ def save_logs():
     start = int(_parse_ts(inst.get("lastStartTimestamp")))
     if inst.get("status") not in ("RUNNING", "STOPPING") or start <= 0:
         return {"ok": True, "saved": False}
+    try:   # the game's waypoints, for the map while the VM is off; never fails the log save
+        waypoints.save_copy(globals(), _saved_waypoints, inst)
+    except ComputeError as exc:
+        print(f"waypoints: copy not saved: {exc}")
     logs = read_guest_logs()
     if not logs or not logs["lines"] or logs["at"] < start:  # nothing yet, or left over from before this boot
         return {"ok": True, "saved": False}

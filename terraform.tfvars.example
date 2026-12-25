@@ -37,3 +37,7 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # backup_keep_weeks     = 8               # one per week
 # export_max_gb         = 20              # largest world .zip download
 # budget_alert_emails   = ["you@example.com"]
+
+# Waypoints on the world map: players save places with !save <name> in the game chat.
+# waypoints_per_player  = 100             # most one player may save in a world
+# waypoints_per_world   = 1000            # most a world may hold (the game's, plus pins from the page)

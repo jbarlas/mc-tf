@@ -291,6 +291,9 @@ resource "google_cloudfunctions2_function" "page" {
       // be listed here (it isn't known before the function exists); main.py
       // recognises that one by its shape and the service's name.
       PAGE_HOSTS = join(",", compact([local.hosting_host, local.page_regional_host]))
+      // Waypoints on the map (waypoints.tf): the same limits the VM agent gets.
+      WAYPOINTS_PER_PLAYER = tostring(var.waypoints_per_player)
+      WAYPOINTS_PER_WORLD  = tostring(var.waypoints_per_world)
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.
