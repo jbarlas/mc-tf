@@ -46,6 +46,7 @@ class Queue(test_roles.Base):
 
     def up(self, **guest):
         """The VM is up and its agent reports (from this boot)."""
+        self.main._api = self.api   # (reads work again, if a test made them fail)
         self.api.inst["status"] = "RUNNING"
         self.api.inst["lastStartTimestamp"] = "2020-01-01T00:00:00+00:00"   # (the fake's clock: before any report)
         c = self.cfg()
@@ -69,6 +70,31 @@ class Queue(test_roles.Base):
             self.api.inst["lastStopTimestamp"] = "2999-01-01T01:00:00+00:00"
         else:   # its last run ended long before
             self.api.inst["lastStopTimestamp"] = "2020-01-02T00:00:00+00:00"
+        self.main._guest_cache[:] = [0.0, None]
+
+    def booted(self, ago=-1, read="absent", asked=None):
+        """The VM is RUNNING, started `ago` seconds ago (after the world was asked for), and the
+        look at its report: "absent" (nothing written yet), "failed" (the API call fails),
+        "garbage" (something is there that can't be used)."""
+        from datetime import datetime, timezone
+        self.api.inst["status"] = "RUNNING"
+        self.api.inst["lastStartTimestamp"] = datetime.fromtimestamp(time.time() - ago, timezone.utc).isoformat()
+        if asked is not None:   # when the world was asked for
+            c = self.cfg()
+            c["worlds"][c["world"]]["created"] = int(asked)
+            self.api.inst["metadata"]["items"] = [i if i["key"] != "mc-config" else {"key": "mc-config", "value": json.dumps(c)}
+                                                  for i in self.api.inst["metadata"]["items"]]
+        self.api.guest = "not a report" if read == "garbage" else None
+        if read == "failed":
+            real = self.api
+
+            def flaky(method, url, timeout=15, **kw):
+                if "getGuestAttributes" in url:
+                    raise self.main.ComputeError("HTTP 503")
+                return real(method, url, timeout=timeout, **kw)
+            self.main._api = flaky
+        else:
+            self.main._api = self.api
         self.main._guest_cache[:] = [0.0, None]
 
     def made(self, folder):
@@ -387,6 +413,28 @@ class ColdStart(Queue):
             self.main.time.time = real
         self.assertIn(folder, self.cfg()["worlds"])
 
+    def test_a_report_that_cannot_be_read_is_not_no_report_yet(self):
+        # Asked for hours ago with the server off; the VM has been up ever since and the world
+        # is played. Nobody had the page open while "made" was reported; now the read fails.
+        hours = 6 * 3600
+        for read, ago in (("failed", hours), ("garbage", hours), ("absent", hours), ("failed", 30), ("garbage", 30)):
+            self.fresh()
+            folder = self.create()
+            self.booted(ago=ago, read=read, asked=time.time() - ago - 30)
+            self.assertEqual(self.queued("owner"), {}, (read, ago))
+            for role in ("moderator", "owner"):
+                code, out = self.as_role(role, "POST", "/api/world/create/cancel", {"name": folder})
+                self.assertEqual((code, out["error"]), (409, "Can't tell if this world was made yet. Try again when the server reports in."), (read, ago))
+            self.assertEqual(self.cfg()["world"], folder)
+
+    def test_only_a_vm_that_has_just_come_up_and_written_nothing_is_still_starting(self):
+        self.fresh()
+        folder = self.create()
+        self.booted(ago=30, read="absent", asked=time.time() - 60)
+        q = self.queued()["create"]
+        self.assertEqual((q["state"], q["cancel"]), ("waiting", True))
+        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})[0], 200)
+
     def test_a_recreated_name_never_lands_on_the_earlier_folder(self):
         self.fresh()
         first = self.create()
@@ -475,6 +523,29 @@ class Authors(Queue):
         self.assertNotIn("dropped", st["queued"])
         self.assertNotEqual(self.mod2("GET", "/api/status")[0], 200)   # (the old link opens nothing)
         self.assertEqual(self.call("POST", "/api/world/create/cancel", "another-link", MOD_EMAIL, {"name": folder})[0], 200)
+
+    def test_never_dropped_without_proof_that_it_was_not_made(self):
+        # The author is gone from the list. Whatever the VM's report looks like, short of proof
+        # (off since before it was asked for, not booted yet, or a current report without it),
+        # the world stays: it may be a made, played world.
+        hours = 6 * 3600
+        for read, ago in (("failed", hours), ("garbage", hours), ("absent", hours), ("failed", 30), ("absent", 30)):
+            self.fresh()
+            folder = self.create()
+            self.booted(ago=ago, read=read, asked=time.time() - ago - 30)
+            api = self.main._api
+            self.cold(MODERATOR_EMAILS=self.MOD2)
+            self.main._api = api
+            st = self.as_role("owner", "GET", "/api/status")[1]
+            self.assertNotIn("dropped", st["queued"], (read, ago))
+            self.assertEqual((self.cfg()["world"], folder in self.cfg()["worlds"]), (folder, True), (read, ago))
+        # proof: the VM is still being provisioned for the first time since it was asked for
+        self.fresh()
+        folder = self.create()
+        self.assertEqual(self.api.inst["status"], "PROVISIONING")
+        self.cold(MODERATOR_EMAILS=self.MOD2)
+        self.assertIn("dropped", self.as_role("owner", "GET", "/api/status")[1]["queued"])
+        self.assertNotIn(folder, self.cfg()["worlds"])
 
     def test_not_dropped_once_the_vm_has_it_and_never_for_someone_still_on_the_list(self):
         self.fresh()
@@ -571,7 +642,8 @@ class Names(Queue):
         self.fresh()
         folder = self.as_role("moderator", "POST", "/api/world/create", NEW)[1]["created"]
         self.assertEqual(self.as_role("owner", "POST", "/api/world/switch", {"name": "world"})[0], 200)
-        # while the server is starting, nobody knows yet: nothing is deleted or dropped on a guess
+        # up, but its report can't be read: nobody knows, so nothing is deleted or dropped on a guess
+        self.booted(read="failed")
         code, out = self.as_role("owner", "POST", "/api/world/delete", {"name": folder, "confirm": "Spring Build"})
         self.assertEqual(code, 409, out)
         self.up(world="world")                           # up: it reports no such world

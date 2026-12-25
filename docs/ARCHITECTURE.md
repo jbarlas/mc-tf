@@ -182,8 +182,10 @@ report from this boot, and the instance's start and stop times against the world
 If the VM has run and stopped since and nobody saw its report, the state is *unknown*: nothing is
 shown as queued, cancel is refused ("Can't tell if this world was made yet. Try again when the
 server reports in."), and deleting that world asks for the server to be started first. The same
-goes for a start or stop time that is missing or unreadable, and for a running VM whose agent
-has gone quiet: every doubt reads as *unknown*, never as "not made". The report the function keeps in memory is used for sizes only.
+goes for a start or stop time that is missing or unreadable, a report that couldn't be read
+(a failed API call is not "no report yet"), and a running VM whose agent is quiet: every doubt
+reads as *unknown*, never as "not made". A request is dropped for its author's lost role only
+on proof that the VM hasn't made it. The report the function keeps in memory is used for sizes only.
 
 **Dropped when the author loses the role.** A queued request whose author is no longer an owner
 or a moderator is dropped before the VM gets it: at once when the owner removes them on the

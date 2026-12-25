@@ -638,8 +638,10 @@ def _read_guest(with_logs=False):
     try:
         r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?queryPath=" + ("" if with_logs else "mc%2F"), timeout=8)
     except NotFound:
+        _guest_read[0] = "absent"
         return None, None, None
     except ComputeError as exc:
+        _guest_read[0] = "failed"
         log_event("warn", f"guest attributes: {exc}")
         return None, None, None
     found = (r.get("queryValue") or {}).get("items") if isinstance(r, dict) else None
@@ -647,7 +649,11 @@ def _read_guest(with_logs=False):
              if isinstance(i, dict)}
     _boot_cache[0] = _guest_json(items, ("mc", "boot"), clean_boot)
     WAYPOINTS.seen(items)   # mc/waypoints: the game's list for the map (functions/waypoints.py)
-    return (_guest_json(items, ("mc", "state"), clean_state), _guest_json(items, ("mc", "stats"), clean_stats),
+    state = _guest_json(items, ("mc", "state"), clean_state)
+    # "absent" only when the answer was read and holds no report at all; one that is there
+    # but can't be used counts as a failed read.
+    _guest_read[0] = "ok" if state else "failed" if ("mc", "state") in items or not isinstance(found, list) else "absent"
+    return (state, _guest_json(items, ("mc", "stats"), clean_stats),
             _guest_json(items, ("mclog", "tail"), clean_logs, MAX_GUEST_LOG) if with_logs else None)
 
 
@@ -662,6 +668,12 @@ def read_guest_key(key, clean):
     except ComputeError as exc:
         print(f"guest attributes: {exc}")
         return None
+
+
+# How the last look at the VM's report went: "ok", "absent" (read fine: the VM has written no
+# report on this run), or "failed" (the read failed, or what came back couldn't be used). A
+# missing report and a failed read both give no report; only the first says the agent hasn't spoken.
+_guest_read = ["failed"]
 
 
 def guest_state():
@@ -2248,10 +2260,12 @@ def new_world_state(inst, cfg, gs, name):
 
     "made"     the VM reports the folder as one its agent made
     "foreign"  the VM reports a world in that folder that its agent did not make
-    "unmade"   there is certainly no such world yet: the VM is up and reports none, or it has
-               not run since the world was asked for
-    "starting" the VM is on its first run since the world was asked for and hasn't reported yet
-    "unknown"  the VM has run and stopped since, and nothing here saw what it did
+    "unmade"   there is certainly no such world yet: the VM is up and reports none, or its
+               agent has not run since the world was asked for (off, or not booted yet)
+    "starting" the VM came up moments ago for the first time since the world was asked for,
+               and its agent has written no report on this run yet
+    "unknown"  anything else: the VM has run and stopped since, its report couldn't be read,
+               its agent is quiet... Nothing here saw what it did
 
     Only what survives a restart of this function is used: the VM's own report from this boot,
     and the instance's start/stop times against the world's "created". The report kept in
@@ -2277,10 +2291,17 @@ def new_world_state(inst, cfg, gs, name):
     # on this run yet: still starting. If it was already running when the world was asked for,
     # or its agent has reported on this run and then gone quiet, what it did since isn't known.
     if status in ("PROVISIONING", "STAGING"):
-        return "starting"   # not booted yet on this run: its agent can't have done anything
-    if started < asked or (gs and gs["at"] >= started):
+        return "unmade"     # not booted yet on this run: its agent can't have done anything
+    # "starting" takes all of: it started after the world was asked for, it has only just come
+    # up, and the look at its report succeeded and found none. A read that failed, a report
+    # that couldn't be used, or silence long after the start say nothing about the folder.
+    if (started < asked or gs or _guest_read[0] != "absent" or status != "RUNNING"
+            or time.time() - started >= FIRST_REPORT_SECONDS):
         return "unknown"
     return "starting"
+
+
+FIRST_REPORT_SECONDS = 600   # the agent reports within a minute or two of the VM coming up
 
 
 def world_queued(inst, cfg, gs):
@@ -2302,7 +2323,7 @@ def world_queued(inst, cfg, gs):
         state = "failed" if failed else "running"
     else:
         state = "waiting"
-    return {"name": name, "title": world_title(cfg, name), "state": state, "by": w.get("by")}
+    return {"name": name, "title": world_title(cfg, name), "state": state, "by": w.get("by"), "known": known}
 
 
 def _unqueue_world(cfg, name, gs):
@@ -2394,7 +2415,10 @@ def _settle_locked(inst):
             changed = True
     cfg = dict(cfg, worlds=worlds)
     q = world_queued(inst, cfg, gs)
-    if q and q["by"] and q["state"] != "failed" and not (q["state"] == "running" and (gs["world"] == q["name"] or gs["phase"] != "idle")):
+    # Dropped only on positive proof that the VM hasn't made it ("unmade"): never while it is
+    # merely thought to be starting, and never when the VM is already on it.
+    if (q and q["by"] and q["known"] == "unmade" and q["state"] != "failed"
+            and not (q["state"] == "running" and (gs["world"] == q["name"] or gs["phase"] != "idle"))):
         staff = staff_ids()
         if q["by"] not in staff:
             back = _unqueue_world(cfg, q["name"], gs)
