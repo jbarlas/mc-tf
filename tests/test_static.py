@@ -202,7 +202,8 @@ class TitleLayout(unittest.TestCase):
         self.assertNotIn("minibtn", sign + load)
         for gone in ("addrCopy", "loadCopy", "data-copy-btn", "dataset.copyBtn"):
             self.assertNotIn(gone, self.html + self.js, gone)
-        self.assertIn('Object.assign(code, { className: "copyable", tabIndex: 0, title: "Click to copy" });', self.js)
+        self.assertIn('Object.assign(code, { className: "copyable", tabIndex: 0 });', self.js)
+        self.assertIn('code.setAttribute("data-tip", "Click to copy"); code.setAttribute("data-tip-side", "below");', self.js)   # the themed tooltip
 
     def test_how_to_join_is_the_one_wide_button(self):
         nav = self.section('<nav class="menu-stack"', "</nav>")
@@ -325,13 +326,13 @@ class StartFlowText(unittest.TestCase):
         self.assertIn('"Minecraft is starting " + seq.title', self.js)
         # The button just says BACK; "the start keeps going" is its tooltip and accessible name.
         self.assertIn('const HIDE_WHY = { start: "Back to the title screen. The server keeps starting." };', self.js)
-        self.assertIn('setText(b, "BACK"); b.title = why; b.setAttribute("aria-label", why);', self.js)
+        self.assertIn('setText(b, "BACK"); b.setAttribute("data-tip", why); b.setAttribute("aria-label", why);', self.js)   # the themed tooltip, not the browser's
         self.assertNotIn("HIDE THIS", self.html + self.js)
         self.assertNotIn("rough guess", read("progress.js").decode())
         self.assertIn('$("loadBack").focus({ preventScroll: true });', self.js)
         self.assertNotIn("BACK TO TITLE", self.html)
         # The one button there is a stone button as wide as the title screen's.
-        self.assertIn('<div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button" title="Back to the title screen. The server keeps starting." aria-label="Back to the title screen. The server keeps starting.">BACK</button></div>', self.html)
+        self.assertIn('<div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button" data-tip="Back to the title screen. The server keeps starting." data-tip-side="below" aria-label="Back to the title screen. The server keeps starting.">BACK</button>', self.html)
 
     def test_sign_wording_with_a_fixed_name(self):
         self.assertIn('"Press Start. When this says READY, join at " + st.fixed_name + "."', self.js)

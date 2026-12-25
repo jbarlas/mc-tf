@@ -177,3 +177,84 @@ function themeSelect(select) {
 function themeControls(root) {
   (root || document).querySelectorAll("select").forEach(themeSelect);
 }
+
+// ---- Themed tooltip
+// The browser's own tooltip (the `title` attribute) is a grey system box that can't be styled
+// and gets cut off at the screen's edge, so nothing on the page uses `title`. A thing with
+// help text carries it in `data-tip`, and one small element in the page's style shows it:
+//   - with a mouse or pen: while the pointer is on the thing (after a moment);
+//   - with the keyboard: while the thing has the focus, when the focus got there with Tab or an
+//     arrow key (not when the page itself moved the focus, as it does on opening a screen);
+//   - on a touch screen: buttons show nothing (a press is a press; what the tooltip says is also
+//     on the page in words), and a tap on something that isn't a control (a day in a chart, a
+//     badge) shows its tooltip until the next tap.
+// It goes away when the pointer or the focus leaves, on Escape, on a press, when the page
+// scrolls, and when the thing itself goes away. While it shows, the thing is linked to it with
+// aria-describedby (unless its aria-label already says the same words). placeTip (tools.js)
+// keeps it on the screen; data-tip-side="below" asks for the space under the thing. The text
+// is set with textContent.
+function themeTooltips() {
+  if (document.getElementById("tip")) return;
+  const tip = document.createElement("div");
+  tip.id = "tip"; tip.className = "tip"; tip.setAttribute("role", "tooltip"); tip.hidden = true;
+  document.body.appendChild(tip);
+  let hoverEl = null, focusEl = null, tapEl = null;   // what asks for a tooltip, by how
+  let anchor = null, linked = false, quiet = null, timer = 0;
+  let byKey = false;   // the last thing the visitor did was press Tab or an arrow key
+  const find = (t) => (t && t.closest ? t.closest("[data-tip]") : null);
+  const control = (el) => el.matches("button, a[href], input, select, textarea, summary, [role=button], [tabindex]");
+  const gone = new IntersectionObserver((seen) => {   // the thing was hidden or removed (a screen changed, a list was redrawn)
+    if (anchor && seen.some((s) => s.target === anchor && !s.isIntersecting)) { hoverEl = focusEl = tapEl = null; hide(); }
+  });
+  function hide() {
+    clearTimeout(timer);
+    if (!anchor) return;
+    if (linked) anchor.removeAttribute("aria-describedby");
+    gone.unobserve(anchor); anchor = null; linked = false; tip.hidden = true;
+  }
+  function show(el) {
+    const words = el.getAttribute("data-tip") || "";
+    if (!words || !el.isConnected) { hide(); return; }
+    if (anchor === el && tip.textContent === words) return;
+    hide();
+    anchor = el; tip.textContent = words; tip.hidden = false;
+    linked = !el.hasAttribute("aria-describedby") && el.getAttribute("aria-label") !== words;
+    if (linked) el.setAttribute("aria-describedby", "tip");
+    const root = document.documentElement;
+    const at = placeTip(el.getBoundingClientRect(), tip.offsetWidth, tip.offsetHeight, root.clientWidth, root.clientHeight, el.getAttribute("data-tip-side"));
+    tip.style.left = at.left + "px"; tip.style.top = at.top + "px";   // set through the style object: allowed by the page's CSP
+    gone.observe(el);
+  }
+  // Decide again what shows. Focus wins over hover: it doesn't move when the mouse is nudged.
+  function update(wait) {
+    clearTimeout(timer);
+    const want = [focusEl, hoverEl, tapEl].find((el) => el && el !== quiet) || null;
+    if (!want) hide();
+    else if (wait && want !== anchor) timer = setTimeout(() => show(want), 150);
+    else show(want);
+  }
+  const unquiet = () => { if (quiet && quiet !== hoverEl && quiet !== focusEl) quiet = null; };
+  document.addEventListener("pointerover", (e) => {
+    if (e.pointerType === "touch") return;   // a finger doesn't hover
+    hoverEl = find(e.target); unquiet(); update(true);
+  });
+  document.addEventListener("pointerout", (e) => { if (e.pointerType !== "touch" && !e.relatedTarget) { hoverEl = null; unquiet(); update(); } });   // left the window
+  document.addEventListener("focusin", (e) => {
+    const el = find(e.target);
+    focusEl = el && byKey && el.matches(":focus-visible") ? el : null; unquiet(); update();
+  });
+  document.addEventListener("focusout", () => { focusEl = null; unquiet(); update(); });
+  document.addEventListener("pointerdown", (e) => {
+    const el = find(e.target); byKey = false;
+    if (e.pointerType === "touch") { tapEl = el && !control(el) && el !== tapEl ? el : null; update(); return; }
+    tapEl = null;
+    if (el && el === anchor) { quiet = el; update(); }   // pressed: out of the way until the pointer or focus leaves
+  });
+  // Escape hides it and keeps it hidden until the pointer or focus leaves (and still does whatever else Escape does).
+  document.addEventListener("keydown", (e) => {
+    byKey = e.key === "Tab" || /^Arrow|^Home$|^End$/.test(e.key);
+    if (e.key === "Escape" && anchor) { quiet = anchor; tapEl = null; update(); }
+  }, true);   // capture: before the key moves the focus, whatever else handles it
+  addEventListener("scroll", () => { if (anchor) { quiet = anchor; tapEl = null; update(); } }, { capture: true, passive: true });
+  addEventListener("resize", () => { tapEl = null; hide(); });
+}
