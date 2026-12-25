@@ -175,6 +175,26 @@ variable "show_positions_to_friends" {
   default     = false
 }
 
+variable "map_live_minutes" {
+  description = "World map: how often, in minutes, the map is brought up to date while the server is running (only the parts that changed; see docs/ARCHITECTURE.md, World map). 0 = only when the server stops. 2 to 60 otherwise."
+  type        = number
+  default     = 5
+  validation {
+    condition     = var.map_live_minutes == 0 || (var.map_live_minutes >= 2 && var.map_live_minutes <= 60 && floor(var.map_live_minutes) == var.map_live_minutes)
+    error_message = "map_live_minutes must be 0 (off) or a whole number from 2 to 60."
+  }
+}
+
+variable "map_live_max_players" {
+  description = "World map: no update while the server runs with more players online than this (the server is left every bit of the machine then). The map catches up when fewer are on, and when the server stops."
+  type        = number
+  default     = 8
+  validation {
+    condition     = var.map_live_max_players >= 1 && var.map_live_max_players <= 100 && floor(var.map_live_max_players) == var.map_live_max_players
+    error_message = "map_live_max_players must be a whole number from 1 to 100."
+  }
+}
+
 variable "duckdns_domains" {
   description = "Optional fixed server name(s): subdomains you claimed at duckdns.org, without .duckdns.org, e.g. [\"myserver\", \"my-server\"]. All are pointed at the VM in one update; the first is the name shown on the page. Empty = off. The token goes in Secret Manager by hand (README, Fixed server name)."
   type        = list(string)

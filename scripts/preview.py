@@ -13,7 +13,8 @@ after editing them.
 
 What is faked, and how it differs from the real thing:
   - who you are: picked on /__preview (friend, moderator, owner), not by Google sign-in;
-  - the VM: START takes about 8 seconds, then Minecraft "answers"; STOP takes about 5;
+  - the VM: START takes about 8 seconds, then Minecraft "answers"; STOP SERVER has the server
+    down after about 5 (the title says the map is drawn), and the VM off about 12 later;
   - a .zip download ends at a storage.googleapis.com link that doesn't exist;
   - backups: a fixed list; BACK UP NOW and RESTORE answer "ok" and change nothing;
   - the world map: made up (a few flat-colour tiles, a spawn, portals, beds), or a folder that
@@ -55,7 +56,8 @@ MOD2 = "mod2@example.com"
 main = load_main(MODERATOR_EMAILS=helpers.MOD_EMAIL + "," + MOD2, OWNER_MINECRAFT_NAME="OwnerName",
                  BACKUP_URL="http://backup.invalid", EXPORT_BUCKET="preview", PAGE_SA="preview@example.iam.gserviceaccount.com",
                  PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}", SESSION_KEY_SECRET="preview",
-                 SHOW_POSITIONS_TO_FRIENDS=os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false"))
+                 SHOW_POSITIONS_TO_FRIENDS=os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false"),
+                 MAP_LIVE_MINUTES=os.environ.get("MAP_LIVE_MINUTES", "5"))
 main.skin._default_fetch = dev_server.fake_fetch
 main.skin.IP_RATE_PER_MIN = main.skin.IP_LOOKUPS_PER_MIN = 100000
 main.dns_tick = lambda target: None
@@ -75,7 +77,7 @@ BACKUPS = [{"name": "mc-world-20261224-090000-hourly", "at": NOW - 3600, "reason
 
 POSITIONS = [{"name": "OwnerName", "dim": "over", "x": 40, "y": 70, "z": -60},
              {"name": "BlockFan_42", "dim": "nether", "x": 20, "y": 60, "z": 30}]
-S = {"who": "owner", "rest": False, "online": 0, "since": 0.0, "made": {"world": 1840, "creative-build": 312, "hardcore-2026": 96},
+S = {"who": "owner", "rest": False, "nomap": False, "online": 0, "since": 0.0, "made": {"world": 1840, "creative-build": 312, "hardcore-2026": 96},
      "zip": None, "copied": False}   # copied: a folder "copied in by hand" takes the next new world's name
 LOCK = threading.Lock()
 fake = None
@@ -162,7 +164,7 @@ INVENTED = None if MAP_DIR else invented_map()
 def bucket(name, limit):
     """The map's files, as the page reads them from the bucket (the one world that has a map: "world")."""
     rel = name[len("maptiles/world/"):] if name.startswith("maptiles/world/") else None
-    if rel is None or ".." in rel:
+    if rel is None or ".." in rel or S["nomap"]:
         return None
     if INVENTED is not None:
         return INVENTED.get(rel)
@@ -215,6 +217,27 @@ def tick():
     if fake.inst["status"] != "RUNNING":
         fake.guest = None
         S["zip"] = None
+        main._guest_cache[:] = [0.0, None]
+        return
+    # The agent, asked to stop the server (Stop server with the map on): the server is down a few
+    # seconds later, the "map is drawn", then the VM is off.
+    try:
+        halt = (json.loads(meta("mc-stop") or "null") or {}).get("at", 0)
+    except ValueError:
+        halt = 0
+    try:
+        wake = (json.loads(meta("mc-wake") or "null") or {}).get("at", 0)
+    except ValueError:
+        wake = 0
+    if wake and wake != S.get("woke"):        # START while the server rests: it is back at once
+        S.update(woke=wake, rest=False, halt_at=0, since=now - 600)
+    if halt and halt != S.get("halted") and now - halt > 5:
+        S.update(halted=halt, rest=True, halt_at=now)
+    if S["rest"] and S.get("halt_at") and now - S["halt_at"] > 12:
+        S.update(rest=False, halt_at=0)
+        fake.inst["status"] = "TERMINATED"
+        fake.inst["lastStopTimestamp"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
+        fake.guest = None
         main._guest_cache[:] = [0.0, None]
         return
     # The agent: applies the settings (makes a new world's folder, unless one it didn't make is there),
@@ -273,6 +296,7 @@ def switches():
         row("Players online:", "online", [(str(n), str(n), S["online"] == n) for n in (0, 2)]),
         row("Player names to friends:", "names", [("shown", "shown", main.SHOW_ONLINE_NAMES), ("hidden", "hidden (waypoints then say nobody's name)", not main.SHOW_ONLINE_NAMES)]),
         row("Next new world's folder was copied in by hand:", "copied", [("0", "no", not S["copied"]), ("1", "yes (the server refuses it)", S["copied"])]),
+        row("World map:", "nomap", [("0", "drawn", not S["nomap"]), ("1", "none yet (a new world)", S["nomap"])]),
         row("Budget stop:", "budget", [("0", "off", fake.inst["labels"].get("mc-budget-lock") != "true"), ("1", "on", fake.inst["labels"].get("mc-budget-lock") == "true")]),
         '<p><a href="/__preview?cold=1">The page function restarts</a> (it forgets what it kept in memory; the settings stay). '
         '<a href="/__preview?unseen=1">The VM ran and stopped with no page open</a> (server off; nobody saw what it did)</p>',
@@ -285,7 +309,7 @@ def switches():
 
 def flip(q):
     if "reset" in q:
-        S.update(who="owner", rest=False, online=0, copied=False)
+        S.update(who="owner", rest=False, nomap=False, online=0, copied=False)
         reset()
     if "cold" in q or "unseen" in q:
         main._world_report[0] = None
@@ -300,7 +324,7 @@ def flip(q):
         S["who"] = q["who"][0]
     if "server" in q:
         v = q["server"][0]
-        S["rest"] = v == "resting"
+        S.update(rest=v == "resting", halt_at=0)
         if v == "resting":
             v = "on"
         if v == "off":
@@ -318,6 +342,9 @@ def flip(q):
         main.SHOW_ONLINE_NAMES = q["names"][0] == "shown"
     if "online" in q:
         S["online"] = 2 if q["online"][0] == "2" else 0
+    if "nomap" in q:
+        S["nomap"] = q["nomap"][0] == "1"
+        main._map_docs.clear()
     if "copied" in q:
         S["copied"] = q["copied"][0] == "1"
     if "budget" in q:

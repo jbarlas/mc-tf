@@ -235,6 +235,9 @@ CONFIG_KEY = "mc-config"
 DEFAULTS_KEY = "mc-defaults"
 EXPORT_KEY = "mc-export"  # a request for the agent to zip the current world (see "Backups")
 MAP_KEY = "mc-map"        # the signed upload policy for the map tiles (see "World map")
+STOP_KEY = "mc-stop"      # "stop the server": Stop pressed; the agent stops it, draws the map, then switches the VM off
+STOP_GIVE_UP = 45         # seconds: a second Stop after this long without the server going down stops the VM itself
+STOP_WINDOW = 300         # seconds a stop request counts (the agent ignores older ones too)
 WAKE_KEY = "mc-wake"      # "start the server again": Start pressed while the VM is on but the server has stopped
 
 
@@ -453,7 +456,7 @@ def save_config(inst, cfg):
 
 def set_metadata_key(inst, key, value):
     """Write one of the page's own metadata keys; every other item stays as it is."""
-    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY, waypoints.SYNC_KEY)
+    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY, STOP_KEY, waypoints.SYNC_KEY)
     meta = inst.get("metadata") or {}
     items = [i for i in meta.get("items") or [] if i.get("key") != key]
     items.append({"key": key, "value": value})
@@ -519,6 +522,8 @@ def clean_state(v):
         # switch itself off). Start then wakes the server instead of the VM.
         "down": v.get("down") is True,
         "map": {"state": mp["state"], "at": _int(mp.get("at")) or 0} if mp.get("state") in MAP_STATES else None,
+        # When the map in the bucket last changed this session (a live pass uploaded tiles).
+        "mapv": _int(v.get("mapv"), 1, 2**40) or 0,
         "export": {"id": exp["id"], "state": exp["state"]}
         if isinstance(exp.get("id"), str) and backups.EXPORT_ID_RE.fullmatch(exp["id"])
         and exp.get("state") in EXPORT_STATES else None,
@@ -2118,7 +2123,20 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     # The server stopped by itself and the VM is still on: the page offers Start (which wakes it).
     out["resting"] = bool(fresh and gs["down"] and not ping)
     # The map: is it set up, and is the VM drawing it right now? (Fixed codes; the same for everyone.)
-    out["map"] = {"on": map_ready(), "job": gs["map"]["state"] if fresh and gs["map"] else None}
+    # Stop server was pressed and the VM's agent is stopping the game server (it has not gone down
+    # yet): the page says so instead of READY.
+    asked = metadata_items(inst)
+    out["halting"] = bool(running and fresh and not gs["down"]
+                          and 0 <= time.time() - parse_wake(asked.get(STOP_KEY)) < STOP_WINDOW
+                          and parse_wake(asked.get(STOP_KEY)) > parse_wake(asked.get(WAKE_KEY)))
+    mapv = gs["mapv"] if fresh else 0
+    if mapv:
+        _map_live[0] = mapv          # map_docs reads the index again when this moves
+    # v: changes when the map does (an open map page asks for the details again and fetches only
+    # the tiles whose version moved). live: minutes between updates while the server runs; 0 = only
+    # when it stops.
+    out["map"] = {"on": map_ready(), "job": gs["map"]["state"] if fresh and gs["map"] else None,
+                  "v": mapv, "live": MAP_LIVE_MINUTES}
     if may(role, "map.positions"):
         # Where the online players are, for the map: only names on the allowlist that are shown
         # as online above, only while the report is from this boot and less than a minute old.
@@ -2369,6 +2387,27 @@ def stop_vm(role):
             return 200, {"message": "Already stopped.", **describe(inst, role)}
         kick_logs()    # save the log tail: guest attributes don't survive a stop
         kick_backup()  # let the backup function note the latest change marker before it's gone
+        # With the map on and the VM's agent answering, the agent is asked to stop the server: it
+        # saves the world, draws the map (as after an idle stop) and then switches the VM off.
+        # Start brings the server straight back meanwhile. If the server is already down (the map
+        # is being drawn), or the agent has not acted on an earlier ask, the VM itself is stopped.
+        gs = guest_state() if inst.get("status") == "RUNNING" else None
+        if map_ready() and guest_fresh(inst, gs) and not gs["down"]:
+            now = int(time.time())
+            items = metadata_items(inst)
+            asked = now - parse_wake(items.get(STOP_KEY))
+            # (A request from before the last Start was answered by that start: it no longer counts.)
+            if not 0 <= asked < STOP_WINDOW or parse_wake(items.get(STOP_KEY)) <= parse_wake(items.get(WAKE_KEY)):
+                try:
+                    set_metadata_key(inst, STOP_KEY, json.dumps({"v": 1, "at": now}, separators=(",", ":")))
+                    inst, asked = get_instance(), 0
+                except Exception as exc:  # noqa: BLE001 - Stop must stop: fall back to the VM itself
+                    print(f"stop: could not ask the agent ({exc}); stopping the VM")
+                    asked = STOP_GIVE_UP
+            if asked < STOP_GIVE_UP:
+                return 200, {"message": "Stopping: the world is saved and the map drawn, then the server switches off "
+                                        "(a few minutes). Start brings it straight back.",
+                             "stopping": True, **describe(inst, role, gs=gs)}
         # Don't wait: a graceful stop (world save) takes up to ~90 s.
         _api("POST", f"{INSTANCE_URL}/stop")
         return 200, {"message": "Stopping (the world is saved first).", **describe(get_instance(), role)}
@@ -3238,7 +3277,13 @@ MAP_CACHE_SECONDS = 30          # how long the index and markers of a world are 
 MAP_TILE_CACHE_BYTES = 48_000_000
 MAP_FETCHES_PER_MINUTE = 240    # bucket reads for tiles, all viewers together; status and Start never wait on these
 _map_lock = threading.Lock()
-_map_docs = {}                  # world -> (time, index, markers)
+_map_docs = {}                  # world -> (time, index, markers, the live version it was read at)
+_map_live = [0]                 # the VM's last "the map changed" (status polls note it)
+try:
+    MAP_LIVE_MINUTES = max(0, min(60, int(os.environ.get("MAP_LIVE_MINUTES", "0") or 0)))
+    MAP_LIVE_MINUTES = 2 if MAP_LIVE_MINUTES == 1 else MAP_LIVE_MINUTES     # as terraform and the agent have it
+except ValueError:
+    MAP_LIVE_MINUTES = 0
 _map_tiles = collections.OrderedDict()   # (world, dim, level, x, z, version) -> bytes
 _map_tile_bytes = [0]
 _map_fetches = collections.deque()
@@ -3308,14 +3353,15 @@ def map_docs(world):
     """(index, markers) of a world's map, cleaned; (None, None) if there is no map yet."""
     with _map_lock:
         kept = _map_docs.get(world)
-        if kept and time.time() - kept[0] < MAP_CACHE_SECONDS:
+        if kept and time.time() - kept[0] < MAP_CACHE_SECONDS and kept[3] == _map_live[0]:
             return kept[1], kept[2]
+        seen = _map_live[0]
     index = maps.clean_index(_gcs_json(maps.object_name(world, "map.json")))
     markers = maps.clean_markers(_gcs_json(maps.object_name(world, "markers.json"))) if index else None
     with _map_lock:
         if len(_map_docs) > 40:
             _map_docs.clear()
-        _map_docs[world] = (time.time(), index, markers)
+        _map_docs[world] = (time.time(), index, markers, seen)
     return index, markers
 
 

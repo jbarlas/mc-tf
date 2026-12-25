@@ -746,12 +746,67 @@ class MapRoutes(PageBase):
         self.tile()
         self.assertEqual(self.reads[:2] + self.reads[3:], ["maptiles/world/map.json", "maptiles/world/markers.json"])
         # ... for MAP_CACHE_SECONDS, then read again.
-        at, idx, mk = self.main._map_docs["world"]
-        self.main._map_docs["world"] = (at - self.main.MAP_CACHE_SECONDS - 1, idx, mk)
+        at, idx, mk, seen = self.main._map_docs["world"]
+        self.assertEqual(seen, 0)                                     # the VM has said nothing about the map yet
+        self.main._map_docs["world"] = (at - self.main.MAP_CACHE_SECONDS - 1, idx, mk, seen)
         self.bucket["maptiles/world/map.json"] = json.dumps(index({"over": {"tiles": {"0": {"3_3": 2}}}})).encode()
         code, out = self.get("/api/map")
         self.assertEqual(out["map"]["dims"], {"over": {"at": 0, "tiles": {"0": {"3_3": 2}, "1": {}, "2": {}, "3": {}}}})
         self.assertEqual(self.reads.count("maptiles/world/map.json"), 2)
+
+    def test_the_documents_are_read_again_when_the_vm_says_the_map_has_changed(self):
+        self.load(status="RUNNING")
+        now = time.time()
+
+        def poll(**guest):
+            """One status poll, with this as the VM's report."""
+            self.api.guest = state(now, **guest)
+            self.main._guest_cache[0] = 0
+            return self.get("/api/status")[1]["map"]["v"]
+
+        def docs():
+            return self.reads.count("maptiles/world/map.json"), self.reads.count("maptiles/world/markers.json")
+        self.get("/api/map")
+        self.assertEqual(docs(), (1, 1))
+        self.assertEqual(poll(), 0)                                   # nothing has changed: the kept copy is used
+        self.get("/api/map")
+        self.assertEqual(docs(), (1, 1))
+        self.assertEqual(poll(mapv=1_800_000_100), 1_800_000_100)     # a live pass uploaded tiles
+        self.bucket["maptiles/world/map.json"] = json.dumps(index({"over": {"tiles": {"0": {"0_0": 8, "3_3": 2}}}})).encode()
+        code, out = self.get("/api/map")
+        self.assertEqual(docs(), (2, 2))                              # ... so both are read again, inside the 30 seconds
+        self.assertEqual(out["map"]["dims"]["over"]["tiles"]["0"], {"0_0": 8, "3_3": 2})
+        self.assertEqual(self.main._map_docs["world"][3], 1_800_000_100)
+        for role in ROLES:                                            # and that copy is kept in its turn
+            self.get("/api/map", role)
+        self.assertEqual(poll(mapv=1_800_000_100), 1_800_000_100)     # the same version at the next poll: still kept
+        self.get("/api/map")
+        self.assertEqual(docs(), (2, 2))
+        self.assertEqual(poll(mapv=1_800_000_400), 1_800_000_400)     # the next pass
+        self.get("/api/map")
+        self.get("/api/map")
+        self.assertEqual(docs(), (3, 3))
+        self.assertEqual(self.tile_reads(), [])                       # tiles are fetched one by one, as asked for
+
+    def test_a_report_gone_stale_does_not_make_the_documents_be_read_again(self):
+        self.load(status="RUNNING")
+        now = time.time()
+        self.api.guest = state(now, mapv=1_800_000_100)
+        self.get("/api/status")
+        self.get("/api/map")
+        self.assertEqual(self.reads.count("maptiles/world/map.json"), 1)
+        self.api.guest = state(now - self.main.STATE_FRESH - 5, mapv=1_800_000_999)   # an old report: v is 0 for the page
+        self.main._guest_cache[0] = 0
+        self.assertEqual(self.get("/api/status")[1]["map"]["v"], 0)
+        self.assertEqual(self.main._map_live, [1_800_000_100])        # the last one seen stays
+        self.get("/api/map")
+        self.assertEqual(self.reads.count("maptiles/world/map.json"), 1)
+
+    def test_the_map_routes_themselves_never_move_the_version(self):
+        self.get("/api/map")
+        self.tile()
+        self.assertEqual(self.main._map_live, [0])
+        self.assertEqual(self.main.MAP_CACHE_SECONDS, 30)
 
     def test_map_not_set_up(self):
         for env in ({"EXPORT_BUCKET": ""}, {"PAGE_SA": ""}, {"EXPORT_BUCKET": "", "PAGE_SA": ""}):
@@ -1067,6 +1122,14 @@ class CleanState(unittest.TestCase):
                     {"state": "<img src=x>"}, {"state": None}, {"state": ["done"]}, {"state": "rm -rf"}, {"state": 1}):
             self.assertIsNone(self.clean(map=bad)["map"], bad)
 
+    def test_mapv_is_a_whole_number_or_nothing(self):
+        self.assertEqual(self.clean()["mapv"], 0)
+        for v in (1, 55, 1_800_000_000, 2**40):
+            self.assertEqual(self.clean(mapv=v)["mapv"], v)
+        for v in (0, -1, 2**40 + 1, 2**60, "1800000000", 1.5, 1800000000.0, True, None, [5], {"v": 5}, "<b>", "soon"):
+            self.assertEqual(self.clean(mapv=v)["mapv"], 0, v)
+        self.assertIs(type(self.clean(mapv=7)["mapv"]), int)
+
     def test_nothing_else_about_them_gets_through(self):
         got = self.clean(down=True, map={"state": "done", "at": 1}, seed="123", map_seed="123")
         self.assertNotIn("seed", json.dumps(got))
@@ -1295,11 +1358,11 @@ class StatusPositions(PageBase):
 class StatusMap(PageBase):
     def test_map_on_follows_the_setup_and_is_the_same_for_everyone(self):
         for role in ROLES:
-            self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": True, "job": None})
+            self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": True, "job": None, "v": 0, "live": 0})
         for env in ({"EXPORT_BUCKET": ""}, {"PAGE_SA": ""}):
             self.load(**env)
             for role in ROLES:
-                self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": False, "job": None})
+                self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": False, "job": None, "v": 0, "live": 0})
         self.assertEqual(self.reads, [])   # the status never reads the bucket
 
     def test_map_job_is_the_agents_fixed_code_while_the_report_is_fresh(self):
@@ -1308,12 +1371,12 @@ class StatusMap(PageBase):
             self.load(status="RUNNING")
             self.api.guest = state(now, down=True, map={"state": code, "at": int(now)})
             for role in ROLES:
-                self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": True, "job": code}, code)
+                self.assertEqual(self.get("/api/status", role)[1]["map"], {"on": True, "job": code, "v": 0, "live": 0}, code)
         for guest in (state(now), state(now, map={"state": "<b>"}), state(now, map="drawing"),
                       state(now - self.main.STATE_FRESH - 5, map={"state": "drawing", "at": 1})):   # stale
             self.load(status="RUNNING")
             self.api.guest = guest
-            self.assertEqual(self.get("/api/status")[1]["map"], {"on": True, "job": None})
+            self.assertEqual(self.get("/api/status")[1]["map"], {"on": True, "job": None, "v": 0, "live": 0})
         # From before this boot, or with the VM off: not a job that is running now.
         self.load(status="RUNNING")
         self.api.guest = state(now - 30, map={"state": "drawing", "at": 1})
@@ -1322,6 +1385,46 @@ class StatusMap(PageBase):
         self.load(status="TERMINATED")
         self.api.guest = state(now, map={"state": "drawing", "at": 1})
         self.assertIsNone(self.get("/api/status")[1]["map"]["job"])
+
+    def test_map_v_is_the_agents_version_while_the_report_is_fresh(self):
+        now = time.time()
+        self.load(status="RUNNING")
+        self.api.guest = state(now, mapv=1_800_000_123)
+        got = [self.get("/api/status", role)[1]["map"] for role in ROLES]
+        self.assertEqual(got, [{"on": True, "job": None, "v": 1_800_000_123, "live": 0}] * 3)   # the same for everyone
+        self.assertEqual(self.reads, [])                              # the status never reads the bucket
+        self.load(status="RUNNING")                                   # with the full pass's state beside it
+        self.api.guest = state(now, down=True, mapv=5, map={"state": "uploading", "at": int(now)})
+        self.assertEqual(self.get("/api/status")[1]["map"], {"on": True, "job": "uploading", "v": 5, "live": 0})
+        for bad in (0, -5, "5", 5.5, True, None, [5], "<b>", 2**60):
+            self.load(status="RUNNING")
+            self.api.guest = state(now, mapv=bad)
+            self.assertEqual(self.get("/api/status")[1]["map"]["v"], 0, bad)
+        self.load(status="RUNNING")                                   # a stale report
+        self.api.guest = state(now - self.main.STATE_FRESH - 5, mapv=77)
+        self.assertEqual(self.get("/api/status")[1]["map"]["v"], 0)
+        self.assertEqual(self.main._map_live, [0])
+        self.load(status="RUNNING")                                   # from before this boot
+        self.api.guest = state(now - 30, mapv=77)
+        self.api.inst["lastStartTimestamp"] = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now - 5))
+        self.assertEqual(self.get("/api/status")[1]["map"]["v"], 0)
+        for status in ("TERMINATED", "STOPPING", "PROVISIONING"):
+            self.load(status=status)
+            self.api.guest = state(now, mapv=77)
+            self.assertEqual(self.get("/api/status")[1]["map"]["v"], 0, status)
+
+    def test_map_live_is_the_setting_in_minutes(self):
+        os.environ.pop("MAP_LIVE_MINUTES", None)
+        self.load()
+        self.assertEqual(self.main.MAP_LIVE_MINUTES, 0)               # not set: only when the server stops
+        for raw, want in (("5", 5), ("2", 2), ("60", 60), ("0", 0), ("", 0), ("61", 60), ("1000", 60), ("-3", 0),
+                          ("abc", 0), ("5.5", 0), ("5 minutes", 0), ("true", 0), (" 7 ", 7), ("1", 2)):
+            self.load(MAP_LIVE_MINUTES=raw)
+            self.assertEqual(self.main.MAP_LIVE_MINUTES, want, raw)
+            got = {json.dumps(self.get("/api/status", role)[1]["map"], sort_keys=True) for role in ROLES}
+            self.assertEqual(got, {json.dumps({"on": True, "job": None, "v": 0, "live": want}, sort_keys=True)}, raw)
+        self.load(MAP_LIVE_MINUTES="5", EXPORT_BUCKET="")             # (the map itself not set up: "on" says so)
+        self.assertEqual(self.get("/api/status")[1]["map"], {"on": False, "job": None, "v": 0, "live": 5})
 
     def test_resting_only_when_the_agent_freshly_reports_down(self):
         now = time.time()
@@ -1604,7 +1707,7 @@ class StartWakesTheServer(PageBase):
             self.assertEqual(self.main.parse_wake(self.api.meta("mc-wake")), w["at"])
             # The status rides along, as on any Start; the VM itself is left alone.
             self.assertEqual((out["status"], out["role"], out["resting"]), ("RUNNING", role, True))
-            self.assertEqual(out["map"], {"on": True, "job": "drawing"})
+            self.assertEqual(out["map"], {"on": True, "job": "drawing", "v": 0, "live": 0})
             self.assertFalse(any(c[1] in ("/start", "/stop", "/setLabels", "/setScheduling") for c in self.api.calls))
             self.assertEqual(self.signed, [])   # no new upload policy: the VM never stopped
             self.assertEqual(json.loads(self.api.meta("mc-config")), SECOND)
@@ -1814,6 +1917,308 @@ class StartWakesTheServer(PageBase):
 # --------------------------------------------------------------------------
 # No seed
 # --------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------
+# Stop server: the agent stops the server, draws the map, switches the VM off
+# --------------------------------------------------------------------------
+
+class StopDrawsTheMap(PageBase):
+    STAFF = ("moderator", "owner")
+    ASKED = ("Stopping: the world is saved and the map drawn, then the server switches off (a few minutes). "
+             "Start brings it straight back.")
+    DIRECT = "Stopping (the world is saved first)."
+
+    def up(self, status="RUNNING", stop_ago=None, wake_ago=None, env=None, **guest):
+        """The VM on and its agent reporting just now (the server up, unless `guest` says otherwise)."""
+        self.load(status=status, **(env or {}))
+        self.now = int(time.time())
+        self.api.guest = state(guest.pop("at", self.now), **guest)
+        for key, ago in (("mc-stop", stop_ago), ("mc-wake", wake_ago)):
+            if ago is not None:
+                self.api.inst["metadata"]["items"].append({"key": key, "value": json.dumps({"v": 1, "at": self.now - ago})})
+        self.kicks = []
+        self.main.kick_logs = lambda: self.kicks.append("logs")
+        self.main.kick_backup = lambda: self.kicks.append("backup")
+
+    def stopped_directly(self):
+        return [c[1] for c in self.api.calls if c[1] in ("/stop", "/start")] == ["/stop"]
+
+    def test_stop_asks_the_agent_and_leaves_the_vm_alone(self):
+        agent = load_agent()
+        for role in self.STAFF:
+            self.up()
+            code, out = self.post("/api/stop", role)
+            self.assertEqual((code, out["stopping"], out["message"]), (200, True, self.ASKED), role)
+            self.assertIn("map", out["message"])
+            raw = self.api.meta("mc-stop")
+            doc = json.loads(raw)
+            self.assertEqual((set(doc), doc["v"]), ({"v", "at"}, 1))
+            self.assertTrue(self.now <= doc["at"] <= int(time.time()))
+            self.assertEqual(raw, json.dumps({"v": 1, "at": doc["at"]}, separators=(",", ":")))
+            self.assertEqual((self.main.parse_wake(raw), agent.parse_wake(raw)), (doc["at"], doc["at"]))   # as the agent reads it
+            self.assertEqual(self.api.wrote("mc-stop"), 1)
+            self.assertFalse(any(c[1] in ("/stop", "/start", "/setLabels", "/setScheduling") for c in self.api.calls))
+            self.assertEqual(self.api.inst["status"], "RUNNING")
+            # The status rides along, and says the server is on its way down.
+            self.assertEqual((out["status"], out["role"], out["halting"], out["resting"]), ("RUNNING", role, True, False))
+            self.assertEqual(sorted(self.kicks), ["backup", "logs"])  # the log tail and the backup marker, as on any stop
+            self.assertEqual(json.loads(self.api.meta("mc-config")), SECOND)   # every other key stays as it is
+            self.assertEqual([i["key"] for i in self.api.inst["metadata"]["items"]].count("mc-stop"), 1)
+            self.assertEqual(self.signed, [])
+        self.assertEqual((self.main.STOP_KEY, agent.STOP_KEY), ("mc-stop", "mc-stop"))
+        self.assertEqual((self.main.STOP_WINDOW, agent.STOP_FRESH, self.main.STOP_GIVE_UP), (300, 300, 45))
+
+    def test_a_friend_may_not_stop_and_nothing_is_asked(self):
+        self.up()
+        code, out = self.post("/api/stop", "friend")
+        self.assertEqual(code, 403)
+        self.assertNotIn("stopping", out)
+        self.assertIsNone(self.api.meta("mc-stop"))
+        self.assertFalse(any(c[1] in ("/stop", "/setMetadata") for c in self.api.calls))
+        self.assertEqual(self.kicks, [])
+
+    def test_no_key_no_stop(self):
+        self.up()
+        for key in (None, "wrong"):
+            out, code, _ = self.request("POST", "/api/stop", "owner", key)
+            self.assertEqual((code, json.loads(out)), (404, NOT_FOUND))
+        self.assertIsNone(self.api.meta("mc-stop"))
+        self.assertEqual(self.api.calls, [])
+
+    def test_pressing_again_soon_after_changes_nothing(self):
+        self.up()
+        self.assertTrue(self.post("/api/stop", "owner")[1]["stopping"])
+        first = self.api.meta("mc-stop")
+        for role in self.STAFF * 3:
+            code, out = self.post("/api/stop", role)
+            self.assertEqual((code, out["stopping"], out["message"]), (200, True, self.ASKED))
+        self.assertEqual((self.api.meta("mc-stop"), self.api.wrote("mc-stop")), (first, 1))
+        self.assertFalse(self.stopped_directly())
+        for ago in (1, 20, 40):                                       # still inside the 45 seconds
+            self.up(stop_ago=ago)
+            code, out = self.post("/api/stop", "owner")
+            self.assertEqual((code, out.get("stopping")), (200, True), ago)
+            self.assertEqual(self.api.wrote("mc-stop"), 0, ago)
+            self.assertEqual(json.loads(self.api.meta("mc-stop"))["at"], self.now - ago)
+            self.assertFalse(self.stopped_directly())
+
+    def test_an_agent_that_did_not_act_is_not_waited_for_twice(self):
+        for ago in (50, 100, 290):                                    # asked, and the server is still not down
+            for role in self.STAFF:
+                self.up(stop_ago=ago)
+                code, out = self.post("/api/stop", role)
+                self.assertEqual((code, out["message"]), (200, self.DIRECT), ago)
+                self.assertNotIn("stopping", out)
+                self.assertTrue(self.stopped_directly(), ago)         # the VM itself, as Stop always did
+                self.assertEqual(self.api.wrote("mc-stop"), 0)
+                self.assertEqual(out["status"], "STOPPING")
+                self.assertEqual(sorted(self.kicks), ["backup", "logs"])
+
+    def test_an_old_or_broken_request_is_replaced_by_a_new_one(self):
+        for ago in (301, 3600, 10**6, -50, -5000):                    # long ago, or dated ahead of the clock
+            self.up(stop_ago=ago)
+            code, out = self.post("/api/stop", "owner")
+            self.assertEqual((code, out.get("stopping")), (200, True), ago)
+            self.assertEqual(self.api.wrote("mc-stop"), 1, ago)
+            self.assertAlmostEqual(json.loads(self.api.meta("mc-stop"))["at"], time.time(), delta=5)
+            self.assertFalse(self.stopped_directly())
+        for raw in ("", "x", "[]", "null", '{"v":2,"at":99999999999}', '{"v":1,"at":"soon"}', '{"v":1,"at":-5}',
+                    '{"v":1}', '{"v":1,"at":true}', "{" * 5000):
+            self.up()
+            self.api.inst["metadata"]["items"].append({"key": "mc-stop", "value": raw})
+            code, out = self.post("/api/stop", "owner")
+            self.assertEqual((code, out.get("stopping")), (200, True), raw)
+            self.assertEqual(json.loads(self.api.meta("mc-stop"))["v"], 1)
+            self.assertEqual([i["key"] for i in self.api.inst["metadata"]["items"]].count("mc-stop"), 1)
+            self.assertFalse(self.stopped_directly())
+
+    def test_without_the_map_the_vm_is_stopped_as_before(self):
+        for env in ({"EXPORT_BUCKET": ""}, {"PAGE_SA": ""}):
+            for role in self.STAFF:
+                self.up(env=env)
+                code, out = self.post("/api/stop", role)
+                self.assertEqual((code, out["message"]), (200, self.DIRECT))
+                self.assertNotIn("stopping", out)
+                self.assertTrue(self.stopped_directly())
+                self.assertIsNone(self.api.meta("mc-stop"))
+                self.assertEqual(self.api.wrote("mc-stop"), 0)
+
+    def test_without_a_fresh_report_the_vm_is_stopped_as_before(self):
+        def direct(why):
+            code, out = self.post("/api/stop", "owner")
+            self.assertEqual((code, out["message"]), (200, self.DIRECT), why)
+            self.assertNotIn("stopping", out)
+            self.assertTrue(self.stopped_directly(), why)
+            self.assertIsNone(self.api.meta("mc-stop"), why)
+        self.up()
+        self.api.guest = None                                         # the agent has said nothing (still booting, or broken)
+        direct("no report")
+        self.up(at=time.time() - 300 - 5)                             # it stopped reporting
+        self.assertEqual(self.main.STATE_FRESH, 300)
+        direct("stale")
+        self.up(at=time.time() - 30)                                  # a report from before this boot
+        self.api.inst["lastStartTimestamp"] = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 5))
+        direct("before this boot")
+        self.up()
+        self.api.guest = "not json"
+        direct("unreadable")
+
+    def test_a_server_that_is_already_down_is_not_asked_to_stop(self):
+        for guest in ({"down": True}, {"down": True, "map": {"state": "drawing", "at": 5}},
+                      {"down": True, "map": {"state": "done", "at": 5}}):
+            self.up(**guest)                                          # resting: Stop means "switch it off now"
+            code, out = self.post("/api/stop", "owner")
+            self.assertEqual((code, out["message"]), (200, self.DIRECT), guest)
+            self.assertTrue(self.stopped_directly())
+            self.assertIsNone(self.api.meta("mc-stop"))
+
+    def test_a_vm_that_is_off_or_on_its_way_is_as_before(self):
+        for status in ("TERMINATED", "STOPPING"):
+            self.up(status=status)
+            code, out = self.post("/api/stop", "owner")
+            self.assertEqual((code, out["message"]), (200, "Already stopped."), status)
+            self.assertEqual([c for c in self.api.calls if c[1] in ("/stop", "/setMetadata")], [])
+            self.assertEqual(self.kicks, [])
+        for status in ("PROVISIONING", "STAGING"):                    # no agent to ask yet
+            self.up(status=status)
+            code, out = self.post("/api/stop", "owner")
+            self.assertEqual((code, out["message"]), (200, self.DIRECT), status)
+            self.assertTrue(self.stopped_directly())
+            self.assertIsNone(self.api.meta("mc-stop"))
+            self.assertFalse(any("getGuestAttributes" in c[1] for c in self.api.calls))
+
+    def test_start_then_stop_again_within_the_five_minutes(self):
+        """Stop, Start a minute later (the server comes back), Stop again: what the page does now."""
+        self.up(stop_ago=120, wake_ago=60)
+        code, out = self.post("/api/stop", "owner")
+        self.assertEqual(code, 200)
+        # (review) The earlier request was answered by that Start: this press is a new one, asked of
+        # the agent like any other (it used to be taken for a request the agent had ignored).
+        self.assertTrue(out.get("stopping"))
+        self.assertFalse(self.stopped_directly())
+        self.assertEqual(self.api.wrote("mc-stop"), 1)
+
+    def test_when_the_agent_cannot_be_asked_the_vm_is_stopped(self):
+        # (review) A failed metadata write must not leave Stop doing nothing.
+        self.up()
+        real = self.main.set_metadata_key
+
+        def fail(inst, key, value):
+            if key == "mc-stop":
+                raise RuntimeError("setMetadata refused")
+            return real(inst, key, value)
+        self.main.set_metadata_key = fail
+        code, out = self.post("/api/stop", "owner")
+        self.assertEqual(code, 200)
+        self.assertTrue(self.stopped_directly())
+
+    def test_only_the_pages_own_keys_can_be_written(self):
+        self.up()
+        inst = self.main.get_instance()
+        with self.assertRaises(AssertionError):
+            self.main.set_metadata_key(inst, "startup-script", "x")
+        with self.assertRaises(AssertionError):
+            self.main.set_metadata_key(inst, "mc-map-live", "x")      # terraform's, never the page's
+        self.main.set_metadata_key(inst, self.main.STOP_KEY, '{"v":1,"at":5}')
+        self.assertEqual(self.api.meta("mc-stop"), '{"v":1,"at":5}')
+
+    def test_only_stop_server_writes_the_request(self):
+        with open(os.path.join(FUNCTIONS, "main.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertEqual(src.count("set_metadata_key(inst, STOP_KEY"), 1)   # not the budget stop, nor any other way down
+        body = src[src.index("def budget_stop("):]
+        self.assertNotIn("STOP_KEY", body[:body.index("\ndef ", 10)])
+
+    # -- what the status says meanwhile --
+
+    def halting(self, role="friend"):
+        return self.get("/api/status", role)[1]["halting"]
+
+    def test_halting_while_the_agent_is_stopping_the_server(self):
+        self.up()
+        self.assertIs(self.halting(), False)                          # nobody asked
+        self.up(stop_ago=10)
+        self.assertEqual([self.halting(role) for role in ROLES], [True, True, True])   # the same for everyone
+        self.up(stop_ago=10, wake_ago=3600)                           # an old Start changes nothing
+        self.assertIs(self.halting(), True)
+        self.up(stop_ago=290)
+        self.assertIs(self.halting(), True)
+
+    def test_not_halting(self):
+        for why, kw in (("the request is too old", {"stop_ago": 301}), ("dated ahead of the clock", {"stop_ago": -50}),
+                        ("Start was pressed after it", {"stop_ago": 60, "wake_ago": 30}),
+                        ("Start in the same second", {"stop_ago": 60, "wake_ago": 60}),
+                        ("the server is down already", {"stop_ago": 10, "down": True}),
+                        ("the report is stale", {"stop_ago": 10, "at": time.time() - 305}),
+                        ("the VM is off", {"stop_ago": 10, "status": "TERMINATED"}),
+                        ("the VM is stopping", {"stop_ago": 10, "status": "STOPPING"})):
+            self.up(**kw)
+            self.assertIs(self.halting(), False, why)
+        self.up(stop_ago=10)
+        self.api.guest = None
+        self.assertIs(self.halting(), False)
+        for raw in ("", "x", "[]", '{"v":2,"at":%d}' % int(time.time()), '{"v":1,"at":"now"}'):
+            self.up()
+            self.api.inst["metadata"]["items"].append({"key": "mc-stop", "value": raw})
+            self.assertIs(self.halting(), False, raw)
+
+    def test_the_page_says_saving_while_halting(self):
+        with open(os.path.join(FUNCTIONS, "static", "app.js"), encoding="utf-8") as f:
+            app = f.read()
+        line = 'if (st.halting) return ["SAVING", "Saving the world. The map is drawn before the server switches off.", "stopping"];'
+        self.assertIn(line, app)
+        running = app[app.index('if (s === "RUNNING") {'):]
+        self.assertLess(running.index(line), running.index("READY") if "READY" in running else len(running))   # before anything else is said
+
+
+class LiveSettings(unittest.TestCase):
+    """terraform: how often, the most players, and the two metadata keys."""
+
+    def read(self, name):
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            return f.read()
+
+    def variable(self, name):
+        tf = self.read("variables.tf")
+        start = tf.index(f'variable "{name}" {{')
+        return tf[start:tf.index("\nvariable ", start + 1)]
+
+    def test_minutes_between_updates(self):
+        v = self.variable("map_live_minutes")
+        self.assertRegex(v, r"type\s+= number")
+        self.assertRegex(v, r"default\s+= 5\n")
+        self.assertIn("var.map_live_minutes == 0 || (var.map_live_minutes >= 2 && var.map_live_minutes <= 60 "
+                      "&& floor(var.map_live_minutes) == var.map_live_minutes)", v)
+        self.assertIn("0 = only when the server stops", v)
+
+    def test_the_most_players_for_a_pass(self):
+        v = self.variable("map_live_max_players")
+        self.assertRegex(v, r"type\s+= number")
+        self.assertRegex(v, r"default\s+= 8\n")
+        self.assertIn("var.map_live_max_players >= 1 && var.map_live_max_players <= 100 "
+                      "&& floor(var.map_live_max_players) == var.map_live_max_players", v)
+
+    def test_the_vm_is_told_and_the_agent_reads_it(self):
+        agent, vm = load_agent(), self.read("vm.tf")
+        self.assertIn("mc-map-live = jsonencode({ v = 1, minutes = var.map_live_minutes, max_players = var.map_live_max_players })", vm)
+        self.assertEqual(agent.MAP_LIVE_KEY, "mc-map-live")
+        # What jsonencode writes for the defaults, the smallest and the largest values, and for off.
+        for minutes, most, want in ((5, 8, (5, 8)), (2, 1, (2, 1)), (60, 100, (60, 100)), (0, 8, (0, 0))):
+            self.assertEqual(agent.parse_live('{"max_players":%d,"minutes":%d,"v":1}' % (most, minutes)), want)
+
+    def test_an_apply_never_wipes_a_stop_request_and_owns_the_live_setting(self):
+        vm = self.read("vm.tf")
+        line = next(ln for ln in vm.splitlines() if "ignore_changes" in ln and "mc-config" in ln)
+        for key in ("mc-config", "mc-export", "mc-roles", "mc-map", "mc-wake", "mc-stop", "mc-waypoints"):
+            self.assertIn(f'metadata["{key}"]', line, key)
+        self.assertNotIn('metadata["mc-map-live"]', line)             # terraform's own: a changed variable reaches the VM
+
+    def test_the_page_is_told_how_often(self):
+        self.assertRegex(self.read("page.tf"), r"MAP_LIVE_MINUTES\s+= tostring\(var\.map_live_minutes\)")
+        main = load_main(MAP_LIVE_MINUTES="5")                        # tostring(5)
+        self.addCleanup(lambda: os.environ.pop("MAP_LIVE_MINUTES", None))
+        self.assertEqual(main.MAP_LIVE_MINUTES, 5)
+
 
 class NoSeed(PageBase):
     """Stage 1 of the map never reads, stores or sends a world's seed."""

@@ -235,10 +235,37 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("mapStamp(0, 8200, true)"), "")
         self.assertIn("isn't set up", run("mapEmptyText('off', null, 'over', false)"))
         self.assertIn("being drawn now", run("mapEmptyText('none', 'drawing', 'over', false)"))
-        self.assertIn("goes back to sleep", run("mapEmptyText('none', null, 'over', false)"))
+        # No map yet: when the first one appears, in so many words (below: test_no_map_yet_says_when).
+        self.assertEqual(run("mapEmptyText('none', null, 'over', false)"),
+                         "No map yet. It is drawn each time the server stops, by itself or with Stop server.")
         self.assertEqual(run("mapEmptyText('', null, 'end', false)"), "Nobody has been to the End yet.")
         self.assertEqual(run("mapEmptyText('', null, 'nether', false)"), "Nobody has been to the Nether yet.")
         self.assertEqual(run("mapEmptyText('', null, 'over', true)"), "")
+
+    def test_no_map_yet_says_when_the_first_one_appears(self):
+        live = lambda n: ("No map yet. The first one appears about 5 to 10 minutes after someone joins the server, "
+                          "then it updates every %s while the server is on." % n)
+        stops = "No map yet. It is drawn each time the server stops, by itself or with Stop server."
+        self.assertEqual(run("mapEmptyText('none', null, 'over', false, 5)"), live("5 minutes"))
+        self.assertEqual(run("[2, 3, 10, 60].map((n) => mapEmptyText('none', null, 'over', false, n))"),
+                         [live("2 minutes"), live("3 minutes"), live("10 minutes"), live("60 minutes")])
+        self.assertEqual(run("mapEmptyText('none', null, 'over', false, 1)"), live("minute"))
+        # Updates switched off (or a status that does not say): the map comes when the server stops.
+        self.assertEqual(run("[0, undefined, null, -5, NaN, '', false].map((n) => mapEmptyText('none', null, 'over', false, n))"), [stops] * 7)
+        # The finished states of the last job are not "being drawn": the same words as with no job.
+        self.assertEqual(run("['done', 'kept', 'failed', 'stopped', '', undefined].map((j) => mapEmptyText('none', j, 'end', true, 5))"),
+                         [live("5 minutes")] * 6)
+        # While the full pass is at work, that is what is said, whatever the setting.
+        self.assertEqual(run("['drawing', 'uploading'].map((j) => mapEmptyText('none', j, 'over', false, 5))"),
+                         ["The first map is being drawn now. Give it a few minutes."] * 2)
+        # The setting changes nothing else.
+        self.assertEqual(run("mapEmptyText('off', null, 'over', false, 5)"), "The map isn't set up on this server.")
+        self.assertEqual(run("mapEmptyText('error', null, 'over', false, 5)"), "The map couldn't be loaded. Try again in a minute.")
+        self.assertEqual(run("mapEmptyText('', null, 'nether', false, 5)"), "Nobody has been to the Nether yet.")
+        self.assertEqual(run("mapEmptyText('', null, 'over', true, 5)"), "")
+        self.assertNotIn("goes back to sleep", read("maptools.js"))   # a manual Stop draws the map too now
+        # Nothing but a number of minutes from the status reaches the words.
+        self.assertEqual(run("mapEmptyText('none', null, 'over', false, 5)").count("5"), 2)
 
 
 # The answer of GET /api/map/waypoints (the contract at the top of functions/waypoints.py); invented.
@@ -572,6 +599,33 @@ class Screen(unittest.TestCase):
         url = re.search(r'url: "(/api/map/tile\?[^"]*)"', self.js).group(1)
         self.assertNotIn("k=", url)
         self.assertNotIn("KEY", self.js.replace('{ "X-Key": KEY }', ""))   # the key goes nowhere else
+
+    def test_the_screen_follows_the_map_while_the_server_runs(self):
+        # The status carries the map's version; when it moves, the details are asked for again
+        # (GET /api/map), with no reload of the page.
+        self.assertIn('sig = st.world + "|" + job + "|" + ((st.map && st.map.v) || 0);', self.js)
+        self.assertIn("if (sig !== shownFor || Date.now() - loadedAt > 60000) { shownFor = sig; load(); }", self.js)
+        self.assertNotIn("location.reload", self.js)
+        # The empty-state words are told how often the map is updated.
+        self.assertIn('mapEmptyText(map ? "" : why, st && st.map && st.map.job, dim, has, st && st.map && st.map.live)', self.js)
+
+    def test_a_tiles_old_picture_stays_until_the_new_one_has_loaded(self):
+        # A tile is kept under its place and version; `shown` remembers the picture last loaded for each place.
+        self.assertIn("const shown = new Map();", self.js)
+        self.assertIn('const base = world + "/" + dim + "/" + level + "/" + x + "_" + z, key = base + "/" + ver;', self.js)
+        self.assertIn('t = { bmp: null, state: "wait", base, url: "/api/map/tile?d=" + dim + "&l=" + level + "&x=" + x + "&z=" + z + "&v=" + ver };', self.js)
+        self.assertIn('.then((bmp) => { t.bmp = bmp; t.state = "ok"; shown.set(t.base, t); draw(); })', self.js)
+        # Painting: the new version if it has arrived, else the one that was there.
+        self.assertIn("const had = t && !t.bmp ? shown.get(t.base) : null, b = t && t.bmp ? t.bmp : had && had.bmp;", self.js)
+        self.assertIn("if (had) had.used = Date.now();", self.js)     # still on screen: not thrown out as unused
+        self.assertIn("if (!b) continue;", self.js)
+        self.assertIn("lg.drawImage(b, x0, z0,", self.js)
+        self.assertNotIn("lg.drawImage(t.bmp", self.js)
+        # A picture that is thrown out, or belongs to another world, is not kept in `shown`.
+        self.assertIn("tiles.delete(k); if (shown.get(t.base) === t) shown.delete(t.base);", self.js)
+        self.assertIn("tiles.clear(); shown.clear();", self.js)
+        # The version in the address is what makes a changed tile a new request (and an unchanged one none).
+        self.assertEqual(self.js.count('"&v=" + ver'), 1)
 
     def test_no_seed_anywhere(self):
         for src in (self.js, self.tools, self.screen):

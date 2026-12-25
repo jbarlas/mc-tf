@@ -28,6 +28,7 @@
   let view = null;                                             // the shared pan and zoom (mapview.js), wired below
   let origin = null, chose = false, point = null, target = null, hover = null;
   let W = 0, H = 0, dpr = 1, queued = false;
+  const shown = new Map();                                     // a tile's place -> the version of it last loaded
   const tiles = new Map(), waiting = [];                       // key -> {bmp, state}
   const land = document.createElement("canvas"), lg = land.getContext("2d");   // the explored land of this frame
   const fogs = {};                                             // dimension -> the fog pattern
@@ -186,10 +187,10 @@
   function tile(level, x, z) {
     const ver = map.dims[dim].tiles[String(level)][x + "_" + z];
     if (ver === undefined) return null;
-    const key = world + "/" + dim + "/" + level + "/" + x + "_" + z + "/" + ver;
+    const base = world + "/" + dim + "/" + level + "/" + x + "_" + z, key = base + "/" + ver;
     let t = tiles.get(key);
     if (!t) {
-      t = { bmp: null, state: "wait", url: "/api/map/tile?d=" + dim + "&l=" + level + "&x=" + x + "&z=" + z + "&v=" + ver };
+      t = { bmp: null, state: "wait", base, url: "/api/map/tile?d=" + dim + "&l=" + level + "&x=" + x + "&z=" + z + "&v=" + ver };
       tiles.set(key, t); waiting.push(t); pump();
     }
     t.used = Date.now();
@@ -202,13 +203,13 @@
       fetch(t.url, { headers: { "X-Key": KEY } })
         .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.blob(); })
         .then((b) => createImageBitmap(b))
-        .then((bmp) => { t.bmp = bmp; t.state = "ok"; draw(); })
+        .then((bmp) => { t.bmp = bmp; t.state = "ok"; shown.set(t.base, t); draw(); })
         .catch(() => { t.state = "bad"; t.retry = Date.now() + 20000; })
         .finally(() => { fetching--; pump(); });
     }
     if (tiles.size > 400) {              // keep what was drawn most recently
       Array.from(tiles.entries()).sort((a, b) => (a[1].used || 0) - (b[1].used || 0)).slice(0, tiles.size - 300).forEach(([k, t]) => {
-        if (t.state === "ok" || t.state === "bad") { if (t.bmp && t.bmp.close) t.bmp.close(); tiles.delete(k); }
+        if (t.state === "ok" || t.state === "bad") { if (t.bmp && t.bmp.close) t.bmp.close(); tiles.delete(k); if (shown.get(t.base) === t) shown.delete(t.base); }
       });
     }
   }
@@ -231,7 +232,7 @@
     if (land.width !== canvas.width || land.height !== canvas.height) { land.width = canvas.width; land.height = canvas.height; }
     lg.setTransform(dpr, 0, 0, dpr, 0, 0); lg.imageSmoothingEnabled = false; lg.clearRect(0, 0, W, H);
     const has = !!(map && map.dims[dim]);
-    const empty = mapEmptyText(map ? "" : why, st && st.map && st.map.job, dim, has);
+    const empty = mapEmptyText(map ? "" : why, st && st.map && st.map.job, dim, has, st && st.map && st.map.live);
     setText($("mmEmpty"), empty); setCls($("mmEmpty"), "hide", !empty);
     if (has && on.has("terrain")) {
       const level = mapLevel(s, map.levels);
@@ -243,9 +244,12 @@
         for (let tz = v.z0; tz <= v.z1; tz++) for (let tx = v.x0; tx <= v.x1; tx++) {
           const t = tile(l, tx, tz);
           if (t && t.state === "bad" && Date.now() > t.retry) { t.state = "wait"; waiting.push(t); pump(); }
-          if (!t || !t.bmp) continue;
+          // A tile whose new version is still on its way: the one that was there stays until it arrives.
+          const had = t && !t.bmp ? shown.get(t.base) : null, b = t && t.bmp ? t.bmp : had && had.bmp;
+          if (had) had.used = Date.now();
+          if (!b) continue;
           const x0 = sx(tx * v.size), z0 = sz(tz * v.size);
-          lg.drawImage(t.bmp, x0, z0, sx((tx + 1) * v.size) - x0, sz((tz + 1) * v.size) - z0);
+          lg.drawImage(b, x0, z0, sx((tx + 1) * v.size) - x0, sz((tz + 1) * v.size) - z0);
         }
       }
       // One picture of the land, with a soft dark edge where it meets the fog.
@@ -525,7 +529,7 @@
     if (loading) { again = true; return; } loading = true;
     try {
       const a = await call("GET", "/api/map");
-      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff = new Set(); over = null; wpAdd = false; world = a.world; }
+      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff = new Set(); over = null; wpAdd = false; world = a.world; }
       map = a.map; why = a.why || ""; loadedAt = Date.now();
       if (map && !map.dims[dim]) dim = MAP_DIMS.find((d) => map.dims[d]) || "over";
       if (!placed[dim]) setDim(dim); else { paintDims(); paintMenu(); draw(); }
@@ -545,7 +549,8 @@
   // minute gone by) means the details are worth asking for again.
   document.addEventListener("mcstatus", () => {
     if (!isOpen() || !st) return;
-    const job = (st.map && st.map.job) || "", sig = st.world + "|" + job;
+    // v moves when the VM has uploaded new tiles (every few minutes while people play).
+    const job = (st.map && st.map.job) || "", sig = st.world + "|" + job + "|" + ((st.map && st.map.v) || 0);
     if (sig !== shownFor || Date.now() - loadedAt > 60000) { shownFor = sig; load(); }
     follow(); paintMenu(); draw();
   });

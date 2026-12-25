@@ -143,10 +143,13 @@ function mapMarkers(map, dim, on, players, waypoints) {
   return out;
 }
 // Why there is nothing to show, in the visitor's words.
-function mapEmptyText(why, job, dim, hasDim) {
+// `live`: minutes between updates while the server runs (0: the map is drawn only when it stops).
+function mapEmptyText(why, job, dim, hasDim, live) {
   if (why === "off") return "The map isn't set up on this server.";
   if (why === "none") return job === "drawing" || job === "uploading" ? "The first map is being drawn now. Give it a few minutes."
-    : "No map yet. It is drawn each time the server goes back to sleep by itself.";
+    : live > 0 ? "No map yet. The first one appears about 5 to 10 minutes after someone joins the server, then it updates every "
+      + (live === 1 ? "minute" : live + " minutes") + " while the server is on."
+    : "No map yet. It is drawn each time the server stops, by itself or with Stop server.";
   if (why === "error") return "The map couldn't be loaded. Try again in a minute.";
   if (!hasDim) return "Nobody has been to " + (dim === "end" ? "the End" : "the " + MAP_DIM_NAME[dim]) + " yet.";
   return "";
