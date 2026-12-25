@@ -286,6 +286,8 @@ in Terraform's output.
 | `friends_can_switch_worlds` | `false` | friends may switch between existing worlds |
 | `show_online_names_to_friends` | `true` | `false`: friends see only how many are online |
 | `show_positions_to_friends` | `false` | `true`: friends also see where online players are on the [world map](ARCHITECTURE.md#world-map) (needs names shown too) |
+| `map_live_minutes` | `5` | How often the [world map](ARCHITECTURE.md#world-map) is brought up to date while the server runs (changed parts only). `0`: only when the server stops. Otherwise 2 to 60 |
+| `map_live_max_players` | `8` | No map update while more players than this are online (the server keeps the whole machine) |
 | `start_token` | `""` (generated) | your own secret for the start link, at least 24 characters. Sensitive. Usually left empty |
 
 **Server and VM**

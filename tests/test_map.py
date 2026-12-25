@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from unittest import mock
 
 import mapworld
 from helpers import HAVE_NUMPY, ROOT, load_map
@@ -292,7 +293,7 @@ class Regions(unittest.TestCase):
             self.assertIsNone(self.m.draw_region(buf, "over", self.m.Palette(), {}))
 
     def test_bad_header_offsets_are_skipped(self):
-        buf = bytearray(mapworld.region({(x, 0): self.good for x in range(5)}))
+        buf = bytearray(mapworld.region({(x, 0): mapworld.chunk(x, 0, mapworld.grass) for x in range(5)}))
         set_header(buf, 0, 0, 0, 1)                                 # points into the header itself
         set_header(buf, 1, 0, 1, 1)
         set_header(buf, 2, 0, 500000, 1)                            # far past the end of the file
@@ -1050,14 +1051,16 @@ class TimeLimit(World):
         self.assertEqual([k for k in all_files(self.out) if k.endswith(".png")], [])
 
     def test_the_rest_is_picked_up_by_the_next_run(self):
-        first = os.path.join(self.out, "over", "0", "0_0.png")      # time for one region, then no more:
+        # Time for one region, then no more. The first is the one nearest the world spawn (8, -24):
+        # region -1,-1 begins 8 blocks from it, region 0,0 24 blocks.
+        first = os.path.join(self.out, "over", "0", "-1_-1.png")
         self.m.time = Clock(lambda n: 1000 if os.path.exists(first) else 0)   # the clock jumps once its tile is written
         s = self.render(seconds=10)
         self.assertEqual((s["drawn"], s["left"]), (1, 4))
         doc = self.json("map.json")
         self.assertEqual(doc["left"], 4)
-        self.assertEqual(sorted(doc["dims"]["over"]["tiles"]["0"]), ["0_0"])     # nearest the middle first
-        self.assertEqual(sorted(doc["dims"]["over"]["tiles"]["3"]), ["0_0"])     # and its zoomed-out tiles
+        self.assertEqual(sorted(doc["dims"]["over"]["tiles"]["0"]), ["-1_-1"])   # nearest the spawn first
+        self.assertEqual(sorted(doc["dims"]["over"]["tiles"]["3"]), ["-1_-1"])   # and its zoomed-out tiles
         self.assertEqual(doc["dims"]["nether"]["tiles"]["0"], {})
         self.m.time = time
         s = self.render()
@@ -1079,6 +1082,545 @@ class TimeLimit(World):
             s = self.render(seconds=seconds)
             self.assertEqual(s["left"], 0)
             self.assertEqual(sorted(self.json("map.json")["dims"]), ["end", "nether", "over"])
+
+
+LIVE = {"settle": 0, "regions": 24, "bytes": 64_000_000}
+
+
+@NEEDS_NUMPY
+class Live(World):
+    """A pass beside the running game (render(..., live={...})): the game is writing these files."""
+
+    def setUp(self):
+        super().setUp()
+        for root, _, names in os.walk(self.data):                   # the save was last written a while ago
+            for n in names:
+                self.age(os.path.join(root, n), 100)
+
+    watch = Incremental.watch                                       # what is read and drawn, counted
+
+    def age(self, path, seconds):
+        """Set a file's time to `seconds` ago (a negative number: ahead of the clock)."""
+        t = time.time() - seconds
+        os.utime(path, (t, t))
+
+    def live(self, out=None, **kw):
+        return self.m.render(self.data, "world", out or self.out, log=quiet, live=dict(LIVE, **kw))
+
+    def region(self, name="r.-1.-1.mca", dim=""):
+        return os.path.join(self.world, dim, "region", name)
+
+    def tear(self, path, x, z):
+        """Spoil one chunk's stored bytes, as a file caught half written has them."""
+        with open(path, "rb") as f:
+            buf = bytearray(f.read())
+        off = chunk_offset(buf, x, z)
+        self.assertGreaterEqual(off, 8192)
+        buf[off + 5:off + 25] = b"\xff" * 20
+        mapworld.write(path, bytes(buf))
+
+    def state(self, out=None):
+        with open(os.path.join(out or self.out, "state.json"), "rb") as f:
+            return json.loads(f.read())
+
+    def over(self):
+        return self.json("map.json")["dims"]["over"]["tiles"]["0"]
+
+    # -- the same map as the full pass, when nothing is in the way --
+
+    def test_a_quiet_world_is_drawn_as_the_full_pass_draws_it(self):
+        s = self.live()
+        self.assertEqual((s["drawn"], s["chunks"], s["left"], s["bad"], s["torn"], s["read"]), (4, 5, 0, 0, 0, 5))
+        self.assertEqual(sorted(s), ["bad", "chunks", "drawn", "left", "read", "seconds", "slow", "torn", "unread"])
+        self.assertTrue(all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in s.values()))   # numbers only
+        full = os.path.join(self.tmp.name, "full")
+        f = self.m.render(self.data, "world", full, log=quiet)
+        self.assertEqual(sorted(f), ["bad", "chunks", "drawn", "left", "seconds", "slow", "unread"])   # no "torn", no "read"
+        a, b = all_files(self.out), all_files(full)
+        self.assertEqual(sorted(a), sorted(b))
+        self.assertEqual({k: v for k, v in a.items() if k.endswith(".png")}, {k: v for k, v in b.items() if k.endswith(".png")})
+        self.assertEqual(json.loads(a["map.json"])["dims"], json.loads(b["map.json"])["dims"])
+        self.assertEqual(dict(json.loads(a["markers.json"]), at=0), dict(json.loads(b["markers.json"]), at=0))
+        self.assertEqual(json.loads(a["state.json"]), json.loads(b["state.json"]))
+
+    def test_nothing_changed_nothing_read(self):
+        self.live()
+        files = all_files(self.out)
+        seen = self.watch()
+        s = self.live()
+        self.assertEqual((s["drawn"], s["read"], s["left"], s["torn"], s["chunks"]), (0, 0, 0, 0, 0))
+        self.assertEqual((seen["read"], seen["draw"]), ([], 0))      # not even the region with nothing to draw
+        self.assertEqual({k: v for k, v in all_files(self.out).items() if k.endswith(".png")},
+                         {k: v for k, v in files.items() if k.endswith(".png")})
+
+    def test_a_live_pass_and_a_full_pass_carry_on_from_each_other(self):
+        self.render()                                                # the full pass at the end of a session ...
+        s = self.live()                                              # ... and the next session's first live pass
+        self.assertEqual((s["drawn"], s["read"]), (0, 0))
+        path = self.region()
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, lambda x, z: (63, "minecraft:stone"))}))
+        self.age(path, 50)
+        s = self.live()
+        self.assertEqual((s["drawn"], s["read"], s["chunks"], s["torn"]), (1, 1, 1, 0))
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500]), (125, 125, 125, 255))
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"]), (0, 0))            # the full pass has nothing left to do
+
+    # -- a file the game may still be writing --
+
+    def test_a_file_changed_just_now_is_left_for_the_next_pass(self):
+        path = self.region("r.0.0.mca")
+        os.utime(path)                                               # written this very second
+        seen = self.watch()
+        s = self.live(settle=15)
+        self.assertEqual((s["drawn"], s["left"], s["read"], s["torn"]), (3, 1, 4, 0))
+        self.assertNotIn(os.path.relpath(path, self.data), seen["read"])          # not opened at all
+        self.assertEqual(sorted(self.over()), ["-1_-1"])
+        self.assertNotIn("0_0", self.state()["over"])                # not marked: it is looked at again
+        self.assertEqual(self.json("map.json")["left"], 1)
+        self.age(path, 9)                                            # still inside the fifteen seconds
+        s = self.live(settle=15)
+        self.assertEqual((s["drawn"], s["left"], s["read"]), (0, 1, 0))
+        self.age(path, 21)                                           # left alone long enough
+        s = self.live(settle=15)
+        self.assertEqual((s["drawn"], s["left"], s["read"]), (1, 0, 1))
+        self.assertEqual(sorted(self.over()), ["-1_-1", "0_0"])
+        self.assertIn("0_0", self.state()["over"])
+        self.assertEqual(self.live(settle=15)["read"], 0)
+
+    def test_every_file_still_warm_means_an_empty_but_whole_index(self):
+        for root, _, names in os.walk(self.data):
+            for n in names:
+                os.utime(os.path.join(root, n))
+        s = self.live(settle=15)
+        self.assertEqual((s["drawn"], s["left"], s["read"]), (0, 5, 0))
+        doc = self.json("map.json")
+        self.assertEqual((doc["v"], doc["left"]), (1, 5))
+        self.assertEqual(doc["dims"]["over"]["tiles"], {"0": {}, "1": {}, "2": {}, "3": {}})
+        self.assertEqual([k for k in all_files(self.out) if k.endswith(".png")], [])
+
+    def test_a_file_dated_ahead_of_the_clock_is_left_too(self):
+        path = self.region("r.0.0.mca")
+        self.age(path, -3600)
+        s = self.live(settle=15)
+        self.assertEqual((s["drawn"], s["left"]), (3, 1))
+        self.assertNotIn("0_0", self.over())
+        self.assertEqual(self.render()["drawn"], 1)                  # the full pass draws it whatever its date
+
+    def test_the_full_pass_waits_for_nothing(self):
+        for root, _, names in os.walk(self.data):
+            for n in names:
+                os.utime(os.path.join(root, n))
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"]), (4, 0))
+
+    # -- so many region files in one pass, and none too large --
+
+    def test_a_chunk_in_another_chunks_place_is_a_bad_chunk(self):
+        # (review) A file read while the game rewrites it can hand over another chunk's bytes, whole
+        # and valid, in this place: it is not drawn there, and the read counts as a doubtful one.
+        m, stats = self.m, {}
+        here = mapworld.chunk(2, 3, mapworld.grass)
+        self.assertIsNotNone(m.draw_region(mapworld.region({(2, 3): here}), "over", m.Palette(), stats))
+        self.assertEqual((stats["chunks"], stats.get("bad", 0)), (1, 0))
+        self.assertIsNotNone(m.draw_region(mapworld.region({(2, 3): mapworld.chunk(34, -29, mapworld.grass)}), "over", m.Palette(), {}))
+        for cx, cz in ((3, 3), (2, 4), (34 + 1, 3), (0, 0)):
+            stats = {}
+            self.assertIsNone(m.draw_region(mapworld.region({(2, 3): mapworld.chunk(cx, cz, mapworld.grass)}), "over", m.Palette(), stats))
+            self.assertEqual((stats["chunks"], stats["bad"]), (0, 1), (cx, cz))
+        stats = {}
+        img = m.draw_region(mapworld.region({(2, 3): here, (5, 5): mapworld.chunk(6, 5, mapworld.grass)}), "over", m.Palette(), stats)
+        self.assertEqual((stats["chunks"], stats["bad"]), (1, 1))
+        self.assertEqual(tuple(img[5 * 16 + 8, 5 * 16 + 8]), (0, 0, 0, 0))      # nothing drawn in the wrong place
+
+    def test_a_pass_reads_only_so_many_bytes_from_the_disk(self):
+        # (review) Besides the count of files: the size of all of them together.
+        sizes = sorted(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(self.world)
+                       if os.path.basename(dp) == "region" for f in fs if f.endswith(".mca"))
+        s = self.live(total=sizes[0] - 1)
+        self.assertEqual((s["read"], s["drawn"]), (0, 0))
+        self.assertEqual(s["left"], len(sizes))
+        s = self.live(total=sum(sizes))
+        self.assertEqual((s["read"], s["left"]), (len(sizes), 0))
+        self.m.idle_io()                                             # (never an error, whatever the machine)
+
+    def test_at_most_so_many_region_files_are_read_in_one_pass(self):
+        seen = self.watch()
+        want = [("world/region/r.-1.-1.mca", 1, 4, ["-1_-1"]),      # nearest the spawn
+                ("world/region/r.0.0.mca", 1, 3, ["-1_-1", "0_0"]),
+                ("world/region/r.5.5.mca", 0, 2, ["-1_-1", "0_0"]),  # nothing to draw in it: read once, and marked
+                ("world/DIM-1/region/r.0.0.mca", 1, 1, ["-1_-1", "0_0"]),
+                ("world/DIM1/region/r.0.0.mca", 1, 0, ["-1_-1", "0_0"])]
+        for i, (name, drawn, left, tiles) in enumerate(want):
+            seen["read"].clear()
+            s = self.live(regions=1)
+            self.assertEqual(seen["read"], [name.replace("/", os.sep)], i)
+            self.assertEqual((s["read"], s["drawn"], s["left"], s["torn"]), (1, drawn, left, 0), i)
+            self.assertEqual(sorted(self.over()), tiles, i)
+            self.assertEqual(self.json("map.json")["left"], left, i)
+        seen["read"].clear()
+        s = self.live(regions=1)
+        self.assertEqual((s["read"], s["drawn"], s["left"], seen["read"]), (0, 0, 0, []))
+        fresh = os.path.join(self.tmp.name, "fresh")                 # five small passes: the same map as one whole one
+        self.m.render(self.data, "world", fresh, log=quiet)
+        self.assertEqual({k: v for k, v in all_files(self.out).items() if k.endswith(".png")},
+                         {k: v for k, v in all_files(fresh).items() if k.endswith(".png")})
+
+    def test_a_cap_of_none_reads_nothing(self):
+        seen = self.watch()
+        s = self.live(regions=0)
+        self.assertEqual((s["read"], s["drawn"], s["left"], seen["read"]), (0, 0, 5, []))
+
+    def test_a_region_file_larger_than_the_limit_waits_for_the_full_pass(self):
+        path = self.region("r.0.0.mca")
+        size = os.path.getsize(path)
+        self.assertGreater(size, os.path.getsize(self.region()))    # the largest of them
+        seen = self.watch()
+        s = self.live(bytes=size - 1)
+        self.assertEqual((s["drawn"], s["left"], s["read"]), (3, 1, 4))
+        self.assertNotIn(os.path.relpath(path, self.data), seen["read"])
+        self.assertNotIn("0_0", self.over())
+        self.assertNotIn("0_0", self.state()["over"])
+        s = self.live(bytes=size - 1)                                # and again every pass: never read, never marked
+        self.assertEqual((s["drawn"], s["left"], s["read"]), (0, 1, 0))
+        s = self.live(bytes=size)                                    # exactly the limit is not over it
+        self.assertEqual((s["drawn"], s["left"], s["read"]), (1, 0, 1))
+        self.assertIn("0_0", self.over())
+
+    def test_the_full_pass_has_no_such_caps(self):
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"]), (4, 0))
+        self.assertNotIn("read", s)
+
+    # -- where people are comes first --
+
+    def far(self):
+        path = self.region("r.9.9.mca")
+        mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(288, 288, mapworld.grass)}))
+        self.age(path, 100)
+        return path
+
+    def test_the_region_a_player_stands_in_is_drawn_first(self):
+        self.far()
+        s = self.live(regions=1, near={"over": [(9 * 512 + 100, 9 * 512 + 7)]})
+        self.assertEqual((s["read"], s["drawn"]), (1, 1))
+        self.assertEqual(sorted(self.over()), ["9_9"])
+        self.assertEqual(sorted(self.state()["over"]), ["9_9"])
+        s = self.live(regions=1, near={"over": [(9 * 512 + 100, 9 * 512 + 7)]})   # then outwards from them and from the spawn
+        self.assertEqual(sorted(self.over()), ["-1_-1", "9_9"])
+
+    def test_without_players_the_spawn_region_is_first(self):
+        self.far()
+        for i, near in enumerate(({}, {"nether": [(9 * 512 + 100, 9 * 512 + 7)]}, {"over": []})):   # (the Nether is another place)
+            out = os.path.join(self.tmp.name, f"out{i}")
+            s = self.m.render(self.data, "world", out, log=quiet, live=dict(LIVE, regions=1, near=near))
+            self.assertEqual(s["read"], 1)
+            self.assertEqual(sorted(self.state(out)["over"]), ["-1_-1"], near)
+        out = os.path.join(self.tmp.name, "nonear")                  # and with no "near" at all
+        self.m.render(self.data, "world", out, log=quiet, live=dict(LIVE, regions=1))
+        self.assertEqual(sorted(self.state(out)["over"]), ["-1_-1"])
+
+    def test_the_nearest_of_several_players_counts(self):
+        self.far()
+        near = {"over": [(-5000, -5000), (9 * 512 + 300, 9 * 512 + 300), (40000, 0)]}
+        self.live(regions=1, near=near)
+        self.assertEqual(sorted(self.state()["over"]), ["9_9"])
+
+    def test_the_spawn_is_first_when_no_level_file_says_otherwise(self):
+        # No spawn to go by (level.dat unreadable): the old order, nearest the middle of the world.
+        mapworld.write(os.path.join(self.world, "level.dat"), b"not a level file")
+        self.live(regions=1)
+        self.assertEqual(sorted(self.state()["over"]), ["0_0"])
+
+    def test_players_in_the_nether_put_their_region_first_there(self):
+        path = self.region("r.3.3.mca", "DIM-1")
+        mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(96, 96, lambda x, z: (40, "minecraft:netherrack"), ypos=0)}))
+        self.age(path, 100)
+        self.live(regions=4, near={"nether": [(3 * 512 + 20, 3 * 512 + 20)]})   # three in the Overworld, one more
+        self.assertEqual(sorted(self.state()["nether"]), ["3_3"])
+        out = os.path.join(self.tmp.name, "nonear")
+        self.m.render(self.data, "world", out, log=quiet, live=dict(LIVE, regions=4))
+        self.assertEqual(sorted(self.state(out)["nether"]), ["0_0"])   # the spawn is the Overworld's: here the middle first
+
+    # -- a chunk caught half written --
+
+    def torn_region(self):
+        """Region -1,-1 written again with a second chunk that cannot be read. Returns its path."""
+        path = self.region()
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, lambda x, z: (63, "minecraft:stone")),
+                                              (30, 31): mapworld.chunk(-2, -1, lambda x, z: (63, "minecraft:sand"))}))
+        self.tear(path, 30, 31)
+        self.age(path, 50)
+        return path
+
+    def test_a_region_with_a_torn_chunk_keeps_the_tile_it_has(self):
+        self.render()
+        files, index, marks = all_files(self.out), self.json("map.json")["dims"], self.state()
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500])[:3], SAND)
+        self.torn_region()
+        for _ in range(1):                                           # this pass: the game may have been writing
+            s = self.live()
+            self.assertEqual((s["torn"], s["drawn"], s["read"], s["bad"], s["left"]), (1, 0, 1, 1, 0))
+            now = all_files(self.out)
+            self.assertEqual({k: v for k, v in now.items() if k.endswith(".png")},
+                             {k: v for k, v in files.items() if k.endswith(".png")})
+            self.assertEqual(self.json("map.json")["dims"]["over"]["tiles"], index["over"]["tiles"])   # the same versions
+            self.assertEqual(self.state()["over"]["-1_-1"], marks["over"]["-1_-1"])                   # not marked as seen
+            self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500])[:3], SAND)
+
+    def test_once_the_file_is_whole_it_is_drawn(self):
+        self.render()
+        before = self.over()["-1_-1"]
+        path = self.torn_region()
+        self.assertEqual(self.live()["torn"], 1)
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, lambda x, z: (63, "minecraft:stone")),
+                                              (30, 31): mapworld.chunk(-2, -1, lambda x, z: (63, "minecraft:sand"))}))
+        self.age(path, 40)
+        s = self.live()
+        self.assertEqual((s["torn"], s["drawn"], s["read"], s["bad"], s["chunks"]), (0, 1, 1, 0, 2))
+        self.assertNotEqual(self.over()["-1_-1"], before)
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500]), (125, 125, 125, 255))
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 484])[:3], SAND)
+        self.assertEqual(self.live()["read"], 0)                     # marked now
+
+    def test_the_full_pass_draws_a_torn_region_and_marks_it(self):
+        self.render()
+        before = self.over()["-1_-1"]
+        self.torn_region()
+        self.assertEqual(self.live()["torn"], 1)
+        s = self.render()                                            # the server has stopped: what is there is what there is
+        self.assertEqual((s["drawn"], s["bad"], s["left"]), (1, 1, 0))
+        self.assertNotIn("torn", s)
+        self.assertNotEqual(self.over()["-1_-1"], before)
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500]), (125, 125, 125, 255))
+        s = self.live()
+        self.assertEqual((s["read"], s["torn"]), (0, 0))             # and it is not read again
+
+    def test_a_chunk_that_stays_unreadable_is_damage_not_a_write_in_progress(self):
+        # (review) The same file reading the same way a pass later: drawn without that chunk and marked,
+        # like the full pass does, so it stops taking a place in every live pass.
+        self.render()
+        self.torn_region()
+        self.assertEqual(self.live()["torn"], 1)                     # once: it may have been half written
+        marks = self.state()
+        self.assertIn("-1_-1", marks["torn"]["over"])
+        s = self.live()                                              # unchanged since: it is what it is
+        self.assertEqual((s["torn"], s["read"], s["bad"]), (0, 1, 1))
+        self.assertNotIn("-1_-1", self.state()["torn"]["over"])
+        self.assertEqual(self.live()["read"], 0)                     # marked: left alone from now on
+
+    def test_a_live_pass_with_nothing_new_writes_nothing_to_upload(self):
+        # (review) The two JSON files carried the time of the pass, so every pass uploaded both and
+        # told every open map to look again.
+        self.render()
+        before = all_files(self.out)
+        time.sleep(1.1)
+        self.assertEqual(self.live()["drawn"], 0)
+        after = all_files(self.out)
+        self.assertEqual({k: v for k, v in after.items() if k.endswith((".png", "map.json", "markers.json"))},
+                         {k: v for k, v in before.items() if k.endswith((".png", "map.json", "markers.json"))})
+
+    def test_a_torn_region_with_no_tile_yet_is_drawn_and_read_again(self):
+        path = self.region("r.2.2.mca")
+        mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(64, 64, mapworld.grass),
+                                              (1, 0): mapworld.chunk(65, 64, mapworld.grass)}))
+        self.tear(path, 1, 0)
+        self.age(path, 50)
+        s = self.live()
+        self.assertEqual((s["drawn"], s["torn"], s["bad"], s["read"]), (5, 1, 1, 6))
+        self.assertIn("2_2", self.over())                            # something to look at already
+        self.assertEqual(tuple(self.tile("over/0/2_2.png")[8, 8])[:3], GRASS)
+        self.assertEqual(tuple(self.tile("over/0/2_2.png")[8, 24]), (0, 0, 0, 0))   # the torn chunk: nothing there yet
+        self.assertNotIn("2_2", self.state()["over"])                # not marked ...
+        mapworld.write(path, mapworld.region({(0, 0): mapworld.chunk(64, 64, mapworld.grass),
+                                              (1, 0): mapworld.chunk(65, 64, mapworld.grass)}))
+        self.age(path, 40)
+        s = self.live()
+        self.assertEqual((s["read"], s["torn"], s["drawn"]), (1, 0, 1))
+        self.assertEqual(tuple(self.tile("over/0/2_2.png")[8, 24])[:3], GRASS)
+        self.assertIn("2_2", self.state()["over"])
+        self.assertEqual(self.live()["read"], 0)
+
+    def test_a_file_that_cannot_be_read_keeps_the_tile_it_has(self):
+        self.render()
+        files = all_files(self.out)
+        path = self.region()
+        self.age(path, 50)
+        read_file = self.m.read_file
+        self.m.read_file = lambda p, *a, **k: None if p == path else read_file(p, *a, **k)
+        s = self.live()
+        self.assertEqual((s["torn"], s["drawn"], s["read"]), (1, 0, 1))
+        self.assertIn("-1_-1", self.over())
+        self.assertEqual(all_files(self.out)["over/0/-1_-1.png"], files["over/0/-1_-1.png"])
+        self.m.read_file = read_file
+        s = self.live()                                              # readable again: read, and marked
+        self.assertEqual((s["torn"], s["read"]), (0, 1))
+        self.assertEqual(self.live()["read"], 0)
+
+    def test_a_torn_region_counts_towards_the_regions_of_a_pass(self):
+        self.render()
+        self.torn_region()
+        path = self.region("r.0.0.mca")
+        self.age(path, 50)
+        s = self.live(regions=1)                                     # the torn one is nearest the spawn: it takes the pass
+        self.assertEqual((s["read"], s["torn"], s["drawn"], s["left"]), (1, 1, 0, 1))
+
+    # -- markers --
+
+    def test_a_torn_marker_file_keeps_that_dimensions_markers(self):
+        self.render()
+        before = self.json("markers.json")
+        self.assertEqual(before["over"], {"portals": [[-300, 70, 40], [100, 64, 200]], "beds": [[104, 64, 201]]})
+        path = os.path.join(self.world, "poi", "r.0.0.mca")
+        mapworld.write(path, mapworld.region({(6, 12): poi_bed(), (7, 12): mapworld.poi([("minecraft:home", 120, 64, 200)])}))
+        self.tear(path, 7, 12)
+        s = self.live()
+        self.assertEqual(s["drawn"], 0)
+        # The portal at 100,200 and the bed are still there (only the file's own time is new).
+        self.assertEqual(dict(self.json("markers.json"), at=0), dict(before, at=0))
+        self.assertEqual(s["bad"], 0)                                # (a marker file's chunks are not the map's)
+        # The Nether's own file was whole: a change there is taken up in the same pass.
+        nether = os.path.join(self.world, "DIM-1", "poi", "r.0.0.mca")
+        mapworld.write(nether, mapworld.region({(0, 0): mapworld.poi([("minecraft:nether_portal", 40, 50 + dy, 60) for dy in (0, 1, 2)])}))
+        self.live()
+        after = self.json("markers.json")
+        self.assertEqual(after["over"], before["over"])
+        self.assertEqual(after["nether"], {"portals": [[40, 50, 60]], "beds": []})
+        self.assertEqual(after["spawn"], before["spawn"])
+
+    def test_a_whole_marker_file_that_changed_is_taken_up(self):
+        self.render()
+        path = os.path.join(self.world, "poi", "r.0.0.mca")
+        mapworld.write(path, mapworld.region({(6, 12): poi_bed()}))
+        self.live()
+        self.assertEqual(self.json("markers.json")["over"], {"portals": [[-300, 70, 40]], "beds": [[110, 64, 210]]})
+
+    def test_the_full_pass_takes_a_torn_marker_file_as_it_is(self):
+        self.render()
+        path = os.path.join(self.world, "poi", "r.0.0.mca")
+        mapworld.write(path, mapworld.region({(6, 12): poi_bed(), (7, 12): mapworld.poi([("minecraft:home", 120, 64, 200)])}))
+        self.tear(path, 7, 12)
+        self.render()
+        self.assertEqual(self.json("markers.json")["over"], {"portals": [[-300, 70, 40]], "beds": [[110, 64, 210]]})
+
+    def test_a_torn_marker_file_with_no_markers_before_gives_what_could_be_read(self):
+        path = os.path.join(self.world, "poi", "r.0.0.mca")
+        mapworld.write(path, mapworld.region({(6, 12): poi_bed(), (7, 12): mapworld.poi([("minecraft:home", 120, 64, 200)])}))
+        self.tear(path, 7, 12)
+        for junk in (None, b"{not json", b"[1]", b'{"over": 5, "nether": "x", "end": null}'):
+            if junk is not None:
+                mapworld.write(os.path.join(self.out, "markers.json"), junk)
+            self.live()
+            doc = self.json("markers.json")
+            self.assertEqual(doc["over"], {"portals": [[-300, 70, 40]], "beds": [[110, 64, 210]]}, junk)
+            self.assertEqual(doc["end"], {"portals": [], "beds": []}, junk)
+            self.assertEqual(doc["spawn"], {"x": 8, "y": 64, "z": -24})
+
+    # -- the command line --
+
+    def test_parse_near(self):
+        self.assertEqual(self.m.parse_near("over:10:-20;nether:1:2;bad;end:x:1"), {"over": [(10, -20)], "nether": [(1, 2)]})
+        self.assertEqual(self.m.parse_near("over:1:2;over:-3:4;end:0:0"), {"over": [(1, 2), (-3, 4)], "end": [(0, 0)]})
+        self.assertEqual(self.m.parse_near("over:29999999:-29999999"), {"over": [(29999999, -29999999)]})
+        for odd in ("", ";", ";;;", "over", "over:1", "over:1:2:3", "Over:1:2", "overworld:1:2", "the_end:1:2", " over:1:2",
+                    "over:1:2 ", "over:1.5:2", "over:+1:2", "over:--1:2", "over:1e3:2", "over:123456789:2", "over:1:",
+                    "over::2", "over:1:2\n", "over:0x10:2", "over,1,2", "../x:1:2", "over:１:２", None, 5, [], {}):
+            self.assertEqual(self.m.parse_near(odd), {}, odd)
+        many = ";".join(f"over:{i}:{i}" for i in range(50))
+        self.assertEqual(self.m.parse_near(many), {"over": [(i, i) for i in range(32)]})       # at most 32 parts
+        self.assertEqual(self.m.parse_near("bad;" * 31 + "over:1:2;over:3:4"), {"over": [(1, 2)]})   # (parts, not good ones)
+
+    def run_main(self, *args, nice=None, sched=None):
+        """main() with the renderer, the alarm and the two priority calls replaced. Returns what was asked."""
+        got = {"render": [], "nice": [], "sched": []}
+
+        def render(data, world, out, seconds=600, log=print, live=None):
+            got["render"].append({"seconds": seconds, "live": live})
+            return {"drawn": 0}
+
+        def fake_nice(n):
+            got["nice"].append(n)
+            if nice:
+                raise nice
+            return n
+
+        def fake_sched(pid, policy, param):
+            got["sched"].append((pid, policy, param))
+            if sched:
+                raise sched
+        self.m.render = render
+        with mock.patch.object(os, "nice", fake_nice), \
+                mock.patch.object(os, "sched_setscheduler", fake_sched, create=True), \
+                mock.patch.object(os, "SCHED_IDLE", 5, create=True), \
+                mock.patch.object(os, "sched_param", lambda p: ("param", p), create=True), \
+                mock.patch.object(self.m.signal, "alarm", lambda s: got.setdefault("alarm", s), create=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.m.main(["mc-map", "render", "--data", self.data, "--world", "world", "--out", self.out, *args])
+        got["out"] = out.getvalue()
+        return got
+
+    def test_live_takes_the_lowest_priority_and_passes_its_limits_on(self):
+        got = self.run_main("--live")
+        self.assertEqual(got["nice"], [19])
+        self.assertEqual(got["sched"], [(0, 5, ("param", 0))])       # this process, SCHED_IDLE
+        self.assertEqual(got["render"], [{"seconds": 600, "live": {"settle": 15, "regions": 24, "bytes": 64_000_000, "near": {}, "total": 256_000_000}}])
+        self.assertEqual(json.loads(got["out"]), {"drawn": 0})
+        got = self.run_main("--seconds", "45", "--live", "--settle", "7", "--regions", "3", "--max-bytes", "1000",
+                            "--near", "over:10:-20;nether:1:2;bad")
+        self.assertEqual(got["render"], [{"seconds": 45, "live": {"settle": 7, "regions": 3, "bytes": 1000,
+                                                                   "near": {"over": [(10, -20)], "nether": [(1, 2)]},
+                                                                   "total": 256_000_000}}])
+        self.assertEqual(got["alarm"], 45 + 90)                      # the last resort is still set
+        got = self.run_main("--live", "--pass-bytes", "5000")
+        self.assertEqual(got["render"][0]["live"]["total"], 5000)
+
+    def test_a_refused_priority_call_does_not_stop_the_pass(self):
+        for nice, sched in ((OSError("no"), None), (None, OSError("no")), (PermissionError("no"), PermissionError("no")),
+                            (None, AttributeError("no such call here"))):
+            got = self.run_main("--live", nice=nice, sched=sched)
+            self.assertEqual((got["nice"], len(got["sched"])), ([19], 1))    # both tried, whatever the other said
+            self.assertEqual(len(got["render"]), 1)
+            self.assertIsNotNone(got["render"][0]["live"])
+
+    def test_where_the_scheduler_call_does_not_exist(self):
+        with open(SCRIPT) as f:
+            src = f.read()
+        self.assertIn("os.nice(19)", src)
+        self.assertIn("os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))", src)
+        self.assertIn("except (OSError, AttributeError):", src)      # macOS has no such call: the pass goes on
+
+    def test_without_live_nothing_is_lowered_and_the_pass_is_the_full_one(self):
+        got = self.run_main("--settle", "7", "--regions", "3", "--max-bytes", "1000", "--near", "over:1:2")
+        self.assertEqual((got["nice"], got["sched"]), ([], []))
+        self.assertEqual(got["render"], [{"seconds": 600, "live": None}])
+
+    def test_the_script_itself_with_live(self):
+        base = [sys.executable, "-I", SCRIPT, "render", "--data", self.data, "--world", "world", "--out", self.out,
+                "--seconds", "60", "--live", "--settle", "0"]
+        r = subprocess.run(base + ["--regions", "2", "--near", "over:10:10"], capture_output=True, timeout=120, check=False)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        s = json.loads(r.stdout.splitlines()[-1])
+        self.assertEqual((s["read"], s["drawn"], s["left"], s["torn"]), (2, 2, 3, 0))
+        self.assertEqual(sorted(self.over()), ["-1_-1", "0_0"])
+        r = subprocess.run(base, capture_output=True, timeout=120, check=False)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        s = json.loads(r.stdout.splitlines()[-1])
+        self.assertEqual((s["read"], s["drawn"], s["left"]), (3, 2, 0))
+        for name, data in list(all_files(self.out).items()) + [("stdout", r.stdout)]:
+            self.assertNotIn(SEED, data, name)
+            self.assertNotIn(SEED_BIN, data, name)
+
+    def test_usage_names_the_live_options(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            self.m.main(["mc-map"])
+        for word in ("--live", "--settle", "--max-bytes", "--near"):
+            self.assertIn(word, str(e.exception.code))
+
+
+def poi_bed():
+    """A poi chunk for region 0,0 of the made-up world with one bed and no portal."""
+    return mapworld.poi([("minecraft:home", 110, 64, 210)])
 
 
 @NEEDS_NUMPY

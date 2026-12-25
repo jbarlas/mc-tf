@@ -499,6 +499,8 @@ def _report(applied, phase, seconds, error, rescan):
     state["down"] = bool(_mapjob["down_told"])   # the server has stopped; the VM is about to switch itself off
     if _map["state"]:
         state["map"] = dict(_map)
+    if _live["v"]:
+        state["mapv"] = _live["v"]               # when the map in the bucket last changed (open map pages look again)
     put_guest("state", state)
 
 
@@ -1874,6 +1876,8 @@ MAP_FILE_MAX = 1_000_000                   # bytes of one file; the policy's own
 MAP_JOB_FILES = 3000                       # the most one session uploads: files, and bytes in all
 MAP_JOB_BYTES = 150_000_000
 MAP_TYPES = {"png": "image/png", "json": "application/json"}
+STOP_KEY = "mc-stop"                       # metadata: "stop the server" (Stop server on the page; the map is drawn, then the VM goes off)
+STOP_FRESH = 300                           # a stop request older than this is ignored
 WAKE_FRESH = 900                           # a wake request older than this is ignored
 MAP_STATES = ("drawing", "uploading", "done", "kept", "failed", "stopped")
 MAP_DIMS = ("over", "nether", "end")
@@ -1888,7 +1892,165 @@ MAP_FIELDS = {
     "x-goog-signature": re.compile(r"^[a-f0-9]{64,2048}\Z"),
 }
 _map = {"state": None, "at": 0}            # reported in mc/state
-_mapjob = {"thread": None, "stop": None, "began": 0.0, "down": 0.0, "down_told": False, "done": False, "wake": None}
+# ---- the map while the game runs -----------------------------------------------------------
+# Every few minutes, while someone is or has just been playing, the region files that changed
+# are drawn again and their tiles uploaded, so an open map follows along. It must never be felt
+# in the game:
+#   - nothing is asked of the server (no "save-all flush": that holds the game's main thread
+#     until every chunk is on disk). The game saves by itself; the renderer reads what is there
+#     and leaves a file alone that is still being written (mc-map.py, `live`);
+#   - one pass at a time, never beside the full pass, an export or a world switch (BUSY);
+#   - the renderer runs at the lowest priority there is, held to half a processor and 384 MB,
+#     for at most MAP_LIVE_SECONDS, reading at most MAP_LIVE_REGIONS region files;
+#   - no pass while the server says it can't keep up, or with more players online than the limit.
+# How often, and that limit, come from terraform (metadata mc-map-live); 0 minutes switches it off.
+MAP_LIVE_KEY = "mc-map-live"
+MAP_LIVE_SECONDS = 45                      # drawing; the container is ended 30 s after that at the latest
+MAP_LIVE_UPLOAD_SECONDS = 60
+MAP_LIVE_REGIONS = 24                      # region files read in one pass (the rest: next pass)
+MAP_LIVE_SETTLE = 15                       # seconds a region file must have been left alone
+MAP_LIVE_REGION_BYTES = 64_000_000         # a larger region file waits for the full pass
+MAP_LIVE_CPUS = "0.5"
+MAP_LIVE_MEMORY = "384m"
+MAP_LIVE_FOLDER = "live/"            # under maptiles/<world>/: what the live passes upload (see _upload_map)
+MAP_LIVE_FREE = 512_000_000          # no pass with less memory than this to spare on the VM
+MAP_LIVE_PASS_BYTES = 256_000_000    # region files read from the disk in one pass, at most
+MAP_LIVE_FILES = 20000                     # the most the live passes of one boot upload: files, and bytes in all
+MAP_LIVE_BYTES = 1_000_000_000
+MAP_LAG_SECONDS = 600                      # "Can't keep up!" in the server's log this recently: no pass
+MAP_LAG_WORDS = "Can't keep up!"
+_live = {"thread": None, "stop": None, "began": 0.0, "last": 0.0, "seen": False, "v": 0, "files": 0, "bytes": 0, "why": "",
+         "near": []}
+
+
+def parse_live(raw):
+    """(minutes between passes, most players online) from metadata mc-map-live; (0, 0) = off."""
+    try:
+        v = json.loads(raw) if isinstance(raw, str) and raw else None
+    except ValueError:
+        return 0, 0
+    if not isinstance(v, dict) or v.get("v") != 1:
+        return 0, 0
+    minutes, most = v.get("minutes"), v.get("max_players")
+    ok = lambda n: isinstance(n, int) and not isinstance(n, bool)   # noqa: E731
+    if not ok(minutes) or not ok(most) or minutes <= 0:
+        return 0, 0
+    return min(max(minutes, 2), 60), min(max(most, 1), 100)
+
+
+def has_map(world):
+    """Has a tile of this world ever been uploaded (by a live pass or the one after a session)?"""
+    return any(isinstance(k, str) and k.endswith(".png")
+               for live in (False, True) for k in upload_record(world, live)[1])
+
+
+def server_lagging():
+    """True if the server said it can't keep up in the last MAP_LAG_SECONDS (or docker gave no
+    answer: then the pass waits too)."""
+    r = run(["docker", "logs", "--since", f"{MAP_LAG_SECONDS}s", "--tail", "400", "mc"], 30)
+    if not r or r.returncode != 0:
+        return True
+    return MAP_LAG_WORDS in (r.stdout or "") or MAP_LAG_WORDS in (r.stderr or "")
+
+
+def stop_live():
+    """End a live pass. Does not wait for it: the settings loop goes on, and what must not run
+    beside it (the full pass, another upload) waits by itself (run_map, _upload_lock)."""
+    th = _live["thread"]
+    if th and th.is_alive():
+        _live["stop"].set()
+        run(["docker", "kill", "mc-map"], 30)
+
+
+def mem_available():
+    """Bytes the VM could still hand out without swapping or killing (MemAvailable), or None."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def run_live(world, policy, stop):
+    """One live pass: draw what changed, upload it, say so. It holds nothing and ends quietly."""
+    try:
+        out = os.path.join(MAPS, world)
+        if not draw_map(world, out, stop, MAP_LIVE_SECONDS, live=True) or stop.is_set():
+            return
+        count = {"files": 0, "bytes": 0}
+        upload_map(world, policy, out, stop, MAP_LIVE_UPLOAD_SECONDS, count=count,
+                   most=(MAP_LIVE_FILES - _live["files"], MAP_LIVE_BYTES - _live["bytes"]), live=True)
+        _live["files"] += count["files"]
+        _live["bytes"] += count["bytes"]
+        if count["files"]:
+            _live["v"] = int(time.time())
+            report_again()
+    except Exception as exc:  # noqa: BLE001 - a pass that fails is only a pass missed
+        log(f"live map failed: {exc}")
+
+
+def live_step(applied, attrs, now, starting=False):
+    """One look from the main loop while the server container runs. Starts a pass if it is time
+    and nothing speaks against it; returns why not otherwise ("" when a pass was started)."""
+    minutes, most = parse_live(attrs.get(MAP_LIVE_KEY))
+    th = _live["thread"]
+    if th and th.is_alive():
+        if now - _live["began"] > MAP_LIVE_SECONDS + MAP_LIVE_UPLOAD_SECONDS + 60:
+            stop_live()
+        return "running"
+    names = online_names()
+    if names:
+        _live["seen"] = True
+    if not minutes:
+        return "off"
+    if starting or _switching or os.path.exists(BUSY):
+        return "busy"
+    # Until this world has a map at all, look every two minutes: the first thing the game saves shows soon.
+    first_map = not has_map(applied["world"])
+    if now - _live["last"] < (min(minutes, 2) if first_map else minutes) * 60:
+        return "wait"
+    _live["last"] = now
+    world = applied["world"]
+
+    def skip(why):
+        if why != _live["why"]:
+            log(f"live map: no pass ({why})")
+        _live["why"] = why
+        return why
+    if not _live["seen"]:
+        return "nobody"              # nobody has played since the last pass: nothing has changed
+    if len(names) > most:
+        return skip("players")
+    if _live["files"] >= MAP_LIVE_FILES or _live["bytes"] >= MAP_LIVE_BYTES:
+        return skip("limit")
+    policy = parse_map_policy(attrs.get(MAP_KEY), now)
+    if not policy or policy["world"] != world or not NAME_RE.fullmatch(world) or world_dir_state(world) != "world":
+        return skip("policy")
+    if server_lagging():
+        return skip("lag")
+    # The game has the VM's memory nearly to itself. A pass uses 70 to 150 MB (MAP_LIVE_MEMORY at
+    # the very most); it only starts with MAP_LIVE_FREE to spare, and is the first thing ended
+    # if memory runs out. Said every time, with the figure: it is what tells the owner to give
+    # the game a smaller heap or the VM more memory.
+    free = mem_available()
+    if free is None or free < MAP_LIVE_FREE:
+        _live["why"] = "memory"
+        log("live map: no pass (memory: " + ("unknown" if free is None else f"{free // 1_000_000} MB") +
+            f" available, {MAP_LIVE_FREE // 1_000_000} MB needed)")
+        return "memory"
+    if not map_image(build=False):
+        return skip("image")         # built before the server starts, or by the pass after it stops: never beside the game
+    _live.update(seen=bool(names), why="", began=now, stop=threading.Event())
+    _live["thread"] = threading.Thread(target=run_live, args=(world, policy, _live["stop"]), name="live-map", daemon=True)
+    _live["thread"].start()
+    return ""
+
+
+_mapjob = {"thread": None, "stop": None, "began": 0.0, "down": 0.0, "down_told": False, "done": False, "wake": None,
+           "halt": None, "off": False}
 
 
 def parse_map_policy(raw, now=None):
@@ -1975,20 +2137,43 @@ def post_body(fields, key, ctype, data, boundary):
     return b"".join(parts)
 
 
-def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=None):
-    """Upload the files that changed since they were last uploaded. Returns True if all of them
-    went up (False: out of time, stopped, or Cloud Storage refused one)."""
-    record_path = os.path.join(MAPS, f".uploaded-{world}.json")   # beside, not inside, the folder mc-map writes
+_upload_lock = threading.Lock()      # one upload at a time: a live pass's last file and the full pass never interleave
+
+
+def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=None, count=None, most=None, live=False):
+    with _upload_lock:
+        return _upload_map(world, policy, out, stop, seconds, connect, count, most, live)
+
+
+def upload_record(world, live=False):
+    """(path, what it holds) of the record of what has been uploaded: {file name: crc}. Beside,
+    not inside, the folder mc-map writes."""
+    path = os.path.join(MAPS, (".live-uploaded-" if live else ".uploaded-") + world + ".json")
     try:
-        with open(record_path) as f:
+        with open(path) as f:
             sent = json.load(f)
-        sent = sent if isinstance(sent, dict) else {}
+        return path, sent if isinstance(sent, dict) else {}
     except (OSError, ValueError):
-        sent = {}
+        return path, {}
+
+
+def _upload_map(world, policy, out, stop, seconds, connect, count, most, live=False):
+    """Upload the files that changed since they were last uploaded. Returns True if all of them
+    went up (False: out of time, stopped, or Cloud Storage refused one). count: a dict whose
+    "files" and "bytes" are added to. most: (files, bytes) this call may send, instead of a job's.
+
+    live: a pass beside the running game. Its files go to maptiles/<world>/live/, never over the
+    set the pass after a session uploads (maptiles/<world>/): a pass cut short while people play
+    cannot spoil the map that is there, and the page serves the newer of the two. A file that is
+    the same as the one in the session's set is not uploaded again."""
+    record_path, sent = upload_record(world, live)
+    settled = upload_record(world)[1] if live else {}
+    folder = MAP_LIVE_FOLDER if live else ""
     connect = connect or (lambda: http.client.HTTPSConnection("storage.googleapis.com", timeout=60))
     if policy["world"] != world:      # the policy is for one world's folder: this one waits for its own
         return False
     deadline, conn, ok, n, total = time.monotonic() + seconds, None, True, 0, 0
+    most_files, most_bytes = most if most else (MAP_JOB_FILES, MAP_JOB_BYTES)
     try:
         for name in map_files(out):
             if stop.is_set() or time.monotonic() > deadline:
@@ -2000,14 +2185,14 @@ def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=Non
             if data is None:
                 continue
             crc = zlib.crc32(data)
-            if sent.get(name) == crc:
+            if sent.get(name) == crc or (live and settled.get(name) == crc):
                 continue
-            if n >= MAP_JOB_FILES or total + len(data) > MAP_JOB_BYTES:   # the rest goes up after a later session
+            if n >= most_files or total + len(data) > most_bytes:   # the rest goes up after a later session
                 log("map upload: this session's limit reached")
                 ok = False
                 break
             boundary = "mcmap" + os.urandom(12).hex()
-            body = post_body(kind["fields"], f"maptiles/{world}/{name}", kind["type"], data, boundary)
+            body = post_body(kind["fields"], f"maptiles/{world}/{folder}{name}", kind["type"], data, boundary)
             status = None
             for attempt in (0, 1):   # one more try on a new connection (an idle one may have been closed)
                 try:
@@ -2039,12 +2224,17 @@ def upload_map(world, policy, out, stop, seconds=MAP_UPLOAD_SECONDS, connect=Non
             write_atomic(record_path, json.dumps(sent, separators=(",", ":")), 0o600)
         except OSError as exc:
             log(f"map upload record not saved: {exc}")
-    log(f"map: uploaded {n} file(s)" + ("" if ok else "; the rest goes up next time"))
+    if count is not None:
+        count["files"] += n
+        count["bytes"] += total
+    if n or not ok:
+        log(f"map: uploaded {n} file(s)" + ("" if ok else "; the rest goes up next time"))
     return ok
 
 
-def map_image():
-    """The mc-map image's tag, building it first if this exact Dockerfile hasn't been built yet."""
+def map_image(build=True):
+    """The mc-map image's tag, building it first if this exact Dockerfile hasn't been built yet
+    (build=False: None then; a live pass never builds beside the game)."""
     h = hashlib.sha256()
     for n in ("Dockerfile", "requirements.txt"):
         with open(os.path.join(MAP_BUILD, n), "rb") as f:
@@ -2053,14 +2243,18 @@ def map_image():
     r = run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], 30)
     if r and r.returncode == 0:
         return tag
+    if not build:
+        return None
     log("map: building the renderer image (first time, or it changed)")
     r = run(["docker", "build", "-q", "-t", tag, MAP_BUILD], 300)
     return tag if r and r.returncode == 0 else None
 
 
-def draw_map(world, out, stop, seconds=MAP_DRAW_SECONDS):
-    """Run mc-map in its container. Returns True if it finished by itself with exit code 0."""
-    tag = map_image()
+def draw_map(world, out, stop, seconds=MAP_DRAW_SECONDS, live=False):
+    """Run mc-map in its container. Returns True if it finished by itself with exit code 0.
+    live: beside the running game (see "the map while the game runs"): little memory, half a
+    processor at the lowest weight, and mc-map's own live rules."""
+    tag = map_image(build=not live)
     if not tag or stop.is_set():
         return False
     dirs = world_dirs(world)
@@ -2075,18 +2269,29 @@ def draw_map(world, out, stop, seconds=MAP_DRAW_SECONDS):
     os.chown(out, uid, gid)
     run(["docker", "rm", "-f", "mc-map"], 30)
     args = ["docker", "run", "--rm", "--name", "mc-map", "--network", "none", "--read-only", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges", "--pids-limit", "64", "--memory", "3g", "--user", f"{uid}:{gid}",
+            "--security-opt", "no-new-privileges", "--pids-limit", "64", "--user", f"{uid}:{gid}",
+            # (live: if the VM does run out of memory, this container is what the kernel ends, not the game)
+            *(["--memory", MAP_LIVE_MEMORY, "--memory-swap", MAP_LIVE_MEMORY, "--oom-score-adj", "1000",
+               "--cpus", MAP_LIVE_CPUS, "--cpu-shares", "2"]
+              if live else ["--memory", "3g"]),
             "--tmpfs", "/tmp:size=16m", "-v", f"{out}:/out", "-v", f"{MAP_SCRIPT}:/mc-map.py:ro"]
     for d in dirs:
         args += ["-v", f"{d}:/data/{os.path.basename(d)}:ro"]
     args += [tag, "python", "-I", "/mc-map.py", "render", "--data", "/data", "--world", world, "--out", "/out",
              "--seconds", str(seconds)]
+    if live:
+        args += ["--live", "--settle", str(MAP_LIVE_SETTLE), "--regions", str(MAP_LIVE_REGIONS),
+                 "--max-bytes", str(MAP_LIVE_REGION_BYTES), "--pass-bytes", str(MAP_LIVE_PASS_BYTES)]
+        near = ";".join(f"{d}:{int(x)}:{int(z)}" for d, x, z in _live["near"] if d in MAP_DIMS)
+        if near:
+            args += ["--near", near]         # where the players are: those regions first
+    backstop = 30 if live else 120
     try:
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except OSError as exc:
         log(f"map: {exc}")
         return False
-    limit = time.monotonic() + seconds + 120     # mc-map stops by itself at `seconds`; this is the backstop
+    limit = time.monotonic() + seconds + backstop     # mc-map stops by itself at `seconds`; this is the backstop
     while proc.poll() is None:
         if stop.is_set() or time.monotonic() > limit:
             run(["docker", "kill", "mc-map"], 30)
@@ -2096,8 +2301,10 @@ def draw_map(world, out, stop, seconds=MAP_DRAW_SECONDS):
                 proc.kill()
             return False
         time.sleep(1)
-    tail = clean_text((proc.stdout.read(4000) or "").strip().splitlines()[-1] if proc.stdout else "")
-    log(f"map: mc-map exit {proc.returncode}: {tail}")
+    lines = (proc.stdout.read(4000) or "").strip().splitlines() if proc.stdout else []
+    tail = clean_text(lines[-1] if lines else "")
+    if not live or proc.returncode != 0 or '"drawn": 0' not in tail:      # a live pass with nothing new says nothing
+        log(f"map: mc-map exit {proc.returncode}: {tail}")
     return proc.returncode == 0
 
 
@@ -2112,6 +2319,9 @@ def run_map(world, policy, stop):
             return
         out = os.path.join(MAPS, world)
         set_state("drawing")
+        live = _live["thread"]           # a live pass told to stop: its container is gone, an upload may be finishing
+        while live and live.is_alive() and not stop.is_set():
+            live.join(2)
         drawn = draw_map(world, out, stop)
         if stop.is_set():
             final = "stopped"
@@ -2143,6 +2353,7 @@ def container_status():
 def stop_map_job():
     """Before the game server is started: a map job still at work is ended (the renderer may use
     3 GB, and the two together are more than the VM has). The map is drawn after the next stop."""
+    stop_live()
     th = _mapjob["thread"]
     if th and th.is_alive():
         log("stopping the map job: the server is starting")
@@ -2168,25 +2379,60 @@ def wake_server(applied):
             pass
 
 
-def map_step(applied, attrs, now=None):
+def stop_server(applied):
+    """Stop server was pressed on the page: stop the game server (the world is saved by its own
+    shutdown) and leave the VM on. The looks that follow find it stopped and draw the map, as
+    after an idle stop; then the VM is switched off (map_step). Start brings it back at any point."""
+    log("stop asked for on the page: stopping the server; the map is drawn before the VM goes off")
+    stop_live()
+    open(BUSY, "w").close()
+    try:
+        report(applied, "stopping", rescan=False)
+        if online_names():
+            rcon("say", "The server is stopping.")
+        compose("stop", "-t", "60", timeout=120)
+        _mapjob["off"] = True
+    finally:
+        try:
+            os.remove(BUSY)
+        except OSError:
+            pass
+
+
+def map_step(applied, attrs, now=None, starting=False):
     """One look from the main loop. Returns True if what mc/state says has changed (report now)."""
     now = now or time.time()
     wake = parse_wake(attrs.get(WAKE_KEY))
+    halt = parse_wake(attrs.get(STOP_KEY))
     first = _mapjob["wake"] is None  # the first look only notes it: a request from before this boot is stale
     # (The page's clock may run a little ahead of this one: up to two minutes "from the future" counts.)
     woke = not first and wake != _mapjob["wake"] and -120 <= now - wake < WAKE_FRESH
     th = _mapjob["thread"]
     alive = bool(th and th.is_alive())
     status = container_status()
+    halted = not first and halt != _mapjob["halt"] and -120 <= now - halt < STOP_FRESH
     if first or status is not None:  # docker gave no answer: keep the request for the next look
         _mapjob["wake"] = wake
+    # A stop request counts as seen once it has been acted on, or there is nothing to act on (the
+    # server is down already, or a newer Start answers it). Until then every look sees it again.
+    if first or status == "exited" or halt <= wake:
+        _mapjob["halt"] = halt
     if status != "exited" or _switching or not os.path.exists(ARMED):
+        told = False
         if status == "running" and (_mapjob["down"] or _mapjob["down_told"] or _mapjob["done"]):
             told = _mapjob["down_told"]
-            _mapjob.update(down=0.0, down_told=False, done=False)
-            return told
+            _mapjob.update(down=0.0, down_told=False, done=False, off=False)
+            if not (halted and halt > wake):     # (a stop asked for at this very look is not lost)
+                return told
+        if status == "running" and not _switching and os.path.exists(ARMED):
+            if halted and halt > wake:
+                _mapjob["halt"] = halt
+                stop_server(applied)
+                return True
+            live_step(applied, attrs, now, starting)
         return False
-    if woke:
+    if woke and wake >= halt:
+        _mapjob["off"] = False
         wake_server(applied)
         return True
     if alive:
@@ -2206,7 +2452,12 @@ def map_step(applied, attrs, now=None):
         _mapjob["down"] = now
         return False
     if _mapjob["done"]:
+        if _mapjob["off"]:          # Stop server was pressed and the map job has ended: nothing left to wait for
+            _mapjob["off"] = False
+            log("the server was stopped from the page and the map is done: powering off")
+            run(["systemctl", "poweroff"], 60)
         return False
+    stop_live()
     _mapjob.update(done=True, down_told=True, began=now, stop=threading.Event())
     open(BUSY, "w").close()
     policy = parse_map_policy(attrs.get(MAP_KEY), now)
@@ -2271,7 +2522,9 @@ def positions_loop():
         try:
             names = online_names()
             if names and container_running():
-                put_guest("pos", positions_doc(names, time.time()))
+                doc = positions_doc(names, time.time())
+                _live["near"] = [(p["dim"], p["x"], p["z"]) for p in doc["players"]][:16]   # drawn first (live passes)
+                put_guest("pos", doc)
                 empty_sent = False
             elif not empty_sent:
                 empty_sent = put_guest("pos", {"v": 1, "at": int(time.time()), "players": []})
@@ -2498,7 +2751,7 @@ def do_run():
             continue
         cfg = load_cfg(attrs)
         try:
-            if map_step(applied, attrs):
+            if map_step(applied, attrs, starting=starting):
                 report(applied, "error" if error else "idle", error=error, rescan=False)
         except Exception as exc:  # noqa: BLE001 - the map must never get in the way of settings
             log(f"map: {exc}")
@@ -2535,6 +2788,8 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "render":
         do_render()
+    elif mode == "map-image":        # the startup script, before the game server starts
+        sys.exit(0 if map_image() else 1)
     elif mode == "run":
         do_run()
     elif mode == "mark" and len(sys.argv) == 3:

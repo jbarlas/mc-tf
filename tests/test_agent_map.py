@@ -458,6 +458,57 @@ class Upload(MapCase):
         self.assertIs(self.upload(), True)                                          # nothing new: no limit is met
         self.assertEqual(self.gcs.requests, [])
 
+    def test_what_went_up_is_added_to_the_callers_count(self):
+        count = {"files": 2, "bytes": 10}
+        self.assertTrue(self.upload(count=count))
+        size = sum(len(d) for d in (b"tile one", b"tile two", b"tile three", b'{"v":1}', b'{"v":1,"dims":{}}'))
+        self.assertEqual(count, {"files": 2 + 5, "bytes": 10 + size})
+        self.assertTrue(self.upload(count=count))                    # nothing new: nothing added
+        self.assertEqual(count, {"files": 7, "bytes": 10 + size})
+        self.tile("over/0/0_0.png", b"tile one, redrawn")
+        self.gcs.answers = [204, 403]                                # the tile goes up, the index is refused
+        self.tile("map.json", b'{"v":1,"dims":{"over":{}}}')
+        self.assertIs(self.upload(count=count), False)
+        self.assertEqual(count, {"files": 8, "bytes": 10 + size + len(b"tile one, redrawn")})   # only what really went
+
+    def test_a_call_may_bring_its_own_limits(self):
+        self.a.MAP_JOB_FILES = self.a.MAP_JOB_BYTES = 0              # the job's own limits are not looked at then
+        count = {"files": 0, "bytes": 0}
+        self.assertIs(self.upload(most=(2, 10**9), count=count), False)
+        self.assertEqual(self.gcs.keys(), self.all[:2])
+        self.assertEqual(count, {"files": 2, "bytes": 16})
+        self.assertIn("map upload: this session's limit reached", self.logs)
+        self.gcs.requests.clear()
+        self.assertIs(self.upload(most=(10, 10 + 7 - 1)), False)     # bytes: "tile three" fits, markers.json would be one too many
+        self.assertEqual(self.gcs.keys(), self.all[2:3])
+        self.gcs.requests.clear()
+        self.assertIs(self.upload(most=(0, 0)), False)               # nothing left of an allowance: nothing is sent
+        self.assertIs(self.upload(most=(0, 10**9)), False)
+        self.assertIs(self.upload(most=(-5, -5)), False)             # (an allowance overdrawn is none)
+        self.assertEqual((self.gcs.requests, len(self.record())), ([], 3))
+        self.assertIs(self.upload(most=(2, 7 + 17)), True)           # exactly what is left
+        self.assertEqual(self.gcs.keys(), self.all[3:])
+        self.a.MAP_JOB_FILES, self.a.MAP_JOB_BYTES = 3000, 150_000_000
+        self.gcs.requests.clear()
+        self.assertIs(self.upload(most=(0, 0)), True)                # nothing new: no limit is met
+        self.assertEqual(self.gcs.requests, [])
+
+    def test_without_its_own_limits_the_jobs_count(self):
+        self.a.MAP_JOB_FILES = 1
+        self.assertIs(self.upload(most=None), False)
+        self.assertEqual(self.gcs.keys(), self.all[:1])
+
+    def test_a_call_that_sent_nothing_says_nothing(self):
+        self.assertTrue(self.upload())
+        self.assertIn("map: uploaded 5 file(s)", self.logs)
+        self.logs.clear()
+        self.assertTrue(self.upload())                               # every few minutes, mostly with nothing new
+        self.assertEqual(self.logs, [])
+        self.stop.set()                                              # ... but a call cut short is said
+        self.tile("over/0/0_0.png", b"again")
+        self.assertIs(self.upload(), False)
+        self.assertEqual(self.logs, ["map: uploaded 0 file(s); the rest goes up next time"])
+
     def test_exactly_the_limit_of_files_is_not_over_it(self):
         self.a.MAP_JOB_FILES = 5
         self.assertIs(self.upload(), True)
@@ -668,7 +719,7 @@ class Draw(MapCase):
         write(os.path.join(self.a.DATA, "world", "level.dat"))
         os.makedirs(os.path.join(self.a.DATA, "world_nether"))
         self.cmds, self.popen = [], []
-        self.a.map_image = lambda: "mc-map:0123456789abcdef"
+        self.a.map_image = lambda build=True: "mc-map:0123456789abcdef"
 
         class R:
             returncode, stdout, stderr = 0, "", ""
@@ -706,6 +757,90 @@ class Draw(MapCase):
         self.assertIn(["docker", "rm", "-f", "mc-map"], self.cmds)   # a leftover from before is cleared first
         self.assertTrue(any("mc-map exit 0" in line and "drawn" in line for line in self.logs))
 
+    def test_the_full_pass_has_three_gigabytes_and_no_live_rules(self):
+        self.a._live["near"] = [("over", 10, -20)]                   # where the players were: not the full pass's business
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop))
+        args = self.popen[0][0]
+        self.assertEqual(args[args.index("--memory") + 1], "3g")
+        self.assertEqual(args.count("--memory"), 1)
+        for flag in ("--live", "--near", "--settle", "--regions", "--max-bytes", "--cpus", "--cpu-shares", "--memory-swap"):
+            self.assertNotIn(flag, args, flag)
+        self.assertEqual(args[args.index("--seconds") + 1], str(self.a.MAP_DRAW_SECONDS))
+
+    def test_a_live_pass_is_held_small_beside_the_game(self):
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop, self.a.MAP_LIVE_SECONDS, live=True))
+        (args, kw), = self.popen
+        line = " ".join(args)
+        self.assertIn("--memory 384m --memory-swap 384m --oom-score-adj 1000 --cpus 0.5 --cpu-shares 2", line)
+        self.assertNotIn("--memory 3g", line)
+        self.assertEqual((args.count("--memory"), args.count("--cpus")), (1, 1))
+        # ... and shut in exactly as the full pass is.
+        for flags in (["--network", "none"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"],
+                      ["--rm"], ["--name", "mc-map"], ["--pids-limit", "64"], ["--tmpfs", "/tmp:size=16m"]):
+            self.assertIn(" ".join(flags), line)
+        self.assertNotIn("--privileged", args)
+        self.assertRegex(args[args.index("--user") + 1], r"^[1-9][0-9]*:[0-9]+\Z")
+        mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+        self.assertEqual([m for m in mounts if not m.endswith(":ro")], [f"{self.out}:/out"])
+        self.assertTrue(all(m.endswith(":ro") for m in mounts if ":/data/" in m))     # the world is only ever read
+        tail = args[args.index("mc-map:0123456789abcdef"):]
+        self.assertEqual(tail, ["mc-map:0123456789abcdef", "python", "-I", "/mc-map.py", "render", "--data", "/data",
+                                "--world", "world", "--out", "/out", "--seconds", "45",
+                                "--live", "--settle", "15", "--regions", "24", "--max-bytes", "64000000",
+                                "--pass-bytes", "256000000"])
+        self.assertLess(args.index("--cpu-shares"), args.index("mc-map:0123456789abcdef"))   # docker's flags, not mc-map's
+        self.assertNotIn("shell", kw)
+
+    def test_the_live_numbers(self):
+        a = self.a
+        self.assertEqual((a.MAP_LIVE_SECONDS, a.MAP_LIVE_UPLOAD_SECONDS, a.MAP_LIVE_REGIONS, a.MAP_LIVE_SETTLE), (45, 60, 24, 15))
+        self.assertEqual((a.MAP_LIVE_REGION_BYTES, a.MAP_LIVE_CPUS, a.MAP_LIVE_MEMORY), (64_000_000, "0.5", "384m"))
+        self.assertEqual((a.MAP_LIVE_FREE, a.MAP_LIVE_PASS_BYTES), (512_000_000, 256_000_000))
+        self.assertGreater(a.MAP_LIVE_FREE, 384_000_000)                 # more than a pass may ever use
+        self.assertEqual((a.MAP_LIVE_FILES, a.MAP_LIVE_BYTES), (20000, 1_000_000_000))
+        self.assertEqual((a.MAP_LAG_SECONDS, a.MAP_LAG_WORDS, a.MAP_LIVE_KEY), (600, "Can't keep up!", "mc-map-live"))
+        self.assertLess(a.MAP_LIVE_SECONDS + 30 + a.MAP_LIVE_UPLOAD_SECONDS, 120 + 60)   # a pass is over well inside the shortest interval
+
+    def test_a_live_pass_is_told_where_the_players_are(self):
+        self.a._live["near"] = [("over", 10, -20), ("nether", 1, 2), ("moon", 5, 5), ("end", -7, 0), ("over", 1.9, -2.5)]
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop, 45, live=True))
+        args = self.popen[0][0]
+        self.assertEqual(args[-2:], ["--near", "over:10:-20;nether:1:2;end:-7:0;over:1:-2"])   # one argument, three known places
+        self.assertRegex(args[-1], r"^[a-z0-9:;-]+\Z")
+        self.popen.clear()
+        for near in ([], [("moon", 1, 2)]):                          # nobody to go by: no such argument at all
+            self.a._live["near"], self.proc = near, FakeProc()
+            self.assertTrue(self.a.draw_map("world", self.out, self.stop, 45, live=True))
+            self.assertNotIn("--near", self.popen.pop()[0])
+
+    def test_a_live_pass_that_never_ends_is_killed_thirty_seconds_after_its_time(self):
+        for live, seconds, limit in ((True, 45, 75), (False, 45, 165), (False, 600, 720)):
+            self.proc, self.cmds[:] = FakeProc(running=True), []
+            clock, naps = iter([0.0, float(limit), limit + 0.5]), []
+            with mock.patch.object(self.a.time, "monotonic", lambda: next(clock)), \
+                    mock.patch.object(self.a.time, "sleep", naps.append):
+                self.assertFalse(self.a.draw_map("world", self.out, self.stop, seconds, live=live))
+            self.assertEqual(naps, [1], (live, seconds))              # at the limit itself it still ran; a moment later: ended
+            self.assertEqual(self.cmds[-1], ["docker", "kill", "mc-map"])
+            self.assertFalse(self.proc.running)
+
+    def test_a_live_pass_with_nothing_new_says_nothing(self):
+        self.proc = FakeProc(out='over: 2 tiles\n{"drawn": 0, "left": 0, "torn": 0, "read": 0}\n')
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop, 45, live=True))
+        self.assertEqual(self.logs, [])
+        self.proc = FakeProc(out='over: 2 tiles\n{"drawn": 3, "left": 0, "torn": 0, "read": 3}\n')
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop, 45, live=True))
+        self.assertEqual(len(self.logs), 1)
+        self.assertIn('mc-map exit 0: {"drawn": 3', self.logs[0])
+        self.logs.clear()
+        self.proc = FakeProc(code=1, out='{"drawn": 0}\n')            # a pass that failed is said, whatever it printed
+        self.assertFalse(self.a.draw_map("world", self.out, self.stop, 45, live=True))
+        self.assertEqual(len(self.logs), 1)
+        self.logs.clear()
+        self.proc = FakeProc(out='{"drawn": 0, "left": 0}\n')         # the full pass always says how it went
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop))
+        self.assertEqual(len(self.logs), 1)
+
     def test_a_failed_run_is_not_a_drawn_map(self):
         self.proc = FakeProc(code=1, out="Traceback\nValueError: \x1b[31mboom\x1b[0m\n")
         self.assertFalse(self.a.draw_map("world", self.out, self.stop))
@@ -731,9 +866,9 @@ class Draw(MapCase):
         self.assertEqual(self.popen, [])
 
     def test_nothing_runs_without_an_image_or_a_world(self):
-        self.a.map_image = lambda: None
+        self.a.map_image = lambda build=True: None
         self.assertFalse(self.a.draw_map("world", self.out, self.stop))
-        self.a.map_image = lambda: "mc-map:0123456789abcdef"
+        self.a.map_image = lambda build=True: "mc-map:0123456789abcdef"
         self.assertFalse(self.a.draw_map("nosuchworld", os.path.join(self.a.MAPS, "nosuchworld"), self.stop))
         self.assertEqual(self.popen, [])
 
@@ -783,6 +918,27 @@ class Image(MapCase):
     def test_a_failed_build(self):
         self.codes.update(image=1, build=1)
         self.assertIsNone(self.a.map_image())
+
+    def test_asked_not_to_build_it_does_not(self):
+        # (review) A live pass never builds the image beside the game.
+        tag = self.a.map_image(build=False)
+        self.assertRegex(tag, r"^mc-map:[0-9a-f]{16}\Z")
+        self.codes["image"] = 1
+        self.cmds.clear()
+        self.assertIsNone(self.a.map_image(build=False))
+        self.assertEqual([c[:3] for c in self.cmds], [["docker", "image", "inspect"]])
+        self.assertEqual(self.logs, [])
+
+    def test_the_startup_script_builds_it_before_the_server_starts(self):
+        ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(ROOT, "scripts", "startup.sh.tftpl")) as f:
+            src = f.read()
+        build = "timeout 240 /usr/bin/python3 -I /usr/local/sbin/mc-agent map-image || true\n"
+        self.assertEqual(src.count(build), 1)
+        self.assertLess(src.index('compose.yml" pull'), src.index(build))
+        self.assertLess(src.index(build), src.index('compose.yml" up -d'))
+        with open(os.path.join(ROOT, "scripts", "mc-agent.py")) as f:
+            self.assertIn('elif mode == "map-image":', f.read())
 
 
 class RunMap(MapCase):
@@ -899,8 +1055,8 @@ class RunMapAndUpload(MapCase):
         self.assertEqual((self.a._map["state"], len(opened)), ("done", 1))
 
 
-class Step(MapCase):
-    """map_step: what the main loop does about the map, one look at a time."""
+class StepCase(MapCase):
+    """map_step with docker, the map job and the server's start all stand-ins."""
 
     def setUp(self):
         super().setUp()
@@ -947,6 +1103,10 @@ class Step(MapCase):
         self.assertTrue(self.step(NOW + 20))
         self.running()
         self.assertEqual(len(self.jobs), 1)
+
+
+class Step(StepCase):
+    """map_step: what the main loop does about the map, one look at a time."""
 
     def test_nothing_happens_while_the_server_runs(self):
         for _ in range(3):
@@ -1428,6 +1588,981 @@ class Positions(MapCase):
         self.assertEqual([k for k, _ in sent], ["pos", "pos", "pos"])
         self.assertEqual([len(v["players"]) for _, v in sent], [1, 1, 0])    # then nothing more until someone joins
         self.assertEqual(sent[0][1]["players"][0], {"name": "Steve", "dim": "over", "x": 1, "y": 2, "z": 3})
+        self.assertEqual(self.a._live["near"], [("over", 1, 3)])     # kept for the next live pass (not the height)
+
+    def test_the_loop_keeps_at_most_sixteen_places(self):
+        class Done(BaseException):
+            pass
+
+        def sleep(_s):
+            raise Done()
+        names = [f"Player{i:02d}" for i in range(20)]
+        self.assertEqual(self.a._live["near"], [])
+        self.a.online_names = lambda: names
+        self.a.container_running = lambda: True
+        self.a.put_guest = lambda key, value, timeout=10: True
+        self.a.console_query = lambda name, what: (
+            f"{name} has the following entity data: [{int(name[-2:])}.5d, 70.0d, -{int(name[-2:])}.5d]" if what == "Pos"
+            else f'{name} has the following entity data: "minecraft:the_nether"')
+        with mock.patch.object(self.a.time, "sleep", sleep), self.assertRaises(Done):
+            self.a.positions_loop()
+        self.assertEqual(self.a._live["near"], [("nether", i, -i - 1) for i in range(16)])
+        # Only what player_position let through is ever there: one of three names and two whole numbers.
+        self.assertTrue(all(d in self.a.MAP_DIMS and type(x) is int and type(z) is int for d, x, z in self.a._live["near"]))
+
+
+# --------------------------------------------------------------------------
+# The map while the game runs
+# --------------------------------------------------------------------------
+
+def live_doc(minutes=5, max_players=8, **over):
+    return json.dumps({"v": 1, "minutes": minutes, "max_players": max_players, **over})
+
+
+class ParseLive(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.a = load_agent()
+
+    def test_minutes_and_the_most_players(self):
+        self.assertEqual(self.a.parse_live(live_doc()), (5, 8))
+        self.assertEqual(self.a.parse_live('{"v": 1, "minutes": 2, "max_players": 1, "more": "ignored"}'), (2, 1))
+        self.assertEqual(self.a.parse_live(live_doc(60, 100)), (60, 100))
+
+    def test_both_are_held_to_their_range(self):
+        for minutes, want in ((1, 2), (2, 2), (3, 3), (59, 59), (60, 60), (61, 60), (10**9, 60)):
+            self.assertEqual(self.a.parse_live(live_doc(minutes))[0], want, minutes)
+        for most, want in ((-5, 1), (0, 1), (1, 1), (8, 8), (100, 100), (101, 100), (10**9, 100)):
+            self.assertEqual(self.a.parse_live(live_doc(5, most))[1], want, most)
+
+    def test_off(self):
+        for minutes in (0, -1, -60):
+            self.assertEqual(self.a.parse_live(live_doc(minutes)), (0, 0), minutes)
+
+    def test_anything_odd_is_off(self):
+        for raw in (None, "", "{", "garbage", "[]", "5", "null", '"5"', json.dumps([json.loads(live_doc())]),
+                    '{"minutes": 5, "max_players": 8}', live_doc(v=2), live_doc(v="1"), live_doc(v=None), live_doc(v=0),
+                    live_doc("5"), live_doc(5.5), live_doc(None), live_doc(True), live_doc([5]), live_doc({"n": 5}),
+                    '{"v": 1, "minutes": 5.0, "max_players": 8}', '{"v": 1, "minutes": 1e1, "max_players": 8}',
+                    live_doc(5, "8"), live_doc(5, 8.5), live_doc(5, None), live_doc(5, True), live_doc(5, [8]),
+                    '{"v": 1, "minutes": 5}', '{"v": 1, "max_players": 8}', "{" * 5000, "\x00\xff"):
+            self.assertEqual(self.a.parse_live(raw), (0, 0), raw)
+        for raw in (5, 5.0, True, b'{"v":1,"minutes":5,"max_players":8}', ["x"], {"v": 1, "minutes": 5, "max_players": 8}):
+            self.assertEqual(self.a.parse_live(raw), (0, 0), raw)     # not text at all: off, and no exception
+
+
+class Lagging(MapCase):
+    """server_lagging: the server's own complaint in its log, read with one fixed docker command."""
+
+    def answer(self, code=0, out="", err=""):
+        class R:
+            returncode, stdout, stderr = code, out, err
+        self.cmds = []
+        self.a.run = lambda args, timeout=120: self.cmds.append((args, timeout)) or R()
+        return self.a.server_lagging()
+
+    def test_the_command_is_fixed_and_looks_back_ten_minutes(self):
+        self.assertIs(self.answer(out="[12:00:00] [Server thread/INFO]: Steve joined the game\n"), False)
+        self.assertEqual(self.cmds, [(["docker", "logs", "--since", "600s", "--tail", "400", "mc"], 30)])
+
+    def test_cant_keep_up_on_either_stream(self):
+        line = "[12:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2500ms or 50 ticks behind\n"
+        self.assertIs(self.answer(out="fine\n" + line + "fine\n"), True)
+        self.assertIs(self.answer(err=line), True)                   # docker logs gives the container's stderr on stderr
+        self.assertIs(self.answer(out="x", err="y" + line), True)
+
+    def test_a_quiet_log_is_not_lag(self):
+        for out, err in (("", ""), ("Done (12.3s)!\n", ""), ("can't keep up\n", "CAN'T KEEP UP!\n"), ("Cant keep up!", ""),
+                         (None, None)):
+            self.assertIs(self.answer(out=out, err=err), False, (out, err))
+
+    def test_no_answer_from_docker_means_wait(self):
+        self.assertIs(self.answer(code=1, out="", err="Error: No such container: mc"), True)
+        self.assertIs(self.answer(code=125), True)
+        self.a.run = lambda args, timeout=120: None                  # docker did not answer in time
+        self.assertIs(self.a.server_lagging(), True)
+
+
+class LiveCase(MapCase):
+    """live_step with the pass itself, the players online and the server's log as stand-ins."""
+
+    def setUp(self):
+        super().setUp()
+        write(os.path.join(self.a.DATA, "world", "level.dat"))
+        self.names, self.lag, self.asked, self.passes, self.cmds = ["Steve"], False, [], [], []
+        self.release, self.started = threading.Event(), threading.Semaphore(0)
+        self.a.online_names = lambda: list(self.names)
+        self.a.server_lagging = lambda: self.asked.append("lag") or self.lag
+        self.free, self.image = 4_000_000_000, "mc-map:0123456789abcdef"
+        self.a.mem_available = lambda: self.free
+        self.a.map_image = lambda build=True: self.asked.append(("image", build)) or self.image
+
+        def one_pass(world, policy, stop):
+            self.passes.append((world, policy, stop))
+            self.started.release()
+            while not stop.is_set() and not self.release.is_set():
+                stop.wait(0.01)
+        self.a.run_live = one_pass
+        self.a.run = lambda args, timeout=120: self.cmds.append(args)
+        self.applied = {"rev": 1, "world": "world", "players": []}
+        self.attrs = {"mc-map": json.dumps(policy_doc(exp=NOW + 10**6)), "mc-map-live": live_doc()}   # (due() goes far ahead)
+        self.now = NOW
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.release.set()
+        th = self.a._live["thread"]
+        if th:
+            th.join(5)
+            self.assertFalse(th.is_alive())
+        self.release.clear()
+
+    def look(self, now=None, starting=False, **attrs):
+        return self.a.live_step(self.applied, dict(self.attrs, **attrs), self.now if now is None else now, starting)
+
+    def due(self, **attrs):
+        """A look an hour after the last one: whatever the interval, it is over."""
+        self.now += 3600
+        return self.look(**attrs)
+
+    def a_pass(self):
+        """One whole pass, started now and ended."""
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+
+    def uploaded(self):
+        write(os.path.join(self.a.MAPS, ".uploaded-world.json"), b'{"over/0/0_0.png": 1, "map.json": 2}')
+
+    def test_a_world_has_a_map_once_a_tile_went_up(self):
+        # (review) The record is written by every upload, the two JSON files included: only a tile counts.
+        self.assertFalse(self.a.has_map("world"))
+        for raw in (b"{}", b'{"map.json": 1, "markers.json": 2}', b"[]", b"not json", b'{"x.png": 1'):
+            write(os.path.join(self.a.MAPS, ".uploaded-world.json"), raw)
+            self.assertFalse(self.a.has_map("world"), raw)
+        self.uploaded()
+        self.assertTrue(self.a.has_map("world"))
+        self.assertFalse(self.a.has_map("other"))
+
+
+class LiveStep(LiveCase):
+    def test_a_pass_starts_when_someone_plays_and_nothing_is_in_the_way(self):
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        (world, policy, stop), = self.passes
+        self.assertEqual((world, policy), ("world", self.policy))
+        self.assertFalse(stop.is_set())
+        th = self.a._live["thread"]
+        self.assertEqual((th.name, th.daemon, th.is_alive()), ("live-map", True, True))
+        self.assertIs(self.a._live["stop"], stop)
+        self.assertEqual(self.a._live["began"], NOW)
+        self.assertEqual(self.asked, ["lag", ("image", False)])      # the server's log was looked at first; nothing is built
+        # Nothing of the end-of-session job is touched: the VM is not held on, the page is told nothing.
+        self.assertFalse(os.path.exists(self.a.BUSY))
+        self.assertEqual(self.a._map, {"state": None, "at": 0})
+        self.assertEqual((self.a._mapjob["thread"], self.a._mapjob["down_told"], self.a._mapjob["done"]), (None, False, False))
+        self.assertEqual(self.logs, [])
+
+    def test_off(self):
+        for raw in (None, "", live_doc(0), live_doc(-5), "garbage", live_doc(v=2), live_doc("5")):
+            attrs = dict(self.attrs)
+            attrs.pop("mc-map-live")
+            if raw is not None:
+                attrs["mc-map-live"] = raw
+            for i in range(3):
+                self.assertEqual(self.a.live_step(self.applied, attrs, NOW + 3600 * i), "off", raw)
+        self.assertEqual((self.passes, self.asked, self.cmds, self.logs), ([], [], [], []))
+        self.assertIsNone(self.a._live["thread"])
+
+    def test_one_pass_at_a_time(self):
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        limit = self.a.MAP_LIVE_SECONDS + self.a.MAP_LIVE_UPLOAD_SECONDS + 60
+        self.assertEqual(limit, 165)
+        for later in (1, 20, 119, 120, 121, limit):                  # however often it is looked at, interval over or not
+            self.assertEqual(self.look(NOW + later), "running", later)
+        self.assertEqual(len(self.passes), 1)
+        self.assertFalse(self.passes[0][2].is_set())
+        self.assertEqual(self.cmds, [])
+        self.assertEqual(self.look(NOW + limit, **{"mc-map-live": live_doc(0)}), "running")   # switched off meanwhile: it ends by itself
+
+    def test_a_pass_that_overstays_is_stopped(self):
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        th, stop = self.a._live["thread"], self.passes[0][2]
+        self.assertEqual(self.look(NOW + 166), "running")
+        self.assertTrue(stop.is_set())
+        self.assertEqual(self.cmds, [["docker", "kill", "mc-map"]])
+        th.join(5)                                                   # (review) the settings loop does not wait for it
+        self.assertFalse(th.is_alive())
+        self.assertEqual(len(self.passes), 1)
+        self.assertEqual(self.look(NOW + 3600), "")                  # and the next one in its turn
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.assertIsNot(self.a._live["stop"], stop)
+
+    def test_no_pass_without_memory_to_spare(self):
+        # (review) The game has nearly all of the VM's memory: a pass starts only with room for it.
+        for free in (0, 511_999_999, None):
+            self.free = free
+            self.assertEqual(self.due(), "memory", free)
+        self.assertEqual(self.passes, [])
+        self.assertEqual(self.logs, ["live map: no pass (memory: 0 MB available, 512 MB needed)",     # every time, with the figure
+                                     "live map: no pass (memory: 511 MB available, 512 MB needed)",
+                                     "live map: no pass (memory: unknown available, 512 MB needed)"])
+        self.free = 512_000_000
+        self.assertEqual(self.due(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+
+    def test_mem_available_reads_the_kernels_figure(self):
+        real = load_agent().mem_available
+        got = real()
+        self.assertTrue(got is None or got > 0)                      # (None where there is no /proc/meminfo)
+
+    def test_no_pass_until_the_image_is_there_and_none_is_built(self):
+        self.image = None
+        self.assertEqual(self.due(), "image")
+        self.assertEqual(self.passes, [])
+        self.assertEqual([a for a in self.asked if a != "lag"], [("image", False)])
+        self.assertEqual(self.logs, ["live map: no pass (image)"])
+        self.image = "mc-map:0123456789abcdef"
+        self.assertEqual(self.due(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+
+    def test_stop_live(self):
+        self.a.stop_live()                                           # no pass: nothing to do, and no docker call
+        self.assertEqual(self.cmds, [])
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        th = self.a._live["thread"]
+        self.a.stop_live()
+        self.assertTrue(self.passes[0][2].is_set())
+        self.assertEqual(self.cmds, [["docker", "kill", "mc-map"]])
+        th.join(5)
+        self.assertFalse(th.is_alive())
+        self.a.stop_live()                                           # already ended: nothing more
+        self.assertEqual(len(self.cmds), 1)
+
+    def test_stopping_the_map_job_stops_a_live_pass_too(self):
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        th = self.a._live["thread"]
+        self.a.stop_map_job()                                        # the server is being started, or the world switched
+        self.assertTrue(self.passes[0][2].is_set())
+        th.join(5)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(self.cmds, [["docker", "kill", "mc-map"]])
+        self.assertEqual(self.logs, [])                              # (there was no end-of-session job to speak of)
+
+    def test_not_while_the_server_starts_a_world_is_switched_or_something_holds_the_vm(self):
+        self.assertEqual(self.look(starting=True), "busy")
+        self.a._switching = True
+        self.assertEqual(self.look(), "busy")
+        self.a._switching = False
+        write(self.a.BUSY)                                           # an export, a wake, the full pass
+        self.assertEqual(self.look(), "busy")
+        self.assertEqual((self.passes, self.asked, self.logs), ([], [], []))
+        os.remove(self.a.BUSY)
+        self.assertEqual(self.look(), "")                            # the wait cost nothing: at the next look it goes
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.assertFalse(os.path.exists(self.a.BUSY))                # and it took no hold of its own
+
+    def test_until_the_world_has_a_map_a_look_every_two_minutes(self):
+        self.a_pass()
+        self.assertFalse(os.path.exists(os.path.join(self.a.MAPS, ".uploaded-world.json")))
+        for later in (1, 60, 119):
+            self.assertEqual(self.look(NOW + later), "wait", later)
+        self.assertEqual(len(self.passes), 1)
+        self.assertEqual(self.look(NOW + 120), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.assertEqual(len(self.passes), 2)
+
+    def test_two_minutes_at_most_whatever_the_setting(self):
+        self.attrs["mc-map-live"] = live_doc(60)
+        self.a_pass()
+        self.assertEqual(self.look(NOW + 119), "wait")
+        self.assertEqual(self.look(NOW + 120), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+
+    def test_then_as_often_as_the_setting_says(self):
+        self.uploaded()
+        self.a_pass()
+        for later in (1, 120, 299):
+            self.assertEqual(self.look(NOW + later), "wait", later)
+        self.assertEqual(self.look(NOW + 300), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertEqual(self.look(NOW + 300 + 20 * 60 - 1, **{"mc-map-live": live_doc(20)}), "wait")
+        self.assertEqual(self.look(NOW + 300 + 20 * 60, **{"mc-map-live": live_doc(20)}), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.assertEqual(len(self.passes), 3)
+
+    def test_another_worlds_record_is_not_this_worlds_map(self):
+        write(os.path.join(self.a.MAPS, ".uploaded-two.json"), b"{}")
+        self.a_pass()
+        self.assertEqual(self.look(NOW + 120), "")                   # still the short interval
+        self.assertTrue(self.started.acquire(timeout=10))
+
+    def test_nobody_has_played_since_the_last_pass(self):
+        self.names = []
+        for _ in range(3):
+            self.assertEqual(self.due(), "nobody")
+        self.assertEqual((self.passes, self.asked, self.logs), ([], [], []))     # nothing done, asked or said
+        self.assertEqual(self.look(self.now + 119), "wait")          # and the look counted as this interval's
+
+    def test_someone_who_came_and_went_between_two_looks_still_gets_a_pass(self):
+        self.names = []
+        self.assertEqual(self.due(), "nobody")
+        self.names = ["Steve"]
+        self.assertEqual(self.look(self.now + 20), "wait")           # seen at a look in between ...
+        self.assertIs(self.a._live["seen"], True)
+        self.names = []
+        self.assertEqual(self.due(), "")                             # ... so what they built is drawn
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertIs(self.a._live["seen"], False)
+        self.assertEqual(self.due(), "nobody")                       # once: nothing has changed since
+        self.assertEqual(len(self.passes), 1)
+
+    def test_while_people_stay_on_every_interval_gets_a_pass(self):
+        self.uploaded()
+        for i in range(3):
+            self.assertEqual(self.due(), "", i)
+            self.assertTrue(self.started.acquire(timeout=10))
+            self.finish()
+        self.assertEqual(len(self.passes), 3)
+
+    def test_seen_is_noted_even_while_live_is_off_or_the_vm_is_busy(self):
+        self.assertEqual(self.look(**{"mc-map-live": live_doc(0)}), "off")
+        self.assertIs(self.a._live["seen"], True)
+        self.a._live["seen"] = False
+        self.assertEqual(self.look(starting=True), "busy")
+        self.assertIs(self.a._live["seen"], True)
+
+    def test_more_players_than_the_limit(self):
+        self.names = [f"Player{i}" for i in range(9)]
+        self.assertEqual(self.due(), "players")
+        self.assertEqual(self.due(), "players")
+        self.assertEqual(self.logs, ["live map: no pass (players)"])  # said once, not every interval
+        self.assertEqual((self.passes, self.asked), ([], []))
+        self.names = self.names[:8]                                  # exactly the limit is not over it
+        self.assertEqual(self.due(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.names = ["Steve", "Alex"]
+        self.assertEqual(self.due(**{"mc-map-live": live_doc(5, 1)}), "players")
+
+    def test_the_boots_allowance_of_files_and_bytes(self):
+        self.a._live["files"] = self.a.MAP_LIVE_FILES
+        self.assertEqual(self.due(), "limit")
+        self.a._live.update(files=0, bytes=self.a.MAP_LIVE_BYTES)
+        self.assertEqual(self.due(), "limit")
+        self.assertEqual(self.logs, ["live map: no pass (limit)"])
+        self.assertEqual((self.passes, self.asked), ([], []))
+        self.a._live.update(files=self.a.MAP_LIVE_FILES - 1, bytes=self.a.MAP_LIVE_BYTES - 1)
+        self.assertEqual(self.due(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+
+    def test_no_pass_without_this_worlds_upload_policy(self):
+        for raw in (None, "", "garbage", json.dumps(policy_doc(exp=NOW - 5)), json.dumps(policy_doc("two")),
+                    json.dumps(policy_doc(prefix="maptiles/")), json.dumps(old_policy_doc())):
+            attrs = {"mc-map-live": live_doc()}
+            if raw is not None:
+                attrs["mc-map"] = raw
+            self.now += 3600
+            self.assertEqual(self.a.live_step(self.applied, attrs, self.now), "policy", raw)
+        self.assertEqual(self.logs, ["live map: no pass (policy)"])
+        self.assertEqual((self.passes, self.asked), ([], []))        # nothing is drawn that could not go up
+        self.assertEqual(self.a.live_step(self.applied, dict(self.attrs, **{"mc-map": json.dumps(policy_doc(exp=self.now + 4000))}),
+                                          self.now + 3600), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+
+    def test_no_pass_for_a_folder_that_is_not_a_world(self):
+        os.makedirs(os.path.join(self.a.DATA, "mods"))               # a folder, but no level.dat
+        os.symlink(os.path.join(self.a.DATA, "world"), os.path.join(self.a.DATA, "linked"))
+        for world in ("mods", "linked", "missing"):
+            self.applied = {"rev": 1, "world": world, "players": []}
+            self.assertEqual(self.due(**{"mc-map": json.dumps(policy_doc(world, exp=self.now + 4000))}), "policy", world)
+        self.assertEqual(self.passes, [])
+
+    def test_no_pass_while_the_server_cannot_keep_up(self):
+        self.lag = True
+        self.assertEqual(self.due(), "lag")
+        self.assertEqual(self.due(), "lag")
+        self.assertEqual(self.logs, ["live map: no pass (lag)"])
+        self.assertEqual((self.passes, self.asked), ([], ["lag", "lag"]))
+        self.assertEqual(self.look(self.now + 119), "wait")          # not asked again before the next interval
+        self.assertEqual(len(self.asked), 2)
+        self.lag = False
+        self.assertEqual(self.due(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+
+    def test_the_log_is_only_read_when_everything_else_allows_a_pass(self):
+        self.names = [f"Player{i}" for i in range(9)]
+        self.due()
+        self.names = ["Steve"]
+        self.a._live["files"] = self.a.MAP_LIVE_FILES
+        self.due()
+        self.a._live["files"] = 0
+        self.due(**{"mc-map": ""})
+        self.a._live["seen"] = False
+        self.names = []
+        self.due()
+        self.assertEqual(self.asked, [])
+
+    def test_a_reason_is_said_again_after_it_has_changed(self):
+        self.names = [f"Player{i}" for i in range(9)]
+        self.due()
+        self.due()
+        self.names = ["Steve"]
+        self.lag = True
+        self.due()
+        self.lag = False
+        self.assertEqual(self.due(), "")                             # a pass: the slate is clean
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.names = [f"Player{i}" for i in range(9)]
+        self.due()
+        self.assertEqual(self.logs, ["live map: no pass (players)", "live map: no pass (lag)", "live map: no pass (players)"])
+
+    def test_odd_metadata_never_raises(self):
+        for attrs in ({}, {"mc-map-live": "", "mc-map": ""}, {"mc-map-live": "{", "mc-map": "{"},
+                      {"mc-map-live": "[]"}, {"mc-map-live": "null"}, {"mc-map-live": '{"v": 1}'},
+                      {"mc-map-live": "\x00\xff", "mc-map": "\x00"}, {"mc-map-live": live_doc(1e99)},
+                      {"mc-map-live": live_doc(), "mc-map": json.dumps(policy_doc(fields=[1]))}):
+            self.now += 3600
+            self.assertIn(self.a.live_step(self.applied, attrs, self.now), ("off", "policy"), attrs)
+        self.assertEqual(self.passes, [])
+
+
+class RunLive(MapCase):
+    """run_live: one pass. Draw what changed, upload it, tell the page the map has moved."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.told, self.lives = [], [], []
+        self.drawn, self.uploaded, self.sent = True, True, (3, 100)
+        self.stop = threading.Event()
+        self.a.report_again = lambda: self.told.append(self.a._live["v"])
+
+        def draw(world, out, stop, seconds, live=False):
+            self.calls.append(("draw", world, out, stop, seconds, live))
+            if isinstance(self.drawn, Exception):
+                raise self.drawn
+            return self.drawn
+
+        def upload(world, policy, out, stop, seconds, count=None, most=None, live=False):
+            self.lives.append(live)
+            self.calls.append(("upload", world, policy, out, stop, seconds, most))
+            if isinstance(self.uploaded, Exception):
+                raise self.uploaded
+            count["files"] += self.sent[0]
+            count["bytes"] += self.sent[1]
+            return self.uploaded
+        self.a.draw_map, self.a.upload_map = draw, upload
+
+    def run_live(self):
+        self.calls.clear()
+        self.a.run_live("world", self.policy, self.stop)
+
+    def test_drawn_uploaded_and_said(self):
+        before = int(time.time())
+        self.run_live()
+        self.assertEqual(self.calls, [("draw", "world", self.out, self.stop, 45, True),
+                                      ("upload", "world", self.policy, self.out, self.stop, 60, (20000, 1_000_000_000))])
+        self.assertEqual((self.a._live["files"], self.a._live["bytes"]), (3, 100))
+        self.assertTrue(before <= self.a._live["v"] <= int(time.time()))
+        self.assertIs(type(self.a._live["v"]), int)
+        self.assertEqual(self.told, [self.a._live["v"]])             # the report goes out again, with the new version in it
+
+    def test_it_holds_nothing_and_changes_no_job_state(self):
+        job = dict(self.a._mapjob)
+        self.run_live()
+        self.assertFalse(os.path.exists(self.a.BUSY))                # never made ...
+        write(self.a.BUSY)
+        self.run_live()
+        self.assertTrue(os.path.exists(self.a.BUSY))                 # ... and never taken away: it is someone else's
+        self.assertEqual(self.a._map, {"state": None, "at": 0})      # the page's "drawing"/"uploading" are the full pass's
+        self.assertEqual(self.a._mapjob, job)
+
+    def test_each_pass_has_what_is_left_of_the_boots_allowance(self):
+        self.run_live()
+        self.sent = (5, 1000)
+        self.run_live()
+        self.assertEqual(self.calls[1][6], (20000 - 3, 1_000_000_000 - 100))
+        self.assertEqual((self.a._live["files"], self.a._live["bytes"]), (8, 1100))
+        self.run_live()
+        self.assertEqual(self.calls[1][6], (20000 - 8, 1_000_000_000 - 1100))
+
+    def test_nothing_new_means_nothing_said(self):
+        self.sent = (0, 0)
+        self.run_live()
+        self.assertEqual([c[0] for c in self.calls], ["draw", "upload"])
+        self.assertEqual((self.a._live["v"], self.told), (0, []))    # open map pages are not sent looking for nothing
+        self.sent = (1, 10)
+        self.run_live()
+        first = self.a._live["v"]
+        self.assertEqual(self.told, [first])
+        self.sent = (0, 0)
+        self.run_live()
+        self.assertEqual((self.a._live["v"], self.told), (first, [first]))
+
+    def test_part_of_an_upload_still_counts_and_is_said(self):
+        self.uploaded = False                                        # out of time, or one file refused
+        self.run_live()
+        self.assertEqual((self.a._live["files"], self.a._live["bytes"]), (3, 100))
+        self.assertEqual(len(self.told), 1)
+
+    def test_a_failed_draw_is_not_uploaded(self):
+        self.drawn = False
+        self.run_live()
+        self.assertEqual([c[0] for c in self.calls], ["draw"])
+        self.assertEqual((self.a._live["v"], self.a._live["files"], self.told, self.logs), (0, 0, [], []))
+
+    def test_stopped_while_drawing_nothing_goes_up(self):
+        self.a.draw_map = lambda world, out, stop, seconds, live=False: stop.set() or True
+        self.run_live()
+        self.assertEqual((self.calls, self.a._live["v"], self.told), ([], 0, []))
+
+    def test_whatever_goes_wrong_is_only_a_pass_missed(self):
+        for drawn, uploaded in ((RuntimeError("docker fell over"), True), (OSError("disk"), True), (True, RuntimeError("tls")),
+                                (True, KeyError("png"))):
+            self.drawn, self.uploaded = drawn, uploaded
+            self.logs.clear()
+            self.run_live()                                          # and it does not raise
+            self.assertEqual(len(self.logs), 1)
+            self.assertTrue(self.logs[0].startswith("live map failed: "), self.logs)
+        self.assertEqual((self.a._live["v"], self.told), (0, []))
+        self.assertFalse(os.path.exists(self.a.BUSY))
+
+    def test_the_version_is_in_the_report_once_there_is_one(self):
+        sent = []
+        self.a.put_guest = lambda key, value, timeout=10: sent.append((key, value)) or True
+        applied = {"rev": 1, "world": "world", "players": []}
+        self.a.report(applied)
+        self.assertNotIn("mapv", sent[-1][1])                        # nothing has changed this boot: nothing to say
+        self.a._live["v"] = 1_800_000_123
+        self.a.report(applied)
+        self.assertEqual((sent[-1][0], sent[-1][1]["mapv"]), ("state", 1_800_000_123))
+        self.assertNotIn("map", sent[-1][1])                         # not the end-of-session job's state
+        self.a.report_again()
+        self.assertEqual(sent[-1][1]["mapv"], 1_800_000_123)
+        json.dumps(sent[-1][1])
+
+
+class RunLiveAndUpload(MapCase):
+    """run_live with the real upload_map behind it; only the drawing and the connection are stand-ins."""
+
+    def setUp(self):
+        super().setUp()
+        self.tile("over/0/0_0.png", b"tile one")
+        self.tile("over/1/0_0.png", b"tile two")
+        self.tile("map.json", b'{"v":1,"dims":{}}')
+        self.tile("state.json", b'{"v":1}')
+        self.gcs, self.told, self.stop = FakeStorage(), [], threading.Event()
+        self.a.report_again = lambda: self.told.append(self.a._live["v"])
+        self.a.draw_map = lambda world, out, stop, seconds, live=False: True
+        patch = mock.patch.object(self.a.http.client, "HTTPSConnection", lambda *a, **k: self.gcs)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_only_what_changed_goes_up_and_the_version_moves_only_then(self):
+        self.a.run_live("world", self.policy, self.stop)
+        # A live pass uploads beside the session's set, never over it.
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/over/0/0_0.png", "maptiles/world/live/over/1/0_0.png",
+                                           "maptiles/world/live/map.json"])
+        self.assertEqual((self.a._live["files"], self.a._live["bytes"]), (3, 8 + 8 + 17))
+        first = self.a._live["v"]
+        self.assertTrue(first)
+        self.assertTrue(os.path.exists(os.path.join(self.a.MAPS, ".live-uploaded-world.json")))   # this world has a map now
+        self.assertFalse(os.path.exists(os.path.join(self.a.MAPS, ".uploaded-world.json")))      # (the session's set: untouched)
+        self.assertTrue(self.a.has_map("world"))
+        self.gcs.requests.clear()
+        self.a._live["v"] = 5                                        # (so a move would show)
+        self.a.run_live("world", self.policy, self.stop)             # nothing drawn anew: nothing sent, nothing said
+        self.assertEqual((self.gcs.requests, self.a._live["v"], len(self.told)), ([], 5, 1))
+        self.tile("over/0/0_0.png", b"tile one, redrawn")
+        self.tile("map.json", b'{"v":1,"dims":{"over":{}}}')
+        self.a.run_live("world", self.policy, self.stop)
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/over/0/0_0.png", "maptiles/world/live/map.json"])   # the index last
+        self.assertGreaterEqual(self.a._live["v"], first)
+        self.assertEqual((self.a._live["files"], len(self.told)), (5, 2))
+
+    def test_a_file_the_sessions_set_already_has_is_not_uploaded_again(self):
+        # Only what differs from the session's set goes to the live folder.
+        out = os.path.join(self.a.MAPS, "world")
+        names = self.a.map_files(out)
+        self.assertGreater(len(names), 1)
+        record = {}
+        for name in names:
+            if os.path.exists(os.path.join(out, name)):
+                with open(os.path.join(out, name), "rb") as f:
+                    record[name] = zlib.crc32(f.read())
+        changed = next(n for n in names if n.endswith(".png"))
+        record[changed] ^= 1                                           # the session's set has another picture there
+        write(os.path.join(self.a.MAPS, ".uploaded-world.json"), json.dumps(record).encode())
+        count = {"files": 0, "bytes": 0}
+        self.assertTrue(self.a.upload_map("world", self.policy, out, self.stop, 60, count=count, live=True))
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/" + changed])
+        self.assertEqual(count["files"], 1)
+        with open(os.path.join(self.a.MAPS, ".uploaded-world.json")) as f:
+            self.assertEqual(json.load(f), record)                     # the session's record is not a live pass's to write
+        # The pass after the session still uploads to the session's own folder.
+        self.gcs.requests.clear()
+        self.assertTrue(self.a.upload_map("world", self.policy, out, self.stop, 60))
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/" + changed])
+        self.assertEqual((self.a.MAP_LIVE_FOLDER, self.a.upload_record("x-live")[0].endswith("/.uploaded-x-live.json"),
+                          self.a.upload_record("x", True)[0].endswith("/.live-uploaded-x.json")), ("live/", True, True))
+
+    def test_the_boots_allowance_ends_the_uploads(self):
+        self.a._live["files"] = self.a.MAP_LIVE_FILES - 1
+        self.a.run_live("world", self.policy, self.stop)
+        self.assertEqual(self.gcs.keys(), ["maptiles/world/live/over/0/0_0.png"])
+        self.assertEqual(self.a._live["files"], self.a.MAP_LIVE_FILES)
+        self.assertIn("map upload: this session's limit reached", self.logs)
+        self.gcs.requests.clear()
+        self.a.run_live("world", self.policy, self.stop)             # and a pass after that sends nothing at all
+        self.assertEqual(self.gcs.requests, [])
+        self.assertEqual(self.a._live["files"], self.a.MAP_LIVE_FILES)
+
+    def test_a_policy_for_another_world_reaches_no_storage(self):
+        other = self.a.parse_map_policy(json.dumps(policy_doc("two")), NOW)
+        self.a.run_live("world", other, self.stop)
+        self.assertEqual((self.gcs.requests, self.gcs.opened, self.a._live["v"], self.told), ([], 0, 0, []))
+
+
+# --------------------------------------------------------------------------
+# Stop server on the page: the server stops, the map is drawn, the VM goes off
+# --------------------------------------------------------------------------
+
+class StopServer(StepCase):
+    def setUp(self):
+        super().setUp()
+        self.events, self.names, self.lives = [], [], []
+        self.a.report = lambda applied, phase="idle", seconds=0, error=None, rescan=True: self.events.append(("report", phase, rescan))
+        self.a.online_names = lambda: list(self.names)
+        self.fail = None
+
+        def compose(*args, timeout=300):
+            self.events.append(("compose", args, timeout, os.path.exists(self.a.BUSY)))
+            self.composed.append(args)
+            if self.fail:
+                raise self.fail
+            if args[0] == "stop":
+                self.status = "exited"
+        self.a.compose = compose
+
+        def run(args, timeout=120):
+            self.events.append(("run", args))
+            self.cmds.append(args)
+
+            class R:
+                returncode, stdout, stderr = 0, "", ""
+            return R()
+        self.a.run = run
+        real_stop_live = self.a.stop_live
+        self.a.stop_live = lambda: self.events.append(("stop_live",)) or real_stop_live()
+        self.a.live_step = lambda applied, attrs, now, starting=False: self.lives.append((now, starting)) or "off"
+        job = self.a.run_map
+        self.a.run_map = lambda world, policy, stop: self.events.append(("job",)) or job(world, policy, stop)
+
+    def halt(self, at):
+        return {"mc-stop": json.dumps({"v": 1, "at": at})}
+
+    def press_stop(self, now=NOW + 20):
+        """The first look, then a look that finds a Stop pressed two seconds before it."""
+        self.assertFalse(self.step(NOW))
+        self.events.clear()
+        self.lives.clear()
+        return self.step(now, **self.halt(now - 2))
+
+    def powered_off(self):
+        return self.cmds.count(["systemctl", "poweroff"])
+
+    def test_a_fresh_stop_stops_the_server_and_leaves_the_vm_on(self):
+        self.assertTrue(self.press_stop())                           # True: report now
+        self.assertEqual(self.events, [("stop_live",), ("report", "stopping", False),
+                                       ("compose", ("stop", "-t", "60"), 120, True)])    # the VM is held on meanwhile
+        self.assertFalse(os.path.exists(self.a.BUSY))                # and let go afterwards
+        self.assertIs(self.a._mapjob["off"], True)
+        self.assertEqual(self.lives, [])                             # no live pass at that look
+        self.assertEqual(self.powered_off(), 0)
+        self.assertIn("stop asked for on the page: stopping the server; the map is drawn before the VM goes off", self.logs)
+        self.assertEqual((self.a.STOP_KEY, self.a.STOP_FRESH), ("mc-stop", 300))
+
+    def test_a_stop_seen_while_docker_restarts_the_server_is_not_lost(self):
+        # (review) It used to be noted as seen at that look, and never acted on.
+        self.assertFalse(self.step(NOW))
+        self.events.clear()
+        self.status = "restarting"
+        self.assertFalse(self.step(NOW + 20, **self.halt(NOW + 18)))
+        self.assertEqual(self.events, [])
+        self.status = "running"
+        self.assertTrue(self.step(NOW + 40, **self.halt(NOW + 18)))
+        self.assertIn(("compose", ("stop", "-t", "60"), 120, True), self.events)
+        self.events.clear()
+        self.status = "running"                                      # (were it to come back: the same request is not acted on twice)
+        self.a._mapjob.update(down=0.0, down_told=False, done=False)
+        self.step(NOW + 60, **self.halt(NOW + 18))
+        self.assertEqual([e for e in self.events if e[0] == "compose"], [])
+
+    def test_people_online_are_told_and_an_empty_server_is_not(self):
+        self.names = ["Steve"]
+        self.assertTrue(self.press_stop())
+        self.assertEqual([e[0] for e in self.events], ["stop_live", "report", "run", "compose"])
+        self.assertEqual(self.events[2], ("run", ["docker", "exec", "mc", "rcon-cli", "say", "The server is stopping."]))
+
+    def test_then_the_map_is_drawn_and_the_vm_switched_off_once(self):
+        self.assertTrue(self.press_stop())
+        self.assertEqual(self.status, "exited")
+        self.events.clear()
+        self.assertFalse(self.step(NOW + 40))                        # seen stopped once
+        self.assertTrue(self.step(NOW + 60))                         # the end-of-session job, as after an idle stop
+        self.running()
+        self.assertEqual(self.jobs[0][:2], ("world", self.policy))
+        self.assertTrue(os.path.exists(self.a.BUSY))
+        self.assertTrue(self.a._mapjob["down_told"])
+        for later in (80, 100, 400):                                 # while it draws: the VM stays on
+            self.assertFalse(self.step(NOW + later))
+        self.assertEqual(self.powered_off(), 0)
+        self.finish()
+        self.assertFalse(self.step(NOW + 420))
+        self.assertEqual(self.cmds[-1], ["systemctl", "poweroff"])
+        self.assertIn("the server was stopped from the page and the map is done: powering off", self.logs)
+        for later in (440, 460, 480):                                # asked once, not at every look until it happens
+            self.assertFalse(self.step(NOW + later))
+        self.assertEqual((self.powered_off(), len(self.jobs)), (1, 1))
+        self.assertEqual(self.composed, [("stop", "-t", "60")])
+
+    def test_an_idle_stop_never_powers_off_here(self):
+        self.start_job()                                             # stopped by itself: mc-autooff's business, as before
+        self.finish()
+        for later in (60, 80, 100):
+            self.assertFalse(self.step(NOW + later))
+        self.assertEqual(self.powered_off(), 0)
+        self.assertIs(self.a._mapjob["off"], False)
+
+    def test_a_job_out_of_time_is_stopped_before_the_power_goes(self):
+        self.assertTrue(self.press_stop())
+        self.step(NOW + 40)
+        self.assertTrue(self.step(NOW + 60))
+        self.running()
+        self.assertFalse(self.step(NOW + 60 + self.a.MAP_TOTAL))     # the same caps as after an idle stop
+        self.assertTrue(self.jobs[0][2].is_set())
+        self.a._mapjob["thread"].join(5)
+        self.assertEqual(self.powered_off(), 0)
+        self.assertFalse(self.step(NOW + 80 + self.a.MAP_TOTAL))
+        self.assertEqual(self.powered_off(), 1)
+
+    def test_the_live_pass_is_stopped_first_both_times(self):
+        self.assertTrue(self.press_stop())
+        self.assertEqual(self.events[0], ("stop_live",))             # before the server is stopped
+        self.events.clear()
+        self.step(NOW + 40)
+        self.assertTrue(self.step(NOW + 60))
+        self.running()
+        self.assertEqual(self.events[:2], [("stop_live",), ("job",)])   # and before the full pass begins
+
+    def test_the_idle_stops_job_stops_a_live_pass_too(self):
+        self.assertFalse(self.step(NOW))
+        self.status = "exited"
+        self.events.clear()
+        self.assertFalse(self.step(NOW + 20))
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.step(NOW + 40))
+        self.running()
+        self.assertEqual(self.events[:2], [("stop_live",), ("job",)])
+
+    def test_a_stop_from_before_this_boot_is_ignored(self):
+        attrs = self.halt(NOW - 3)                                   # fresh, but there since before the agent started
+        self.assertFalse(self.step(NOW, **attrs))
+        for later in (20, 40, 60):
+            self.assertFalse(self.step(NOW + later, **attrs))
+        self.assertEqual((self.composed, self.a._mapjob["off"]), ([], False))
+        self.assertEqual(len(self.lives), 4)                         # the map goes on as if nothing was asked
+
+    def test_the_same_stop_acts_once(self):
+        def stays_up(*args, timeout=300):
+            self.composed.append(args)                               # (say docker did nothing)
+        self.a.compose = stays_up
+        self.assertTrue(self.press_stop())
+        for later in (40, 60, 80):
+            self.assertFalse(self.step(NOW + later, **self.halt(NOW + 18)))
+        self.assertEqual(self.composed, [("stop", "-t", "60")])
+
+    def test_a_stale_or_garbage_stop_is_ignored(self):
+        self.assertFalse(self.step(NOW))
+        look = NOW + 1000
+        odd = [self.halt(look - self.a.STOP_FRESH), self.halt(look - 86400), self.halt(1), self.halt(look + 121),
+               self.halt(look + 86400), {"mc-stop": "garbage"}, {"mc-stop": ""}, {"mc-stop": "{"}, {"mc-stop": "[]"},
+               {"mc-stop": '{"v": 1, "at": "now"}'}, {"mc-stop": '{"v": 2, "at": %d}' % (look - 1)},
+               {"mc-stop": json.dumps([look - 1])}, {"mc-stop": '{"v": 1, "at": true}'}, {"mc-stop": '{"v": 1, "at": -1}'},
+               {"mc-stop": '{"at": %d}' % (look - 1)}, {"mc-stop": "9" * 400}]
+        for attrs in odd:
+            self.assertFalse(self.step(look, **attrs), attrs)
+        self.assertEqual((self.composed, self.a._mapjob["off"]), ([], False))
+        self.assertEqual(len(self.lives), 1 + len(odd))
+        self.assertTrue(self.step(look, **self.halt(look - self.a.STOP_FRESH + 1)))    # just inside the five minutes
+        self.assertEqual(self.composed, [("stop", "-t", "60")])
+
+    def test_a_stop_from_a_clock_a_little_ahead_still_counts(self):
+        self.assertFalse(self.step(NOW))
+        self.assertTrue(self.step(NOW + 20, **self.halt(NOW + 20 + 120)))   # the page's clock, up to two minutes ahead
+        self.assertEqual(self.composed, [("stop", "-t", "60")])
+
+    def test_a_start_pressed_after_the_stop_wins(self):
+        for wake_ago, stop_ago, stopped in ((1, 2, False), (2, 2, False), (3, 2, True), (5000, 2, True)):
+            self.a = None
+            MapCase.setUp(self)
+            StepCase.setUp(self)                                     # a fresh agent each time
+            self.setUp_again()
+            self.assertFalse(self.step(NOW))
+            look = NOW + 20
+            attrs = {**self.halt(look - stop_ago), **self.wake(look - wake_ago)}
+            self.assertEqual(self.step(look, **attrs), stopped, (wake_ago, stop_ago))
+            self.assertEqual(self.composed, [("stop", "-t", "60")] if stopped else [])
+            self.assertEqual(self.a._mapjob["off"], stopped)
+            self.finish()
+
+    def setUp_again(self):
+        self.a.report = lambda applied, phase="idle", seconds=0, error=None, rescan=True: None
+        self.a.online_names = lambda: []
+        self.a.live_step = lambda applied, attrs, now, starting=False: "off"
+
+    def test_not_during_a_world_switch_nor_before_the_startup_script_has_finished(self):
+        self.assertFalse(self.step(NOW))
+        self.lives.clear()
+        self.a._switching = True
+        self.assertFalse(self.step(NOW + 20, **self.halt(NOW + 18)))
+        self.a._switching = False
+        os.remove(self.a.ARMED)
+        self.assertFalse(self.step(NOW + 40, **self.halt(NOW + 38)))
+        self.assertEqual((self.composed, self.lives, self.a._mapjob["off"]), ([], [], False))   # no stop, and no live pass either
+
+    def test_a_stop_is_kept_while_docker_gives_no_answer(self):
+        self.assertFalse(self.step(NOW))
+        self.status = None
+        self.assertFalse(self.step(NOW + 20, **self.halt(NOW + 18)))   # not acted on, and not forgotten
+        self.assertEqual(self.composed, [])
+        self.status = "running"
+        self.assertTrue(self.step(NOW + 40, **self.halt(NOW + 18)))
+        self.assertEqual(self.composed, [("stop", "-t", "60")])
+
+    def test_a_stop_while_the_server_is_already_down_changes_nothing(self):
+        self.start_job()                                             # stopped by itself; its map is being drawn
+        self.assertFalse(self.step(NOW + 40, **self.halt(NOW + 38)))
+        self.assertEqual((self.composed, self.a._mapjob["off"]), ([], False))
+        self.assertFalse(self.jobs[0][2].is_set())                   # the job goes on
+        self.finish()
+        self.assertFalse(self.step(NOW + 60, **self.halt(NOW + 38)))
+        self.assertEqual(self.powered_off(), 0)                      # (the page stops the VM itself then: see test_mappage)
+
+    def test_start_interrupts_the_drawing_and_nothing_is_switched_off(self):
+        self.assertTrue(self.press_stop())
+        self.step(NOW + 40, **self.halt(NOW + 18))
+        self.assertTrue(self.step(NOW + 60, **self.halt(NOW + 18)))
+        self.running()
+        stop, thread = self.jobs[0][2], self.a._mapjob["thread"]
+        attrs = {**self.halt(NOW + 18), **self.wake(NOW + 78)}       # Start, a minute after Stop
+        self.assertTrue(self.step(NOW + 80, **attrs))
+        self.assertTrue(stop.is_set())
+        self.assertFalse(thread.is_alive())
+        self.assertIn(["docker", "kill", "mc-map"], self.cmds)
+        self.assertEqual(self.composed, [("stop", "-t", "60"), ("up", "-d")])
+        self.assertEqual(self.boots, [("world", "load")])
+        self.assertIs(self.a._mapjob["off"], False)
+        self.assertFalse(os.path.exists(self.a.BUSY))
+        self.status = "running"
+        for later in (100, 120, 140):
+            self.assertFalse(self.step(NOW + later, **attrs))        # the old stop does not act a second time
+        self.assertEqual(self.composed, [("stop", "-t", "60"), ("up", "-d")])
+        self.status = "exited"                                       # later the server stops by itself: a map, no power off
+        self.release.clear()
+        self.assertFalse(self.step(NOW + 2000, **attrs))
+        self.assertTrue(self.step(NOW + 2020, **attrs))
+        self.running()
+        self.finish()
+        for later in (2040, 2060):
+            self.assertFalse(self.step(NOW + later, **attrs))
+        self.assertEqual(self.powered_off(), 0)
+
+    def test_start_after_the_map_is_done_but_before_the_power_is_off(self):
+        self.assertTrue(self.press_stop())
+        self.step(NOW + 40, **self.halt(NOW + 18))
+        self.assertTrue(self.step(NOW + 60, **self.halt(NOW + 18)))
+        self.running()
+        self.finish()
+        attrs = {**self.halt(NOW + 18), **self.wake(NOW + 79)}
+        self.assertTrue(self.step(NOW + 80, **attrs))                # the look that would have switched off wakes instead
+        self.assertEqual((self.powered_off(), self.composed[-1]), (0, ("up", "-d")))
+        self.assertIs(self.a._mapjob["off"], False)
+
+    def test_a_start_older_than_the_stop_does_not_wake_the_server(self):
+        self.assertTrue(self.press_stop())                           # Stop at NOW + 18
+        attrs = {**self.halt(NOW + 18), **self.wake(NOW + 10)}       # a Start from before it, only now seen
+        self.assertFalse(self.step(NOW + 40, **attrs))
+        self.assertTrue(self.step(NOW + 60, **attrs))
+        self.running()
+        self.assertEqual(self.composed, [("stop", "-t", "60")])
+        self.assertIs(self.a._mapjob["off"], True)
+
+    def test_a_server_seen_running_again_is_not_switched_off(self):
+        self.assertTrue(self.press_stop())
+        self.assertFalse(self.step(NOW + 40, **self.halt(NOW + 18)))
+        self.status = "running"                                      # started again some other way (a world switch, say)
+        self.assertFalse(self.step(NOW + 60, **self.halt(NOW + 18)))
+        self.assertIs(self.a._mapjob["off"], False)
+        self.status = "exited"
+        self.assertFalse(self.step(NOW + 80, **self.halt(NOW + 18)))
+        self.assertTrue(self.step(NOW + 100, **self.halt(NOW + 18)))
+        self.running()
+        self.finish()
+        for later in (120, 140):
+            self.assertFalse(self.step(NOW + later, **self.halt(NOW + 18)))
+        self.assertEqual(self.powered_off(), 0)
+
+    def test_a_stop_that_fails_holds_nothing_and_switches_nothing_off(self):
+        self.fail = RuntimeError("docker compose stop failed")
+        with self.assertRaises(RuntimeError):                        # do_run's loop catches and logs this
+            self.press_stop()
+        self.assertFalse(os.path.exists(self.a.BUSY))
+        self.assertIs(self.a._mapjob["off"], False)
+        self.fail = None
+        self.assertFalse(self.step(NOW + 40, **self.halt(NOW + 18)))  # and the loop carries on (not tried again by itself)
+        self.assertEqual(self.composed, [("stop", "-t", "60")])
+
+    def test_a_live_pass_is_looked_at_while_the_server_runs_and_only_then(self):
+        self.assertFalse(self.step(NOW))
+        self.assertFalse(self.a.map_step(self.applied, self.attrs, NOW + 20, starting=True))
+        self.assertFalse(self.a.map_step(self.applied, self.attrs, NOW + 40, True))
+        self.assertEqual(self.lives, [(NOW, False), (NOW + 20, True), (NOW + 40, True)])
+        self.lives.clear()
+        for status in ("exited", None, "created", "restarting", "paused"):
+            self.status = status
+            self.step(NOW + 60)
+        self.assertEqual(self.lives, [])
+
+    def test_the_first_look_after_the_server_came_back_only_clears_down(self):
+        self.start_job()
+        self.finish()
+        self.status = "running"
+        self.assertTrue(self.step(NOW + 100))
+        self.assertEqual(self.lives, [])
+        self.assertFalse(self.step(NOW + 120))
+        self.assertEqual(self.lives, [(NOW + 120, False)])
+
+    def test_the_main_loop_says_whether_the_server_is_still_starting(self):
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "mc-agent.py")) as f:
+            src = f.read()
+        self.assertIn("if map_step(applied, attrs, starting=starting):", src)
+        self.assertIn("live_step(applied, attrs, now, starting)", src)
+
+    def test_odd_metadata_never_raises(self):
+        for status in ("running", "exited", None):
+            self.status = status
+            for attrs in ({}, {"mc-stop": ""}, {"mc-stop": "{"}, {"mc-stop": "[]"}, {"mc-stop": "null"}, {"mc-stop": '{"v": 1}'},
+                          {"mc-stop": "\x00\xff"}, {"mc-stop": '{"v": 1, "at": 1e99}'}, {"mc-stop": "9" * 400}):
+                self.a.map_step(self.applied, attrs, NOW)
+        self.assertEqual([c for c in self.composed if c[0] == "stop"], [])
 
 
 if __name__ == "__main__":

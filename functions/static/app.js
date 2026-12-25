@@ -158,6 +158,7 @@ function plaqueState() {
   if (s === "STOPPING" || s === "SUSPENDING") return ["SAVING", "Saving the world and shutting down...", "stopping"];
   if (s === "PROVISIONING" || s === "STAGING") return ["WAKING UP", "Starting the machine...", "starting"];
   if (s === "RUNNING") {
+    if (st.halting) return ["SAVING", "Saving the world. The map is drawn before the server switches off.", "stopping"];
     if (st.phase && st.phase.name === "warn") return ["SWITCHING SOON", "Players are being warned in chat.", "starting"];
     if (st.phase && st.phase.name === "stopping") return ["SAVING", "Saving the world before switching...", "stopping"];
     if (st.running_world && st.running_world !== st.world && !st.agent_error) return ["SWITCHING WORLDS", "Loading " + worldTitle(st, st.world) + "...", "booting"];

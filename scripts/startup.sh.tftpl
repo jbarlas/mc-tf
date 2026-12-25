@@ -149,6 +149,10 @@ mark settings
 mark pull
 docker compose -f "$MNT/compose.yml" pull
 mark pulled
+# The map renderer's image, if this exact recipe has not been built on this disk yet (the first
+# boot, or after it changed): now, so that it is never built beside a running game. It can't fail
+# or hold up the boot for long; without it the map waits for the pass after the server stops.
+timeout 240 /usr/bin/python3 -I /usr/local/sbin/mc-agent map-image || true
 docker compose -f "$MNT/compose.yml" up -d
 mark up
 # Arm the fast auto-off path now that this boot's container is running.

@@ -112,7 +112,9 @@ every power-off, including Spot preemption.
 - **Budget:** billing budget notifications go through Pub/Sub to the budget-stop function, which
   stops and labels the VM and closes the page (and reopens it once spend is back under budget).
 - **Stop:** autostop stops the container when nobody is online; mc-autooff powers the VM off. The
-  page's Stop (owner or moderator) has the backup function look first, then stops the VM.
+  page's Stop (owner or moderator) has the backup function look first, then stops the VM, or,
+  with the world map on, has the VM stop the server, draw the map and power off
+  ([World map](#world-map)).
 
 ## Start-up progress
 
@@ -309,13 +311,73 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   `show_positions_to_friends = true` (default `false`), and only while
   `show_online_names_to_friends` is on too. Positions are whole block coordinates of players on
   the allowlist who are online right now, about 20 seconds old; nothing is kept.
-- **When it is drawn.** After the server stops by itself (auto-off with nobody online), before
-  the VM switches off: the VM draws the tiles that changed, uploads them and then powers down.
-  This adds a few minutes of VM time to a session (limited to about 13 minutes, usually far
-  less after the first time). Pressing **Start** during that time starts the server again at
-  once: the map never makes anyone wait. A session ended with **Stop server**, or by a Spot
-  preemption, draws no map; the next session that ends by itself catches up. The stamp on the
-  map says how old the terrain is.
+- **When it is drawn.** Two ways, both drawing only the region files that changed:
+  - *While the server runs*, every `map_live_minutes` (5 by default; 0 switches this off), as
+    long as someone is or has just been playing. An open map picks the new tiles up by itself:
+    the status poll carries a version that moves when tiles were uploaded, the page then asks
+    for the map's details again and fetches only the tiles whose version changed (the old
+    picture stays until the new one has arrived; nothing reloads).
+  - *When the server stops*, by itself with nobody online or with **Stop server**: a full pass
+    before the VM switches off. It adds a few minutes of VM time (limited to about 13, usually
+    seconds when the live passes have kept up). Pressing **Start** during that time starts the
+    server again at once: the map never makes anyone wait. A budget stop and a Spot preemption
+    stop the VM directly and draw nothing; the next pass catches up.
+
+  A new world's first map appears about 5 to 10 minutes after the first player joins: the game
+  writes its first chunks to disk at its own autosave (every 5 minutes), and until there is a
+  map the VM looks every 2 minutes. The regions around the spawn point and the players are
+  drawn first. The stamp on the map says how old the terrain is.
+- **Stop server with the map on.** The page asks the VM's agent to stop the game server
+  (metadata `mc-stop`) instead of stopping the VM: the server saves and exits, the map is
+  drawn and uploaded, and the agent then powers the VM off. If the agent does not act, the
+  page stops the VM itself: at a second Stop 45 seconds later, or by itself once the server has
+  still not gone down after 3 minutes (seen by any open page's status request; with no page
+  open, the server's own idle stop ends the session as always). Stop while the map is being
+  drawn also stops the VM (through the API; the page does not offer the button then). With the
+  map off, Stop is as before.
+- **Reading the save while the game writes it.** The live passes ask nothing of the server: no
+  `save-all flush`. That command makes the game's main thread write every loaded chunk before
+  the next tick, a pause everyone online feels, and it would come every few minutes. The game
+  already saves by itself, so the renderer reads the region files as they are and is careful
+  instead: a file changed in the last 15 seconds is left for the next pass; a chunk caught half
+  written fails its checks like any damaged chunk (and a whole chunk found in another chunk's
+  place in the file counts as one), and then the region keeps the tile it has
+  (and a dimension its markers) and is read again next pass. If the file has not changed by
+  then and reads the same way, the chunk is damaged rather than half written, and the region
+  is drawn without it. A pass that finds nothing new writes and uploads nothing. The price is that the map is as
+  old as the game's last save, a few minutes, plus the wait for the next pass.
+- **So that it is never felt in the game.** One pass at a time, never beside the full pass, an
+  export or a world switch. The renderer's container gets half a processor at the lowest
+  weight, the idle scheduling class, 384 MB and no swap, 45 seconds (ended from outside 30
+  seconds later at the latest) and at most 24 region files or 256 MB read from the disk; what
+  is left waits for the next pass. **Memory:** the game has nearly all of the VM's (a 6 GB heap
+  on 8 GB by default), so a pass (which uses 70 to 150 MB) only starts with 512 MB to spare on the VM (`MemAvailable`),
+  and its container is marked as the first thing the kernel ends if the VM does run out
+  (`--oom-score-adj 1000`): the game is never the one to go. On a VM whose memory is that
+  tight most of the time the live map pauses (the agent's log says `no pass (memory: 430 MB
+  available, 512 MB needed)` each time) and the map is drawn when the server stops; a smaller
+  `mc_memory` or a larger machine brings it back (see OPERATIONS, Troubleshooting). **Disk:** the reads ask for the idle I/O class, which only counts where the disk's
+  scheduler honours it, hence the cap on what a pass reads. **The image** is never built
+  beside the game: the startup script builds it before the server starts when it is missing,
+  and a live pass without it is skipped. **The upload policy** is signed at Start for two
+  days; on a longer session the page replaces it when under half a day is left. There is no pass while the server's log says "Can't keep up!" in the last 10 minutes,
+  with more than `map_live_max_players` online (8), or when nobody has played since the last
+  one. The limits for damaged or hostile files below apply as in the full pass.
+- **What it costs.** Measured with the renderer's own container limits on a generated world of
+  104,000 chunks (on a development machine, not on the VM: expect a shared e2 core to be about
+  half as fast): a pass with nothing changed 0.2 CPU-seconds; 4 full region files changed 3.4
+  CPU-seconds (7 s at half a processor, 110 MB); 12 changed 9.5 CPU-seconds (19 s, 170 MB).
+  One player moving about touches up to 4 region files, so a pass is a few seconds, and the
+  hard ceiling is 22 CPU-seconds every 5 minutes: under 8 % of one of `e2-standard-2`'s two
+  processors, at the lowest priority. The VM costs the same either way. A changed region is up
+  to 4 small PNGs (130 KB on average) plus the two JSON files: about 1 to 2 MB and 20 uploads
+  a pass for a few players, some 200 uploads and 20 MB an hour, which is a tenth of a cent in
+  storage operations for an evening; uploads are free of network charges. Tiles are replaced
+  in place, so storage does not grow, but the bucket keeps a replaced object for 7 days
+  (Cloud Storage's default soft delete), a few hundred MB at most for a busy week, under one
+  cent a month. A viewer with the map open downloads only the changed tiles in view, some
+  20 MB an hour at most, about a quarter of a cent of network egress. The live passes of one
+  boot upload at most 20,000 files and 1 GB.
 - **How it gets there without giving the VM credentials.** The VM still has no service
   account. When someone presses Start, the page signs two upload policies (Cloud Storage signed
   POST policies, good for two days) and leaves them in the VM's metadata: one for PNG tiles and
@@ -342,9 +404,19 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   from `scripts/mc-map/Dockerfile` (Python and numpy pinned by digest and hash).
 - **Serving.** The page reads tiles back from the bucket and serves them behind the same key as
   everything else (`/api/map`, `/api/map/tile`); the bucket stays private.
+- **Two sets of files.** The live passes upload to a folder of their own
+  (`maptiles/<world>/live/`, only the files that differ), beside the set the pass after a
+  session uploads (`maptiles/<world>/`), so a pass cut short while people play never spoils
+  the map that is there. The page gives everyone the newer of the two indexes (after a
+  session, its pass is the newer one) and each tile from whichever folder holds that version.
+  A tile from the live folder is served only if its bytes are the version the index names (the
+  version is their checksum); otherwise the session's tile is served if it is that version,
+  and else none. Everyone who may see the map sees it update: fresh tiles show roughly where
+  people are building and exploring, whatever `show_positions_to_friends` says. Set
+  `map_live_minutes = 0` if that is not wanted.
 
-Map tiles are small (a few MB for a well-travelled world) and are not expired by a lifecycle
-rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
+Map tiles are small (a few MB for a well-travelled world; the live folder can hold a second
+copy of the tiles that changed) and are not expired by a lifecycle rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
 
 [Waypoints](#waypoints) are a layer of this map (`functions/static/map.js`, the words and the
 reading of the server's answer in `maptools.js`): the browser treats the list as untrusted like
@@ -364,7 +436,7 @@ which Firebase Hosting keeps for itself.
 | `GET /<static file>` | anyone | Scripts, styles, textures, font, icons from a fixed list read at deploy time, asked for by content hash (`?v=…`) |
 | `POST /signin` | Google's form POST | Finishes a Google sign-in (see the [Security model](#security-model)) |
 | `GET /api/status` | key | Status, address, and what the caller's role may see |
-| `POST /api/start`, `POST /api/stop` | key; stop needs owner or moderator | Start or stop the VM |
+| `POST /api/start`, `POST /api/stop` | key; stop needs owner or moderator | Start or stop the VM (with the map on, stop has the VM draw the map first: [World map](#world-map)) |
 | `POST /api/skin` | key | One player's skin face (an image) |
 | `POST /api/signin/start`, `POST /api/signout` | key | Begin a Google sign-in; sign out |
 | `GET /api/logs` | key + a role that may read logs | The log viewer |

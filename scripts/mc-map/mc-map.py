@@ -566,6 +566,11 @@ def draw_region(buf, dim, pal, stats=None):
             chunk = nbt_load(raw, CHUNK_SPEC)
             if chunk.get("Status") not in ("minecraft:full", "full"):
                 continue
+            # The chunk must be the one this place in the file is for. (A file read while the game
+            # rewrites it can hand over another chunk's bytes, whole and valid, in this place.)
+            xp, zp = chunk.get("xPos"), chunk.get("zPos")
+            if (isinstance(xp, int) and xp & 31 != cx) or (isinstance(zp, int) and zp & 31 != cz):
+                raise ValueError("a chunk in another chunk's place")
             a, h, d = chunk_under_roof(chunk, pal) if dim == "nether" else chunk_surface(chunk, pal)
         except NBT_ERRORS:
             if stats is not None:
@@ -658,9 +663,9 @@ def read_spawn(world_dir):
     return None
 
 
-def poi_records(buf):
+def poi_records(buf, stats=None):
     """Yield (type, x, y, z) for each point of interest in one poi region file."""
-    for _, _, raw in region_chunks(buf):
+    for _, _, raw in region_chunks(buf, stats):
         try:
             secs = nbt_load(raw, POI_SPEC).get("Sections")
             for sec in (secs.values() if isinstance(secs, dict) else ()):
@@ -673,6 +678,8 @@ def poi_records(buf):
                         if _coord(x) and _coord(y, 4096) and _coord(z):
                             yield kind, x, y, z
         except NBT_ERRORS:
+            if stats is not None:
+                stats["bad"] = stats.get("bad", 0) + 1
             continue
 
 
@@ -694,7 +701,7 @@ def merge_portals(blocks):
     return sorted(out)
 
 
-def read_markers(poi_dir, deadline=None, log=None):
+def read_markers(poi_dir, deadline=None, log=None, stats=None):
     """{"portals": [[x, y, z]], "beds": [[x, y, z]]} from a dimension's poi folder. A file that
     takes too long is left out; at the deadline the rest are."""
     portals, beds = set(), set()
@@ -707,7 +714,7 @@ def read_markers(poi_dir, deadline=None, log=None):
             _until[0] = min(deadline or now + REGION_SECONDS, now + REGION_SECONDS)
             buf = read_file(path)
             try:
-                for kind, x, y, z in poi_records(buf or b""):
+                for kind, x, y, z in poi_records(buf or b"", stats):
                     if kind == "minecraft:nether_portal" and len(portals) < 200_000:
                         portals.add((x, y, z))
                     elif kind == "minecraft:home" and len(beds) < MAX_MARKERS:
@@ -775,8 +782,18 @@ def _tile_path(out, dim, level, x, z):
     return os.path.join(out, dim, str(level), f"{x}_{z}.png")
 
 
-def render(data, world, out, seconds=600, log=print):
-    """Draw what changed. Returns a small summary (numbers only)."""
+def render(data, world, out, seconds=600, log=print, live=None):
+    """Draw what changed. Returns a small summary (numbers only).
+
+    live: None for the full pass after the server has stopped, or, for a pass while the game is
+    running and writing these files, {"settle": seconds, "regions": n, "bytes": n}:
+      - a region file changed in the last `settle` seconds is left for the next pass (the game
+        may still be writing it);
+      - at most `regions` region files are read, none larger than `bytes`;
+      - a region where a chunk could not be read (caught half written) keeps the tile it has and
+        is tried again next pass, and a dimension where that happened in a marker file keeps the
+        markers it had. The full pass has no such doubt and draws what is there.
+    Nothing is asked of the game: no save command, no lock. See docs/ARCHITECTURE.md."""
     began = time.monotonic()
     deadline = began + max(5, seconds)
     state = _load_json(os.path.join(out, "state.json"))
@@ -787,6 +804,9 @@ def render(data, world, out, seconds=600, log=print):
     pal = Palette()
     dims = dim_dirs(data, world)
     summary = {"drawn": 0, "left": 0, "chunks": 0, "bad": 0, "slow": 0, "unread": 0, "seconds": 0}
+    if live:
+        summary.update(torn=0, read=0)
+    old_markers = _load_json(os.path.join(out, "markers.json")) if live else {}
 
     def save(last):
         """What has been done so far, so a run that is cut short is not all done again. Dimensions
@@ -794,11 +814,23 @@ def render(data, world, out, seconds=600, log=print):
         idx = dict(new_index, dims=dict({d: v for d, v in old_dims.items() if d in DIMS and isinstance(v, dict)}, **new_index["dims"]))
         if last:
             idx["dims"] = new_index["dims"]
+        else:
+            idx["left"] = index.get("left", 0) if isinstance(index.get("left"), int) else 0   # as it was, until this run knows
         write_atomic(os.path.join(out, "state.json"), json.dumps(state, separators=(",", ":")).encode())
-        if last:
-            write_atomic(os.path.join(out, "markers.json"), json.dumps(markers, separators=(",", ":")).encode())
-        write_atomic(os.path.join(out, "map.json"), json.dumps(idx, separators=(",", ":")).encode())
 
+        def put(name, doc):
+            # A live pass that changed nothing leaves the file as it is (its time included), so
+            # nothing is uploaded and no open map is told to look again.
+            if live:
+                had = _load_json(os.path.join(out, name))
+                if had and dict(had, at=0) == dict(json.loads(json.dumps(doc)), at=0):
+                    return
+            write_atomic(os.path.join(out, name), json.dumps(doc, separators=(",", ":")).encode())
+        if last:
+            put("markers.json", markers)
+        put("map.json", idx)
+
+    read_bytes = 0                      # what a live pass has read from the disk so far
     new_index = {"v": 1, "at": int(time.time()), "dims": {}}
     markers = {"v": 1, "at": int(time.time()), "spawn": read_spawn(os.path.join(data, world))}
     for dim in DIMS:
@@ -809,6 +841,13 @@ def render(data, world, out, seconds=600, log=print):
         tiles = {str(L): dict(old.get("tiles", {}).get(str(L), {})) if isinstance(old.get("tiles"), dict) else {}
                  for L in range(MAX_LEVEL + 1)}
         regions = list_regions(os.path.join(dims[dim], "region"))[:MAX_TILES]
+        # Where people are comes first: the spawn point and, in a live pass, the players. A pass
+        # that runs out of time or regions has then drawn what is looked at.
+        centres = list((live or {}).get("near", {}).get(dim, []))
+        if dim == "over" and markers["spawn"]:
+            centres.append((markers["spawn"]["x"], markers["spawn"]["z"]))
+        if centres:
+            regions.sort(key=lambda t: (min((t[1] * 512 + 256 - x) ** 2 + (t[2] * 512 + 256 - z) ** 2 for x, z in centres), t[1], t[2]))
         present, dirty, newest = set(), set(), 0
         for path, rx, rz in regions:
             key = f"{rx}_{rz}"
@@ -819,6 +858,7 @@ def render(data, world, out, seconds=600, log=print):
                 continue
             newest = max(newest, int(st.st_mtime))
             mark = [st.st_mtime_ns, st.st_size]
+            torn = state.setdefault("torn", {}).setdefault(dim, {})
             was = seen.get(key) if isinstance(seen.get(key), list) else []
             # Unchanged since it was drawn, or since it was found to hold nothing to draw (a region
             # at the world's edge with no finished chunk: marked, so it isn't read again every run).
@@ -827,6 +867,14 @@ def render(data, world, out, seconds=600, log=print):
             if time.monotonic() > deadline:
                 summary["left"] += 1
                 continue
+            if live:
+                if (time.time() - st.st_mtime < live["settle"] or summary["read"] >= live["regions"]
+                        or st.st_size > live["bytes"] or read_bytes + st.st_size > live.get("total", 1 << 62)):
+                    summary["left"] += 1               # still being written, or enough for one pass, or one for the full pass
+                    continue
+                summary["read"] += 1
+                read_bytes += st.st_size
+            bad_before = summary["bad"]
             buf = read_file(path)
             # The clock: this region's own limit, and never past the run's.
             _until[0] = min(deadline, time.monotonic() + REGION_SECONDS)
@@ -843,6 +891,17 @@ def render(data, world, out, seconds=600, log=print):
                 continue
             finally:
                 _until[0] = None
+            # Not a clean read, in a live pass: the game may have been writing. Once. If the file is
+            # the same next pass and reads the same way, the chunk is damaged, not half written,
+            # and the region is drawn without it like in the full pass.
+            doubt = bool(live) and (buf is None or summary["bad"] > bad_before) and torn.get(key) != mark
+            if doubt:
+                torn[key] = mark
+                summary["torn"] += 1
+            else:
+                torn.pop(key, None)
+            if doubt and key in tiles["0"]:
+                continue                               # the tile it has stays, and it is tried again
             if img is None:
                 tiles["0"].pop(key, None)
                 try:
@@ -855,7 +914,10 @@ def render(data, world, out, seconds=600, log=print):
                 tiles["0"][key] = zlib.crc32(png)
                 summary["drawn"] += 1
             # (A file that could not be read is not "nothing to draw": it is tried again next run.)
-            seen[key] = mark + [0] if buf is not None and img is None else mark
+            if doubt:
+                seen.pop(key, None)                    # a first tile from a doubtful read: drawn, and read again next pass
+            else:
+                seen[key] = mark + [0] if buf is not None and img is None else mark
             dirty.add((rx, rz))
         for key in [k for k in tiles["0"] if k not in present]:      # a region file that is gone
             x, z = (int(v) for v in key.split("_"))
@@ -894,7 +956,11 @@ def render(data, world, out, seconds=600, log=print):
                     except OSError:
                         pass
         new_index["dims"][dim] = {"at": newest, "tiles": tiles}
-        markers[dim] = read_markers(os.path.join(dims[dim], "poi"), deadline + 30, log)
+        poi_stats = {}
+        markers[dim] = read_markers(os.path.join(dims[dim], "poi"), deadline + 30, log, poi_stats)
+        kept = old_markers.get(dim)
+        if live and poi_stats.get("bad") and isinstance(kept, dict):
+            markers[dim] = kept                        # a marker file caught half written: what was there stays
         if dim == "end":
             markers[dim]["portals"] = []      # only the Overworld and the Nether have portals people build
         log(f"{dim}: {len(tiles['0'])} tiles")
@@ -964,12 +1030,36 @@ def bench(data, world, limit=8, log=print):
             f"PNG {t_png / n:.2f} s ({size // n // 1000} kB), every section {t_full / n:.2f} s")
 
 
+def idle_io():
+    """The idle class for this process's disk reads (what `ionice -c 3` does). It counts only
+    where the disk's scheduler looks at it (BFQ); elsewhere it is accepted and changes nothing,
+    which is why a live pass is also limited in how much it reads. Never an error."""
+    try:
+        import ctypes
+        import platform
+        nr = {"x86_64": 251, "aarch64": 30}.get(platform.machine())
+        if nr:
+            ctypes.CDLL(None, use_errno=True).syscall(nr, 1, 0, 3 << 13)    # ioprio_set(WHO_PROCESS, self, IDLE)
+    except Exception:  # noqa: BLE001 - only ever a courtesy
+        pass
+
+
+def parse_near(text):
+    """{dim: [(x, z)]} from "dim:x:z;dim:x:z" (where the players are); anything odd is left out."""
+    out = {}
+    for part in str(text).split(";")[:32]:
+        m = re.fullmatch(r"(over|nether|end):(-?[0-9]{1,8}):(-?[0-9]{1,8})", part)
+        if m:
+            out.setdefault(m.group(1), []).append((int(m.group(2)), int(m.group(3))))
+    return out
+
+
 def main(argv):
     def opt(name, default=None):
         return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else default
     mode, data, world = (argv[1] if len(argv) > 1 else ""), opt("--data"), opt("--world")
     if mode not in ("render", "inhabited", "bench") or not data or not world or not NAME_RE.fullmatch(world):
-        sys.exit("usage: mc-map render|inhabited|bench --data DIR --world NAME [--out DIR] [--seconds N] [--regions N]")
+        sys.exit("usage: mc-map render|inhabited|bench --data DIR --world NAME [--out DIR] [--seconds N] [--regions N] [--live] [--settle N] [--max-bytes N] [--near dim:x:z;...]")
     if mode == "inhabited":
         inhabited(data, world)
     elif mode == "bench":
@@ -978,11 +1068,27 @@ def main(argv):
         if not opt("--out"):
             sys.exit("mc-map render needs --out")
         seconds = int(opt("--seconds", "600"))
+        live = None
+        if "--live" in argv:
+            # The game is running beside this: take the lowest place for the processor there is.
+            # (Neither needs a privilege; both only ever give way.)
+            live = {"settle": int(opt("--settle", "15")), "regions": int(opt("--regions", "24")),
+                    "bytes": int(opt("--max-bytes", "64000000")), "near": parse_near(opt("--near", "")),
+                    "total": int(opt("--pass-bytes", "256000000"))}
+            try:
+                os.nice(19)
+            except OSError:
+                pass
+            try:
+                os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+            except (OSError, AttributeError):
+                pass
+            idle_io()
         # The last resort, whatever the code above does: the kernel ends this process a little after
         # its time (SIGALRM is not caught). What was saved after each dimension is kept.
         if hasattr(signal, "alarm"):
             signal.alarm(max(5, seconds) + 90)
-        print(json.dumps(render(data, world, opt("--out"), seconds)))
+        print(json.dumps(render(data, world, opt("--out"), seconds, live=live)))
 
 
 if __name__ == "__main__":

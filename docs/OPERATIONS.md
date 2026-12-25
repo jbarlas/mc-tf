@@ -335,6 +335,20 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   - A Forge or Java mismatch means `mc_version`, `forge_version` and `mc_image` (the Java tag) need to agree.
   - OOM means you should lower `mc_memory` or raise `machine_type`.
   - After 3 failed restarts, the safety net powers the VM off after 30 minutes. Hold it with `.skip-stop` to debug.
+- **The map does not update while we play** (it does when the server stops):
+  - On the VM, `sudo journalctl -u mc-agent | grep "live map"` says why a pass was skipped.
+  - `no pass (memory: … MB available, 512 MB needed)`: the game leaves the VM too little memory
+    for the map to be drawn beside it (a pass uses 70 to 150 MB, and never starts with less
+    than 512 MB to spare, so that the game is never short). Forge uses a good deal more than
+    its heap. What to expect, by size (estimates; the log line gives the real figure):
+    - `e2-medium` (4 GB) with `mc_memory = "3G"`: little is left beside the game, so most live
+      passes are skipped. The map is still drawn every time the server stops.
+    - `e2-standard-2` (8 GB) with `mc_memory = "6G"`: tight; passes run when the game is not
+      using its whole heap. With `mc_memory = "5G"` there is room and the map follows along.
+    - A larger `machine_type` with the same heap always has room.
+  - `no pass (lag)` or `(players)`: the server could not keep up in the last 10 minutes, or more
+    than `map_live_max_players` are online. The map catches up afterwards.
+  - `map_live_minutes = 0` turns live updates off.
 - **First boot check (once):** on the VM, while the server is up, run
   `sudo timeout 30 docker exec mc mc-monitor status --host localhost --port 25565 --timeout 10s`.
   It should print the server status. That is the hung-server rule's ping. If it fails on a healthy
