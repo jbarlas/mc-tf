@@ -21,7 +21,7 @@
   const on = new Set(prefs.on);
   let map = null, why = "", world = null, loadedAt = 0, loading = false;
   let dim = "over", s = 1, cx = 0, cz = 0, placed = {};      // placed: dimensions already centred
-  let origin = null, point = null, target = null, hover = null;
+  let origin = null, chose = false, point = null, target = null, hover = null;
   let W = 0, H = 0, dpr = 1, queued = false;
   const tiles = new Map(), waiting = [];                       // key -> {bmp, state}
   const land = document.createElement("canvas"), lg = land.getContext("2d");   // the explored land of this frame
@@ -124,7 +124,9 @@
   function paintFrom() {
     const sel = $("mmFrom"), list = mapOrigins(players(), dim, !!(map && map.spawn));
     const sig = list.map((o) => o.id + "\n" + o.label).join("\n");
-    if (!list.some((o) => o.id === origin)) origin = list[0].id;
+    // Until the visitor chooses, it is the first start there is (before the map has loaded that is
+    // only "A point I click"; once it has, a player or the spawn).
+    if (!chose || !list.some((o) => o.id === origin)) { if (origin !== list[0].id) { point = null; } origin = list[0].id; }
     if (sel.dataset.sig !== sig) {
       sel.textContent = "";
       list.forEach((o) => { const opt = el("option", "", o.label); opt.value = o.id; sel.append(opt); });
@@ -322,7 +324,7 @@
     if (e.key !== "Escape" || !isOpen() || !PHONE_MAP.matches || !prefs.menu) return;
     e.stopPropagation(); setMenu(false); $("mmMenuBtn").focus({ preventScroll: true });
   }, true);
-  $("mmFrom").onchange = () => { origin = $("mmFrom").value; point = null; if (origin === "point") target = null; draw(); };
+  $("mmFrom").onchange = () => { chose = true; origin = $("mmFrom").value; point = null; if (origin === "point") target = null; draw(); };
   $("mmIn").onclick = () => view.zoomStep(1); $("mmOut").onclick = () => view.zoomStep(-1);
   $("mmMenuBtn").onclick = () => setMenu(!prefs.menu);
   $("mmDone").onclick = closeScreen;

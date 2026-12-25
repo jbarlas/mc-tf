@@ -854,7 +854,8 @@ def render(data, world, out, seconds=600, log=print):
                 write_atomic(_tile_path(out, dim, 0, rx, rz), png)
                 tiles["0"][key] = zlib.crc32(png)
                 summary["drawn"] += 1
-            seen[key] = mark if img is not None else mark + [0]
+            # (A file that could not be read is not "nothing to draw": it is tried again next run.)
+            seen[key] = mark + [0] if buf is not None and img is None else mark
             dirty.add((rx, rz))
         for key in [k for k in tiles["0"] if k not in present]:      # a region file that is gone
             x, z = (int(v) for v in key.split("_"))

@@ -168,6 +168,10 @@ class Tools(unittest.TestCase):
         self.assertIn("if (loading) { again = true; return; } loading = true;", js)
         self.assertIn("follow(); paintMenu(); draw();", js)
         self.assertIn("if (m) { target.x = m.x; target.z = m.z; } else target = null;", js)
+        # The start is the first one there is until the visitor chooses (it was stuck on "A point I
+        # click", the only one before the map has loaded).
+        self.assertIn("if (!chose || !list.some((o) => o.id === origin))", js)
+        self.assertIn('$("mmFrom").onchange = () => { chose = true;', js)
         # Escape on a phone closes the sheet first.
         self.assertIn('if (e.key !== "Escape" || !isOpen() || !PHONE_MAP.matches || !prefs.menu) return;', js)
 

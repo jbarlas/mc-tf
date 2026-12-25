@@ -259,7 +259,10 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   agent itself uploads at most 3,000 files and 150 MB a session). Nothing uploaded is trusted:
   the page serves a tile only if its own cleaned index names it and it is a PNG of the one
   expected size, always as `image/png`, and rebuilds the marker list from plain numbers. If
-  you ever see `maptiles/` grow, delete the folder and the next session redraws it.
+  you ever see `maptiles/` grow, delete the folder and the next session redraws it. A policy
+  cannot be taken back one by one: removing the page's `page_maps` role binding (`backup.tf`)
+  stops every policy at once, until it is put back. A form field the policy does not name (a
+  `Content-Encoding`, say) is refused by Cloud Storage.
 - **Where it runs.** The renderer (`scripts/mc-map/mc-map.py`, our own reader of the save
   format, Python and numpy) runs on the VM in a container of its own with no network, a
   read-only file system and the current world mounted read-only. Its image is built on the VM
