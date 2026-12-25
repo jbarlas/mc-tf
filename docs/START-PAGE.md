@@ -54,6 +54,15 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   real `<select>` (which stays as the source of truth). It works with the keyboard (arrows, Home/End,
   Enter, Esc, type to jump), screen readers (combobox/listbox roles) and touch. Any `<select>` added
   to the page later is themed automatically by `themeControls()`.
+- **Dropdowns:** one control in the page's style, never the browser's own menu, on every page
+  with a `<select>` (the start page and the seed viewer). `controls.js` (`themeControls(root)`,
+  or `themeSelect(select)` for one made later) puts it in front of the real `<select>`, which
+  stays as the value scripts read; its look is `controls.css`. A new page links that sheet before
+  its own, loads `controls.js` and calls `themeControls(document)`; the select needs a name (a
+  wrapping `<label>` with a `<span>`, a `<label for>`, or `aria-label`), and `data-size="sm"`
+  makes a small one. Keys as a native select (Enter/Space, arrows, Home/End, typing, Escape,
+  Tab); the open list is placed on the screen by script, so a scrolling panel doesn't cut it
+  off and it opens upwards near the bottom edge; 44 px rows on touch screens.
 - **Help text on hover:** one tooltip in the page's style, never the browser's grey box. Anything
   with a `data-tip` attribute gets it (`themeTooltips()`): on hover, and on keyboard focus reached
   with Tab or the arrow keys; Escape, leaving or pressing hides it, and it stays on the screen at

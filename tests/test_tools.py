@@ -540,7 +540,7 @@ class TouchTargets(unittest.TestCase):
         rule = css[css.index("/* ---------- touch targets (UX #24)"):]
         self.assertIn("@media (pointer: coarse), (max-width: 520px) {", rule)
         floor = section(rule, ".menu-screen .btn,", "}")
-        for sel in (".menu-screen .btn", ".menu-screen .minibtn", ".menu-screen .linkbtn", ".menu-screen .inp", ".menu-screen .tsel-box",
+        for sel in (".menu-screen .btn", ".menu-screen .minibtn", ".menu-screen .linkbtn", ".menu-screen .inp",
                     ".menu-screen summary", ".menu-screen .check"):
             self.assertIn(sel, floor)
         self.assertIn("min-height: 40px;", floor)

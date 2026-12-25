@@ -581,6 +581,7 @@
     stone();
     E.VERSIONS.forEach(function (v) { const o = el("option", "", v.id); o.value = v.id; $("verSel").appendChild(o); });
     $("verSel").value = S.version; $("seedIn").value = S.text; $("fromSel").value = S.origin;
+    if (typeof themeControls === "function") themeControls(document);   // controls.js: the page's own dropdown, not the browser's
     readLink(); bind(); syncChrome(); newWorld();
     try {
       map = window.SeedMap.connect({ worker: $("seedmapWorker").href, engine: $("seedmapEngine").href, wasm: $("seedmapWasm").href });

@@ -9,6 +9,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <title>Seed viewer</title>
 <link rel="preload" href="/static/ps2p.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/static/controls.css">
 <link rel="stylesheet" href="/static/seed.css">
 <!-- The engine's three files. seed.js reads these addresses (each carries its version) and hands
      them to the workers; nothing else on this screen is ever requested. -->
@@ -18,6 +19,7 @@
 <script src="/static/seedmap/engine.js" defer></script>
 <script src="/static/seedmap/client.js" defer></script>
 <script src="/static/mapview.js" defer></script>
+<script src="/static/controls.js" defer></script>
 <script src="/static/seed.js" defer></script>
 </head>
 <body>
@@ -30,7 +32,7 @@
       <label for="seedIn">Seed</label>
       <input class="inp" id="seedIn" maxlength="32" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
       <label for="verSel">Version</label>
-      <select class="inp" id="verSel"></select>
+      <select class="inp" id="verSel" data-size="sm"></select>
     </div>
     <div class="mm-zoom">
       <button class="btn sm" id="copyLink" type="button"><span class="long">Copy link</span><span class="short">Link</span></button>

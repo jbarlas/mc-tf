@@ -413,7 +413,9 @@ class Page(unittest.TestCase):
             self.assertNotIn(banned, html, banned)
         self.assertNotRegex(html, r"\son[a-z]+\s*=")                               # no event handler written into the markup
         self.assertEqual(re.findall(r"<script[^>]*>", html), ['<script src="/static/seedmap/engine.js" defer>', '<script src="/static/seedmap/client.js" defer>',
-                                                              '<script src="/static/mapview.js" defer>', '<script src="/static/seed.js" defer>'])
+                                                              '<script src="/static/mapview.js" defer>',
+                                                              '<script src="/static/controls.js" defer>',   # the page's own dropdown
+                                                              '<script src="/static/seed.js" defer>'])
         self.assertIn('<meta name="robots" content="noindex,nofollow">', html)
         self.assertIn('<meta name="referrer" content="no-referrer">', html)
         self.assertIn('<a class="btn sm" id="backLink" href="/">Back</a>', html)
@@ -429,7 +431,7 @@ class Page(unittest.TestCase):
     def test_the_screen_asks_the_server_for_nothing(self):
         """No API call, no key, no storage, nothing written into the address: a seed typed here stays in the tab,
         and there is no code path by which the server's own seed could arrive."""
-        for name in OURS:
+        for name in OURS + ("controls.js",):   # (controls.js: the themed dropdown, shared with the start page)
             js = read(*name.split("/"))
             for banned in ("/api/", "X-Key", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "localStorage", "sessionStorage",
                            "indexedDB", "document.cookie", "location.search", "location.assign", "location.replace", "pushState", "http://", "https://",
