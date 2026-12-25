@@ -474,7 +474,26 @@
     S.s = s; moveTo(w[0] - (px - S.W / 2) / s, w[1] - (py - S.H / 2) / s);
     syncChrome(); replan();
   }
-  function zoomStep(dir) { zoomTo(Math.pow(2, Math.round(Math.log2(S.s)) + dir), S.W / 2, S.H / 2); }
+  /* The buttons and keys: one level, to the next whole one (never a level and a half from in between). */
+  function zoomStep(dir) { glide.left = 0; const l = Math.log2(S.s); zoomTo(Math.pow(2, dir > 0 ? Math.floor(l + 0.01) + 1 : Math.ceil(l - 0.01) - 1), S.W / 2, S.H / 2); }
+  /* The wheel and the trackpad: what they ask for is added up (a little per notch or per swipe)
+     and paid out a few percent a frame, about the pointer, so the map glides and never jumps. */
+  const glide = { left: 0, px: 0, py: 0, frame: 0 };
+  function wheelZoom(e, px, py) {
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+    // a trackpad pinch arrives as a wheel with Ctrl held and small numbers; a wheel notch is about 100
+    const ask = clamp(-e.deltaY * unit * (e.ctrlKey ? 0.008 : 0.0016), -0.2, 0.2);
+    glide.left = clamp(glide.left + ask, -0.7, 0.7); glide.px = px; glide.py = py;      // 0.7 is one level (ln 2)
+    if (!glide.frame) glide.frame = requestAnimationFrame(glideOn);
+  }
+  function glideOn() {
+    glide.frame = 0;
+    const step = clamp(glide.left, -0.07, 0.07), before = S.s;
+    glide.left = Math.abs(glide.left - step) < 0.002 ? 0 : glide.left - step;
+    zoomTo(S.s * Math.exp(step), glide.px, glide.py);
+    if (S.s === before) glide.left = 0;                                                // at the end of the range
+    if (glide.left) glide.frame = requestAnimationFrame(glideOn);
+  }
   function setDim(dim) {
     if (dim === S.dim || DIMS.indexOf(dim) < 0) return;
     // the same place on the other side of a portal; the End starts at its middle
@@ -597,8 +616,7 @@
     cv.addEventListener("pointerleave", function () { S.hover = null; invalidate(); });
     cv.addEventListener("wheel", function (e) {
       e.preventDefault();
-      const p = pos(e), unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
-      zoomTo(S.s * Math.exp(-clamp(e.deltaY * unit, -400, 400) * 0.0022), p[0], p[1]);
+      const p = pos(e); wheelZoom(e, p[0], p[1]);
     }, { passive: false });
     cv.addEventListener("keydown", function (e) {
       const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];

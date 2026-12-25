@@ -105,6 +105,32 @@ async function open(opts) {
   await page.mouse("mouseMoved", box.x + mid[0] + 100, box.y + mid[1] + 1); await sleep(120);
   ok((await page.text("coords")).startsWith("X 496 · Z -99") || (await page.text("coords")).startsWith("X 496 · Z -100"), "the wheel zooms about the pointer", await page.text("coords"));
 
+  // the wheel is gentle: one notch is a small step, a hard spin is at most one level, a trackpad
+  // pinch (a wheel with Ctrl held) likewise, and no single frame moves more than a few percent
+  {
+    const scale = () => page.eval("(() => { const t = document.getElementById('coords').firstChild.textContent.match(/X (-?\\d+)/); return +t[1]; })()");
+    const zoomOf = async () => { await page.mouse("mouseMoved", box.x + mid[0] + 300, box.y + mid[1]); await sleep(60); const a = await scale(); await page.mouse("mouseMoved", box.x + mid[0] - 300, box.y + mid[1]); await sleep(60); return 600 / (a - await scale()); };
+    const settle = async () => { await sleep(500); await page.idle(); };
+    const z0 = await zoomOf();
+    await page.mouse("mouseWheel", box.x + mid[0], box.y + mid[1], { deltaX: 0, deltaY: -100 }); await settle();
+    const z1 = await zoomOf();
+    ok(z1 / z0 > 1.08 && z1 / z0 < 1.25, "one wheel notch is a small step", [z0, z1]);
+    await page.eval("(() => { for (let i = 0; i < 12; i++) document.getElementById('map').dispatchEvent(new WheelEvent('wheel', { deltaY: 400, clientX: " + (box.x + mid[0]) + ", clientY: " + (box.y + mid[1]) + ", bubbles: true, cancelable: true })); })()");
+    await settle();
+    const z2 = await zoomOf();
+    ok(z2 / z1 > 0.45 && z2 / z1 < 0.62, "a burst of hard spins is one level at most", [z1, z2]);
+    await page.eval("document.getElementById('map').dispatchEvent(new WheelEvent('wheel', { deltaY: -6, ctrlKey: true, clientX: " + (box.x + mid[0]) + ", clientY: " + (box.y + mid[1]) + ", bubbles: true, cancelable: true }))"); await settle();
+    const z3 = await zoomOf();
+    ok(z3 / z2 > 1.02 && z3 / z2 < 1.1, "a trackpad pinch is gentle too", [z2, z3]);
+    await page.eval("document.getElementById('zoomIn').click()"); await settle();
+    const z4 = await zoomOf();
+    ok(Math.abs(Math.log2(z4) - Math.round(Math.log2(z4))) < 0.03 && z4 / z3 > 1 && z4 / z3 <= 2.05, "+ goes to the next whole level, one level at most", [z3, z4]);
+    await page.eval("document.getElementById('zoomOut').click()"); await settle();
+    const z5 = await zoomOf();
+    ok(Math.abs(z4 / z5 - 2) < 0.1, "- steps exactly one level", [z4, z5]);
+    while (Math.abs((await zoomOf()) - 2) > 0.1) { await page.eval("document.getElementById(" + JSON.stringify((await zoomOf()) < 2 ? "zoomIn" : "zoomOut") + ").click()"); await settle(); }
+  }
+
   // toggles: pressed state, and what they draw
   const before = await page.eval("(() => { const r = document.querySelector('[data-layer=slime]'); return [r.getAttribute('aria-checked'), getComputedStyle(r).boxShadow, getComputedStyle(r.querySelector('.mm-box')).backgroundColor, document.getElementById('menuCount').textContent]; })()");
   await page.eval("document.querySelector('[data-layer=slime]').click(); document.querySelector('[data-layer=grid]').click()"); await page.idle();
