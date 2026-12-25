@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<title>Seed viewer</title>
+<link rel="preload" href="/static/ps2p.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/static/seed.css">
+<!-- The engine's three files. seed.js reads these addresses (each carries its version) and hands
+     them to the workers; nothing else on this screen is ever requested. -->
+<link rel="seedmap-worker" id="seedmapWorker" href="/static/seedmap/worker.js">
+<link rel="seedmap-engine" id="seedmapEngine" href="/static/seedmap/engine.js">
+<link rel="seedmap-wasm" id="seedmapWasm" href="/static/seedmap/cubiomes.wasm">
+<script src="/static/seedmap/engine.js" defer></script>
+<script src="/static/seedmap/client.js" defer></script>
+<script src="/static/seed.js" defer></script>
+</head>
+<body>
+<main class="mm" id="seedView">
+  <h1 class="offscreen">Seed viewer</h1>
+  <div class="mm-bar">
+    <a class="btn sm" id="backLink" href="/">Back</a>
+    <button class="btn sm mm-menubtn" id="menuBtn" type="button" aria-controls="panel" aria-expanded="false">Layers <i id="menuCount">0</i></button>
+    <div class="mm-seedform">
+      <label for="seedIn">Seed</label>
+      <input class="inp" id="seedIn" maxlength="32" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+      <label for="verSel">Version</label>
+      <select class="inp" id="verSel"></select>
+    </div>
+    <div class="mm-zoom">
+      <button class="btn sm sq" id="zoomIn" type="button" aria-label="Zoom in">+</button>
+      <button class="btn sm sq" id="zoomOut" type="button" aria-label="Zoom out">-</button>
+    </div>
+  </div>
+  <div class="mm-body">
+    <aside class="mm-panel dirt" id="panel" aria-label="Layers"><div class="mm-panel-in">
+      <div class="mm-ph"><b>Layers</b></div>
+      <div class="mm-fromrow"><label class="mm-from" for="fromSel"><span>Measure from</span></label>
+        <select class="inp" id="fromSel"><option value="zero">X 0, Z 0</option><option value="point">A point I click</option></select></div>
+      <div class="mm-groups" id="groups"></div>
+      <p class="mm-key">Everything here is a prediction for the seed you typed, by vanilla rules. It is not your server's world.</p>
+      <p class="mm-key">Slime chunks are exact and strongholds are close. Other structures are places the game would try to build one, so some will not be there. Mods that change world generation are not modelled.</p>
+      <p class="mm-key" id="seedNumber" hidden>This seed as a number: <b id="seedNumberText"></b></p>
+      <p class="mm-key">Worked out in your browser by <b>cubiomes</b> (Cubitect, <a href="/static/seedmap/LICENSE-cubiomes.txt" target="_blank" rel="noopener noreferrer">MIT licence</a>). Nothing you type here is sent anywhere.</p>
+    </div></aside>
+    <div class="mm-map">
+      <canvas id="map" tabindex="0" aria-label="Predicted map for the seed you typed. Drag or use the arrow keys to move, plus and minus to zoom, click a marker to measure to it."></canvas>
+      <div class="mm-float tl">
+        <div class="mm-dims" role="group" aria-label="Dimension">
+          <button class="btn sm" type="button" data-dim="over" aria-pressed="true"><span class="long">Overworld</span><span class="short">Over</span></button>
+          <button class="btn sm" type="button" data-dim="nether" aria-pressed="false">Nether</button>
+          <button class="btn sm" type="button" data-dim="end" aria-pressed="false"><span class="long">The End</span><span class="short">End</span></button>
+        </div>
+      </div>
+      <p class="mm-stamp" id="stamp">Seed viewer · not your world</p>
+      <div class="mm-measure" id="measure" role="status"></div>
+      <p class="mm-coords" id="coords"></p>
+    </div>
+  </div>
+</main>
+<noscript><p class="nojs">The seed viewer works the map out in your browser, so it needs JavaScript.</p></noscript>
+</body>
+</html>

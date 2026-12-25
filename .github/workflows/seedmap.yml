@@ -1,0 +1,45 @@
+name: seedmap
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The seed viewer's engine and screen. No cloud credentials, no secrets.
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    # The .wasm in the repo must be exactly what its pinned sources build (docs/SEED-VIEWER.md).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Rebuild cubiomes.wasm from the pinned sources and compare, byte for byte
+        run: scripts/build-seedmap-wasm.sh --check
+
+  browser:
+    # The screen in headless Chrome under the page's real content policy; nothing leaves the runner.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Check scripts
+        run: |
+          bash -n scripts/build-seedmap-wasm.sh scripts/seedmap/make-golden.sh
+          python3 -m py_compile tests/browser/seed_server.py
+          for f in functions/static/seed.js functions/static/seedmap/engine.js functions/static/seedmap/client.js functions/static/seedmap/worker.js tests/browser/seed.mjs; do node --check "$f"; done
+      - name: Engine tests (the WebAssembly build against the native reference)
+        run: python3 -m unittest discover -s tests -p 'test_seedmap.py' -v
+      - name: Seed viewer in headless Chrome
+        run: |
+          # The runner's Chrome, always headless (the test driver insists). Its sandbox needs
+          # privileges a CI container does not give, hence the wrapper.
+          printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$(command -v google-chrome)" > "$RUNNER_TEMP/chrome"
+          chmod +x "$RUNNER_TEMP/chrome"
+          python3 tests/browser/seed_server.py 8823 &
+          SERVER=$!
+          for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8823/seed && break; sleep 0.2; done
+          CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/seed.mjs 8823
+          kill "$SERVER"
