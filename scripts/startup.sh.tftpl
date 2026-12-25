@@ -55,6 +55,19 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
+# The world map renderer (mc-map.py) and the recipe for its image. mc-agent runs it in a
+# container of its own after the server has stopped; nothing is built or run here.
+install -d -m 0755 /usr/local/share/mc-map
+cat > /usr/local/sbin/mc-map <<'MC_MAP_SCRIPT'
+${map_script}
+MC_MAP_SCRIPT
+chmod 0644 /usr/local/sbin/mc-map
+cat > /usr/local/share/mc-map/Dockerfile <<'MC_MAP_DOCKERFILE'
+${map_dockerfile}
+MC_MAP_DOCKERFILE
+cat > /usr/local/share/mc-map/requirements.txt <<'MC_MAP_REQUIREMENTS'
+${map_requirements}
+MC_MAP_REQUIREMENTS
 # Started at the end of this script, once the server is up (it waits for the
 # "armed" marker anyway). Not enabled at boot: it needs this boot's world.env.
 systemctl stop mc-agent 2>/dev/null || true

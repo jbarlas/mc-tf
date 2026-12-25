@@ -400,7 +400,7 @@ async function open(opts) {
   ok(await page.text("measure") === "Type whole numbers for X and Z.", "go to refuses what is not a number", await page.text("measure"));
   await set("goX", " 1000 "); await set("goZ", "-2000"); await page.eval("document.getElementById('goBtn').click()"); await page.idle(); await sleep(2700);
   ok((await page.text("coords")).startsWith("X 1000 · Z -2000") && (await page.text("measure")).startsWith("2,236 blocks NNE".slice(0, 12)) && (await page.text("measure")).includes("X 0, Z 0 to X 1000, Z -2000 at 1000, -2000"), "go to jumps there and measures to it", [await page.text("coords"), await page.text("measure")]);
-  await set("goZ", "99999999"); await page.eval("document.getElementById('goZ').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))"); await page.idle();
+  await set("goZ", "99999999"); await page.eval("document.getElementById('goZ').dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }))"); await page.idle();
   ok((await page.text("coords")).startsWith("X 1000 · Z 29990000"), "Enter works, and the world's edge is the limit", await page.text("coords"));
 
   // find the nearest structure, from a typed point

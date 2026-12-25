@@ -30,7 +30,11 @@ globalThis.setTimeout = (f) => { pending = f; return 1; };
 globalThis.clearTimeout = () => { pending = null; };
 const tick = () => { const f = pending; pending = null; if (f) f(); };
 globalThis.IntersectionObserver = class { constructor(cb) { gone = cb; } observe(e) { watched = e; } unobserve() { watched = null; } };
-const tip = { style: {}, attrs: {}, hidden: false, textContent: "", offsetWidth: 200, offsetHeight: 30, setAttribute(k, v) { this.attrs[k] = v; } };
+let reworded = null, rewordWatch = null;   // the MutationObserver on the shown thing's data-tip
+globalThis.MutationObserver = class { constructor(cb) { reworded = cb; } observe(e, o) { rewordWatch = { e, o }; } disconnect() { rewordWatch = null; } };
+const tip = { style: {}, attrs: {}, hidden: false, textContent: "", offsetWidth: 200, offsetHeight: 30, setAttribute(k, v) { this.attrs[k] = v; },
+  closest: () => null, contains: (t) => t === tip || t === tipText };
+const tipText = { closest: () => null };   // the words inside the tooltip
 globalThis.document = { getElementById: () => null, createElement: () => tip, body: { appendChild() {} }, addEventListener: on,
   documentElement: { clientWidth: 1280, clientHeight: 800 } };
 globalThis.addEventListener = on;
@@ -49,6 +53,7 @@ const shown = () => (tip.hidden ? null : tip.textContent);
 const key = (k) => fire("keydown", { key: k });
 const tabTo = (e) => { key("Tab"); fire("focusin", { target: e }); };   // the focus arrives with the Tab key
 const over = (e, type) => fire("pointerover", { target: e, pointerType: type || "mouse" });
+const reword = (e, words) => { e.a["data-tip"] = words; if (rewordWatch && rewordWatch.e === e) reworded([{ target: e }]); };   // as the browser tells the observer
 """
 
 
@@ -99,6 +104,15 @@ class Placement(unittest.TestCase):
         low = {"left": 440, "top": 740, "right": 840, "bottom": 784}
         self.assertEqual(run("out.p = placeTip(%s, 280, 46, 1280, 800, 'below')" % json.dumps(low))["p"]["side"], "above")   # no room under it
 
+    def test_very_long_text_is_kept_inside_the_window(self):
+        # as tall and wide as the CSS lets it get on a phone (max-width 100vw - 12px, max-height 100vh - 12px)
+        for box in ({"left": 336, "top": 10, "right": 380, "bottom": 54}, {"left": 8, "top": 800, "right": 382, "bottom": 840}):
+            p = run("out.p = placeTip(%s, 378, 832, 390, 844)" % json.dumps(box))["p"]
+            self.assertEqual((p["left"], p["top"]), (6, 6))
+        p = run("out.p = placeTip({left: 100, top: 300, right: 140, bottom: 320}, 280, 600, 1280, 800)")["p"]   # taller than the room on either side
+        self.assertGreaterEqual(p["top"], 6)
+        self.assertLessEqual(p["top"] + 600, 800 - 6)
+
     def test_no_room_either_way_stays_on_the_screen(self):
         p = self.place({"left": 100, "top": 20, "right": 200, "bottom": 70}, w=200, h=60, vw=400, vh=90)
         self.assertGreaterEqual(p["top"], 6)
@@ -115,12 +129,60 @@ class Behaviour(unittest.TestCase):
         got = run("""
 const b = thing("Back to the title screen. The server keeps starting.", "button");
 over(b); out.atOnce = shown(); tick(); out.after = shown(); out.at = [tip.style.left, tip.style.top];
-over(other); out.left = shown();
+over(other); out.graceOnLeaving = shown(); tick(); out.left = shown();   // a moment, then gone
 over(b); over(other); tick(); out.passedOver = shown();           // crossed without stopping: never shown
 over(b); tick(); fire("pointerout", { pointerType: "mouse", relatedTarget: null }); out.leftWindow = shown();
 """)
         self.assertEqual(got, {"atOnce": None, "after": "Back to the title screen. The server keeps starting.", "at": ["540px", "360px"],
-                               "left": None, "passedOver": None, "leftWindow": None})
+                               "graceOnLeaving": "Back to the title screen. The server keeps starting.", "left": None, "passedOver": None, "leftWindow": None})
+
+    def test_the_pointer_can_move_onto_the_tooltip(self):
+        """WCAG 1.4.13: the tooltip can be hovered, and nothing but the visitor closes it."""
+        got = run("""
+const b = thing("Only the owner can make operators", "button");
+over(b); tick();
+over(other); over(tipText); tick(); out.onTheTooltip = shown();       // across the gap and onto it: the pending hide is called off
+out.linkedMeanwhile = b.a["aria-describedby"];
+over(b); tick(); out.backOnTheButton = shown();
+over(tip); tick(); tick(); tick(); out.noTimeout = shown();           // stays as long as the pointer does
+over(other); out.leavingBoth = shown(); tick(); out.leftBoth = shown();
+over(tip); tick(); out.tooltipAloneOpensNothing = shown();            // hidden: nothing to be on
+over(b); tick(); over(tip); fire("keydown", { key: "Escape" }); out.escOnTooltip = shown();
+over(tip); tick(); out.staysQuiet = shown();
+""")
+        words = "Only the owner can make operators"
+        self.assertEqual(got, {"onTheTooltip": words, "linkedMeanwhile": "tip", "backOnTheButton": words, "noTimeout": words, "leavingBoth": words,
+                               "leftBoth": None, "tooltipAloneOpensNothing": None, "escOnTooltip": None, "staysQuiet": None})
+        css = read("app.css")
+        rule = re.search(r"\n\.tip \{([^}]*)\}", css).group(1)
+        self.assertNotIn("pointer-events", rule)                       # it takes the pointer
+        tips = read("controls.js")[read("controls.js").index("function themeTooltips()"):]
+        self.assertIn("hoverEl = anchor && tip.contains(e.target) ? anchor : find(e.target);", tips)
+        self.assertEqual(len(re.findall(r"setTimeout\(", tips)), 1)    # the one short wait (show / hide on a pointer move): no timer ever closes it otherwise
+
+    def test_a_long_tooltip_scrolled_in_itself_stays(self):
+        got = run("""
+const b = thing("Operator", "button");
+over(b); tick(); fire("scroll", { target: tip }); out.ownScroll = shown();
+fire("scroll", { target: other }); out.pageScroll = shown();
+""")
+        self.assertEqual(got, {"ownScroll": "Operator", "pageScroll": None})
+
+    def test_text_follows_when_it_changes_while_shown(self):
+        got = run("""
+const b = thing("Back to the title screen. The server keeps starting.", "button");
+out.idle = rewordWatch === null;                                       // nothing is watched while no tooltip shows
+over(b); tick(); out.watching = [rewordWatch.e === b, rewordWatch.o.attributes, rewordWatch.o.attributeFilter];
+b.box = { left: 100, top: 400, right: 180, bottom: 430 };
+reword(b, "Back to the title screen"); out.changed = shown(); out.movedWithIt = tip.style.left;
+reword(b, ""); out.emptied = shown(); out.unlinked = b.a["aria-describedby"] || null; out.stopped = rewordWatch === null;
+reword(b, "Again"); over(other); tick(); over(b); tick(); out.again = shown();
+const l = thing("Scene", "button", { "aria-label": "Scene settings" });
+over(l); tick(); out.linked = l.a["aria-describedby"]; reword(l, "Scene settings"); out.nowSameAsLabel = l.a["aria-describedby"] || null;
+""")
+        self.assertEqual(got, {"idle": True, "watching": [True, True, ["data-tip", "data-tip-side"]], "changed": "Back to the title screen",
+                               "movedWithIt": "40px", "emptied": None, "unlinked": None, "stopped": True, "again": "Again",
+                               "linked": "tip", "nowSameAsLabel": None})
 
     def test_keyboard_focus_shows_at_once_and_blur_hides(self):
         got = run("""
@@ -157,6 +219,33 @@ over(other); over(b); tick(); fire("resize"); out.resize = shown();
 """)
         self.assertEqual(got, {"press": None, "scroll": None, "resize": None})
 
+    def test_linked_on_hover_as_on_focus(self):
+        got = run("""
+const g = thing("Owner or moderator? Sign in with Google", "button", { "aria-label": "Sign in with Google" });
+over(g); out.beforeItShows = g.a["aria-describedby"] || null; tick(); out.hover = g.a["aria-describedby"];
+over(other); tick(); out.afterHover = g.a["aria-describedby"] || null;
+const day = thing("Dec 12: 3 sessions", "plain");
+fire("pointerdown", { target: day, pointerType: "touch" }); out.tap = day.a["aria-describedby"];
+fire("pointerdown", { target: other, pointerType: "touch" }); out.afterTap = day.a["aria-describedby"] || null;
+over(g); tick(); fire("keydown", { key: "Escape" }); out.afterEscape = g.a["aria-describedby"] || null;
+""")
+        self.assertEqual(got, {"beforeItShows": None, "hover": "tip", "afterHover": None, "tap": "tip", "afterTap": None, "afterEscape": None})
+
+    def test_added_to_a_description_the_thing_already_has(self):
+        got = run("""
+const m = thing("Help", "button", { "aria-describedby": "modErr  hint" });
+over(m); tick(); out.shown = m.a["aria-describedby"];
+reword(m, "More help"); out.notTwice = m.a["aria-describedby"];
+m.a["aria-describedby"] = "modErr hint tip other";                    // the page changed it meanwhile
+over(other); tick(); out.hidden = m.a["aria-describedby"];
+const t = thing("Help", "button", { "aria-describedby": "tip" });      // (already there: not doubled, and taken out with the tooltip)
+over(t); tick(); out.already = t.a["aria-describedby"]; over(other); tick(); out.alreadyAfter = t.a["aria-describedby"] || null;
+const s = thing("Scene settings", "button", { "aria-label": "Scene settings", "aria-describedby": "x" });
+over(s); tick(); out.sameAsLabel = s.a["aria-describedby"]; over(other); tick(); out.sameAsLabelAfter = s.a["aria-describedby"];
+""")
+        self.assertEqual(got, {"shown": "modErr hint tip", "notTwice": "modErr hint tip", "hidden": "modErr hint other", "already": "tip",
+                               "alreadyAfter": None, "sameAsLabel": "x", "sameAsLabelAfter": "x"})
+
     def test_linked_with_aria_describedby_only_while_it_shows(self):
         got = run("""
 const g = thing("Owner or moderator? Sign in with Google", "button", { "aria-label": "Sign in with Google" });
@@ -166,7 +255,7 @@ tabTo(g); out.shown = g.a["aria-describedby"]; fire("focusout", { target: g }); 
 tabTo(s); out.sameAsLabel = s.a["aria-describedby"] || null; fire("focusout", { target: s });
 tabTo(m); out.keepsItsOwn = m.a["aria-describedby"]; fire("focusout", { target: m }); out.stillItsOwn = m.a["aria-describedby"];
 """)
-        self.assertEqual(got, {"shown": "tip", "hidden": None, "sameAsLabel": None, "keepsItsOwn": "modErr", "stillItsOwn": "modErr"})
+        self.assertEqual(got, {"shown": "tip", "hidden": None, "sameAsLabel": None, "keepsItsOwn": "modErr tip", "stillItsOwn": "modErr"})
 
     def test_touch_no_tooltip_on_buttons_a_tap_shows_one_on_other_things(self):
         got = run("""
@@ -265,7 +354,8 @@ class Look(unittest.TestCase):
         css = read("app.css")
         rule = re.search(r"\n\.tip \{([^}]*)\}", css).group(1)
         for decl in ("position: fixed;", "font: 12px/1.4 var(--body);", "color: #fff4dc;", "background: #1b120a;",
-                     "box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);", "max-width: min(280px, calc(100vw - 12px));", "pointer-events: none;"):
+                     "box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);", "max-width: min(280px, calc(100vw - 12px));",
+                     "overflow-wrap: anywhere;", "max-height: calc(100vh - 12px);", "overflow: auto;"):   # long text wraps and stays inside the window
             self.assertIn(decl, rule)
         old = re.search(r"\n\.ipfb-tip \{([^}]*)\}", css).group(1)
         for decl in ("font: 12px/1.4 var(--body);", "color: #fff4dc;", "background: #1b120a;", "box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);"):

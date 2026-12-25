@@ -127,7 +127,8 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
 | Logs and Activity | | yes | yes |
 | Backups: see the list, **Back up now** | | yes | yes |
-| Create a world (folder, display name, seed, mode, type), rename a world | | yes (create: while the server is running) | yes |
+| Create a world (name, seed, mode, type), rename a world | | yes | yes |
+| Cancel a queued new world or download | | their own | anyone's |
 | Backups: download the current world (.zip), 3 an hour per account | | yes | yes |
 | Delete a world, adopt a folder found on disk; world sizes, seeds and disk use | | | yes |
 | Backups: restore one | | | yes |

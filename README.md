@@ -88,6 +88,7 @@ moderators, cost and troubleshooting.
 | `functions/` | The Cloud Functions: `main.py` (start page and API), `backups.py`, `skin.py`, and `static/` (the page's HTML, JS, CSS, textures, font) |
 | `scripts/` | `tf.sh` (the Terraform wrapper), the VM's `startup.sh.tftpl`, `shutdown.sh`, `autooff.sh` and `mc-agent.py`, and generators (`make-*.py`, `make-error-dog.mjs`) |
 | `tests/` | Unit tests, all offline: `python3 -m unittest discover -s tests` |
+| `scripts/preview.py` | The real page on `http://localhost:8803` with the cloud faked, to click through a change (switches at `/__preview`) |
 | `design/v2-character/` | Prototype of the walkable character scene; `scripts/make-character.py` builds it into the page. See its own README |
 | `docs/` | The documentation below |
 | `PRIVACY.md` | The privacy note served at `/privacy`. After editing, run `python3 scripts/make-privacy.py` |
@@ -119,6 +120,7 @@ Code comments and some messages say "README, *section*". Those sections have mov
 | A shorter address | [CONFIGURATION.md](docs/CONFIGURATION.md#a-shorter-address-optional-firebase-hosting) |
 | Fixed server name | [CONFIGURATION.md](docs/CONFIGURATION.md#fixed-server-name-optional-duckdns) |
 | Backups | [ARCHITECTURE.md](docs/ARCHITECTURE.md#backups) (how it works), [OPERATIONS.md](docs/OPERATIONS.md#restore-and-download) (restore, download) |
+| World map | [ARCHITECTURE.md](docs/ARCHITECTURE.md#world-map) |
 | Security model | [ARCHITECTURE.md](docs/ARCHITECTURE.md#security-model) |
 
 ## Credits

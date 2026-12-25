@@ -277,6 +277,7 @@ in Terraform's output.
 | `owner_minecraft_name` | `""` | your own player; moderators can't remove it from the allowlist. Private |
 | `friends_can_switch_worlds` | `false` | friends may switch between existing worlds |
 | `show_online_names_to_friends` | `true` | `false`: friends see only how many are online |
+| `show_positions_to_friends` | `false` | `true`: friends also see where online players are on the [world map](ARCHITECTURE.md#world-map) (needs names shown too) |
 | `start_token` | `""` (generated) | your own secret for the start link, at least 24 characters. Sensitive. Usually left empty |
 
 **Server and VM**

@@ -40,6 +40,10 @@ worlds. It reports progress back through guest attributes (``mc/state``).
   changed, prunes old snapshots, and restores the disk from one. See
   "Backups" below and backup.tf.
 
+The world map ("World map" below, functions/maps.py, scripts/mc-map/mc-map.py): the VM draws tiles
+after a session and uploads them with a signed policy; the page serves them, behind the key,
+from the private bucket. Player positions ride in the status.
+
 The functions talk to the Compute Engine REST API with their own service
 accounts, which hold narrow permissions on this one VM and its world disk
 (see page.tf / budget.tf / backup.tf).
@@ -71,6 +75,7 @@ from google.auth.transport.requests import AuthorizedSession
 
 import skin
 import backups
+import maps
 import waypoints
 
 PROJECT = os.environ["PROJECT"]
@@ -121,7 +126,8 @@ class NotFound(ComputeError):
     """HTTP 404 from the API (e.g. no guest attribute written yet)."""
 
 
-def _api(method, url, timeout=15, **kwargs):
+def _authed():
+    """The one session that carries this function's own credentials."""
     global _session
     with _session_lock:
         if _session is None:
@@ -129,7 +135,11 @@ def _api(method, url, timeout=15, **kwargs):
                 scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
             _session = AuthorizedSession(creds)
-    resp = _session.request(method, url, timeout=timeout, **kwargs)
+        return _session
+
+
+def _api(method, url, timeout=15, **kwargs):
+    resp = _authed().request(method, url, timeout=timeout, **kwargs)
     if resp.status_code == 404:
         raise NotFound(f"{method} {url.rsplit('/', 1)[-1]}: HTTP 404")
     if resp.status_code >= 400:
@@ -223,6 +233,8 @@ MAX_DELETE = 20
 CONFIG_KEY = "mc-config"
 DEFAULTS_KEY = "mc-defaults"
 EXPORT_KEY = "mc-export"  # a request for the agent to zip the current world (see "Backups")
+MAP_KEY = "mc-map"        # the signed upload policy for the map tiles (see "World map")
+WAKE_KEY = "mc-wake"      # "start the server again": Start pressed while the VM is on but the server has stopped
 
 
 def valid_world_name(name):
@@ -292,7 +304,65 @@ def clean_world(w):
     title = clean_title(w.get("title"))
     if title:
         out["title"] = title
+    # "new": made on the page under a folder name the page chose, without the VM's word that
+    # the name is free. The VM then only ever uses a folder it made itself for this world
+    # (mc-agent.py, usable_target): a folder someone copied in by hand is never taken over.
+    if w.get("new") is True:
+        out["new"] = True
+        # "prev": the world that was current before, to go back to if the creation is cancelled.
+        if valid_world_name(w.get("prev")):
+            out["prev"] = w["prev"]
+        # "by": who asked for it (author_id: an id, not an address). Only they or the
+        # owner may cancel it, and it is dropped if they lose their role before the VM makes it.
+        if isinstance(w.get("by"), str) and ACCOUNT_ID_RE.fullmatch(w["by"]):
+            out["by"] = w["by"]
+    # All three are taken off again once the VM reports the folder as one it made (settle_queue).
     return out
+
+
+ACCOUNT_ID_RE = re.compile(r"[0-9a-f]{16}")
+
+
+def title_key(title):
+    """Display names are compared like this: compatibility forms folded together (NFKC: fullwidth
+    letters, ligatures...), case ignored, trimmed, inner spaces as one. Two names that differ only
+    in those ways would look the same in the list."""
+    fold = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", str(title)).casefold())
+    return " ".join(fold.split())
+
+
+def title_taken(cfg, title, but=None):
+    """Is `title` already the display name of a world (other than the folder `but`)?"""
+    key = title_key(title)
+    return any(title_key(world_title(cfg, n)) == key for n in cfg["worlds"] if n != but)
+
+
+def typed_title(typed, title):
+    """Did the person type this world's name (to confirm a delete or a restore)? Compared like
+    names are (title_key); anything with a control character in it (a line break...) is not it."""
+    return (isinstance(typed, str) and not any(unicodedata.category(c)[0] == "C" for c in typed)
+            and title_key(typed) == title_key(title))
+
+
+TITLE_TAKEN = "Another world is already called that. Pick a different name."
+
+
+def world_folder(title, now, taken, rand=None):
+    """The folder for a new world called `title`: the date, the name in plain letters and a few
+    random characters, e.g. 2026-12-24-spring-build-a3f9. Nobody types or sees it on the page.
+
+    The random part is what makes it a folder nobody else has: with the server off the page
+    can't see the disk, and the same name on the same day must not land on a folder an earlier
+    world left behind. None if no free name is found."""
+    plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", plain).strip("-") or "world"
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    for _ in range(20):
+        tail = (rand or secrets.token_hex)(2)
+        name = f"{day}-{slug[:32 - len(day) - len(tail) - 2].strip('-') or 'world'}-{tail}"
+        if valid_world_name(name) and name not in taken:
+            return name
+    return None
 
 
 def clean_players(players):
@@ -382,7 +452,7 @@ def save_config(inst, cfg):
 
 def set_metadata_key(inst, key, value):
     """Write one of the page's own metadata keys; every other item stays as it is."""
-    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, waypoints.SYNC_KEY)
+    assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY, waypoints.SYNC_KEY)
     meta = inst.get("metadata") or {}
     items = [i for i in meta.get("items") or [] if i.get("key") != key]
     items.append({"key": key, "value": value})
@@ -398,8 +468,9 @@ PHASES = ("idle", "warn", "stopping", "starting", "error")
 # The agent reports problems as fixed codes; the owner sees only this text,
 # never anything the VM wrote ({world} is the requested, validated world name).
 AGENT_ERRORS = {
-    "world_refused": "World {world} wasn't started: the server already has a folder with that name that "
-                     "isn't a world (a mod's data, for example). Switch to another world or pick a new name.",
+    "world_refused": "{world} wasn't started: the server already has a folder under that world's name that "
+                     "this page didn't make (a mod's data, or a world copied in by hand). Switch to another world, "
+                     "or make the new one again under a different name.",
     "players_later": "Some player changes couldn't be applied live; they apply at the next start.",
     "apply_failed": "The server couldn't apply the last change.",
 }
@@ -419,6 +490,8 @@ def with_detail(text, code, role):
 STATE_FRESH = 300  # seconds; the agent reports at least every 60 s
 # The agent's progress on a world .zip (mc-export). Fixed codes, like AGENT_ERRORS.
 EXPORT_STATES = ("zipping", "uploading", "done", "failed", "no_space", "too_big")
+# The agent's progress on the map after the server stopped. Fixed codes.
+MAP_STATES = ("drawing", "uploading", "done", "kept", "failed", "stopped")
 
 
 def _int(v, lo=0, hi=2**53):
@@ -431,14 +504,20 @@ def clean_state(v):
     worlds = []
     for w in (v.get("worlds") if isinstance(v.get("worlds"), list) else [])[:50]:
         if isinstance(w, dict) and isinstance(w.get("name"), str) and NAME_RE.fullmatch(w["name"]):
-            worlds.append({"name": w["name"], "mb": _int(w.get("mb")), "played": _int(w.get("played"))})
+            worlds.append({"name": w["name"], "mb": _int(w.get("mb")), "played": _int(w.get("played")),
+                           "made": w.get("made") is True})   # the agent made this folder (for a new world)
     others = [n for n in (v.get("others") if isinstance(v.get("others"), list) else [])[:200]
               if isinstance(n, str) and NAME_RE.fullmatch(n)]
     disk = v.get("disk") if isinstance(v.get("disk"), dict) else {}
     world = v.get("world")
     error = v.get("error") if v.get("error") in AGENT_ERRORS else ""
     exp = v.get("export") if isinstance(v.get("export"), dict) else {}
+    mp = v.get("map") if isinstance(v.get("map"), dict) else {}
     return {
+        # The server has stopped by itself and the VM is still on (drawing the map, or about to
+        # switch itself off). Start then wakes the server instead of the VM.
+        "down": v.get("down") is True,
+        "map": {"state": mp["state"], "at": _int(mp.get("at")) or 0} if mp.get("state") in MAP_STATES else None,
         "export": {"id": exp["id"], "state": exp["state"]}
         if isinstance(exp.get("id"), str) and backups.EXPORT_ID_RE.fullmatch(exp["id"])
         and exp.get("state") in EXPORT_STATES else None,
@@ -503,6 +582,32 @@ def clean_stats(v):
         "month_seconds": _int(v.get("month_seconds"), 0, 32 * 86400) or 0,
         "spark": [0] * (SPARK_DAYS - len(spark)) + spark,
     }
+
+
+MAX_POSITIONS = 40
+POS_DIMS = ("over", "nether", "end")
+WORLD_LIMIT = 30_000_000
+
+
+def clean_positions(v):
+    """Guest attribute mc/pos: where the online players are. Names by USER_RE, a dimension from
+    the fixed three, whole numbers inside the world's limits; anything else is dropped."""
+    if not isinstance(v, dict) or v.get("v") != 1 or not _int(v.get("at"), 1, 2**40):
+        return None
+    players, seen = [], set()
+    for p in (v.get("players") if isinstance(v.get("players"), list) else [])[:MAX_POSITIONS]:
+        name = p.get("name") if isinstance(p, dict) else None
+        if not isinstance(name, str) or not USER_RE.fullmatch(name) or name.lower() in seen or p.get("dim") not in POS_DIMS:
+            continue
+        x, y, z = (_int(p.get(k), -lim, lim) for k, lim in (("x", WORLD_LIMIT), ("y", 4096), ("z", WORLD_LIMIT)))
+        if None in (x, y, z):
+            continue
+        seen.add(name.lower())
+        players.append({"name": name, "dim": p["dim"], "x": x, "y": y, "z": z})
+    return {"at": v["at"], "players": players}
+
+
+_pos_cache = [None]    # the last valid mc/pos seen (read along with mc/state)
 
 
 # Compute Engine allows only ~10 guest-attribute reads per minute per VM, and
@@ -578,16 +683,23 @@ def _read_guest(with_logs=False):
     try:
         r = _api("GET", f"{INSTANCE_URL}/getGuestAttributes?queryPath=" + ("" if with_logs else "mc%2F"), timeout=8)
     except NotFound:
+        _guest_read[0] = "absent"
         return None, None, None
     except ComputeError as exc:
+        _guest_read[0] = "failed"
         log_event("warn", f"guest attributes: {exc}")
         return None, None, None
     found = (r.get("queryValue") or {}).get("items") if isinstance(r, dict) else None
     items = {(i.get("namespace"), i.get("key")): i.get("value") for i in (found if isinstance(found, list) else [])
              if isinstance(i, dict)}
     _boot_cache[0] = _guest_json(items, ("mc", "boot"), clean_boot)
+    _pos_cache[0] = _guest_json(items, ("mc", "pos"), clean_positions)
     WAYPOINTS.seen(items)   # mc/waypoints: the game's list for the map (functions/waypoints.py)
-    return (_guest_json(items, ("mc", "state"), clean_state), _guest_json(items, ("mc", "stats"), clean_stats),
+    state = _guest_json(items, ("mc", "state"), clean_state)
+    # "absent" only when the answer was read and holds no report at all; one that is there
+    # but can't be used counts as a failed read.
+    _guest_read[0] = "ok" if state else "failed" if ("mc", "state") in items or not isinstance(found, list) else "absent"
+    return (state, _guest_json(items, ("mc", "stats"), clean_stats),
             _guest_json(items, ("mclog", "tail"), clean_logs, MAX_GUEST_LOG) if with_logs else None)
 
 
@@ -604,6 +716,12 @@ def read_guest_key(key, clean):
         return None
 
 
+# How the last look at the VM's report went: "ok", "absent" (read fine: the VM has written no
+# report on this run), or "failed" (the read failed, or what came back couldn't be used). A
+# missing report and a failed read both give no report; only the first says the agent hasn't spoken.
+_guest_read = ["failed"]
+
+
 def guest_state():
     with _guest_lock:
         if time.time() - _guest_cache[0] < GUEST_CACHE_SECONDS:
@@ -614,7 +732,8 @@ def guest_state():
         if stats:
             _stats_cache[0] = stats
         if state and state["at"] and (state["worlds"] or state["disk"]):
-            _world_report[0] = {"at": state["at"], "worlds": state["worlds"], "disk": state["disk"]}
+            _world_report[0] = {"at": state["at"], "worlds": state["worlds"], "disk": state["disk"],
+                                "others": state["others"]}
         if logs:
             _logs_cache[1] = logs
         return _guest_cache[1]
@@ -876,6 +995,8 @@ START_COOLDOWN = int(os.environ.get("START_COOLDOWN_SECONDS", "300"))
 MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
 FRIENDS_CAN_SWITCH = os.environ.get("FRIENDS_CAN_SWITCH", "false").lower() == "true"
 SHOW_ONLINE_NAMES = os.environ.get("SHOW_ONLINE_NAMES_TO_FRIENDS", "true").lower() == "true"
+# Where online players are, on the map. Friends get it only if they are shown the names too.
+SHOW_POSITIONS = os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false").lower() == "true" and SHOW_ONLINE_NAMES
 PROFILE = " ".join(x for x in (os.environ.get("MC_TYPE", "").title(), os.environ.get("MC_VERSION", "")) if x)
 # What a friend has to install, from the configuration (so it reads the same asleep or running):
 # the server type (FORGE, VANILLA, ...) and the pinned version. Anything unexpected is sent as "".
@@ -1435,7 +1556,13 @@ def roles_change(role, body):
         remember_roles(parse_roles(json.dumps(new)))
         print(f"roles: the owner {'added' if action == 'add' else 'removed'} a moderator")  # Cloud Logging; no address
         done = f"{email} is now a moderator." if action == "add" else f"{email} is no longer a moderator."
-        return 200, {"message": done, **describe(get_instance(), role)}
+        inst = get_instance()
+        if action == "remove":
+            try:   # what they had queued is dropped with the role (see settle_queue)
+                inst = _settle_locked(inst)
+            except Exception as exc:  # noqa: BLE001 -- the removal itself is done
+                log_event("error", f"queue check: {exc}")
+        return 200, {"message": done, **describe(inst, role)}
 
 
 # ---- What each role may do -------------------------------------------------------
@@ -1452,6 +1579,7 @@ PERMS = {
     "world.adopt": _OWNER,          # switch to a folder found on disk that isn't in the settings yet
     "world.create": _STAFF,         # needs nothing owner-only: the form posts its own seed and settings
     "world.delete": _OWNER,
+    "queue.cancel.any": _OWNER,     # cancel a queued new world or download someone else asked for
     "world.rename": _STAFF,         # change a world's display name (its folder never changes)
     "worlds.detail": _OWNER,        # seeds, sizes, disk use
     "players": _STAFF,              # see the allowlist; add players, remove ordinary players
@@ -1470,6 +1598,15 @@ PERMS = {
     "backup.now": _STAFF,
     "backup.restore": _OWNER,
     "backup.export": _STAFF,        # zip the current world and download it
+    # The world map (stage 1). Everything on it by default is something a player could already
+    # know by having been there: explored terrain, world spawn, portals people built.
+    "map.view": _ALL,               # the map of the current world
+    "map.beds": _STAFF,             # beds point at people's bases: never sent to friends
+    "map.positions": _STAFF,        # where online players are; friends too if SHOW_POSITIONS (see may())
+    # Stage 2 hook, not built yet (the design: design/map-layers):
+    #   "map.spoilers.set": _OWNER  -- "Allow spoilers on the map" is stored with each WORLD (a new
+    #       world starts off; see clean_world), and the seed leaves only through one endpoint that
+    #       checks that world's setting. Nothing in stage 1 reads or sends a seed for the map.
     # Waypoints on the map. Seeing them needs no line: whoever may open the page sees them.
     "waypoints.add": _STAFF,        # drop a pin on the page; friends add in the game with !save
     "waypoints.remove": _STAFF,     # remove any waypoint on the page (moderation)
@@ -1479,7 +1616,7 @@ PERMS = {
 def may(role, perm):
     """May `role` do `perm`? Unknown permissions raise; unknown roles may do nothing."""
     allowed = PERMS[perm]
-    if perm == "world.switch" and FRIENDS_CAN_SWITCH:
+    if (perm == "world.switch" and FRIENDS_CAN_SWITCH) or (perm == "map.positions" and SHOW_POSITIONS):
         allowed = _ALL
     return role in allowed
 
@@ -1490,6 +1627,34 @@ def denied(role, perm, what):
         return None
     who = "the owner" if PERMS[perm] == _OWNER else "the owner or a moderator"
     return 403, {"error": f"Only {who} can {what}."}
+
+
+def account_id(key):
+    """An opaque name for a signed-in account (`key`: its email_key): says nothing about the
+    address and can't be turned back into it without the page key. The page keeps drafts under it."""
+    return hmac.new(START_TOKEN.encode(), b"draft:" + key.lower().encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def author_id(key):
+    """Who asked for a queued request, as stored with it in the VM's metadata (`key`: the
+    account's email_key). A plain hash, not tied to the page key: rotating the start link must
+    not orphan what is queued. (It is never sent to a browser; the metadata it sits in already
+    holds the moderators' addresses.)"""
+    return hashlib.sha256(b"mc-queue:" + key.lower().encode()).hexdigest()[:16]
+
+
+def staff_ids():
+    """The author_id of everyone who is an owner or a moderator right now."""
+    return {author_id(k) for k in OWNER_KEYS | SEED_KEYS | page_moderator_keys()}
+
+
+def caller_id():
+    return author_id(caller_account()) if caller_account() else None
+
+
+def may_cancel(role, by):
+    """A queued request is taken back by whoever asked for it, or by the owner."""
+    return may(role, "queue.cancel.any") or (by is not None and by == caller_id())
 
 
 def permissions(role):
@@ -1774,6 +1939,18 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     allowed = {p["name"].lower() for p in cfg["players"]}
     names = [n for n in stats["online"] if n.lower() in allowed] if live and ping and ping["online"] else []
     out["online_players"] = names if may(role, "online.names") or SHOW_ONLINE_NAMES else []
+    # The server stopped by itself and the VM is still on: the page offers Start (which wakes it).
+    out["resting"] = bool(fresh and gs["down"] and not ping)
+    # The map: is it set up, and is the VM drawing it right now? (Fixed codes; the same for everyone.)
+    out["map"] = {"on": map_ready(), "job": gs["map"]["state"] if fresh and gs["map"] else None}
+    if may(role, "map.positions"):
+        # Where the online players are, for the map: only names on the allowlist that are shown
+        # as online above, only while the report is from this boot and less than a minute old.
+        pos = _pos_cache[0]
+        shown = {n.lower() for n in names}
+        out["positions"] = ([p for p in pos["players"] if p["name"].lower() in shown]
+                            if pos and live and time.time() - pos["at"] < 90
+                            and pos["at"] >= _parse_ts(inst.get("lastStartTimestamp")) else [])
     out["can"] = permissions(role)
     # Sizes and last-played come from the VM. With no report from this boot, the last one
     # seen is shown with its time: only for those figures, never to list or act on a world.
@@ -1802,7 +1979,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         # "protected": this caller can't remove or change the entry (an operator, or the owner's own).
         out["players"] = [dict(p, protected=True) if player_protected(role, p) else p for p in cfg["players"]]
         # Shown to whoever can act on it (switch worlds, change players).
-        out["agent_error"] = (with_detail(AGENT_ERRORS[gs["error"]].format(world=cfg["world"]), gs["error"], role)
+        out["agent_error"] = (with_detail(AGENT_ERRORS[gs["error"]].format(world=world_title(cfg, cfg["world"])), gs["error"], role)
                               if fresh and gs["error"] else None)
     if may(role, "budget.view"):
         spent, spent_at = _label_int(labels, SPEND_LABEL), _label_int(labels, SPEND_AT_LABEL)
@@ -1818,6 +1995,24 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         out["backups"] = bool(BACKUP_URL)  # is the backups feature installed?
     if may(role, "backup.export"):
         out["export"] = gs["export"] if fresh else None  # progress of a world .zip
+    # What was asked for while the server was off and runs when it is up (one of each kind).
+    queued = {}
+    # "cancel": may this caller take it back (whoever asked, or the owner). Who asked is not sent.
+    if may(role, "world.create"):
+        q = world_queued(inst, cfg, gs)
+        if q:
+            queued["create"] = {"name": q["name"], "title": q["title"], "state": q["state"], "cancel": may_cancel(role, q["by"])}
+    if may(role, "backup.export"):
+        q = export_queued(inst, gs)
+        if q:
+            queued["export"] = {"id": q["id"], "title": world_title(cfg, q["world"]), "state": q["state"],
+                                "cancel": may_cancel(role, q["by"])}
+    if may(role, "world.create") or may(role, "backup.export"):
+        dropped = [{"kind": d["kind"], "title": d["title"], "why": DROPPED_WHY} for d in _dropped
+                   if time.time() - d["at"] < DROPPED_SHOWN_SECONDS]
+        if dropped:
+            queued["dropped"] = dropped
+        out["queued"] = queued
     if may(role, "dns.error"):
         out["dns_error"] = DNS_ERRORS[dns_error] if fixed and dns_error else None
     if may(role, "roles.view"):
@@ -1941,6 +2136,7 @@ def do_start(inst, role):
         labels.pop(LOCK_LABEL, None)
         set_labels(inst, labels)
 
+    inst = hand_over_map_policy(inst)
     extra = ""
     current_spot = (inst.get("scheduling") or {}).get("provisioningModel") == "SPOT"
     if current_spot != WANT_SPOT:
@@ -1964,6 +2160,21 @@ def start_vm(role):
         inst = get_instance()
         status = inst.get("status")
         if status in RUNNING_STATES:
+            gs = guest_state() if status == "RUNNING" else None
+            if guest_fresh(inst, gs) and gs["down"]:
+                # The server stopped by itself and the VM hasn't switched off yet (it may be
+                # drawing the map): ask the agent to start the server again. Never a wait.
+                # The same gates as a start of the stopped VM: the budget lock, then the hourly cap.
+                if (inst.get("labels") or {}).get(LOCK_LABEL) == "true" and not may(role, "budget.override"):
+                    return 403, {"error": "Monthly budget reached; the owner has to start it."}
+                now = int(time.time())
+                if now - parse_wake(metadata_items(inst).get(WAKE_KEY)) > 30:   # else: already asked, a press changes nothing
+                    if not may(role, "start.unlimited"):
+                        limited = check_rate_limit(dict(inst, lastStartTimestamp=None))   # the hourly cap only
+                        if limited:
+                            return 429, {"error": limited[0], "retry_at": limited[1]}
+                    set_metadata_key(inst, WAKE_KEY, json.dumps({"v": 1, "at": now}, separators=(",", ":")))
+                return 200, {"message": "Starting the server again.", "waking": True, **describe(inst, role, gs=gs)}
             return 200, {"message": "Already running.", **describe(inst, role)}
         if status in BUSY_STATES:
             return 409, {"error": f"Server is {status.lower()}; try again in a minute."}
@@ -2041,6 +2252,9 @@ def world_switch(role, body):
             return _bad("There's no world with that name.", 404)
         if name == cfg["world"]:
             if inst.get("status") in RUNNING_STATES:
+                if guest_fresh(inst, gs) and gs["down"]:   # the server has stopped itself: Start wakes it
+                    return 200, {"message": f"{world_title(cfg, name)} is the current world. Press Start to play.",
+                                 **describe(inst, role, gs=gs, cfg=cfg)}
                 return 200, {"message": f"Already playing {world_title(cfg, name)}.", **describe(inst, role, gs=gs, cfg=cfg)}
             if inst.get("status") in BUSY_STATES:
                 return _bad(f"Server is {inst.get('status').lower()}; try again in a minute.", 409)
@@ -2064,15 +2278,27 @@ def guest_fresh(inst, gs):
 
 
 def world_create(role, body):
+    """Make a new world and switch to it (starting the server if it is off).
+
+    The page sends the display name; the folder is chosen here (world_folder) and nobody types
+    it. This works with the server off: the settings are the queue. They are saved, the VM is
+    started, and its agent makes the world when it is up (once: the settings say what exists,
+    so nothing runs twice). describe() reports it as "queued" until the VM has made it, and
+    world_create_cancel takes it back before then.
+
+    `name` (a folder name) is still accepted from other clients, with the old rule: without
+    the VM's current report that the name is free, only the owner may use it."""
     no = denied(role, "world.create", "create worlds")
     if no:
         return no
-    name = body.get("name")
-    if not valid_world_name(name):
+    name, given = body.get("name"), body.get("name") is not None
+    if given and not valid_world_name(name):
         return _bad("World names are 2-32 lowercase letters, digits and dashes, and can't be a reserved folder name.")
     title = body.get("title") if body.get("title") is not None else ""
     if not isinstance(title, str) or (title.strip() and not clean_title(title)):
         return _bad(TITLE_RULES)
+    if not given and not clean_title(title):
+        return _bad("Give the world a name.")
     w = clean_world({"seed": body.get("seed", ""), "mode": body.get("mode"), "difficulty": body.get("difficulty"),
                      "level_type": body.get("level_type"), "hardcore": body.get("hardcore", False),
                      "created": int(time.time()), "title": clean_title(title) or default_title(name)})
@@ -2082,23 +2308,220 @@ def world_create(role, body):
         inst = get_instance()
         cfg, _ = load_config(inst)
         gs = guest_state() if inst.get("status") == "RUNNING" else None
+        fresh = guest_fresh(inst, gs)
         # A folder copied onto the disk by hand isn't in the settings, and only the VM's report
         # from this boot shows it. Creating a world with its name would use that folder, which
-        # is adopting it (owner only). So without a current report, only the owner may create.
-        if not may(role, "world.adopt") and not guest_fresh(inst, gs):
+        # is adopting it (owner only). So for a name somebody chose, without a current report
+        # only the owner may create. A name chosen here is marked "new" instead: the VM itself
+        # refuses to use a folder it didn't make for it, so it needs no report and can be queued.
+        if given and not may(role, "world.adopt") and not fresh:
             return _bad("Start the server first (and wait until it's ready): it checks that no folder "
                         "on its disk has that name before a new world can be made.", 409)
         cfg = _prune_deletes(cfg, gs)
+        if title_taken(cfg, w["title"]):
+            return _bad(TITLE_TAKEN, 409)
+        if len(cfg["worlds"]) >= MAX_WORLDS:
+            first = "Delete one first." if may(role, "world.delete") else "Ask the owner to delete one first."
+            return _bad(f"That's the maximum of {MAX_WORLDS} worlds. {first}", 409)
+        if not given:
+            # Everything known to be on the disk: the settings, deletions not finished, and the
+            # VM's last report (kept while it is off). What can't be known here, the VM checks.
+            rep = gs or last_world_report() or {}
+            taken = (set(cfg["worlds"]) | set(cfg["delete"]) | {x["name"] for x in rep.get("worlds") or []}
+                     | set(rep.get("others") or []))
+            name = world_folder(w["title"], time.time(), taken)
+            if not name:
+                return _bad("Couldn't make a folder for that name. Try a different name.", 409)
+            w = dict(w, new=True, prev=cfg["world"], **({"by": caller_id()} if caller_id() else {}))
         if name in _known_worlds(cfg, gs) or name in cfg["delete"]:
             return _bad("A world with that name already exists (or is still being deleted).", 409)
         if gs and name in gs["others"]:
             return _bad("The server already has a folder with that name. Pick another name.", 409)
-        if len(cfg["worlds"]) >= MAX_WORLDS:
-            first = "Delete one first." if may(role, "world.delete") else "Ask the owner to delete one first."
-            return _bad(f"That's the maximum of {MAX_WORLDS} worlds. {first}", 409)
         worlds = dict(cfg["worlds"], **{name: w})
-        return apply_world_change(inst, role, _prune_deletes(dict(cfg, world=name, worlds=worlds), gs),
-                                  f"Creating {w['title']}.")
+        code, out = apply_world_change(inst, role, _prune_deletes(dict(cfg, world=name, worlds=worlds), gs),
+                                       f"Creating {w['title']}.")
+        return code, (dict(out, created=name) if code == 200 else out)
+
+
+def new_world_state(inst, cfg, gs, name):
+    """What is KNOWN about the folder of a world made on the page (one still marked "new").
+
+    "made"     the VM reports the folder as one its agent made
+    "foreign"  the VM reports a world in that folder that its agent did not make
+    "unmade"   there is certainly no such world yet: the VM is up and reports none, or its
+               agent has not run since the world was asked for (off, or not booted yet)
+    "starting" the VM came up moments ago for the first time since the world was asked for,
+               and its agent has written no report on this run yet
+    "unknown"  anything else: the VM has run and stopped since, its report couldn't be read,
+               its agent is quiet... Nothing here saw what it did
+
+    Only what survives a restart of this function is used: the VM's own report from this boot,
+    and the instance's start/stop times against the world's "created". The report kept in
+    memory from before the VM stopped is NOT: it is empty after every cold start, and "nothing
+    seen" must never read as "not made" (a made world would look cancellable). The "new" mark
+    itself is the durable record: settle_queue takes it off once the folder is reported made."""
+    if guest_fresh(inst, gs):
+        for x in gs["worlds"]:
+            if x["name"] == name:
+                return "made" if x["made"] else "foreign"
+        return "unmade"
+    # Everything below errs towards "unknown" (which allows nothing destructive): a time that
+    # is missing or can't be read proves nothing, and neither does a VM whose agent has gone quiet.
+    status, asked = inst.get("status"), cfg["worlds"][name]["created"]
+    started, stopped = _parse_ts(inst.get("lastStartTimestamp")), _parse_ts(inst.get("lastStopTimestamp"))
+    never_stopped = not inst.get("lastStopTimestamp")   # a VM that has only ever been started has none
+    if not started or not asked or (not stopped and not never_stopped) or stopped >= asked or status in BUSY_STATES:
+        return "unknown"
+    if status == "TERMINATED":
+        # Off, and both its last start and its last stop are from before the world was asked for.
+        return "unmade" if started < asked and stopped else "unknown"
+    # Up or coming up. Its first run since the world was asked for, and no word from its agent
+    # on this run yet: still starting. If it was already running when the world was asked for,
+    # or its agent has reported on this run and then gone quiet, what it did since isn't known.
+    if status in ("PROVISIONING", "STAGING"):
+        return "unmade"     # not booted yet on this run: its agent can't have done anything
+    # "starting" takes all of: it started after the world was asked for, it has only just come
+    # up, and the look at its report succeeded and found none. A read that failed, a report
+    # that couldn't be used, or silence long after the start say nothing about the folder.
+    if (started < asked or gs or _guest_read[0] != "absent" or status != "RUNNING"
+            or time.time() - started >= FIRST_REPORT_SECONDS):
+        return "unknown"
+    return "starting"
+
+
+FIRST_REPORT_SECONDS = 600   # the agent reports within a minute or two of the VM coming up
+
+
+def world_queued(inst, cfg, gs):
+    """The creation that hasn't happened on the VM yet, or None: {"name", "title", "state", "by"}.
+
+    "waiting": the VM isn't up yet; "running": it is up and hasn't made the world yet; "failed":
+    it refused (a folder it didn't make has that name) and runs another world. None once the
+    folder is made, and also when it isn't known (new_world_state): then nothing is claimed
+    and nothing can be cancelled."""
+    name = cfg["world"]
+    w = cfg["worlds"].get(name) or {}
+    if not w.get("new"):
+        return None
+    known = new_world_state(inst, cfg, gs, name)
+    if known in ("made", "unknown"):
+        return None
+    if guest_fresh(inst, gs):
+        failed = gs["error"] == "world_refused" and (gs["rev"] or 0) >= cfg["rev"] and gs["world"] != name
+        state = "failed" if failed else "running"
+    else:
+        state = "waiting"
+    return {"name": name, "title": world_title(cfg, name), "state": state, "by": w.get("by"), "known": known}
+
+
+def _unqueue_world(cfg, name, gs):
+    """cfg without the queued world `name`, the world that was current before current again.
+    None if there is no other world to go back to."""
+    worlds = {k: v for k, v in cfg["worlds"].items() if k != name}
+    prev = cfg["worlds"][name].get("prev")
+    back = prev if prev in worlds else (gs["world"] if gs and gs["world"] in worlds else None) or (sorted(worlds)[0] if worlds else None)
+    return dict(cfg, world=back, worlds=worlds) if back else None
+
+
+def world_create_cancel(role, body):
+    """Take back a creation the VM hasn't carried out: the world leaves the settings and the
+    world that was current before is current again. Only whoever asked for it, or the owner.
+    Nothing is stopped: if the server was started for it, it comes up with the earlier world
+    (and turns itself off when nobody joins)."""
+    no = denied(role, "world.create", "create worlds")
+    if no:
+        return no
+    name = body.get("name")
+    if not valid_world_name(name):
+        return _bad("That's not a valid world name.")
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        gs = guest_state() if inst.get("status") == "RUNNING" else None
+        q = world_queued(inst, cfg, gs)
+        if (not q and name == cfg["world"] and cfg["worlds"][name].get("new")
+                and new_world_state(inst, cfg, gs, name) == "unknown"):
+            # Never dropped on a guess: it may have been made (and played) already.
+            return _bad("Can't tell if this world was made yet. Try again when the server reports in.", 409)
+        if not q or q["name"] != name:
+            return _bad("That world isn't waiting to be made any more.", 409)
+        if not may_cancel(role, q["by"]):
+            return _bad("Only whoever asked for that world, or the owner, can cancel it.", 403)
+        if q["state"] == "running" and (gs["world"] == name or gs["phase"] != "idle"):
+            return _bad("The server is already making that world. Delete it afterwards if you don't want it.", 409)
+        back = _unqueue_world(cfg, name, gs)
+        if not back:
+            return _bad("There's no other world to go back to.", 409)
+        cfg = save_config(inst, back)
+        said = "Removed" if q["state"] == "failed" else "Cancelled"
+        return 200, {"message": f"{said}. {q['title']} won't be made.", **describe(get_instance(), role, gs=gs, cfg=cfg)}
+
+
+# Requests dropped because whoever asked lost their role first: told to the owner and moderators
+# for a while (kept in memory only; the event log has it too).
+DROPPED_SHOWN_SECONDS = 1800
+DROPPED_WHY = "its author is no longer a moderator"
+_dropped = []
+
+
+def _note_dropped(kind, title):
+    _dropped[:] = [d for d in _dropped if time.time() - d["at"] < DROPPED_SHOWN_SECONDS][-9:]
+    _dropped.append({"kind": kind, "title": title, "at": int(time.time())})
+    log_event("warn", f"queued {'new world' if kind == 'create' else 'download'} dropped: {DROPPED_WHY}")
+
+
+def settle_queue(inst):
+    """Keep the queue honest; called with every status check and after a moderator is removed.
+
+    1. A world the VM reports as made stops being "new": the mark (with "prev" and "by") comes
+       off in the settings, so "made" is remembered wherever this function restarts.
+    2. A request whose author is no longer an owner or a moderator is dropped before the VM
+       gets to it: a queued world leaves the settings, a queued download loses its upload link.
+    Returns the instance to describe (read again if something was written). Never raises: a
+    status check must answer."""
+    try:
+        cfg, _ = load_config(inst)
+        queued_zip = parse_export(metadata_items(inst).get(EXPORT_KEY))
+        if not any(w.get("new") for w in cfg["worlds"].values()) and not (queued_zip and queued_zip["by"]):
+            return inst
+        with _action_lock:
+            inst = get_instance()
+            return _settle_locked(inst)
+    except Exception as exc:  # noqa: BLE001
+        log_event("error", f"queue check: {exc}")
+        return inst
+
+
+def _settle_locked(inst):
+    cfg, _ = load_config(inst)
+    gs = guest_state() if inst.get("status") == "RUNNING" else None
+    staff, changed, before = None, False, cfg   # before: for the name of a world that is dropped here
+    worlds = dict(cfg["worlds"])
+    for name, w in cfg["worlds"].items():
+        if w.get("new") and new_world_state(inst, cfg, gs, name) == "made":
+            worlds[name] = {k: v for k, v in w.items() if k not in ("new", "prev", "by")}
+            changed = True
+    cfg = dict(cfg, worlds=worlds)
+    q = world_queued(inst, cfg, gs)
+    # Dropped only on positive proof that the VM hasn't made it ("unmade"): never while it is
+    # merely thought to be starting, and never when the VM is already on it.
+    if (q and q["by"] and q["known"] == "unmade" and q["state"] != "failed"
+            and not (q["state"] == "running" and (gs["world"] == q["name"] or gs["phase"] != "idle"))):
+        staff = staff_ids()
+        if q["by"] not in staff:
+            back = _unqueue_world(cfg, q["name"], gs)
+            if back:
+                cfg, changed = back, True
+                _note_dropped("create", q["title"])
+    if changed:
+        save_config(inst, cfg)
+        inst = get_instance()
+    z = export_queued(inst, gs)
+    if z and z["by"] and z["by"] not in (staff if staff is not None else staff_ids()):
+        _strip_export(inst, z)
+        _note_dropped("export", world_title(before, z["world"]))
+        inst = get_instance()
+    return inst
 
 
 TITLE_RULES = ("Display names are 1-32 characters: letters, digits, spaces, punctuation and emoji "
@@ -2126,6 +2549,8 @@ def world_rename(role, body):
         new = clean_title(title)
         if new:
             w["title"] = new
+        if title_taken(cfg, new or default_title(name), but=name):
+            return _bad(TITLE_TAKEN, 409)
         if w == cfg["worlds"][name]:
             return 200, {"message": "No change.", **describe(inst, role, cfg=cfg)}
         cfg = save_config(inst, dict(cfg, worlds=dict(cfg["worlds"], **{name: w})))
@@ -2136,18 +2561,37 @@ def world_delete(role, body):
     no = denied(role, "world.delete", "delete worlds")
     if no:
         return no
-    name = body.get("name")
-    if not valid_world_name(name) or body.get("confirm") != name:
+    name, confirm = body.get("name"), body.get("confirm")
+    if not valid_world_name(name) or not isinstance(confirm, str):
         return _bad("Type the world's name exactly to confirm.")
     with _action_lock:
         inst = get_instance()
         cfg, _ = load_config(inst)
         gs = guest_state() if inst.get("status") == "RUNNING" else None
-        if name == cfg["world"]:
-            return _bad("That's the current world. Switch to another one first.", 409)
         if name not in _known_worlds(cfg, gs):
             return _bad("There's no world with that name.", 404)
+        # The name people know a world by is its display name: that is what is typed to confirm.
+        if not typed_title(confirm, world_title(cfg, name)):
+            return _bad("Type the world's name exactly to confirm.")
+        if name == cfg["world"]:
+            return _bad("That's the current world. Switch to another one first.", 409)
         cfg = _prune_deletes(cfg, gs)
+        # A world made on the page whose folder the VM hasn't reported as its own (still "new").
+        # Its files are only ever deleted on positive knowledge; "not seen" is not "not there".
+        if cfg["worlds"].get(name, {}).get("new"):
+            known = new_world_state(inst, cfg, gs, name)
+            if known in ("unknown", "starting"):
+                # It may or may not be on the disk, as the page's own or as somebody's folder.
+                return _bad("Start the server first (and wait until it's ready): it checks what is on its disk "
+                            "under that world before anything is deleted.", 409)
+            if known in ("unmade", "foreign"):
+                # Never made, or the folder there isn't the page's: only the settings go, and
+                # nothing on the disk is deleted under that name.
+                title = world_title(cfg, name)
+                cfg = save_config(inst, dict(cfg, worlds={k: v for k, v in cfg["worlds"].items() if k != name}))
+                why = ("It was never started, so there were no files to delete." if known == "unmade" else
+                       "The folder the server has under it wasn't made by this page, so it was left alone.")
+                return 200, {"message": f"Removed {title}. {why}", **describe(get_instance(), role, gs=gs, cfg=cfg)}
         if len(cfg["delete"]) >= MAX_DELETE:
             return _bad("Too many deletions are still pending. Start the server so they finish, then try again.", 409)
         try:
@@ -2413,7 +2857,7 @@ def backup_restore(role, body):
     with _action_lock:
         inst = get_instance()
         cfg, _ = load_config(inst)
-        if body.get("confirm") != cfg["world"]:
+        if not typed_title(body.get("confirm"), world_title(cfg, cfg["world"])):
             return _bad("Type the current world's name exactly to confirm.")
         try:
             if cfg["delete"]:
@@ -2455,7 +2899,8 @@ def parse_export(raw):
             and isinstance(e.get("object"), str) and backups.OBJECT_RE.fullmatch(e["object"])
             and valid_world_name(e.get("world")) and _int(e.get("at")) is not None):
         return None
-    return {"id": e["id"], "object": e["object"], "world": e["world"], "at": e["at"]}
+    by = e.get("by") if isinstance(e.get("by"), str) and ACCOUNT_ID_RE.fullmatch(e["by"]) else None
+    return {"id": e["id"], "object": e["object"], "world": e["world"], "at": e["at"], "by": by}
 
 
 def export_rate_limited(now):
@@ -2487,12 +2932,28 @@ def export_start(role, body):
         return _bad("World downloads aren't set up.", 409)
     with _action_lock:
         inst = get_instance()
-        gs = guest_state() if inst.get("status") == "RUNNING" else None
-        if not guest_fresh(inst, gs) or not gs["world"]:
-            return _bad("Start the server first (and wait until it's ready): the world is zipped on the server.", 409)
+        status = inst.get("status")
+        gs = guest_state() if status == "RUNNING" else None
+        up = guest_fresh(inst, gs) and bool(gs["world"])
+        cfg, _ = load_config(inst)
+        # The world is zipped on the VM. With the server off (or not up yet) the request is
+        # queued: it is written where the VM's agent reads it, the VM is started, and the agent
+        # runs it once Minecraft is up (once: it remembers the last request it handled). The
+        # upload link in it works for EXPORT_PUT_SECONDS, which is also how long it stays queued.
+        if not up:
+            if status in BUSY_STATES:
+                return _bad(f"Server is {status.lower()}; try again in a minute.", 409)
+            if status not in RUNNING_STATES:
+                err = start_checks(inst, role)   # a restore under way, the budget stop
+                if err:
+                    return err
+        if not up and export_queued(inst, gs):
+            return _bad("A download is already queued. It starts when the server is up.", 409)
         last = parse_export(metadata_items(inst).get(EXPORT_KEY))
-        if last and gs["export"] and gs["export"]["id"] == last["id"] and gs["export"]["state"] in ("zipping", "uploading"):
+        if up and last and gs["export"] and gs["export"]["id"] == last["id"] and gs["export"]["state"] in ("zipping", "uploading"):
             return _bad("A download is already being prepared.", 409)
+        world = gs["world"] if up else cfg["world"]
+        gs = dict(gs or {}, world=world)
         now = int(time.time())
         export_id = secrets.token_hex(8)
         obj = backups.export_object(gs["world"], export_id, now)
@@ -2501,10 +2962,58 @@ def export_start(role, body):
                                  headers={"x-goog-content-length-range": limit})
         set_metadata_key(inst, EXPORT_KEY, json.dumps(
             {"v": 1, "id": export_id, "world": gs["world"], "object": obj, "at": now, "url": url,
-             "max_bytes": EXPORT_MAX_BYTES}, separators=(",", ":"), sort_keys=True))
+             "max_bytes": EXPORT_MAX_BYTES, **({"by": caller_id()} if caller_id() else {})},
+            separators=(",", ":"), sort_keys=True))
         export_started(now)
-    return 200, {"message": f"Zipping {gs['world']} on the server. The download starts when it's ready.",
+        if not up:
+            note = " Starting the server." + do_start(get_instance(), role) if status not in RUNNING_STATES else ""
+            return 200, {"message": f"Queued: the download of {world_title(cfg, world)} starts when the server is up." + note,
+                         "export": {"id": export_id, "state": "queued"}, "queued": True}
+    return 200, {"message": f"Zipping {world_title(cfg, gs['world'])} on the server. The download starts when it's ready.",
                  "export": {"id": export_id, "state": "zipping"}}
+
+
+def export_queued(inst, gs):
+    """A .zip request the VM hasn't picked up yet (and whose upload link still works), or None."""
+    raw = metadata_items(inst).get(EXPORT_KEY) or ""
+    exp = parse_export(raw)
+    if not exp or '"url"' not in raw or time.time() - exp["at"] >= EXPORT_PUT_SECONDS:
+        return None
+    fresh = guest_fresh(inst, gs)
+    if fresh and gs["export"] and gs["export"]["id"] == exp["id"]:
+        return None   # the agent has it: its progress is in the status as "export"
+    return dict(exp, state="running" if fresh else "waiting")
+
+
+def _strip_export(inst, q):
+    """Rewrite the request without its upload link: the VM's agent then has nothing to run."""
+    set_metadata_key(inst, EXPORT_KEY, json.dumps({"v": 1, "id": q["id"], "object": q["object"], "world": q["world"],
+                                                   "at": q["at"]}, separators=(",", ":"), sort_keys=True))
+
+
+def export_cancel(role, body):
+    """Take back a queued .zip request: the upload link leaves the VM's metadata, so the agent
+    has nothing to run. Only whoever asked for it, or the owner. Too late once the agent has
+    started on it."""
+    no = denied(role, "backup.export", "download the world")
+    if no:
+        return no
+    with _action_lock:
+        inst = get_instance()
+        gs = guest_state() if inst.get("status") == "RUNNING" else None
+        q = export_queued(inst, gs)
+        if not q or body.get("id") != q["id"]:
+            return _bad("That download isn't queued any more.", 409)
+        if not may_cancel(role, q["by"]):
+            return _bad("Only whoever asked for that download, or the owner, can cancel it.", 403)
+        _strip_export(inst, q)
+        if inst.get("status") == "RUNNING":
+            # The agent may have picked it up between the look above and the write: say what happened.
+            _guest_cache[:] = [0.0, None]
+            now = guest_state()
+            if guest_fresh(inst, now) and now["export"] and now["export"]["id"] == q["id"]:
+                return _bad("Too late: the server had already started on that download.", 409)
+    return 200, {"message": "Cancelled. Nothing will be zipped."}
 
 
 def export_download(role, body):
@@ -2530,6 +3039,167 @@ def export_download(role, body):
     except ComputeError as exc:
         print(f"export: upload link not removed: {exc}")
     return 200, {"url": url, "name": name, "minutes": EXPORT_GET_SECONDS // 60}
+
+
+# --------------------------------------------------------------------------
+# World map
+# --------------------------------------------------------------------------
+# The VM draws the map after a session (scripts/mc-map/mc-map.py) and uploads it to maptiles/<world>/ in
+# the exports bucket with the policy below. The page reads it back with its own service account
+# and serves it behind the key: GET /api/map (what exists, and the markers this caller may see)
+# and GET /api/map/tile (one PNG). The rules are in maps.py.
+#
+# The upload policy is readable by anything that can read the VM's metadata (the server process
+# and its mods, project viewers), like the export link above. All it allows is writing PNG and
+# JSON objects in the started world's folder under maptiles/, each at most a megabyte, for two
+# days: that world's map pictures and marker numbers. (A world switched to during the session is
+# drawn but not uploaded until a session that starts on it.) It cannot read, list or delete, or touch exports/ or
+# logs/. What comes back is checked before anyone is shown it.
+#
+# No seed here: nothing in this section reads, stores or sends one.
+
+MAP_CACHE_SECONDS = 30          # how long the index and markers of a world are reused
+MAP_TILE_CACHE_BYTES = 48_000_000
+MAP_FETCHES_PER_MINUTE = 240    # bucket reads for tiles, all viewers together; status and Start never wait on these
+_map_lock = threading.Lock()
+_map_docs = {}                  # world -> (time, index, markers)
+_map_tiles = collections.OrderedDict()   # (world, dim, level, x, z, version) -> bytes
+_map_tile_bytes = [0]
+_map_fetches = collections.deque()
+
+
+def map_ready():
+    return bool(EXPORT_BUCKET and PAGE_SA)
+
+
+def parse_wake(raw):
+    try:
+        w = json.loads(raw) if raw else None
+    except ValueError:
+        return 0
+    return (_int(w.get("at"), 1, 2**40) or 0) if isinstance(w, dict) and w.get("v") == 1 else 0
+
+
+def hand_over_map_policy(inst):
+    """Before a start: put a fresh upload policy in the VM's metadata. Returns the instance to go
+    on with. A start never fails because of the map: any problem is logged and the start goes on."""
+    if not map_ready():
+        return inst
+    try:
+        world = load_config(inst)[0]["world"]   # the policy is for the world being started, and no other
+        try:   # the one from an earlier start still has days left: nothing to do, and Start is that much quicker
+            old = json.loads(metadata_items(inst).get(MAP_KEY) or "null")
+            if (isinstance(old, dict) and old.get("v") == 2 and old.get("bucket") == EXPORT_BUCKET and old.get("world") == world
+                    and (_int(old.get("exp"), 1, 2**40) or 0) - time.time() > maps.POLICY_SECONDS / 2):
+                return inst
+        except ValueError:
+            pass
+        doc = maps.upload_policy(sign_blob, PAGE_SA, EXPORT_BUCKET, world, time.time())
+        set_metadata_key(inst, MAP_KEY, json.dumps(doc, separators=(",", ":"), sort_keys=True))
+        return get_instance()     # the metadata fingerprint moved
+    except Exception as exc:  # noqa: BLE001 - never in the way of Start
+        log_event("warn", f"map upload policy not handed over: {type(exc).__name__}")
+        try:
+            return get_instance()
+        except ComputeError:
+            return inst
+
+
+def _gcs_bytes(name, limit):
+    """An object of the exports bucket, or None if it isn't there or is larger than limit."""
+    resp = _authed().request("GET", f"https://storage.googleapis.com/storage/v1/b/{EXPORT_BUCKET}/o/"
+                                   f"{quote(name, safe='')}?alt=media", timeout=15, stream=True)
+    try:
+        if resp.status_code == 404:
+            return None
+        if resp.status_code >= 400:
+            raise ComputeError(f"GET map object: HTTP {resp.status_code}")
+        data = resp.raw.read(limit + 1, decode_content=True)
+        return data if len(data) <= limit else None
+    finally:
+        resp.close()
+
+
+def _gcs_json(name):
+    raw = _gcs_bytes(name, maps.MAX_JSON_BYTES)
+    try:
+        return json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        return None
+
+
+def map_docs(world):
+    """(index, markers) of a world's map, cleaned; (None, None) if there is no map yet."""
+    with _map_lock:
+        kept = _map_docs.get(world)
+        if kept and time.time() - kept[0] < MAP_CACHE_SECONDS:
+            return kept[1], kept[2]
+    index = maps.clean_index(_gcs_json(maps.object_name(world, "map.json")))
+    markers = maps.clean_markers(_gcs_json(maps.object_name(world, "markers.json"))) if index else None
+    with _map_lock:
+        if len(_map_docs) > 40:
+            _map_docs.clear()
+        _map_docs[world] = (time.time(), index, markers)
+    return index, markers
+
+
+def map_details(role):
+    """GET /api/map: the map of the current world. Friends and staff alike see only that one."""
+    no = denied(role, "map.view", "see the map")
+    if no:
+        return no
+    cfg, _ = load_config(get_instance())
+    world = cfg["world"]
+    out = {"world": world, "world_title": world_title(cfg, world), "map": None}
+    if not map_ready():
+        return 200, dict(out, why="off")
+    index, markers = map_docs(world)
+    if not index:
+        return 200, dict(out, why="none")
+    return 200, dict(out, map=maps.view(index, markers, may(role, "map.beds")))
+
+
+def map_tile(role, args):
+    """GET /api/map/tile?d=&l=&x=&z=&v=: (status, body, headers). Only a tile the cleaned index
+    names is ever fetched, so a caller can't make the page read anything else from the bucket."""
+    if not may(role, "map.view") or not map_ready():
+        return _json(404, {"error": "Not found."})
+    req = maps.tile_request(args)
+    if not req:
+        return _json(400, {"error": "Bad request."})
+    dim, level, x, z, asked = req
+    world = load_config(get_instance())[0]["world"]
+    index, _ = map_docs(world)
+    ver = ((index or {}).get("dims", {}).get(dim, {}).get("tiles", {}).get(str(level), {})).get(f"{x}_{z}")
+    if ver is None:
+        return _json(404, {"error": "Not found."})
+    key = (world, dim, level, x, z, ver)
+    with _map_lock:
+        data = _map_tiles.get(key)
+        if data is not None:
+            _map_tiles.move_to_end(key)
+        else:
+            now = time.time()
+            while _map_fetches and now - _map_fetches[0] > 60:
+                _map_fetches.popleft()
+            if len(_map_fetches) >= MAP_FETCHES_PER_MINUTE:
+                body, code, headers = _json(429, {"error": "The map is busy. Try again in a moment."})
+                return body, code, {**headers, "Retry-After": "10"}
+            _map_fetches.append(now)
+    if data is None:
+        data = _gcs_bytes(maps.tile_object(world, dim, level, x, z), maps.MAX_TILE_BYTES)
+        if not maps.is_tile(data):
+            return _json(404, {"error": "Not found."})
+        with _map_lock:
+            if key not in _map_tiles:
+                _map_tiles[key] = data
+                _map_tile_bytes[0] += len(data)
+            while _map_tile_bytes[0] > MAP_TILE_CACHE_BYTES and _map_tiles:
+                _map_tile_bytes[0] -= len(_map_tiles.popitem(last=False)[1])
+    # Asked for by its current version: this browser may keep it for good (a redrawn tile gets a
+    # new version, so a new address). Never "public": tiles are behind the key.
+    cache = "private, max-age=31536000, immutable" if asked == ver else NO_STORE
+    return data, 200, {**SECURITY_HEADERS, "Content-Type": "image/png", "Cache-Control": cache}
 
 
 # ---- HTTP plumbing -----------------------------------------------------------
@@ -2719,18 +3389,21 @@ WAYPOINTS = waypoints.Page(globals(), EXPORT_BUCKET, os.environ.get("WAYPOINTS_P
 ACTIONS = {
     "/api/world/switch": world_switch,
     "/api/world/create": world_create,
+    "/api/world/create/cancel": world_create_cancel,
     "/api/world/delete": world_delete,
     "/api/world/rename": world_rename,
     "/api/players": players_change,
     "/api/backups/now": backup_now,
     "/api/backups/restore": backup_restore,
     "/api/backups/export": export_start,
+    "/api/backups/export/cancel": export_cancel,
     "/api/backups/download": export_download,
     "/api/roles": roles_change,
     "/api/map/waypoints/add": WAYPOINTS.add,
     "/api/map/waypoints/remove": WAYPOINTS.remove,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
+           ("GET", "/api/map"), ("GET", "/api/map/tile"),
            ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
            ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
@@ -2856,22 +3529,34 @@ def _page(request):
         return signout()
     if path == "/api/skin":  # anyone with the key; answers with an image, not JSON
         return skin_response(request)
+    if path == "/api/map/tile":  # an image too
+        try:
+            return map_tile(role, request.args)
+        except ComputeError as exc:
+            log_event("error", f"map tile: {exc}")
+            return _json(502, {"error": FRIEND_ERROR})
 
     code, out = _dispatch(request, path, role)
     if signin is not None:
         # Lets the page offer (or re-offer) Google sign-in, whenever it is set up.
         out["signin"] = signin
+        if caller_account() and path == "/api/status":
+            # A name for "this signed-in person" that says nothing about them: the page keeps what
+            # they were typing (drafts) under it, so two people on one browser don't see each other's.
+            out["me"] = account_id(caller_account())
     return _json(code, out)
 
 
 def _dispatch(request, path, role):
     try:
         if path == "/api/status":
-            return 200, describe(get_instance(), role, dns=True)
+            return 200, describe(settle_queue(get_instance()), role, dns=True)
         if path == "/api/logs":
             return logs_view(role, previous=request.args.get("prev") == "1")
         if path == "/api/backups":
             return backups_list(role)
+        if path == "/api/map":
+            return map_details(role)
         if path == "/api/map/waypoints":
             return WAYPOINTS.list(role, request.args.get("world"))
         if path == "/api/start":

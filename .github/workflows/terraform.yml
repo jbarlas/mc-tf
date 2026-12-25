@@ -25,7 +25,7 @@ jobs:
       - name: Check scripts and function source
         run: |
           bash -n scripts/autooff.sh scripts/shutdown.sh scripts/tf.sh
-          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py functions/waypoints.py scripts/mc-agent.py scripts/make-favicon.py scripts/make-character.py design/v2-character/build.py design/v2-character/dev_server.py design/v2-character/live_server.py design/v2-character/hosting_server.py
+          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py functions/maps.py functions/waypoints.py scripts/mc-agent.py scripts/mc-map/mc-map.py scripts/preview.py scripts/make-favicon.py scripts/make-character.py design/v2-character/build.py design/v2-character/dev_server.py design/v2-character/live_server.py design/v2-character/hosting_server.py
           node --check functions/static/title.js
           node --check functions/static/hearts.js
           node --check functions/static/character.js
@@ -37,6 +37,9 @@ jobs:
           node --check functions/static/tools.js
           node --check functions/static/app.js
           node --check functions/static/scene.js
+          node --check functions/static/maptools.js
+          node --check functions/static/mapview.js
+          node --check functions/static/map.js
       - name: Unit tests (no cloud access; Google modules are stubbed)
         run: python3 -m unittest discover -s tests -v
       - name: Tests with the real, pinned packages (google-auth with real RSA signatures; the app as functions-framework builds it; still no cloud access)
@@ -44,6 +47,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r functions/requirements.txt
           REQUIRE_REAL_JWT=1 REQUIRE_REAL_FRAMEWORK=1 "$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p 'test_*_real.py' -v
+      - name: World map renderer tests (numpy pinned by hash, as in the renderer's image; a synthetic save, no cloud access)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mapvenv"
+          "$RUNNER_TEMP/mapvenv/bin/pip" install --quiet --require-hashes --only-binary :all: -r scripts/mc-map/requirements.txt
+          REQUIRE_NUMPY=1 "$RUNNER_TEMP/mapvenv/bin/python" -m unittest discover -s tests -p 'test_map.py' -v
+          REQUIRE_NUMPY=1 "$RUNNER_TEMP/mapvenv/bin/python" -m unittest discover -s tests -p 'test_map_hostile.py' -v
 
   secret-scan:
     runs-on: ubuntu-latest

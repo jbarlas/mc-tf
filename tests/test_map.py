@@ -1,0 +1,1197 @@
+"""scripts/mc-map/mc-map.py: the save reader and the map renderer, on a made-up world (tests/mapworld.py).
+
+mc-map needs numpy; without it every test here is skipped."""
+
+import contextlib
+import gzip
+import io
+import json
+import os
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+
+import mapworld
+from helpers import HAVE_NUMPY, ROOT, load_map
+from mapworld import I, IA, LA, B, L
+
+NEEDS_NUMPY = unittest.skipUnless(HAVE_NUMPY, "numpy is not installed (mc-map needs it)")
+SEED = b"1234567890123"            # mapworld.level_dat's seed, as text
+SEED_BIN = struct.pack(">q", 1234567890123)
+SCRIPT = os.path.join(ROOT, "scripts", "mc-map", "mc-map.py")
+GRASS, SAND, WATER = (111, 165, 68), (219, 207, 163), (58, 94, 190)
+LAVA, NETHERRACK, END_STONE = (217, 112, 42), (110, 42, 42), (219, 222, 158)
+
+
+def quiet(_msg):
+    pass
+
+
+def all_files(folder):
+    """{relative name: bytes} of every file under a folder."""
+    out = {}
+    for root, _, names in os.walk(folder):
+        for n in names:
+            p = os.path.join(root, n)
+            with open(p, "rb") as f:
+                out[os.path.relpath(p, folder).replace(os.sep, "/")] = f.read()
+    return out
+
+
+def png_check(data):
+    """(width, height, bit depth, colour type, raw length) of a PNG, read without mc-map's own
+    reader: every chunk's CRC must be right and the pixel data must inflate."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+    pos, idat, kinds, head = 8, b"", [], None
+    while pos < len(data):
+        n, kind = struct.unpack_from(">I4s", data, pos)
+        body = data[pos + 8:pos + 8 + n]
+        assert struct.unpack_from(">I", data, pos + 8 + n)[0] == zlib.crc32(kind + body), "bad chunk CRC"
+        kinds.append(kind)
+        if kind == b"IHDR":
+            head = struct.unpack(">IIBBBBB", body)
+        if kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    assert kinds[0] == b"IHDR" and kinds[-1] == b"IEND" and pos == len(data)
+    return head[0], head[1], head[2], head[3], len(zlib.decompress(idat))
+
+
+def set_header(buf, x, z, sector, count):
+    struct.pack_into(">I", buf, 4 * (x + z * 32), (sector << 8) | count)
+
+
+def chunk_offset(buf, x, z):
+    return (struct.unpack_from(">I", buf, 4 * (x + z * 32))[0] >> 8) * 4096
+
+
+@NEEDS_NUMPY
+class Nbt(unittest.TestCase):
+    """The selective NBT reader: it builds what the spec names and steps over the rest."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_map()
+
+    def raises(self, doc, spec=True):
+        with self.assertRaises(self.m.NBT_ERRORS):
+            self.m.nbt_load(doc, spec)
+
+    def test_reads_only_what_the_spec_names(self):
+        doc = mapworld.nbt({
+            "keep": I(5), "drop": "secret", "long": L(-7), "byte": B(3),
+            "deep": {"a": I(1), "b": "no", "c": {"d": I(2)}},
+            "list": [{"Name": "one", "Properties": {"x": "y"}}, {"Name": "two"}],
+            "bytes": b"\x01\x02", "ints": IA([1, -2]), "longs": LA([3, 4]), "skipped": LA([9] * 50),
+        })
+        spec = {"keep": True, "long": True, "deep": {"a": True}, "list": [{"Name": True}], "ints": True, "longs": True,
+                "bytes": True, "missing": True}
+        got = self.m.nbt_load(doc, spec)
+        self.assertEqual(sorted(got), ["bytes", "deep", "ints", "keep", "list", "long", "longs"])
+        self.assertEqual((got["keep"], got["long"], got["deep"], got["bytes"]), (5, -7, {"a": 1}, b"\x01\x02"))
+        self.assertEqual(got["list"], [{"Name": "one"}, {"Name": "two"}])
+        self.assertEqual((got["ints"].tolist(), got["longs"].tolist()), ([1, -2], [3, 4]))
+
+    def test_true_reads_the_whole_value(self):
+        doc = mapworld.nbt({"a": {"b": {"c": I(1)}, "s": "text", "l": [I(1), I(2)]}, "z": I(9)})
+        self.assertEqual(self.m.nbt_load(doc, {"a": True}), {"a": {"b": {"c": 1}, "s": "text", "l": [1, 2]}})
+        self.assertEqual(self.m.nbt_load(doc, {}), {})
+
+    def test_a_chunk_read_with_the_chunk_spec(self):
+        c = self.m.nbt_load(mapworld.chunk(3, -2, mapworld.grass, inhabited=77), self.m.CHUNK_SPEC)
+        self.assertEqual(sorted(c), ["Heightmaps", "InhabitedTime", "Status", "sections", "xPos", "yPos", "zPos"])
+        self.assertEqual((c["xPos"], c["zPos"], c["yPos"], c["Status"], c["InhabitedTime"]),
+                         (3, -2, -4, "minecraft:full", 77))
+        self.assertEqual(sorted(c["Heightmaps"]), ["OCEAN_FLOOR", "WORLD_SURFACE"])     # not MOTION_BLOCKING
+        self.assertEqual(c["sections"][-1], {"Y": 20})                                   # its SkyLight is stepped over
+        self.assertEqual(c["sections"][0]["block_states"]["palette"],
+                         [{"Name": "minecraft:air"}, {"Name": "minecraft:grass_block"}])   # no Properties
+
+    def test_every_truncation_is_an_error(self):
+        docs = [mapworld.nbt({"a": I(1), "s": "hello", "c": {"l": [{"x": I(1)}, {"x": I(2)}], "arr": LA([1, 2])},
+                              "ia": IA([1, 2, 3]), "b": b"abc"}),
+                mapworld.poi([("minecraft:home", 1, 2, 3)])]
+        for doc in docs:
+            for spec in (True, {}, {"c": {"l": [{"x": True}]}}, self.m.POI_SPEC):
+                self.m.nbt_load(doc, spec)                       # whole: fine
+                for n in range(len(doc)):
+                    with self.subTest(n=n), self.assertRaises(self.m.NBT_ERRORS):
+                        self.m.nbt_load(doc[:n], spec)
+        big = mapworld.chunk(0, 0, mapworld.grass)
+        for n in range(0, len(big), 41):
+            self.raises(big[:n], self.m.CHUNK_SPEC)
+
+    def test_garbage_is_an_error_or_a_dict_and_returns_quickly(self):
+        rnd, began = random.Random(1), time.monotonic()
+        valid = mapworld.chunk(0, 0, mapworld.grass)
+        for i in range(3000):
+            if i % 2:
+                doc = b"\x0a\0\0" + bytes(rnd.randrange(256) for _ in range(rnd.randrange(1, 200)))
+            else:                                               # a real chunk with a few bytes changed
+                doc = bytearray(valid)
+                for _ in range(rnd.randrange(1, 6)):
+                    doc[rnd.randrange(len(doc))] = rnd.randrange(256)
+                doc = bytes(doc)
+            for spec in (self.m.CHUNK_SPEC, True):
+                try:
+                    self.assertIsInstance(self.m.nbt_load(doc, spec), dict)
+                except self.m.NBT_ERRORS:
+                    pass
+        self.assertLess(time.monotonic() - began, 60)
+        for doc in (b"", b"\x0a", b"\x0a\0", b"\x09\0\0\0", b"\x00" * 50, b"\xff" * 50, b"{}"):
+            self.raises(doc)
+
+    def test_too_deep_is_refused_not_a_recursion_crash(self):
+        for depth in (60, 5000, 200000):
+            compounds = b"\x0a\0\0" + b"\x0a\x00\x01a" * depth + b"\0" * (depth + 1)
+            lists = b"\x0a\0\0" + b"\x09\x00\x01a" + b"\x09\0\0\0\x01" * depth + b"\x01\0\0\0\x01\x07" + b"\0"
+            for doc in (compounds, lists):
+                for spec in (True, {}, {"a": True}, {"b": True}):       # read whole, and stepped over
+                    with self.subTest(depth=depth, spec=spec), self.assertRaises(self.m.NbtError):
+                        self.m.nbt_load(doc, spec)
+        ok = b"\x0a\0\0" + b"\x0a\x00\x01a" * 20 + b"\0" * 21        # 20 deep is fine
+        self.assertIn("a", self.m.nbt_load(ok, True))
+
+    def test_a_huge_length_is_refused(self):
+        huge, minus = struct.pack(">i", 2**31 - 1), struct.pack(">i", -5)
+        for tag in (7, 11, 12):                                   # byte, int and long arrays
+            for n in (huge, minus):
+                doc = b"\x0a\0\0" + bytes([tag]) + b"\x00\x01a" + n + b"\0" * 64
+                for spec in (True, {}):
+                    with self.subTest(tag=tag, n=n, spec=spec), self.assertRaises(self.m.NbtError):
+                        self.m.nbt_load(doc, spec)
+        for et in (1, 4, 8, 9, 10, 12):                           # a list that says it has 2 billion items
+            doc = b"\x0a\0\0" + b"\x09\x00\x01a" + bytes([et]) + huge + b"\0" * 64
+            for spec in (True, {}):
+                with self.subTest(et=et, spec=spec), self.assertRaises(self.m.NbtError):
+                    self.m.nbt_load(doc, spec)
+        self.raises(b"\x0a\0\0" + b"\x08\x00\x01a" + b"\xff\xff" + b"short")      # a string longer than the file
+        self.raises(b"\x0a\0\0" + b"\x08\x00\x01a" + b"\xff\xff" + b"short", {})
+        self.raises(b"\x0a\0\0" + b"\x01\xff\xff" + b"a" * 10)                    # a name longer than the file
+        self.raises(b"\x0a\0\0" + b"\x63\x00\x01a" + b"\0" * 20)                  # no such tag
+        self.raises(b"\x0a\0\0" + b"\x63\x00\x01a" + b"\0" * 20, {})
+        # A list with a negative count is an empty list (as the game reads it).
+        self.assertEqual(self.m.nbt_load(b"\x0a\0\0" + b"\x09\x00\x01a\x01" + minus + b"\0", True), {"a": []})
+
+    def test_a_star_in_the_spec_is_any_name(self):
+        doc = mapworld.nbt({"secs": {"0": {"keep": I(1), "drop": "a"}, "-3": {"keep": I(2), "drop": "b", "more": {"x": I(1)}},
+                                     "named": {"keep": I(3)}, "n" * 64: {"keep": I(4)}, "n" * 65: {"keep": I(5)},
+                                     "": {"keep": I(6)}, "plain": I(7), "list": [{"keep": I(8), "drop": I(9)}]},
+                            "other": {"0": {"keep": I(1)}}})
+        got = self.m.nbt_load(doc, {"secs": {"*": {"keep": True}}})
+        self.assertEqual(got, {"secs": {"0": {"keep": 1}, "-3": {"keep": 2}, "named": {"keep": 3}, "n" * 64: {"keep": 4},
+                                        "": {"keep": 6}, "plain": 7, "list": [{"keep": 8, "drop": 9}]}})
+        # (A name longer than 64 bytes is stepped over, star or not; a value that is not a compound
+        # comes as it is, like under any other spec.)
+        self.assertEqual(self.m.nbt_load(doc, {"*": {"*": {"keep": True}}}),
+                         {"secs": {k: v for k, v in got["secs"].items() if k not in ("plain", "list")}
+                          | {"plain": 7, "list": [{"keep": 8, "drop": 9}]}, "other": {"0": {"keep": 1}}})
+        self.assertEqual(self.m.nbt_load(doc, {"secs": {"*": {}}})["secs"]["-3"], {})
+        self.assertEqual(self.m.nbt_load(doc, {"nothing": {"*": True}}), {})
+
+    def test_a_named_key_wins_over_the_star(self):
+        doc = mapworld.nbt({"a": {"x": I(1), "y": I(2)}, "b": {"x": I(3), "y": I(4)}, "c": {"x": I(5), "y": I(6)}})
+        for spec in ({"a": {"x": True}, "*": {"y": True}}, {"*": {"y": True}, "a": {"x": True}}):   # in either order
+            self.assertEqual(self.m.nbt_load(doc, spec), {"a": {"x": 1}, "b": {"y": 4}, "c": {"y": 6}})
+        self.assertEqual(self.m.nbt_load(doc, {"a": True, "*": {}}), {"a": {"x": 1, "y": 2}, "b": {}, "c": {}})
+        # Without a star nothing has changed: only the names in the spec.
+        self.assertEqual(self.m.nbt_load(doc, {"b": {"y": True}}), {"b": {"y": 4}})
+        # A tag that is really called "*" is nothing special.
+        star = mapworld.nbt({"*": I(1), "z": I(2)})
+        self.assertEqual(self.m.nbt_load(star, {"*": True}), {"*": 1, "z": 2})
+        self.assertEqual(self.m.nbt_load(star, {"z": True}), {"z": 2})
+
+    def test_a_poi_chunk_is_read_down_to_place_and_kind_only(self):
+        self.assertEqual(self.m.POI_SPEC, {"Sections": {"*": {"Records": [{"pos": True, "type": True}]}}})
+        junk = {"blob": bytes(20_000), "longs": LA(list(range(2000))), "deep": {"a": {"b": [{"c": "x" * 500}] * 40}},
+                "text": "secret " * 300}
+        raw = mapworld.nbt({"DataVersion": I(3465), "Junk": junk, "Sections": {
+            "4": {"Valid": B(1), "Junk": junk, "Records": [
+                {"pos": IA([1, 64, 3]), "free_tickets": I(0), "type": "minecraft:home", "Junk": junk, "owner": "Someone"},
+                {"type": "minecraft:nether_portal", "gossip": [{"who": "x"}] * 30, "pos": IA([-5, 70, 9]), "free_tickets": I(3)}]},
+            "-1": {"Records": [{"pos": IA([7, -10, 7]), "type": "minecraft:armorer", "Junk": junk}], "Valid": B(0)},
+            "9": {"Valid": B(1), "Junk": junk},                       # a section with no records
+            "10": {"Records": []}}, "Trailer": junk})
+        self.assertGreater(len(raw), 150_000)
+        got = self.m.nbt_load(raw, self.m.POI_SPEC)
+        self.assertEqual(sorted(got), ["Sections"])
+        self.assertEqual(sorted(got["Sections"]), ["-1", "10", "4", "9"])
+        for name, sec in got["Sections"].items():
+            self.assertLessEqual(set(sec), {"Records"}, name)        # no Valid, no junk
+            for rec in sec.get("Records", []):
+                self.assertEqual(sorted(rec), ["pos", "type"])       # and nothing else of a record
+        self.assertEqual([(r["type"], r["pos"].tolist()) for r in got["Sections"]["4"]["Records"]],
+                         [("minecraft:home", [1, 64, 3]), ("minecraft:nether_portal", [-5, 70, 9])])
+        self.assertEqual((got["Sections"]["9"], got["Sections"]["10"]), ({}, {"Records": []}))
+
+        def size(v):                                                  # what was built is small, whatever the file held
+            if isinstance(v, dict):
+                return sum(len(k) + size(x) for k, x in v.items())
+            if isinstance(v, list):
+                return sum(size(x) for x in v)
+            return len(v) if isinstance(v, (str, bytes)) else getattr(v, "nbytes", 8)
+        self.assertLess(size(got), 400)
+        self.assertNotIn("Someone", repr(got))
+        self.assertNotIn("secret", repr(got))
+        # The records that come out of it are the same as before.
+        self.assertEqual(sorted(self.m.poi_records(mapworld.region({(0, 0): raw}))),
+                         [("minecraft:armorer", 7, -10, 7), ("minecraft:home", 1, 64, 3), ("minecraft:nether_portal", -5, 70, 9)])
+        plain = mapworld.poi([("minecraft:home", 1, 64, 3), ("minecraft:nether_portal", -5, 70, 9)])
+        self.assertEqual(self.m.nbt_load(plain, self.m.POI_SPEC)["Sections"]["4"]["Records"][0]["type"], "minecraft:home")
+
+    def test_level_dat_gives_the_spawn_and_nothing_else(self):
+        raw = gzip.decompress(mapworld.level_dat(8, 64, -24))
+        self.assertIn(SEED_BIN, raw)                               # the seed is in the file ...
+        got = self.m.nbt_load(raw, self.m.LEVEL_SPEC)
+        self.assertEqual(got, {"Data": {"SpawnX": 8, "SpawnY": 64, "SpawnZ": -24}})   # ... and is not read
+        self.assertEqual(self.m.LEVEL_SPEC, {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True}})
+
+    def test_no_spec_names_the_seed(self):
+        def names(spec):
+            if isinstance(spec, dict):
+                for k, v in spec.items():
+                    yield k
+                    yield from names(v)
+            elif isinstance(spec, list):
+                for v in spec:
+                    yield from names(v)
+        specs = {k: v for k, v in vars(self.m).items() if k.endswith("_SPEC")}
+        self.assertEqual(sorted(specs), ["CHUNK_SPEC", "INHABITED_SPEC", "LEVEL_SPEC", "POI_SPEC"])
+        for name, spec in specs.items():
+            for key in names(spec):
+                self.assertNotIn("seed", key.lower(), name)
+                self.assertNotIn("worldgen", key.lower(), name)
+
+
+@NEEDS_NUMPY
+class Regions(unittest.TestCase):
+    """Region files: anything that doesn't add up is skipped, and the rest of the file is still read."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_map()
+        cls.good = mapworld.chunk(0, 0, mapworld.grass)
+
+    def coords(self, buf):
+        return [(x, z) for x, z, _ in self.m.region_chunks(bytes(buf))]
+
+    def test_all_three_stored_forms_are_read(self):
+        for kind in (1, 2, 3):                                     # gzip, zlib, not compressed
+            got = list(self.m.region_chunks(mapworld.region({(3, 4): self.good, (31, 31): self.good}, kind=kind)))
+            self.assertEqual([(x, z) for x, z, _ in got], [(3, 4), (31, 31)])
+            self.assertEqual(got[0][2], self.good)
+
+    def test_short_or_empty_files(self):
+        for buf in (b"", b"\x01" * 100, b"\xff" * 8191, bytes(8192), b"\xff" * 8192, b"\xff" * 20000):
+            self.assertEqual(self.coords(buf), [])
+            self.assertIsNone(self.m.draw_region(buf, "over", self.m.Palette(), {}))
+
+    def test_bad_header_offsets_are_skipped(self):
+        buf = bytearray(mapworld.region({(x, 0): self.good for x in range(5)}))
+        set_header(buf, 0, 0, 0, 1)                                 # points into the header itself
+        set_header(buf, 1, 0, 1, 1)
+        set_header(buf, 2, 0, 500000, 1)                            # far past the end of the file
+        set_header(buf, 3, 0, len(buf) // 4096, 1)                  # exactly at the end
+        self.assertEqual(self.coords(buf), [(4, 0)])
+        stats = {}
+        self.assertIsNotNone(self.m.draw_region(bytes(buf), "over", self.m.Palette(), stats))
+        self.assertEqual(stats["chunks"], 1)
+
+    def test_a_chunk_longer_than_the_file_or_its_sectors_is_skipped(self):
+        buf = bytearray(mapworld.region({(x, 0): self.good for x in range(6)}))
+        struct.pack_into(">I", buf, chunk_offset(buf, 0, 0), 2**31)             # longer than the file
+        struct.pack_into(">I", buf, chunk_offset(buf, 1, 0), len(buf))
+        struct.pack_into(">I", buf, chunk_offset(buf, 2, 0), 4096 * 2)          # fits the file, not its own sectors
+        struct.pack_into(">I", buf, chunk_offset(buf, 3, 0), 0)                 # no length at all
+        struct.pack_into(">I", buf, chunk_offset(buf, 4, 0), 1)
+        self.assertEqual(self.coords(buf), [(5, 0)])
+
+    def test_unknown_compression_is_skipped(self):
+        for kind in (0, 4, 5, 99, 127, 130, 255):                  # 4 is LZ4; 128+ means "in a separate file"
+            buf = bytearray(mapworld.region({(0, 0): self.good, (1, 0): self.good}))
+            buf[chunk_offset(buf, 0, 0) + 4] = kind
+            self.assertEqual(self.coords(buf), [(1, 0)], kind)
+
+    def test_broken_compressed_data_is_skipped(self):
+        buf = bytearray(mapworld.region({(0, 0): self.good, (1, 0): self.good}))
+        off = chunk_offset(buf, 0, 0)
+        buf[off + 5:off + 40] = b"\xff" * 35
+        self.assertEqual(self.coords(buf), [(1, 0)])
+
+    def test_a_zip_bomb_is_skipped(self):
+        bomb = bytes(self.m.MAX_CHUNK_BYTES + 1)                    # packs to a few kB
+        for kind in (1, 2):
+            buf = mapworld.region({(0, 0): bomb, (1, 0): self.good}, kind=kind)
+            self.assertLess(len(buf), 200_000)
+            self.assertEqual(self.coords(buf), [(1, 0)])
+        with self.assertRaises(self.m.NbtError):
+            self.m._inflate(zlib.compress(bomb), 2)
+        with self.assertRaises(self.m.NbtError):
+            self.m._inflate(bomb, 3)
+        self.assertEqual(len(self.m._inflate(zlib.compress(bomb[:-1]), 2)), self.m.MAX_CHUNK_BYTES)   # at the cap: fine
+
+    def test_chunks_that_do_not_parse_are_counted_as_bad(self):
+        no_heightmap = mapworld.nbt({"Status": "minecraft:full", "sections": [mapworld.section(0, {})]})
+        odd_heightmap = mapworld.nbt({"Status": "minecraft:full", "Heightmaps": {"WORLD_SURFACE": LA([1, 2, 3])}})
+        buf = mapworld.region({(0, 0): self.good, (1, 0): b"\x0a\0\0\x63 not nbt at all", (2, 0): no_heightmap,
+                               (3, 0): self.good[:len(self.good) // 2], (4, 0): odd_heightmap,
+                               (5, 0): mapworld.chunk(5, 0, mapworld.grass, status="minecraft:features")})
+        stats = {}
+        img = self.m.draw_region(buf, "over", self.m.Palette(), stats)
+        self.assertEqual(stats, {"bad": 4, "chunks": 1})            # the unfinished chunk is neither
+        self.assertEqual(tuple(img[0, 0]), GRASS + (255,))
+        self.assertEqual(img[:, 16:, 3].max(), 0)                   # nothing drawn for the others
+
+    def test_a_region_of_only_bad_chunks_draws_nothing(self):
+        buf = mapworld.region({(x, 0): b"\x0a\0\0" + bytes([x + 1]) * 30 for x in range(12)})
+        for dim in self.m.DIMS:
+            stats = {}
+            self.assertIsNone(self.m.draw_region(buf, dim, self.m.Palette(), stats))
+            self.assertEqual(stats["chunks"], 0)
+            self.assertGreater(stats["bad"], 0)
+
+    def test_tags_of_the_wrong_type_do_not_crash_any_mode(self):
+        full = "minecraft:full"
+        docs = {
+            (0, 0): mapworld.nbt({"Status": LA([1, 2, 3]), "InhabitedTime": LA([1, 2]), "xPos": LA([1, 2])}),
+            (1, 0): mapworld.nbt({"Status": IA([1, 2, 3]), "Heightmaps": LA([1, 2]), "sections": LA([1, 2])}),
+            (2, 0): mapworld.nbt({"Status": full, "InhabitedTime": "long", "Heightmaps": {
+                "WORLD_SURFACE": mapworld.pack([64] * 256, 9), "OCEAN_FLOOR": IA([1] * 37)}, "yPos": LA([1]),
+                "sections": [{"Y": LA([1, 2])}, {"Y": I(0), "block_states": {"palette": LA([1, 2]), "data": IA([1])}},
+                             {"Y": I(-1), "block_states": {"palette": [{"Name": LA([1, 2])}, {"Name": "minecraft:stone"}],
+                                                           "data": IA([1] * 300)}}]}),
+            (3, 0): mapworld.nbt({"Status": full, "Heightmaps": {"WORLD_SURFACE": "tall"}, "sections": [I(1), I(2)]}),
+            (4, 0): mapworld.nbt({"Status": [full], "sections": {"Y": I(0)}}),
+            (5, 0): self.good,
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("region", "DIM-1/region", "DIM1/region", "poi", "DIM-1/poi"):
+                mapworld.write(os.path.join(d, "world", sub, "r.0.0.mca"), mapworld.region(docs))
+            mapworld.write(os.path.join(d, "world", "level.dat"), gzip.compress(mapworld.nbt({"Data": LA([1, 2])})))
+            s = self.m.render(d, "world", os.path.join(d, "out"), log=quiet)
+            self.assertEqual(s["left"], 0)
+            self.assertGreaterEqual(s["chunks"], 3)                  # the good chunk, in each dimension
+            self.assertGreater(s["bad"], 0)
+            with open(os.path.join(d, "out", "markers.json"), "rb") as f:
+                self.assertEqual(json.loads(f.read())["over"], {"portals": [], "beds": []})
+            lines = []
+            self.m.inhabited(d, "world", log=lines.append)
+            self.assertEqual(lines[0], "over: 1 chunks, longest 0 ticks (0.0 h)")
+            self.m.bench(d, "world", log=lines.append)
+
+    def test_odd_sections_do_not_crash_a_chunk(self):
+        # A palette index past the palette, and a data array that is too short.
+        sec = mapworld.section(-1, {(0, 15, 0): "minecraft:stone"})
+        wild = dict(sec, block_states={"palette": sec["block_states"]["palette"], "data": LA([2**64 - 1] * 256)})
+        short = dict(sec, block_states={"palette": sec["block_states"]["palette"], "data": LA([0] * 10)})
+        ws = mapworld.pack([64] * 256, 9)
+        for s, bad in ((wild, 0), (short, 1)):
+            doc = mapworld.nbt({"Status": "minecraft:full", "yPos": I(-4), "Heightmaps": {"WORLD_SURFACE": ws},
+                                "sections": [s]})
+            stats = {}
+            self.m.draw_region(mapworld.region({(0, 0): doc}), "over", self.m.Palette(), stats)
+            self.assertEqual(stats.get("bad", 0), bad)
+
+
+@NEEDS_NUMPY
+class ReadFile(unittest.TestCase):
+    def setUp(self):
+        self.m = load_map()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = self.tmp.name
+        self.real = os.path.join(self.d, "real")
+        with open(self.real, "wb") as f:
+            f.write(b"0123456789")
+
+    def test_a_regular_file(self):
+        self.assertEqual(self.m.read_file(self.real), b"0123456789")
+        self.assertEqual(self.m.read_file(self.real, 10), b"0123456789")
+        self.assertIsNone(self.m.read_file(os.path.join(self.d, "missing")))
+
+    def test_oversized_is_refused(self):
+        self.assertIsNone(self.m.read_file(self.real, 9))
+        self.assertIsNone(self.m.read_file(self.real, 0))
+
+    def test_symlinks_are_refused(self):
+        link = os.path.join(self.d, "link")
+        os.symlink(self.real, link)
+        self.assertIsNone(self.m.read_file(link))
+        os.symlink(os.path.join(self.d, "nowhere"), os.path.join(self.d, "dangling"))
+        self.assertIsNone(self.m.read_file(os.path.join(self.d, "dangling")))
+
+    def test_things_that_are_not_files_are_refused(self):
+        self.assertIsNone(self.m.read_file(self.d))                 # a folder
+        fifo = os.path.join(self.d, "fifo")
+        os.mkfifo(fifo)                                             # would block a plain open() for ever
+        self.assertIsNone(self.m.read_file(fifo))
+
+    def test_only_real_region_files_are_listed(self):
+        folder = os.path.join(self.d, "region")
+        os.mkdir(folder)
+        for n in ("r.0.0.mca", "r.-1.2.mca", "r.0.0.mca.bak", "r.a.b.mca", "r.1234567.0.mca", "x.0.0.mca", "r.0.0.mcc",
+                  "r.3.3.mca\n"):
+            with open(os.path.join(folder, n), "wb") as f:
+                f.write(b"x")
+        os.symlink(self.real, os.path.join(folder, "r.9.9.mca"))
+        os.mkdir(os.path.join(folder, "r.8.8.mca"))
+        self.assertEqual([(rx, rz) for _, rx, rz in self.m.list_regions(folder)], [(0, 0), (-1, 2)])
+        self.assertEqual(self.m.list_regions(os.path.join(self.d, "nope")), [])
+
+
+@NEEDS_NUMPY
+class Colours(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_map()
+
+    def test_known_blocks(self):
+        m = self.m
+        self.assertEqual(m.block_colour("minecraft:grass_block"), (m.LAND, GRASS))
+        self.assertEqual(m.block_colour("minecraft:sand"), (m.LAND, SAND))
+        self.assertEqual(m.block_colour("minecraft:netherrack"), (m.LAND, NETHERRACK))
+        self.assertEqual(m.block_colour("minecraft:end_stone"), (m.LAND, END_STONE))
+        self.assertEqual(m.block_colour("minecraft:water"), (m.WATER, WATER))
+        self.assertEqual(m.block_colour("minecraft:bubble_column"), (m.WATER, WATER))
+        self.assertEqual(m.block_colour("minecraft:lava"), (m.LAVA, LAVA))
+        self.assertEqual(m.block_colour("grass_block"), (m.LAND, GRASS))       # no namespace
+
+    def test_families(self):
+        m = self.m
+        self.assertEqual(m.block_colour("minecraft:light_blue_wool")[1], m._DYES["light_blue"])   # not "blue"
+        self.assertEqual(m.block_colour("minecraft:blue_concrete")[1], m._DYES["blue"])
+        self.assertEqual(m.block_colour("minecraft:dark_oak_leaves")[1], m._LEAVES["dark_oak"])
+        self.assertEqual(m.block_colour("minecraft:dark_oak_planks")[1], m._WOODS["dark_oak"])
+        self.assertEqual(m.block_colour("minecraft:birch_stairs")[1], m._WOODS["birch"])
+        log = m.block_colour("minecraft:stripped_oak_log")[1]
+        self.assertLess(sum(log), sum(m._WOODS["oak"]))                         # bark is darker than planks
+        self.assertEqual(m.block_colour("minecraft:deepslate_iron_ore")[1], (80, 80, 82))   # first keyword wins
+        self.assertEqual(m.block_colour("minecraft:poppy")[0], m.LAND)
+
+    def test_air_kinds(self):
+        m = self.m
+        for name in ("minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:barrier", "minecraft:light",
+                     "minecraft:structure_void", "air"):
+            self.assertEqual(m.block_colour(name)[0], m.AIR, name)
+        for name in ("somemod:air", "somemod:water", "somemod:lava"):         # a mod's block of that name is its own
+            self.assertEqual(m.block_colour(name)[0], m.LAND, name)
+
+    def test_an_unknown_block_gets_a_stable_muted_colour(self):
+        m = self.m
+        kind, rgb = m.block_colour("somemod:odd_block")
+        self.assertEqual((kind, rgb), (m.LAND, (113, 148, 98)))                 # from the name's CRC: never changes
+        self.assertEqual(load_map().block_colour("somemod:odd_block"), (kind, rgb))
+        seen = set()
+        for i in range(200):
+            _, c = m.block_colour(f"othermod:thing_{i}")
+            self.assertTrue(all(96 <= v <= 159 for v in c), c)
+            seen.add(c)
+        self.assertGreater(len(seen), 150)                                        # different names, different colours
+        self.assertEqual(m.block_colour("somemod:shiny_ore")[1], (125, 125, 125))  # a keyword still helps a mod
+
+    def test_hostile_names(self):
+        m = self.m
+        for name in ("", ":", "a:b:c", "minecraft:" + "x" * 5000, "mod:UPPER", "mod:sp ace", "mod:\x00\x1b[31m",
+                     "mod:../../etc/passwd", "minecraft:\udcff", "mod:é", "x" * 100000):
+            kind, rgb = m.block_colour(name)
+            self.assertEqual(kind, m.LAND, repr(name[:20]))
+            self.assertEqual(len(rgb), 3)
+            self.assertTrue(all(isinstance(v, int) and 0 <= v <= 255 for v in rgb))
+        # A long or odd name is not matched against the keywords at all.
+        self.assertNotEqual(m.block_colour("mod:" + "stone" * 20)[1], (125, 125, 125))
+        self.assertNotEqual(m.block_colour("mod:Stone Wall")[1], (125, 125, 125))
+
+    def test_the_palette_numbers_names_as_they_turn_up(self):
+        pal = self.m.Palette()
+        self.assertEqual(pal.id("minecraft:air"), 0)
+        a, b = pal.id("minecraft:stone"), pal.id("somemod:odd_block")
+        self.assertEqual((a, b, pal.id("minecraft:stone")), (1, 2, 1))
+        self.assertEqual(pal.rgb[2], (113, 148, 98))
+        self.assertEqual(pal.kind[0], self.m.AIR)
+        pal.ids.update({f"filler:{i}": 0 for i in range(60000)})    # full: a new name is drawn as nothing
+        self.assertEqual(pal.id("somemod:one_too_many"), 0)
+
+
+class World(unittest.TestCase):
+    """A made-up world in a temp folder, and somewhere to draw it."""
+
+    paper = False
+
+    def setUp(self):
+        self.m = load_map()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data, self.out = os.path.join(self.tmp.name, "data"), os.path.join(self.tmp.name, "out")
+        self.world = mapworld.make_world(self.data, paper=self.paper)
+
+    def render(self, **kw):
+        return self.m.render(self.data, "world", self.out, log=quiet, **kw)
+
+    def tile(self, rel):
+        with open(os.path.join(self.out, rel), "rb") as f:
+            return self.m.png_read(f.read())
+
+    def json(self, name):
+        with open(os.path.join(self.out, name), "rb") as f:
+            return json.loads(f.read())
+
+
+@NEEDS_NUMPY
+class Rendered(unittest.TestCase):
+    """The made-up world, drawn once."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_map()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.data, cls.out = os.path.join(cls.tmp.name, "data"), os.path.join(cls.tmp.name, "out")
+        mapworld.make_world(cls.data)
+        cls.lines = []
+        cls.before = int(time.time())
+        cls.summary = cls.m.render(cls.data, "world", cls.out, log=cls.lines.append)
+        cls.files = all_files(cls.out)
+
+    def tile(self, rel):
+        return self.m.png_read(self.files[rel])
+
+    def px(self, rel, z, x):
+        return tuple(int(v) for v in self.tile(rel)[z, x])
+
+    def test_summary(self):
+        s = self.summary
+        self.assertEqual({k: s[k] for k in ("drawn", "left", "chunks", "bad")},
+                         {"drawn": 4, "left": 0, "chunks": 5, "bad": 0})    # 5: the unfinished chunk isn't one
+        self.assertEqual(sorted(s), ["bad", "chunks", "drawn", "left", "seconds", "slow", "unread"])
+        self.assertEqual((s["slow"], s["unread"]), (0, 0))
+        self.assertTrue(all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in s.values()))
+        self.assertEqual(self.lines, ["over: 2 tiles", "nether: 1 tiles", "end: 1 tiles"])
+
+    def test_the_files(self):
+        want = {"map.json", "markers.json", "state.json"}
+        for level in range(4):
+            want |= {f"over/{level}/0_0.png", f"over/{level}/-1_-1.png", f"nether/{level}/0_0.png", f"end/{level}/0_0.png"}
+        self.assertEqual(set(self.files), want)                     # and no tile for the empty region 5,5; no .tmp
+
+    def test_tiles_are_real_pngs(self):
+        for name, data in self.files.items():
+            if name.endswith(".png"):
+                with self.subTest(name=name):
+                    self.assertEqual(png_check(data), (512, 512, 8, 6, 512 * (1 + 512 * 4)))    # RGBA, 8 bit
+                    arr = self.m.png_read(data)
+                    self.assertEqual((arr.shape, str(arr.dtype)), ((512, 512, 4), "uint8"))
+                    self.assertEqual(sorted(set(arr[..., 3].reshape(-1).tolist()) - {0, 255}), [])   # drawn or not
+                    self.assertGreater(int(arr[..., 3].max()), 0)
+                    self.assertLess(len(data), 100_000)
+
+    def test_png_read_refuses_what_is_not_one_of_ours(self):
+        good = self.files["over/0/0_0.png"]
+        self.assertIsNotNone(self.m.png_read(good))
+        self.assertIsNone(self.m.png_read(good, 256))               # not the size asked for
+        for bad in (b"", b"GIF89a" + bytes(100), good[:50], good[:len(good) // 2], b"\x89PNG\r\n\x1a\n" + bytes(200),
+                    good[:16] + struct.pack(">II", 2**31, 2**31) + good[24:]):
+            self.assertIsNone(self.m.png_read(bad))
+
+    def test_png_writer_and_reader_agree(self):
+        import numpy as np
+        img = np.random.default_rng(3).integers(0, 256, (512, 512, 4), dtype=np.uint8)
+        self.assertTrue((self.m.png_read(self.m.png_bytes(img)) == img).all())
+
+    def test_grass_and_the_step_up(self):
+        t = "over/0/0_0.png"
+        self.assertEqual(self.px(t, 0, 0), GRASS + (255,))
+        self.assertEqual(self.px(t, 7, 0), GRASS + (255,))
+        step, flat = self.px(t, 8, 0), self.px(t, 9, 0)             # z = 8 is one block higher than z = 7
+        self.assertEqual(flat, GRASS + (255,))                      # level again: plain
+        self.assertTrue(all(s > f for s, f in zip(step[:3], flat[:3])), (step, flat))   # the edge facing north is lit
+        self.assertEqual(step[3], 255)
+        self.assertEqual({self.px(t, 8, x) for x in range(16)}, {step})
+
+    def test_water(self):
+        t = "over/0/0_0.png"
+        pond = self.px(t, 3, 3)
+        self.assertEqual(pond[3], 255)
+        self.assertGreater(pond[2], pond[0] + 50)                   # blue
+        self.assertGreater(pond[2], pond[1] + 50)
+        self.assertTrue(all(p <= w for p, w in zip(pond[:3], WATER)))     # 4 deep: no lighter than the surface colour
+        self.assertLess(sum(pond[:3]), sum(WATER))
+        self.assertEqual({self.px(t, z, x) for z in range(2, 6) for x in range(2, 6)}, {pond})   # no edges in water
+        self.assertEqual(self.px(t, 1, 3), GRASS + (255,))          # the bank
+        bank = self.px(t, 6, 3)                                     # up out of the pond: lit like the step
+        self.assertEqual(bank, self.px(t, 8, 0))
+
+    def test_unfinished_chunk_is_transparent(self):
+        arr = self.tile("over/0/0_0.png")
+        self.assertEqual(int(arr[0:16, 16:32].max()), 0)            # chunk 1,0: not "full", so not drawn
+        self.assertEqual(int(arr[16:, :].max()), 0)                 # no chunks there at all
+        self.assertEqual(int(arr[0:16, 0:16, 3].min()), 255)
+
+    def test_modded_block(self):
+        _, colour = self.m.block_colour("somemod:odd_block")
+        self.assertEqual(self.px("over/0/0_0.png", 0, 32), colour + (255,))
+        self.assertEqual(self.px("over/0/0_0.png", 15, 47), colour + (255,))
+
+    def test_region_with_negative_coordinates(self):
+        arr = self.tile("over/0/-1_-1.png")
+        self.assertEqual(self.px("over/0/-1_-1.png", 496, 496), SAND + (255,))     # chunk 31,31 of region -1,-1
+        self.assertEqual(self.px("over/0/-1_-1.png", 511, 511), SAND + (255,))
+        self.assertEqual(int(arr[:496].max()), 0)
+        self.assertEqual(int(arr[:, :496].max()), 0)
+
+    def test_nether_is_seen_from_under_the_roof(self):
+        t = "nether/0/0_0.png"
+        lava, rack = self.px(t, 5, 3), self.px(t, 5, 4)
+        self.assertEqual(lava, LAVA + (255,))                       # not the bedrock roof at y 127
+        self.assertEqual(rack, NETHERRACK + (255,))
+        self.assertNotEqual(lava, rack)
+        self.assertGreater(sum(lava[:3]), sum(rack[:3]))            # lava glows
+        self.assertEqual({self.px(t, z, x) for z in range(16) for x in range(4)}, {lava})
+        self.assertEqual({self.px(t, z, x) for z in range(16) for x in range(4, 16)}, {rack})
+        self.assertEqual(self.px(t, 0, 16), (0, 0, 0, 0))
+
+    def test_end_stone_and_the_void(self):
+        t = "end/0/0_0.png"
+        self.assertEqual(self.px(t, 0, 0), END_STONE + (255,))
+        self.assertEqual(self.px(t, 15, 7), END_STONE + (255,))
+        self.assertEqual(self.px(t, 0, 8), (0, 0, 0, 0))            # nothing in the column: see-through
+        self.assertEqual(int(self.tile(t)[0:16, 8:16].max()), 0)
+
+    def test_zoomed_out_levels(self):
+        self.assertEqual(self.px("over/1/0_0.png", 0, 0), GRASS + (255,))          # 2 blocks a pixel
+        self.assertEqual(self.px("over/1/0_0.png", 0, 8), (0, 0, 0, 0))            # the unfinished chunk
+        self.assertEqual(self.px("over/1/0_0.png", 0, 16)[3], 255)                 # the modded chunk
+        self.assertEqual(int(self.tile("over/1/0_0.png")[256:].max()), 0)          # regions 0,1 and 1,1: none
+        self.assertEqual(self.px("over/1/-1_-1.png", 511, 511), SAND + (255,))     # region -1,-1: bottom right quarter
+        self.assertEqual(self.px("over/1/-1_-1.png", 504, 504), SAND + (255,))
+        self.assertEqual(self.px("over/1/-1_-1.png", 503, 503), (0, 0, 0, 0))
+        self.assertEqual(self.px("over/3/-1_-1.png", 511, 511), SAND + (255,))     # 8 blocks a pixel: 2x2 pixels
+        self.assertEqual(self.px("over/3/-1_-1.png", 510, 510), SAND + (255,))
+        self.assertEqual(self.px("over/3/-1_-1.png", 509, 509), (0, 0, 0, 0))
+        top = self.px("over/3/0_0.png", 0, 0)                                      # grass, pond and step, averaged
+        self.assertEqual(top[3], 255)
+        self.assertGreater(top[1], top[0])
+        self.assertGreater(top[1], top[2])
+        self.assertEqual(self.px("nether/3/0_0.png", 0, 1), NETHERRACK + (255,))
+        self.assertEqual(self.px("end/3/0_0.png", 0, 0), END_STONE + (255,))
+        self.assertEqual(self.px("end/3/0_0.png", 0, 1), (0, 0, 0, 0))
+
+    def test_halve_ignores_what_is_not_drawn(self):
+        import numpy as np
+        img = np.zeros((4, 4, 4), np.uint8)
+        img[0, 0] = (200, 100, 50, 255)                              # one drawn pixel of four: its colour, not a quarter of it
+        img[2:4, 2:4] = (10, 20, 30, 255)
+        img[2, 2] = (30, 40, 50, 255)
+        self.assertEqual(self.m.halve(img).tolist(), [[[200, 100, 50, 255], [0, 0, 0, 0]],
+                                                      [[0, 0, 0, 0], [15, 25, 35, 255]]])
+
+    def test_map_json(self):
+        doc = json.loads(self.files["map.json"])
+        self.assertEqual(sorted(doc), ["at", "dims", "left", "v"])
+        self.assertEqual((doc["v"], doc["left"]), (1, 0))
+        self.assertTrue(self.before <= doc["at"] <= time.time() + 1)
+        self.assertEqual(sorted(doc["dims"]), ["end", "nether", "over"])
+        for dim, d in doc["dims"].items():
+            self.assertEqual(sorted(d), ["at", "tiles"])
+            self.assertIsInstance(d["at"], int)
+            self.assertEqual(sorted(d["tiles"]), ["0", "1", "2", "3"])
+            for level, tiles in d["tiles"].items():
+                self.assertEqual(sorted(tiles), ["-1_-1", "0_0"] if dim == "over" else ["0_0"])
+                for key, version in tiles.items():                  # the version is the file's CRC
+                    self.assertEqual(version, zlib.crc32(self.files[f"{dim}/{level}/{key}.png"]))
+
+    def test_markers_json(self):
+        doc = json.loads(self.files["markers.json"])
+        self.assertEqual(sorted(doc), ["at", "end", "nether", "over", "spawn", "v"])
+        self.assertEqual(doc["v"], 1)
+        self.assertEqual(doc["spawn"], {"x": 8, "y": 64, "z": -24})
+        # Six portal blocks each: one marker a portal, at its middle and lowest block.
+        self.assertEqual(doc["over"]["portals"], [[-300, 70, 40], [100, 64, 200]])
+        self.assertEqual(doc["over"]["beds"], [[104, 64, 201]])     # the armorer's workstation is not a marker
+        self.assertEqual(doc["nether"], {"portals": [[12, 41, 25]], "beds": []})
+        self.assertEqual(doc["end"], {"portals": [], "beds": []})
+        self.assertNotIn(b"armorer", self.files["markers.json"])
+        self.assertNotIn(b"minecraft", self.files["markers.json"])  # numbers only: no names from the save
+
+    def test_state_json(self):
+        doc = json.loads(self.files["state.json"])
+        self.assertEqual(doc["v"], 1)
+        self.assertEqual(sorted(doc["over"]), ["-1_-1", "0_0", "5_5"])
+        self.assertEqual(doc["over"]["5_5"][1], 8192)               # [mtime, size] of the region file
+        self.assertEqual((len(doc["over"]["5_5"]), doc["over"]["5_5"][2]), (3, 0))   # and a 0: it holds nothing to draw
+        for key in ("-1_-1", "0_0"):                                 # the ones with a tile: the two numbers only
+            self.assertEqual(len(doc["over"][key]), 2, key)
+            self.assertTrue(all(type(v) is int for v in doc["over"][key]))
+        self.assertEqual((len(doc["nether"]["0_0"]), len(doc["end"]["0_0"])), (2, 2))
+
+    def test_nothing_drawn_carries_text_from_the_save(self):
+        for name, data in self.files.items():
+            for word in (SEED, SEED_BIN, b"somemod", b"odd_block", b"LevelName", b"WorldGenSettings"):
+                self.assertNotIn(word, data, name)
+
+
+@NEEDS_NUMPY
+class Markers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_map()
+
+    def test_portal_blocks_that_touch_are_one_portal(self):
+        frame = [(10 + dx, 64 + dy, 5) for dx in (0, 1) for dy in (0, 1, 2)]
+        other = [(10 + dx, 64 + dy, 7) for dx in (0, 1) for dy in (0, 1, 2)]       # two blocks away: another portal
+        self.assertEqual(self.m.merge_portals(frame + other), [[10, 64, 5], [10, 64, 7]])
+        self.assertEqual(self.m.merge_portals([]), [])
+        self.assertEqual(self.m.merge_portals([(0, 0, 0), (1, 1, 1)]), [[0, 0, 0], [1, 1, 1]])   # corners don't touch
+        big = [(x, y, 0) for x in range(21) for y in range(21)]                    # the largest portal there is
+        self.assertEqual(self.m.merge_portals(big), [[10, 0, 0]])
+
+    def test_markers_are_capped(self):
+        many = [(x * 3, 64, 0) for x in range(self.m.MAX_MARKERS + 50)]
+        self.assertEqual(len(self.m.merge_portals(many)), self.m.MAX_MARKERS)
+
+    def test_poi_records_are_checked(self):
+        import numpy as np
+        ok = mapworld.poi([("minecraft:home", 1, 2, 3), ("minecraft:nether_portal", -5, 70, 9)])
+        self.assertEqual(sorted(self.m.poi_records(mapworld.region({(0, 0): ok}))),
+                         [("minecraft:home", 1, 2, 3), ("minecraft:nether_portal", -5, 70, 9)])
+        odd = mapworld.nbt({"Sections": {
+            "0": {"Records": [{"pos": IA([1, 2]), "type": "minecraft:home"},                # two numbers
+                              {"pos": IA([40_000_000, 64, 0]), "type": "minecraft:home"},   # outside the world
+                              {"pos": IA([0, 9999, 0]), "type": "minecraft:home"},
+                              {"pos": "1,2,3", "type": "minecraft:home"},
+                              {"pos": IA([7, 8, 9]), "type": I(4)},
+                              {"type": "minecraft:home"},
+                              {"pos": IA([4, 5, 6]), "type": "minecraft:home"}]},
+            "1": "not a section", "2": {"Records": "not a list"}, "3": {"Records": [I(1)]}}})
+        got = list(self.m.poi_records(mapworld.region({(0, 0): odd, (1, 0): b"\x0a\0\0garbage",
+                                                       (2, 0): mapworld.nbt({"Sections": [I(1)]})})))
+        self.assertEqual(got, [("minecraft:home", 4, 5, 6)])
+        self.assertTrue(all(type(v) is int for v in got[0][1:]), np.__name__)        # plain ints, for the JSON
+
+    def test_spawn_is_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            def spawn(data):
+                with open(os.path.join(d, "level.dat"), "wb") as f:
+                    f.write(data)
+                return self.m.read_spawn(d)
+            self.assertEqual(spawn(mapworld.level_dat(-5, 70, 12)), {"x": -5, "y": 70, "z": 12})
+            self.assertIsNone(spawn(mapworld.level_dat(40_000_000, 70, 12)))
+            self.assertIsNone(spawn(mapworld.level_dat(0, 5000, 0)))
+            self.assertIsNone(spawn(b"not gzip"))
+            self.assertIsNone(spawn(gzip.compress(b"\x0a\0\0garbage")))
+            self.assertIsNone(spawn(gzip.compress(mapworld.nbt({"Data": {"SpawnX": "8", "SpawnY": I(1), "SpawnZ": I(1)}}))))
+            self.assertIsNone(spawn(gzip.compress(mapworld.nbt({"Data": I(1)}))))
+            self.assertIsNone(spawn(mapworld.level_dat(1, 2, 3)[:40]))
+            self.assertIsNone(spawn(b""))
+            os.remove(os.path.join(d, "level.dat"))
+            self.assertIsNone(self.m.read_spawn(d))
+
+
+@NEEDS_NUMPY
+class Incremental(World):
+    def test_second_run_draws_nothing(self):
+        self.assertEqual(self.render()["drawn"], 4)
+        first = all_files(self.out)
+        again = self.render()
+        self.assertEqual((again["drawn"], again["left"], again["chunks"]), (0, 0, 0))
+        second = all_files(self.out)
+        self.assertEqual({k: v for k, v in first.items() if k.endswith(".png")},
+                         {k: v for k, v in second.items() if k.endswith(".png")})
+        self.assertEqual(json.loads(first["map.json"])["dims"], json.loads(second["map.json"])["dims"])
+        self.assertEqual(json.loads(first["state.json"]), json.loads(second["state.json"]))
+
+    def test_a_changed_region_redraws_only_its_tiles(self):
+        self.render()
+        before, files = self.json("map.json")["dims"], all_files(self.out)
+        path = os.path.join(self.world, "region", "r.-1.-1.mca")
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, lambda x, z: (63, "minecraft:stone"))}))
+        os.utime(path, ns=(time.time_ns() + 5_000_000_000,) * 2)   # certainly a new time
+        s = self.render()
+        self.assertEqual((s["drawn"], s["chunks"], s["left"]), (1, 1, 0))
+        after, now = self.json("map.json")["dims"], all_files(self.out)
+        for level in "0123":
+            self.assertNotEqual(after["over"]["tiles"][level]["-1_-1"], before["over"]["tiles"][level]["-1_-1"], level)
+            self.assertEqual(after["over"]["tiles"][level]["0_0"], before["over"]["tiles"][level]["0_0"], level)
+            self.assertNotEqual(now[f"over/{level}/-1_-1.png"], files[f"over/{level}/-1_-1.png"])
+            self.assertEqual(after["over"]["tiles"][level]["-1_-1"], zlib.crc32(now[f"over/{level}/-1_-1.png"]))
+        self.assertEqual((after["nether"]["tiles"], after["end"]["tiles"]), (before["nether"]["tiles"], before["end"]["tiles"]))
+        self.assertEqual({k for k in now if now[k] != files.get(k) and k.endswith(".png")},
+                         {f"over/{level}/-1_-1.png" for level in "0123"})
+        self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500]), (125, 125, 125, 255))
+        self.assertEqual(self.render()["drawn"], 0)
+
+    def test_a_touched_but_unchanged_region_keeps_its_version(self):
+        self.render()
+        before = self.json("map.json")["dims"]
+        path = os.path.join(self.world, "region", "r.0.0.mca")
+        os.utime(path, ns=(time.time_ns() + 5_000_000_000,) * 2)
+        self.assertEqual(self.render()["drawn"], 1)                 # read again ...
+        self.assertEqual(self.json("map.json")["dims"]["over"]["tiles"], before["over"]["tiles"])   # ... same picture
+
+    def test_a_region_that_is_gone_takes_its_tiles_with_it(self):
+        self.render()
+        os.remove(os.path.join(self.world, "region", "r.-1.-1.mca"))
+        self.assertEqual(self.render()["drawn"], 0)
+        tiles = self.json("map.json")["dims"]["over"]["tiles"]
+        self.assertEqual({level: sorted(t) for level, t in tiles.items()}, {level: ["0_0"] for level in "0123"})
+        self.assertEqual(sorted(k for k in all_files(self.out) if k.startswith("over/")),
+                         [f"over/{level}/0_0.png" for level in "0123"])
+
+    def test_a_region_that_became_unreadable_loses_its_tile(self):
+        self.render()
+        path = os.path.join(self.world, "region", "r.-1.-1.mca")
+        mapworld.write(path, b"\xff" * 12288)
+        s = self.render()
+        self.assertEqual(s["drawn"], 0)
+        self.assertNotIn("-1_-1", self.json("map.json")["dims"]["over"]["tiles"]["0"])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "over", "0", "-1_-1.png")))
+
+    def test_broken_state_files_mean_a_fresh_start(self):
+        self.render()
+        want = {k: v for k, v in all_files(self.out).items() if k.endswith(".png")}
+        for name, junk in (("state.json", b"{not json"), ("map.json", b"[1, 2]"), ("state.json", b'{"v": 2}'),
+                           ("map.json", b'{"dims": {"over": 5, "nether": {"tiles": 7}}}')):
+            mapworld.write(os.path.join(self.out, name), junk)
+            self.render()
+            self.assertEqual({k: v for k, v in all_files(self.out).items() if k.endswith(".png")}, want, name)
+            self.assertEqual(sorted(self.json("map.json")["dims"]["over"]["tiles"]["0"]), ["-1_-1", "0_0"], name)
+
+    # -- a region with nothing to draw (the world's edge: chunks the game has not finished) --
+
+    def edge(self, name="r.3.3.mca", status="minecraft:features"):
+        """Add an Overworld region whose only chunk is unfinished. Returns its path."""
+        path = os.path.join(self.world, "region", name)
+        mapworld.write(path, mapworld.region({(4, 4): mapworld.chunk(100, 100, mapworld.grass, status=status)}))
+        self.assertGreater(os.path.getsize(path), 8192)              # not just an empty header
+        return path
+
+    def watch(self):
+        """Count what the renderer reads and tries to draw: {"read": [file names], "drawn": n}."""
+        seen = {"read": [], "draw": 0}
+        read_file, draw_region = self.m.read_file, self.m.draw_region
+
+        def reading(path, *a, **k):
+            if path.endswith(".mca") and os.sep + "region" + os.sep in path:
+                seen["read"].append(os.path.relpath(path, self.data))
+            return read_file(path, *a, **k)
+
+        def drawing(*a, **k):
+            seen["draw"] += 1
+            return draw_region(*a, **k)
+        self.m.read_file, self.m.draw_region = reading, drawing
+        self.addCleanup(lambda: (setattr(self.m, "read_file", read_file), setattr(self.m, "draw_region", draw_region)))
+        return seen
+
+    def test_a_region_with_nothing_to_draw_is_marked_and_not_read_again(self):
+        path = self.edge()
+        rel = os.path.join("world", "region", "r.3.3.mca")
+        seen = self.watch()
+        s = self.render()
+        self.assertEqual((s["drawn"], s["chunks"], s["left"], s["bad"]), (4, 5, 0, 0))
+        self.assertEqual(seen["read"].count(rel), 1)                 # looked at once ...
+        self.assertEqual(seen["draw"], 6)                            # the four with a tile, this one and the empty 5,5
+        st = os.stat(path)
+        self.assertEqual(self.json("state.json")["over"]["3_3"], [st.st_mtime_ns, st.st_size, 0])
+        self.assertNotIn("3_3", self.json("map.json")["dims"]["over"]["tiles"]["0"])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "over", "0", "3_3.png")))
+        files = all_files(self.out)
+        for n in range(3):                                           # ... and never again while it is the same file
+            seen["read"].clear()
+            seen["draw"] = 0
+            s = self.render()
+            self.assertEqual((s["drawn"], s["chunks"], s["left"]), (0, 0, 0), n)
+            self.assertEqual((seen["read"], seen["draw"]), ([], 0), n)
+            self.assertEqual(self.json("state.json")["over"]["3_3"], [st.st_mtime_ns, st.st_size, 0])
+        after = all_files(self.out)
+        self.assertEqual({k: v for k, v in files.items() if k.endswith(".png")},
+                         {k: v for k, v in after.items() if k.endswith(".png")})
+        self.assertEqual(json.loads(files["map.json"])["dims"], json.loads(after["map.json"])["dims"])
+
+    def test_an_empty_region_file_is_marked_the_same_way(self):
+        seen = self.watch()
+        self.render()
+        self.assertEqual(self.json("state.json")["over"]["5_5"][1:], [8192, 0])
+        seen["read"].clear()
+        self.render()
+        self.assertEqual(seen["read"], [])
+
+    def test_it_is_read_again_once_the_file_changes(self):
+        path = self.edge()
+        rel = os.path.join("world", "region", "r.3.3.mca")
+        seen = self.watch()
+        self.render()
+        seen["read"].clear()
+        os.utime(path, ns=(time.time_ns() + 5_000_000_000,) * 2)     # touched: another time, the same bytes
+        s = self.render()
+        self.assertEqual((seen["read"], s["drawn"]), ([rel], 0))
+        st = os.stat(path)
+        self.assertEqual(self.json("state.json")["over"]["3_3"], [st.st_mtime_ns, st.st_size, 0])
+        seen["read"].clear()
+        self.assertEqual((self.render()["drawn"], seen["read"]), (0, []))     # marked again
+        # The game finishes the chunk: now there is something to draw, and the mark goes.
+        mapworld.write(path, mapworld.region({(4, 4): mapworld.chunk(100, 100, mapworld.grass),
+                                              (5, 4): mapworld.chunk(101, 100, mapworld.grass)}))   # another size too
+        os.utime(path, ns=(time.time_ns() + 9_000_000_000,) * 2)
+        s = self.render()
+        self.assertEqual((seen["read"], s["drawn"], s["chunks"]), ([rel], 1, 2))
+        st = os.stat(path)
+        self.assertEqual(self.json("state.json")["over"]["3_3"], [st.st_mtime_ns, st.st_size])
+        self.assertIn("3_3", self.json("map.json")["dims"]["over"]["tiles"]["0"])
+        self.assertEqual(tuple(self.tile("over/0/3_3.png")[4 * 16 + 3, 4 * 16 + 3]), tuple(self.tile("over/0/0_0.png")[0, 0]))
+        seen["read"].clear()
+        self.assertEqual((self.render()["drawn"], seen["read"]), (0, []))
+        # And back to nothing to draw (a size change alone is enough to look again).
+        mapworld.write(path, bytes(8192))
+        os.utime(path, ns=(st.st_mtime_ns,) * 2)                     # the same time as before, another size
+        s = self.render()
+        self.assertEqual((seen["read"], s["drawn"]), ([rel], 0))
+        self.assertEqual(self.json("state.json")["over"]["3_3"], [st.st_mtime_ns, 8192, 0])
+        self.assertNotIn("3_3", self.json("map.json")["dims"]["over"]["tiles"]["0"])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "over", "0", "3_3.png")))
+        self.assertEqual([k for k in all_files(self.out) if "3_3" in k], [])     # nor a zoomed-out tile of its own
+
+    def test_a_state_file_from_the_version_before_still_works(self):
+        """Two numbers for every region, drawn or not (what the last version wrote)."""
+        self.edge()
+        self.render()
+        new = self.json("state.json")
+        files = all_files(self.out)
+        old = {"v": 1, **{dim: {k: v[:2] for k, v in new[dim].items()} for dim in ("over", "nether", "end")}}
+        self.assertEqual(sorted(k for k, v in new["over"].items() if len(v) == 3), ["3_3", "5_5"])
+        mapworld.write(os.path.join(self.out, "state.json"), json.dumps(old).encode())
+        seen = self.watch()
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"], s["bad"]), (0, 0, 0))            # nothing that has a tile is drawn again
+        self.assertEqual(sorted(seen["read"]), [os.path.join("world", "region", n) for n in ("r.3.3.mca", "r.5.5.mca")])
+        self.assertEqual(self.json("state.json"), new)                            # the two without a tile: looked at once, marked
+        after = all_files(self.out)
+        self.assertEqual({k: v for k, v in files.items() if k.endswith(".png")},
+                         {k: v for k, v in after.items() if k.endswith(".png")})
+        self.assertEqual(json.loads(files["map.json"])["dims"], json.loads(after["map.json"])["dims"])
+        seen["read"].clear()
+        self.assertEqual((self.render()["drawn"], seen["read"]), (0, []))
+
+    def test_odd_marks_in_the_state_file_mean_look_again(self):
+        path = self.edge()
+        self.render()
+        good = self.json("state.json")
+        st = os.stat(path)
+        rel = os.path.join("world", "region", "r.3.3.mca")
+        seen = self.watch()
+        for mark in ("x", 5, None, {}, [], [st.st_mtime_ns], [st.st_mtime_ns, st.st_size, 1], [st.st_mtime_ns, st.st_size, 0, 0],
+                     [st.st_mtime_ns, st.st_size, "0"], [st.st_mtime_ns, st.st_size, None], [st.st_mtime_ns, st.st_size + 1, 0],
+                     [st.st_mtime_ns - 1, st.st_size, 0], [0, 0, 0], [[st.st_mtime_ns, st.st_size, 0]]):
+            doc = json.loads(json.dumps(good))
+            doc["over"]["3_3"] = mark
+            mapworld.write(os.path.join(self.out, "state.json"), json.dumps(doc).encode())
+            seen["read"].clear()
+            self.assertEqual(self.render()["drawn"], 0, mark)                     # and no crash
+            self.assertEqual(seen["read"], [rel], mark)
+            self.assertEqual(self.json("state.json"), good, mark)
+        # A mark that says "nothing to draw" on a region that has a tile changes nothing: it is not drawn again.
+        doc = json.loads(json.dumps(good))
+        doc["over"]["0_0"] = doc["over"]["0_0"] + [0]
+        mapworld.write(os.path.join(self.out, "state.json"), json.dumps(doc).encode())
+        seen["read"].clear()
+        self.assertEqual((self.render()["drawn"], seen["read"]), (0, []))
+        self.assertIn("0_0", self.json("map.json")["dims"]["over"]["tiles"]["0"])
+
+    def test_a_marked_region_that_is_gone_is_simply_gone(self):
+        path = self.edge()
+        self.render()
+        os.remove(path)
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"]), (0, 0))
+        self.assertEqual(sorted(self.json("map.json")["dims"]["over"]["tiles"]["0"]), ["-1_-1", "0_0"])
+
+    def test_a_symlinked_region_file_is_not_read(self):
+        secret = os.path.join(self.tmp.name, "elsewhere.mca")
+        mapworld.write(secret, mapworld.region({(0, 0): mapworld.chunk(0, 0, mapworld.grass)}))
+        os.symlink(secret, os.path.join(self.world, "region", "r.7.7.mca"))
+        self.render()
+        self.assertNotIn("7_7", self.json("map.json")["dims"]["over"]["tiles"]["0"])
+        self.assertNotIn("7_7", self.json("state.json")["over"])
+
+    def test_a_symlinked_dimension_is_not_entered(self):
+        os.rename(os.path.join(self.world, "DIM-1"), os.path.join(self.tmp.name, "moved"))
+        os.symlink(os.path.join(self.tmp.name, "moved"), os.path.join(self.world, "DIM-1"))
+        self.assertEqual(sorted(self.m.dim_dirs(self.data, "world")), ["end", "over"])
+        self.render()
+        self.assertEqual(sorted(self.json("map.json")["dims"]), ["end", "over"])
+
+
+class Clock:
+    """Stands in for the time module inside mc-map: the stopwatch reads what `ticks` says, call by call."""
+
+    def __init__(self, ticks):
+        self.ticks, self.calls = ticks, 0
+
+    def monotonic(self):
+        self.calls += 1
+        return self.ticks(self.calls)
+
+    time = staticmethod(time.time)
+
+
+@NEEDS_NUMPY
+class TimeLimit(World):
+    def test_out_of_time_before_the_first_region(self):
+        self.m.time = Clock(lambda n: 0 if n == 1 else 1000)        # the limit has passed at the first look
+        s = self.render(seconds=10)
+        self.assertEqual((s["drawn"], s["left"]), (0, 5))           # three Overworld regions, a Nether, an End
+        doc = self.json("map.json")                                 # still written, and still whole
+        self.assertEqual((doc["v"], doc["left"]), (1, 5))
+        self.assertEqual(doc["dims"]["over"]["tiles"], {"0": {}, "1": {}, "2": {}, "3": {}})
+        self.assertEqual(self.json("markers.json")["spawn"], {"x": 8, "y": 64, "z": -24})
+        self.assertEqual([k for k in all_files(self.out) if k.endswith(".png")], [])
+
+    def test_the_rest_is_picked_up_by_the_next_run(self):
+        first = os.path.join(self.out, "over", "0", "0_0.png")      # time for one region, then no more:
+        self.m.time = Clock(lambda n: 1000 if os.path.exists(first) else 0)   # the clock jumps once its tile is written
+        s = self.render(seconds=10)
+        self.assertEqual((s["drawn"], s["left"]), (1, 4))
+        doc = self.json("map.json")
+        self.assertEqual(doc["left"], 4)
+        self.assertEqual(sorted(doc["dims"]["over"]["tiles"]["0"]), ["0_0"])     # nearest the middle first
+        self.assertEqual(sorted(doc["dims"]["over"]["tiles"]["3"]), ["0_0"])     # and its zoomed-out tiles
+        self.assertEqual(doc["dims"]["nether"]["tiles"]["0"], {})
+        self.m.time = time
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"]), (3, 0))
+        doc = self.json("map.json")
+        self.assertEqual(doc["left"], 0)
+        self.assertEqual(sorted(doc["dims"]["over"]["tiles"]["0"]), ["-1_-1", "0_0"])
+        self.assertEqual(sorted(doc["dims"]["nether"]["tiles"]["0"]), ["0_0"])
+        self.assertEqual(self.json("markers.json")["over"]["portals"], [[-300, 70, 40], [100, 64, 200]])
+        # The same as a run that was never interrupted.
+        fresh = os.path.join(self.tmp.name, "fresh")
+        self.m.render(self.data, "world", fresh, log=quiet)
+        self.assertEqual({k: v for k, v in all_files(self.out).items() if k.endswith(".png")},
+                         {k: v for k, v in all_files(fresh).items() if k.endswith(".png")})
+
+    def test_zero_seconds_still_writes_a_whole_index(self):
+        # The limit has a floor of five seconds, so this small world is drawn whole even with 0.
+        for seconds in (0, -5):
+            s = self.render(seconds=seconds)
+            self.assertEqual(s["left"], 0)
+            self.assertEqual(sorted(self.json("map.json")["dims"]), ["end", "nether", "over"])
+
+
+@NEEDS_NUMPY
+class PaperLayout(World):
+    paper = True
+
+    def test_dimensions_beside_the_world_are_found(self):
+        dirs = self.m.dim_dirs(self.data, "world")
+        self.assertEqual(dirs, {"over": os.path.join(self.data, "world"),
+                                "nether": os.path.join(self.data, "world_nether", "DIM-1"),
+                                "end": os.path.join(self.data, "world_the_end", "DIM1")})
+        self.assertFalse(os.path.exists(os.path.join(self.world, "DIM-1")))
+
+    def test_it_draws_the_same_map(self):
+        s = self.render()
+        self.assertEqual((s["drawn"], s["chunks"], s["left"], s["bad"]), (4, 5, 0, 0))
+        vanilla = os.path.join(self.tmp.name, "vanilla")
+        mapworld.make_world(vanilla)
+        other = os.path.join(self.tmp.name, "out2")
+        self.m.render(vanilla, "world", other, log=quiet)
+        a, b = all_files(self.out), all_files(other)
+        self.assertEqual({k: v for k, v in a.items() if k.endswith(".png")},
+                         {k: v for k, v in b.items() if k.endswith(".png")})
+        self.assertEqual(len([k for k in a if k.startswith(("nether/", "end/"))]), 8)
+        self.assertEqual(self.json("markers.json")["nether"], {"portals": [[12, 41, 25]], "beds": []})
+
+    def test_another_worlds_dimensions_are_not_borrowed(self):
+        self.assertEqual(sorted(self.m.dim_dirs(self.data, "other")), ["over"])
+
+
+@NEEDS_NUMPY
+class CommandLine(World):
+    """The script as mc-agent runs it, and the promise about the seed."""
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, timeout=120, check=False)
+
+    def test_render_and_the_seed(self):
+        with open(os.path.join(self.world, "level.dat"), "rb") as f:
+            self.assertIn(SEED_BIN, gzip.decompress(f.read()))      # it is there to be found
+        r = self.run_cli("render", "--data", self.data, "--world", "world", "--out", self.out, "--seconds", "60")
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        summary = json.loads(r.stdout.splitlines()[-1])
+        self.assertEqual((summary["drawn"], summary["left"], summary["bad"]), (4, 0, 0))
+        files = all_files(self.out)
+        self.assertEqual(len(files), 19)
+        for name, data in list(files.items()) + [("stdout", r.stdout)]:
+            self.assertNotIn(SEED, data, name)
+            self.assertNotIn(SEED_BIN, data, name)
+            self.assertNotIn(b"seed", data.lower() if not name.endswith(".png") else b"", name)
+
+    def test_inhabited(self):
+        r = self.run_cli("inhabited", "--data", self.data, "--world", "world")
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        self.assertNotIn(SEED, r.stdout)
+        lines = r.stdout.decode().splitlines()
+        self.assertEqual(len(lines), 3 * 8)                         # a heading and seven bands for each dimension
+        self.assertEqual(lines[0], "over: 3 chunks, longest 40000 ticks (0.6 h)")
+        self.assertEqual((lines[8], lines[16]), ("nether: 1 chunks, longest 0 ticks (0.0 h)",
+                                                 "end: 1 chunks, longest 0 ticks (0.0 h)"))
+        bands = [line.split(":")[0].strip() for line in lines[1:8]]
+        self.assertEqual(bands, ["never", "under 10 s", "10 s to 1 min", "1 to 10 min", "10 min to 1 h", "1 to 10 h",
+                                 "over 10 h"])
+        counts = [int(line.split(":")[1].split()[0]) for line in lines[1:8]]
+        self.assertEqual(counts, [2, 0, 0, 0, 1, 0, 0])             # 40000 ticks is 33 minutes
+        self.assertTrue(lines[5].endswith("33.3 %"), lines[5])
+        self.assertFalse(os.path.exists(self.out))                  # it writes nothing
+
+    def test_inhabited_bands(self):
+        mapworld.write(os.path.join(self.world, "region", "r.0.0.mca"), mapworld.region({
+            (i, 0): mapworld.chunk(i, 0, mapworld.grass, inhabited=t)
+            for i, t in enumerate((0, 1, 200, 201, 1200, 12000, 72000, 720000, 720001, 2**40))}))
+        lines = []
+        self.m.inhabited(self.data, "world", log=lines.append)
+        counts = [int(line.split(":")[1].split()[0]) for line in lines[1:8]]
+        self.assertEqual(counts, [2, 2, 2, 1, 1, 1, 2])             # the sand chunk is the second "never"
+        self.assertTrue(lines[0].startswith("over: 11 chunks, longest 1099511627776 ticks"))
+
+    def test_bench_writes_nothing_and_prints_numbers(self):
+        r = self.run_cli("bench", "--data", self.data, "--world", "world", "--regions", "2")
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        self.assertNotIn(SEED, r.stdout)
+        self.assertEqual([line.split(":")[0] for line in r.stdout.decode().splitlines()], ["over", "nether", "end"])
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_usage(self):
+        for args in ([], ["render"], ["draw", "--data", self.data, "--world", "world"],
+                     ["render", "--data", self.data, "--world", "world"],                      # no --out
+                     ["render", "--data", self.data, "--world", "../world", "--out", self.out],
+                     ["render", "--data", self.data, "--world", "World", "--out", self.out],
+                     ["inhabited", "--data", self.data, "--world", "a/b"]):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                self.m.main(["mc-map"] + args)
+            self.assertTrue(e.exception.code, args)                 # a message, so a non-zero exit
+            self.assertEqual(out.getvalue(), "")
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_main_prints_one_line_of_numbers(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.m.main(["mc-map", "render", "--data", self.data, "--world", "world", "--out", self.out])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[:3], ["over: 2 tiles", "nether: 1 tiles", "end: 1 tiles"])
+        self.assertEqual(sorted(json.loads(lines[3])), ["bad", "chunks", "drawn", "left", "seconds", "slow", "unread"])
+        self.assertNotIn(SEED.decode(), out.getvalue())
+
+
+class WithoutNumpy(unittest.TestCase):
+    def test_helper_says_whether_numpy_is_there(self):
+        self.assertIsInstance(HAVE_NUMPY, bool)
+        self.assertTrue(os.path.isfile(SCRIPT))
+
+
+if __name__ == "__main__":
+    unittest.main()

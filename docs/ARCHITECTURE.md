@@ -139,6 +139,79 @@ second of the next start. No new service, bucket or IAM.
 its fill now follows the real milestones and never moves backwards. With an older agent on the VM
 (before an apply), the page falls back to the plain steps.
 
+## Drafts and queued requests
+
+**Drafts.** What is typed in Server settings is kept in the browser (`localStorage`) until it is
+saved: the New world form, the Rename box and the add-player name. A draft is stored per form and
+per signed-in person (under an opaque id from the status, `me`: an HMAC of the account, not the
+address), comes back after a reload or the Google sign-in round trip, and is removed after a
+successful save or a discard (DISCARD, CANCEL, or emptying the field). Drafts older than 30 days
+are ignored. The moderator e-mail field is never stored: an address is someone's personal data.
+
+**Which actions need the server, and what happens with it off:**
+
+| Action | With the server off |
+|---|---|
+| Rename, delete, players, moderators | Saved at once (settings only); applied at the next start |
+| New world | Asks once, then saves the settings and starts the server. The server makes the world when it is up |
+| Play another world | Saves the settings and starts the server |
+| Download world (.zip) | Asks once, then queues the request and starts the server. It is zipped when Minecraft is up |
+| New world while the server is *stopping* | The page holds it and sends it when the server has stopped (needs the page open; a stopping VM can't be started) |
+| Restore in progress, budget stop | Refused with the reason; what was typed stays in the form |
+
+**The queue is on the server**, so it survives closing the tab, and there is one of each kind:
+
+- *New world:* the settings (`mc-config`) are the queue. The world is saved as the current world,
+  marked `new` (with `prev`, the world to go back to, and `by`, who asked), and the VM is started;
+  the VM's agent makes the folder at boot. Nothing can run twice: the settings say what exists.
+- *Download:* the request (`mc-export`, with its 30-minute upload link and `by`) is written before
+  the VM starts; the agent runs it once Minecraft is up, once per request id. The hourly limit
+  counts it when it is queued.
+- The status reports `queued.create` and `queued.export` (`waiting`, `running`, `failed`), each
+  with `cancel`: whether this caller may take it back. Only whoever asked, or the owner, can.
+  Who asked is never sent. (`by` is a hash of the account that doesn't depend on the page key,
+  so rotating the start link keeps what is queued; drafts in the browser are under the
+  key-derived `me` and start afresh after a rotation.)
+- What would refuse START (a restore in progress, the budget stop, a stopping server) refuses
+  these too, before anything is saved.
+
+**"Was it made?" is never a guess.** The `new` mark is the durable record. With every status
+check (`settle_queue`) a world the VM reports as made by its agent loses the mark in the
+settings. Until then only facts that survive a restart of the page function count: the VM's
+report from this boot, and the instance's start and stop times against the world's `created`.
+If the VM has run and stopped since and nobody saw its report, the state is *unknown*: nothing is
+shown as queued, cancel is refused ("Can't tell if this world was made yet. Try again when the
+server reports in."), and deleting that world asks for the server to be started first. The same
+goes for a start or stop time that is missing or unreadable, a report that couldn't be read
+(a failed API call is not "no report yet"), and a running VM whose agent is quiet: every doubt
+reads as *unknown*, never as "not made". A request is dropped for its author's lost role only
+on proof that the VM hasn't made it. The report the function keeps in memory is used for sizes only.
+
+**Dropped when the author loses the role.** A queued request whose author is no longer an owner
+or a moderator is dropped before the VM gets it: at once when the owner removes them on the
+page, otherwise at the next status check by anyone (for example after `moderator_emails`
+changed). The queued world leaves the settings, the queued download loses its upload link, and
+the owner and moderators see "Dropped: … — its author is no longer a moderator" for half an
+hour (kept in memory; the event log has it too). Limit: the check runs in the page function, so
+if no page is open between the role change in `terraform.tfvars` and the VM's start, the VM
+still carries the request out.
+
+**Folder names.** The folder is the date, the name in plain letters and four random characters,
+e.g. `2026-12-24-spring-build-a3f9` (at most 32 characters; `…-world-…` when the name has no
+letters or digits). The random part makes the folder one no earlier world can have left behind,
+since with the server off the page can't see the disk. The last word is still the VM's: for a
+world marked `new`, the agent only uses a folder it made itself (it leaves a marker file in every
+folder it makes). If a folder with that name is there anyway, the agent refuses it, keeps
+running the earlier world, and the page says so with a REMOVE button; nothing is taken over or
+deleted under that name.
+
+**Trying a change on your own machine.** `python3 scripts/preview.py` serves the real page on
+`http://localhost:8803` with the cloud faked (no Google calls, no secrets, made-up data).
+`http://localhost:8803/__preview` has the switches: who you are (friend, moderator, a second
+moderator, owner), server off / on / stopping, players online, the budget stop, "the VM ran and
+stopped unseen" and "the next new world's folder was copied in by hand". A pretend VM starts in
+about 8 seconds, makes queued worlds and zips when asked.
+
 ## Backups
 
 Backups are **snapshots of the whole world disk** (every world, the allowlist files, mods' data),
@@ -210,10 +283,71 @@ removes it from the metadata when the .zip is fetched. The worst it allows is on
 | `mc-backup-scheduler` | invoke the backup function | that one Cloud Run service |
 | `mc-start-page` | invoke the backup function | that one Cloud Run service |
 | | objects: create, get | the `exports/` prefix of the exports bucket (IAM condition); no list, delete or overwrite |
+| | objects: create, get, delete | the `maptiles/` prefix of the same bucket (IAM condition): the world map's tiles. Replacing a redrawn tile needs delete; no list |
 | | signBlob | its own service account only (to sign the two URLs; no key file exists) |
 
 The page itself has no snapshot or disk permission. It can only ask the function, which validates
 every request and always backs the current disk up before replacing it.
+
+## World map
+
+**WORLD MAP** on the title screen shows the current world from above: the terrain people have
+explored, world spawn, the Nether portals people built, and (if you allow it) where the online
+players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
+scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 16 pixels a block in; one
+handling shared with the seed viewer, `functions/static/mapview.js`); click a marker or any point to measure to it. The distance sign also
+says how far that is through the Nether (or, from the Nether, in the Overworld).
+
+- **What is on it.** Only what a player could already know by having been there. Terrain is
+  drawn from the chunks that exist in the save; land nobody has been to is shown as a dark
+  fog ("Unexplored" in the menu), never guessed at. Portals come
+  from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
+  is worked out from the world's seed, and the seed is never read, stored or sent for the map.
+- **Beds** are a layer only the owner and moderators get (they point at people's bases). The
+  page never sends bed positions to friends.
+- **Player positions** go to the owner and moderators. Friends see them only with
+  `show_positions_to_friends = true` (default `false`), and only while
+  `show_online_names_to_friends` is on too. Positions are whole block coordinates of players on
+  the allowlist who are online right now, about 20 seconds old; nothing is kept.
+- **When it is drawn.** After the server stops by itself (auto-off with nobody online), before
+  the VM switches off: the VM draws the tiles that changed, uploads them and then powers down.
+  This adds a few minutes of VM time to a session (limited to about 13 minutes, usually far
+  less after the first time). Pressing **Start** during that time starts the server again at
+  once: the map never makes anyone wait. A session ended with **Stop server**, or by a Spot
+  preemption, draws no map; the next session that ends by itself catches up. The stamp on the
+  map says how old the terrain is.
+- **How it gets there without giving the VM credentials.** The VM still has no service
+  account. When someone presses Start, the page signs two upload policies (Cloud Storage signed
+  POST policies, good for two days) and leaves them in the VM's metadata: one for PNG tiles and
+  one for the two JSON files. All they allow is writing objects of exactly those types, each at
+  most 1 MB, in the started world's own folder `maptiles/<world>/` in the private exports
+  bucket: no reading, listing or deleting, no other world, nothing outside that folder (the
+  waypoint files under `maps/` are out of reach). A world switched to during a session is drawn
+  but uploaded only after a session that starts on it.
+- **What a leaked policy can do.** Like the export link, anything that can read the VM's
+  metadata (the server and its mods, project viewers) can read the policies until they expire.
+  With them it could overwrite that one world's map pictures and marker numbers, and it could
+  write any number of new objects of up to 1 MB there: a signed policy limits each object, not
+  how many, and nothing under `maptiles/` expires, so that is a storage-cost exposure (the
+  agent itself uploads at most 3,000 files and 150 MB a session). Nothing uploaded is trusted:
+  the page serves a tile only if its own cleaned index names it and it is a PNG of the one
+  expected size, always as `image/png`, and rebuilds the marker list from plain numbers. If
+  you ever see `maptiles/` grow, delete the folder and the next session redraws it. A policy
+  cannot be taken back one by one: removing the page's `page_maps` role binding (`backup.tf`)
+  stops every policy at once, until it is put back. A form field the policy does not name (a
+  `Content-Encoding`, say) is refused by Cloud Storage.
+- **Where it runs.** The renderer (`scripts/mc-map/mc-map.py`, our own reader of the save
+  format, Python and numpy) runs on the VM in a container of its own with no network, a
+  read-only file system and the current world mounted read-only. Its image is built on the VM
+  from `scripts/mc-map/Dockerfile` (Python and numpy pinned by digest and hash).
+- **Serving.** The page reads tiles back from the bucket and serves them behind the same key as
+  everything else (`/api/map`, `/api/map/tile`); the bucket stays private.
+
+Map tiles are small (a few MB for a well-travelled world) and are not expired by a lifecycle
+rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
+
+Not built yet (stage 2): waypoints, an "Allow spoilers on the map" setting kept with each world,
+and a seed-based viewer.
 
 ## Endpoints
 

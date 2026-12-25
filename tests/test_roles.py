@@ -4,6 +4,7 @@ role x action matrix: every route and every owner/moderator field, checked on th
 import json
 import os
 import re
+import struct
 import sys
 import time
 import unittest
@@ -100,7 +101,7 @@ class WhoIsWho(Base):
         }.items():
             with self.subTest(name):
                 code, st = self.call("GET", "/api/status", KEY, token=token)
-                self.assertEqual((st["role"], st["can"]), ("friend", ["start"]))
+                self.assertEqual((st["role"], st["can"]), ("friend", ["map.view", "start"]))
                 for gone in ("players", "worlds", "budget", "activity", "moderators"):
                     self.assertNotIn(gone, st)
                 self.assertEqual(self.call("POST", "/api/stop", KEY, token=token)[0], 403)
@@ -163,7 +164,7 @@ class NoModerators(Base):
             jwt = sys.modules["google.auth.jwt"]
             out, _, _ = main.page(FakeRequest("GET", "/api/status", KEY, gtoken=id_token()))
             st = json.loads(out)
-            self.assertEqual((st["role"], st["can"]), ("friend", ["start"]), env)
+            self.assertEqual((st["role"], st["can"]), ("friend", ["map.view", "start"]), env)
             self.assertNotIn("signin", st)       # nobody is offered sign-in
             self.assertEqual(jwt.calls, [], env)  # and the token wasn't even looked at
             out, code, _ = main.page(FakeRequest("POST", "/api/signin/start", KEY, body={}))
@@ -211,10 +212,19 @@ MATRIX = [
     ("get the download link",       "N", "Y", "Y"),
     ("add a moderator",             "N", "N", "Y"),
     ("remove a moderator",          "N", "N", "Y"),
+    ("see the map",                 "Y", "Y", "Y"),
+    ("fetch a map tile",            "Y", "Y", "Y"),
     ("see waypoints",               "Y", "Y", "Y"),
     ("drop a pin",                  "N", "Y", "Y"),
     ("remove a waypoint",           "N", "Y", "Y"),
 ]
+MAP_PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0) + b"\0" * 48 + b"IEND\xaeB`\x82"
+MAP_BUCKET = {
+    "maptiles/world/map.json": json.dumps({"v": 1, "at": 5, "dims": {"over": {"at": 5, "tiles": {"0": {"0_0": 7}}}}}).encode(),
+    "maptiles/world/markers.json": json.dumps({"v": 1, "at": 5, "spawn": {"x": 1, "y": 64, "z": 2},
+                                           "over": {"portals": [[10, 64, 10]], "beds": [[20, 70, 20]]}}).encode(),
+    "maptiles/world/over/0/0_0.png": MAP_PNG,
+}
 ROLES = ("friend", "moderator", "owner")
 SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
           "worlds": {n: {"seed": "", "mode": "survival", "difficulty": "normal", "level_type": "normal",
@@ -235,6 +245,7 @@ class Matrix(Base):
         self.main.call_backup = lambda action, timeout=30, **args: self.asked.append(action) or {"ok": True, "backups": []}
         self.main.kick_backup = lambda: None
         self.main.sign_blob = lambda payload: b"\x01"
+        self.main._gcs_bytes = lambda name, limit: MAP_BUCKET.get(name)   # the exports bucket, as the map reads it
         self.api = FakeCompute(self.main, status=status, labels=labels, guest=guest)
         self.api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(SECOND)})
         self.main._api = self.api
@@ -244,6 +255,9 @@ class Matrix(Base):
                                             "worlds": [{"name": n, "mb": 1, "played": 1} for n in worlds],
                                             "others": list(others)})
         self.api.inst["lastStartTimestamp"] = "2020-01-01T00:00:00+00:00"
+
+    def jwt_calls(self):
+        return sys.modules["google.auth.jwt"].calls
 
     def did(self, *tails):
         return any(c[0] == "POST" and c[1] in tails for c in self.api.calls)
@@ -322,6 +336,15 @@ class Matrix(Base):
             # No export exists here, so the owner's answer is "expired" (404): past the gate, which is the point.
             code = self.as_role(role, "POST", "/api/backups/download", {"id": "0123456789abcdef"})[0]
             return (200 if code == 404 else code), True
+        if action == "see the map":
+            code, out = self.as_role(role, "GET", "/api/map")
+            return code, bool(out.get("map") and out["map"]["dims"]["over"]["tiles"]["0"] == {"0_0": 7})
+        if action == "fetch a map tile":
+            key, email = self.WHO[role]
+            out, code, headers = self.main.page(FakeRequest(
+                "GET", "/api/map/tile", key, gtoken=id_token(email=email) if email else None,
+                args={"d": "over", "l": "0", "x": "0", "z": "0", "v": "7"}))
+            return code, out == MAP_PNG and headers["Content-Type"] == "image/png"
         if action in ("see waypoints", "drop a pin", "remove a waypoint"):
             stored, wrote, compute = {}, [], self.api   # the page's file in the bucket
 
@@ -411,7 +434,7 @@ class Matrix(Base):
         self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200)
 
     def test_a_refused_download_doesnt_count(self):
-        self.fresh()   # server off: refused before anything is zipped
+        self.fresh(status="STOPPING")   # refused before anything is zipped (off, it would be queued: test_queue.py)
         for _ in range(self.main.EXPORTS_PER_HOUR + 1):
             self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 409)
         self.running_with_report()
@@ -422,10 +445,46 @@ class Matrix(Base):
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
                    "/api/map/waypoints", "/api/map/waypoints/add", "/api/map/waypoints/remove",
+                   "/api/world/create/cancel", "/api/backups/export/cancel",   # see tests/test_queue.py
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
-                   "/api/signin/start", "/api/signout"}  # any valid key; see test_signin.Redirect
+                   "/api/signin/start", "/api/signout",  # any valid key; see test_signin.Redirect
+                   "/api/map", "/api/map/tile"}  # any valid key; see test_mappage
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
                          "a route was added: give it a row in MATRIX (and a permission in PERMS)")
+
+    def test_the_map_routes_are_nothing_without_the_key(self):
+        # The same 404 as a route that doesn't exist, whoever is signed in; nothing is read from the bucket.
+        self.fresh()
+        reads = []
+        self.main._gcs_bytes = lambda name, limit: reads.append(name)
+        unknown = self.main.page(FakeRequest("GET", "/api/no-such-route", KEY))
+        self.assertEqual((unknown[1], json.loads(unknown[0])), (404, {"error": "Not found."}))
+        args = {"d": "over", "l": "0", "x": "0", "z": "0", "v": "7"}
+        for path in ("/api/map", "/api/map/tile"):
+            for key in (None, "wrong", "", KEY + "x", OLD_OWNER_KEY):
+                for email in (None, MOD_EMAIL, OWNER_EMAIL):
+                    got = self.main.page(FakeRequest("GET", path, key, args=args,
+                                                     gtoken=id_token(email=email) if email else None))
+                    self.assertEqual(got, unknown, (path, key, email))
+            for method in ("POST", "PUT", "DELETE"):   # GET only, with the key or without
+                for key in (None, KEY):
+                    self.assertEqual(self.main.page(FakeRequest(method, path, key, body={}, args=args)), unknown, (method, path))
+        self.assertEqual(reads, [])
+        self.assertEqual(self.jwt_calls(), [])
+
+    def test_beds_never_reach_a_friend(self):
+        for role, beds in (("friend", False), ("moderator", True), ("owner", True)):
+            self.fresh()
+            code, out = self.as_role(role, "GET", "/api/map")
+            self.assertEqual(code, 200)
+            over = out["map"]["markers"]["over"]
+            self.assertEqual(over["portals"], [[10, 64, 10]], role)
+            self.assertEqual("beds" in over, beds, role)
+            if beds:
+                self.assertEqual(over["beds"], [[20, 70, 20]])
+            else:
+                self.assertNotIn("beds", json.dumps(out))
+                self.assertNotIn("[20, 70, 20]", json.dumps(out))
 
     def test_moderator_switch_warns_players_like_the_owners_does(self):
         # Same code path as the owner: the config is saved and the VM agent does the chat countdown.
@@ -455,6 +514,7 @@ FIELDS = [
     ("moderators",    "N", "N", "Y"),
     ("backups",       "N", "Y", "Y"),   # is the backups feature on
     ("export",        "N", "Y", "Y"),   # progress of a world download
+    ("positions",     "N", "Y", "Y"),   # where online players are (friends: only with SHOW_POSITIONS_TO_FRIENDS)
 ]
 
 
@@ -511,10 +571,11 @@ class Fields(Base):
 
     def test_can_lists(self):
         can = {r: set(self.as_role(r, "GET", "/api/status")[1]["can"]) for r in ROLES}
-        self.assertEqual(can["friend"], {"start"})
+        self.assertEqual(can["friend"], {"start", "map.view"})
         self.assertEqual(can["moderator"], {"start", "start.unlimited", "stop", "world.switch", "players",
                                             "online.names", "logs", "activity", "backup.list", "backup.now",
                                             "world.create", "world.rename", "backup.export",
+                                            "map.view", "map.beds", "map.positions",
                                             "waypoints.add", "waypoints.remove"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
@@ -529,6 +590,32 @@ class Fields(Base):
             self.main.may("owner", "no.such.permission")
         for role in (None, "", "admin", "Owner", "moderator "):
             self.assertEqual([p for p in self.main.PERMS if self.main.may(role, p)], [], role)
+
+    def test_map_permissions(self):
+        for perm, who in (("map.view", list(ROLES)), ("map.beds", ["moderator", "owner"]),
+                          ("map.positions", ["moderator", "owner"])):
+            self.assertEqual([r for r in ROLES if self.main.may(r, perm)], who, perm)
+            self.assertFalse(self.main.may(None, perm))
+
+    def test_positions_reach_a_friend_only_with_the_setting(self):
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("SHOW_POSITIONS_TO_FRIENDS", "SHOW_ONLINE_NAMES_TO_FRIENDS")])
+        for env, friend in (({}, False),
+                            ({"SHOW_POSITIONS_TO_FRIENDS": "true"}, True),
+                            # never without the names: a position is a name too
+                            ({"SHOW_POSITIONS_TO_FRIENDS": "true", "SHOW_ONLINE_NAMES_TO_FRIENDS": "false"}, False)):
+            for k in ("SHOW_POSITIONS_TO_FRIENDS", "SHOW_ONLINE_NAMES_TO_FRIENDS"):
+                os.environ.pop(k, None)
+            self.main = load_main(**self.env, **env)
+            self.main.ping_cached = lambda host, port: None
+            self.main._api = FakeCompute(self.main)
+            self.assertEqual(self.main.may("friend", "map.positions"), friend, env)
+            self.assertEqual("positions" in self.as_role("friend", "GET", "/api/status")[1], friend, env)
+            self.assertEqual("map.positions" in self.as_role("friend", "GET", "/api/status")[1]["can"], friend, env)
+            # The setting gives a friend nothing else: beds stay with the staff.
+            self.assertFalse(self.main.may("friend", "map.beds"))
+            self.assertFalse(self.main.may(None, "map.positions"))
+            for role in ("moderator", "owner"):
+                self.assertIn("positions", self.as_role(role, "GET", "/api/status")[1])
 
     def test_friend_switch_setting_still_works(self):
         main = load_main(FRIENDS_CAN_SWITCH="true", **self.env)

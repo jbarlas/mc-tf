@@ -132,6 +132,7 @@ select.inp { background-image: linear-gradient(45deg, transparent 50%, #f2ead8 5
 .world .wm { grid-column: 1 / -1; font: 12px/1.4 var(--body); color: var(--light-soft); }
 .badge { font: 7px/1 var(--pix); padding: 4px 5px; background: #3f7a2a; color: #fff; }
 .badge.legacy { background: #6a4a98; }
+.badge.queued { background: #8a6a12; }
 .disk { margin: 2px 0 14px; }
 .small.asof { margin: -6px 0 12px; } .small.asof:empty { display: none; }
 .warnbox { display: none; padding: 10px; margin: 0 0 10px; background: rgba(120,30,20,.55); box-shadow: inset 0 0 0 2px #d9453b; }
@@ -228,7 +229,7 @@ body.owner .owner-only { display: grid; }
 .menu-panel.narrow { width: min(96vw, 420px); }
 .menu-screen > .done { width: min(92vw, 400px); flex: none; }
 .menu-panel h3 { font: 10px/1.5 var(--pix); margin: 14px 0 8px; color: #ffd36b; } .menu-panel h3:first-child { margin-top: 0; }
-.menu-panel ol, .menu-panel ul:not(.cmds):not(.worlds):not(.players):not(.heads):not(.tsel-list) { margin: 0 0 8px; padding-left: 22px; font: 13px/1.6 var(--body); }
+.menu-panel ol, .menu-panel ul:not(.cmds):not(.worlds):not(.players):not(.heads):not(.tsel-list):not(.queue) { margin: 0 0 8px; padding-left: 22px; font: 13px/1.6 var(--body); }
 .menu-panel p { font: 13px/1.6 var(--body); margin: 0 0 8px; }
 .menu-panel kbd { font: 10px/1 var(--pix); padding: 3px 5px; background: #000; color: #fff; box-shadow: inset 0 0 0 1px #888; }
 .menu-panel .grp { margin: 0 0 12px; }
@@ -266,6 +267,15 @@ body.owner .owner-only { display: grid; }
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .toast.err { color: #ffb4a8; }
 .toast.pane-say { margin: 6px 0 10px; }
+/* Asked for while the server was off (Server settings, above the tabs): one line each, with its CANCEL. */
+.queue { list-style: none; margin: 0 0 10px; padding: 0; }
+.queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; margin: 0 0 6px;
+  background: rgba(0,0,0,.55); box-shadow: inset 0 0 0 2px #e0b84a; font: 12px/1.4 var(--body); color: #fff; }
+.queue li.failed { box-shadow: inset 0 0 0 2px #d9453b; }
+.queue li span { flex: 1 1 220px; overflow-wrap: anywhere; }
+.queue li .btn { flex: 0 0 auto; }
+.toast.queue-say { margin: 0 0 10px; min-height: 0; } .toast.queue-say:empty { display: none; }
+.draft-note { color: #ffe9a8; margin: 0 0 8px; } .draft-note .linkbtn { color: #fff; }
 body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 /* Anything marked with a permission stays hidden until the server's status says this visitor has it
    (render() adds .can). Hiding is for tidiness only: the server checks every action itself. */
@@ -461,7 +471,8 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
    body font. Nothing on the page uses the title attribute: the browser's grey box can't be styled. */
 .tip { position: fixed; left: 0; top: 0; z-index: 60; box-sizing: border-box; width: max-content; max-width: min(280px, calc(100vw - 12px));
   padding: 6px 9px; font: 12px/1.4 var(--body); color: #fff4dc; background: #1b120a; box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);
-  white-space: normal; text-align: center; text-shadow: none; letter-spacing: 0; pointer-events: none; }
+  white-space: normal; overflow-wrap: anywhere; text-align: center; text-shadow: none; letter-spacing: 0;
+  max-height: calc(100vh - 12px); overflow: auto; cursor: default; }   /* takes the pointer: it stays open while the pointer is on it */
 .tip[hidden] { display: none; }
 /* Touch screens have no tooltips on buttons: what BACK's tooltip says is a line under it instead. */
 .touch-note { display: none; margin: 8px 0 0; font: 12px/1.4 var(--body); color: #c9c2b3; text-align: center; }
@@ -570,3 +581,68 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
   .tools .logopts .btn { padding: 9px 10px; }
   .logbar { gap: 8px 14px; } .logopts { gap: 6px; }
 }
+
+/* ---------- the world map (map.js; design: layout A) ----------
+   A bar across the top (Layers, the dimensions, zoom, DONE), the layer menu beside the map on a
+   wide screen and as a sheet from the bottom on a phone, and the map itself: a canvas. The
+   Layers button looks pressed while its menu is open, like the chosen dimension. */
+.map-screen { background: var(--sky-top, #0d1020); }
+.mm { display: flex; flex-direction: column; width: 100%; height: 100%; background: #0d1020; position: relative; overflow: hidden; font: 12px/1.4 var(--body); color: var(--light); }
+.mm-body { flex: 1; min-height: 0; min-width: 0; display: flex; position: relative; }
+.mm-map { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.mm-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; cursor: crosshair; }
+.mm-map canvas:focus-visible { outline: 3px solid #fff3b0; outline-offset: -3px; }
+.mm-coords, .mm-stamp { position: absolute; margin: 0; font: 8px/1.5 var(--pix); color: #fff; background: rgba(0,0,0,.72); padding: 5px 7px; pointer-events: none; max-width: calc(100% - 16px); }
+.mm-coords { left: 8px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 2px 12px; } .mm-coords span { color: var(--light-soft); }
+.mm-stamp { left: 8px; bottom: 36px; color: var(--light-soft); }
+.mm-empty { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); margin: 0; width: max-content; max-width: calc(100% - 32px); padding: 12px 14px; text-align: center; font: 13px/1.5 var(--body); color: var(--light); background: rgba(0,0,0,.72); }
+/* The distance sign: a plank sign; the lines under the title are carved into the same sign in the pixel face. */
+.mm-measure { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 128px); display: grid; gap: 2px; text-align: center; pointer-events: none;
+  color: var(--ink); background: #c0905a var(--tex-planks) 0 0 / 48px 48px repeat; image-rendering: pixelated; box-shadow: inset 0 0 0 2px #43280f, 0 4px 0 rgba(0,0,0,.35); padding: 8px 12px; }
+.mm-measure b { font: 10px/1.5 var(--pix); color: #fff4dc; text-shadow: 2px 2px 0 #2b1a0c; }
+.mm-measure span { font: 7px/1.8 var(--pix); color: #ffe9c4; text-shadow: 1px 1px 0 #2b1a0c; background: rgba(43,26,12,.58); padding: 1px 6px 0; overflow-wrap: anywhere; }
+.mm-measure span:empty { display: none; }
+.mm-bar { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 6px 8px; background: #000; }
+.mm-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+.mm-dims, .mm-zoom { display: flex; gap: 4px; }
+.mm-bar .mm-zoom { margin-left: auto; }
+.btn.mm-btn { font-size: 8px; padding: 9px 10px; min-height: 32px; }
+.mm-zoom .btn.mm-btn { min-width: 32px; padding: 9px 0; font-size: 10px; }
+.mm-menubtn { display: flex; align-items: center; gap: 6px; }
+.mm-menubtn i { font-style: normal; color: var(--pick); background: #000; padding: 3px 4px; margin: -3px -2px -3px 0; text-shadow: none; }
+.btn.mm-menubtn[aria-expanded="true"] { color: var(--pick); box-shadow: inset 0 0 0 2px var(--pick), inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
+.mm-panel { width: 236px; flex: none; overflow: auto; display: none; } .mm.menu-open .mm-panel { display: block; }
+.mm-panel-in { box-sizing: border-box; padding: 10px; display: grid; gap: 4px; background: rgba(0,0,0,.35); min-height: 100%; align-content: start; }
+.mm-ph { font: 9px/1 var(--pix); color: #fff; text-shadow: 2px 2px 0 #000; margin: 0 0 4px; }
+.mm-fromrow { display: grid; gap: 4px; } .mm-from span { font: 7px/1.4 var(--pix); color: var(--light-soft); }
+.mm-fromrow select.inp { font-size: 12px; padding: 6px 8px; }
+#mmGroups { display: grid; gap: 4px; }
+.mm-gh { display: grid; grid-template-columns: 8px 1fr auto; gap: 6px; align-items: center; width: 100%; margin: 6px 0 0; padding: 7px 6px; border: 0; cursor: pointer; text-align: left; background: rgba(0,0,0,.62); font: 7px/1.5 var(--pix); color: #ffd36b; }
+.mm-gh:hover, .mm-row:hover { box-shadow: inset 0 0 0 2px #9a9a9a; }
+.mm-gh:focus-visible, .mm-row:focus-visible { outline: 3px solid #fff3b0; outline-offset: 1px; }
+.mm-gn { color: var(--light-soft); } .mm-tw { color: #fff; }
+.mm-rows { display: grid; gap: 4px; }
+.mm-gh.spoil { color: #cdb4ff; }
+.mm-note { font: 11px/1.45 var(--body); color: var(--light-soft); margin: 2px; max-width: none; }
+.mm-note.spoil { color: #e7dcff; background: rgba(62,42,96,.6); padding: 6px 8px; margin: 0; }
+.mm-legend { display: grid; grid-template-columns: 16px 1fr; gap: 8px; align-items: center; margin: 2px 6px 0; font: 11px/1.4 var(--body); color: var(--light-soft); max-width: none; }
+.mm-legend canvas { width: 16px; height: 16px; image-rendering: pixelated; box-shadow: 0 0 0 1px #777; }
+.mm-row { display: grid; grid-template-columns: 10px 22px 1fr auto; gap: 8px; align-items: center; width: 100%; text-align: left; padding: 4px 6px; border: 0; cursor: pointer; color: var(--light); background: rgba(0,0,0,.45); font: 12px/1.3 var(--body); }
+.mm-row canvas { width: 22px; height: 22px; image-rendering: pixelated; }
+.mm-box { width: 10px; height: 10px; background: #000; box-shadow: inset 0 0 0 2px #9a9a9a; }
+.mm-row[aria-checked="true"] .mm-box { background: var(--pick); box-shadow: inset 0 0 0 2px var(--pick), inset 0 0 0 4px #000; }
+.mm-row[aria-checked="false"] { color: #a69d88; } .mm-row[aria-checked="false"] canvas { opacity: .4; }
+.mm-rl small { display: block; font-size: 10px; color: var(--light-soft); }
+.mm-rn { font: 7px/1 var(--pix); color: var(--light-soft); }
+.mm-key { font: 11px/1.45 var(--body); color: var(--light-soft); margin: 8px 0 0; max-width: none; }
+/* Phone: the menu is a sheet from the bottom; the map keeps the whole screen behind it. */
+.mm.is-phone .mm-panel { display: block; position: absolute; left: 0; right: 0; bottom: 0; width: auto; max-height: 74%; z-index: 3; transform: translateY(101%); visibility: hidden; transition: transform .18s steps(4), visibility 0s .18s; }
+.mm.is-phone.menu-open .mm-panel { transform: none; visibility: visible; transition: transform .18s steps(4); box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #4b3a2c, 0 -6px 0 rgba(0,0,0,.45); }
+.mm.is-phone .mm-stamp { bottom: 34px; font-size: 7px; } .mm.is-phone .mm-coords { font-size: 7px; }
+.mm.is-phone .mm-measure { left: 8px; transform: none; text-align: left; max-width: calc(100% - 16px); padding: 6px 8px; } .mm.is-phone .mm-measure b { font-size: 8px; }
+/* Phone: the dimensions float over the map's top left corner, so the bar stays one row. */
+.mm.is-phone .mm-dims { position: absolute; top: 60px; left: 8px; z-index: 2; }
+.mm.is-phone .mm-measure { top: 56px; }
+.mm.is-phone .mm-row, .mm.is-phone .mm-gh { min-height: 40px; }
+.mm.is-phone .btn.mm-btn { min-height: 40px; } .mm.is-phone .mm-zoom .btn.mm-btn { min-width: 40px; }
+@media (prefers-reduced-motion: reduce) { .mm.is-phone .mm-panel, .mm.is-phone.menu-open .mm-panel { transition: none; } }
