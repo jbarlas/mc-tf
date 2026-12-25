@@ -76,15 +76,31 @@
   /* A seed as the game reads the box: blank means "pick one for me" (null here); a whole number
      that fits in 64 bits is that number; anything else is hashed the way Java hashes a string. */
   function parseSeed(text) {
-    text = String(text == null ? "" : text).trim();
+    // Java's String.trim(): everything up to and including a space, and nothing else (a no-break space stays)
+    text = String(text == null ? "" : text).replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
     if (!text) return null;
-    if (/^[+-]?[0-9]{1,19}$/.test(text)) {
-      const n = BigInt(text);
-      if (n >= -(1n << 63n) && n < (1n << 63n)) return n;
+    // Java's Long.parseLong(): a sign, then digits of any script (never a surrogate pair), any number of leading zeros
+    if (/^[+-]?\p{Nd}+$/u.test(text) && !/[\ud800-\udfff]/.test(text)) {
+      const signed = text[0] === "+" || text[0] === "-";
+      let digits = "";
+      for (let i = signed ? 1 : 0; i < text.length; i++) digits += digitValue(text.charCodeAt(i));
+      digits = digits.replace(/^0+(?=.)/, "");
+      if (digits.length <= 19) {
+        const n = text[0] === "-" ? -BigInt(digits) : BigInt(digits);
+        if (n >= -(1n << 63n) && n < (1n << 63n)) return n;
+      }
     }
     let h = 0;
     for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
     return BigInt(h);
+  }
+
+  /* The value of a decimal digit in any script: such digits sit in runs of ten, zero first. */
+  function digitValue(code) {
+    if (code >= 48 && code <= 57) return code - 48;
+    let k = 0;
+    while (k < 9 && /\p{Nd}/u.test(String.fromCharCode(code - k - 1))) k++;
+    return k;
   }
 
   function versionCode(id) {

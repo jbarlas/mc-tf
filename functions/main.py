@@ -2809,6 +2809,11 @@ def _page(request):
         return PRIVACY_HTML, 200, dict(PRIVACY_HEADERS)
     if get and path == "/seed":      # public: the same for everyone, no key, and it asks the server nothing
         return SEED_HTML, 200, dict(SEED_HEADERS)
+    if get and request.path.startswith("/seed/"):
+        # A seed put in the path, as people will try. Send the browser to the one page with the seed after
+        # the "#", which browsers never send: the page reads it there. Nothing is looked up or kept here.
+        typed = request.path[len("/seed/"):].rstrip("/")
+        return "", 302, {**SEED_HEADERS, "Location": "/seed#seed=" + quote(typed, safe="") if 0 < len(typed) <= 64 else "/seed"}
     if get and path in STATIC:
         body, ctype = STATIC[path]
         # Public, token-free assets. Asked for by its current content hash (which is how the page

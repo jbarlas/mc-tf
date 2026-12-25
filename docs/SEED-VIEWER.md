@@ -13,6 +13,15 @@ too, once that screen exists).
 - **It never sees the server's seed.** The page is a fixed file, the same for every visitor, and it
   calls no API. There is no seed endpoint. A seed typed into the box stays in the tab: it is not
   stored, not put in the address and not sent to the server.
+- **A seed can be shared in a link, after the `#`.** `/seed#seed=<seed>&v=<version>` opens the
+  viewer on that seed. Browsers never send the part after `#` to a server, so the server and its
+  request log do not see it. The screen reads it once and takes it out of the address again; the
+  **Copy link** button makes such a link. This was chosen over keeping the seed in the tab's
+  storage because a link can be passed on and storage cannot, and it keeps "nothing stored" true.
+- **`/seed/<seed>` works too, with one caveat.** People will type a seed into the path. The server
+  answers with a redirect to `/seed#seed=<seed>` and keeps nothing, but a path is part of the
+  request, so that one request (and the platform's request log) does contain what was typed. Links
+  made by the screen never use this form.
 - **It is public**, like the title page and the privacy note: no key is needed to open it, because
   nothing about this server's world is involved.
 - **It shows vanilla rules only.** Mods and datapacks that change world generation are not
@@ -75,6 +84,10 @@ await map.slime({ seed, version, cx, cz, w, h });                               
 await map.biomeTable({ version });                                                     // [{ id, key, name, color }]
 ```
 
+A question dropped by `map.cancel()` rejects with `error.cancelled === true`. Pass
+`{ ticket: anyObject }` as the second argument and `ticket.cancelled` is already `true` when
+`cancel()` returns, so a screen can forget what will never be answered and ask again at once.
+
 `seed` is a BigInt (`SeedEngine.parseSeed(text)` turns typed text into one). Every call names its
 seed and version, so nothing depends on call order. The engine takes whatever seed it is handed:
 where that seed comes from is the calling screen's business, and the seed viewer only ever hands
@@ -95,4 +108,10 @@ the title page included, keeps the policy it had. Nothing else was loosened: no 
   rules worked out again in Python; refused arguments; checksums and pins; the page's headers; and
   that no script on the screen can call an API or store anything.
 - `tests/browser/seed.mjs` (headless Chrome, `tests/browser/seed_server.py` running): the screen
-  end to end under the real content policy, including that typing seeds makes no request.
+  end to end under the real content policy, including that typing seeds makes no request, that a
+  slow device changing the view in a hurry still ends with a complete map, keyboard-only measuring,
+  links, the phone layout, and the title page's corner link at four widths.
+
+The same test server is the local preview: `python3 tests/browser/seed_server.py 8801` (add
+`running` for a running server), then <http://localhost:8801/seed>. It holds no secret and no real
+data, and listens on this machine only.

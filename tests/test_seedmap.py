@@ -147,6 +147,17 @@ class Engine(unittest.TestCase):
         for (text, want), seed in zip(numbers.items(), got[len(words):]):
             self.assertEqual(seed, str(want), text)
         self.assertEqual(got[-3:], [None, None, None])          # an empty box is no seed at all
+        # the edges of Java's own rules: trim() takes only what is at or below a space, and parseLong()
+        # takes digits of any script and any number of leading zeros
+        exact = {"0000000000000000000012": 12, "-000000000000000000000000000007": -7, "\u0663": 3, "\uff19\uff10": 90,
+                 "-\u0967\u0968": -12, "\x015\x01": 5, "\x00\x1f 8 \x1f": 8, "\u00a05": java_hash("\u00a05"), "5\u3000": java_hash("5\u3000"),
+                 "\ufeff5": java_hash("\ufeff5"), "\U0001D7D9": java_hash("\U0001D7D9"), "1\x012": java_hash("1\x012"),
+                 "\uff19" * 19: java_hash("\uff19" * 19), "9" * 400000: java_hash("9" * 400000), "\x01": None, "0": 0}
+        got = node(r"""
+            return JSON.parse(process.argv[2]).map((t) => { const s = E.parseSeed(t); return s === null ? null : String(s); });
+        """, json.dumps(list(exact)))
+        for (text, want), seed in zip(exact.items(), got):
+            self.assertEqual(seed, None if want is None else str(want), repr(text[:24]))
         self.assertEqual(java_hash("friendly-llama"), 601361555)
 
     def test_strongholds_start_with_three_in_the_first_ring(self):
@@ -328,6 +339,22 @@ class Page(unittest.TestCase):
     def get(self, path="/seed", **kw):
         return self.main.page(FakeRequest("GET", path, **kw))
 
+    def test_a_seed_in_the_path_is_sent_on_to_the_page_after_the_hash(self):
+        """/seed/<seed> is what people try. The answer is the one page, with the seed moved to where no server sees it."""
+        for typed, where in (("-3758564597907581668", "/seed#seed=-3758564597907581668"), ("friendly-llama/", "/seed#seed=friendly-llama"),
+                             ("a b&v=x#y", "/seed#seed=a%20b%26v%3Dx%23y"), ("x\r\nSet-Cookie: a=b", "/seed#seed=x%0D%0ASet-Cookie%3A%20a%3Db"),
+                             ("//evil.example/", "/seed#seed=%2F%2Fevil.example"), ("\u65e5\u672c", "/seed#seed=%E6%97%A5%E6%9C%AC"),
+                             ("9" * 64, "/seed#seed=" + "9" * 64), ("9" * 65, "/seed")):
+            body, code, headers = self.get("/seed/" + typed)
+            self.assertEqual((code, body, headers["Location"]), (302, "", where), typed)
+            self.assertEqual((headers["Cache-Control"], headers["X-Robots-Tag"]), ("private, no-store", "noindex"))
+            self.assertNotIn("Set-Cookie", headers)
+        same = self.get("/seed/123", key="friend-token", gtoken="anything", cookies={"x": "y"})
+        self.assertEqual(same, self.get("/seed/123"))                              # the same for everyone
+        self.assertEqual(self.main.page(FakeRequest("POST", "/seed/123"))[1], 404)  # nothing to post to
+        self.assertEqual(self.get("/seeds")[1], 404)
+        self.assertEqual(self.get("/seed/")[1], 200)
+
     def test_public_static_and_the_same_for_everyone(self):
         body, code, headers = self.get()
         self.assertEqual((code, headers["Content-Type"]), (200, "text/html; charset=utf-8"))
@@ -391,7 +418,11 @@ class Page(unittest.TestCase):
         self.assertIn('<meta name="referrer" content="no-referrer">', html)
         self.assertIn('<a class="btn sm" id="backLink" href="/">Back</a>', html)
         self.assertIn('<input class="inp" id="seedIn" maxlength="32" autocomplete="off"', html)
-        self.assertIn("It is not your server's world.", html)
+        self.assertIn("Not your server's world.", html)
+        # the small print sits at the foot of the menu, after the layers, with the detail folded away
+        self.assertLess(html.index('id="groups"'), html.index('<div class="mm-foot">'))
+        self.assertRegex(html, r'(?s)<details class="mm-about">\s*<summary>Predicted from this seed by vanilla rules\. Not your server\'s world\..*?</summary>\s*<p>Slime chunks are exact')
+        self.assertNotIn("<details open", html)
         self.assertIn("Mods that change world generation are not modelled.", html)
         self.assertIn('<p class="mm-stamp" id="stamp">Seed viewer · not your world</p>', html)
 
@@ -401,9 +432,16 @@ class Page(unittest.TestCase):
         for name in OURS:
             js = read(*name.split("/"))
             for banned in ("/api/", "X-Key", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "localStorage", "sessionStorage",
-                           "indexedDB", "document.cookie", "location.hash", "location.search", "history.", "http://", "https://",
+                           "indexedDB", "document.cookie", "location.search", "location.assign", "location.replace", "pushState", "http://", "https://",
                            "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "import("):
                 self.assertNotIn(banned, js, (name, banned))
+        # The address: only the screen reads it, only the part after "#" (which no server is ever sent),
+        # and the one thing it writes back is the bare path, to take a seed that came in a link out again.
+        for name in OURS:
+            js = read(*name.split("/"))
+            here = name == "seed.js"
+            self.assertEqual((name, js.count("location.hash"), js.count("history.")), (name, 1 if here else 0, 1 if here else 0))
+        self.assertIn('window.history.replaceState(null, "", window.location.pathname)', read("seed.js"))
         # one fetch in the whole screen: the worker loading the engine's own file, from this origin only
         self.assertEqual({n: read(*n.split("/")).count("fetch(") for n in OURS},
                          {"seed.js": 0, "seedmap/engine.js": 0, "seedmap/client.js": 0, "seedmap/worker.js": 1})

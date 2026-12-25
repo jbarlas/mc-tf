@@ -12,6 +12,7 @@
   const $ = function (id) { return document.getElementById(id); };
   const E = window.SeedEngine, root = $("seedView"), cv = $("map"), g = cv.getContext("2d");
   const PHONE = window.matchMedia("(max-width: 640px)");
+  const CLICK = window.matchMedia("(pointer: coarse)").matches ? "Tap" : "Click";
 
   // ---------- what can be shown ----------
   const DIMS = ["over", "nether", "end"];
@@ -76,10 +77,12 @@
   let map = null, world = 0;         // world: goes up whenever the seed or version changes
   let palette = null;                // biome id -> [r, g, b] for this version
   let names = null;                  // biome id -> name
-  const tiles = new Map();           // "dim|scale|tx|tz" -> { ids, canvas, used } or { wait: true }
-  const areas = new Map();           // "dim|tx|tz" -> { kind: Int32Array or "wait" }
-  const slimes = new Map();          // "tx|tz" -> Uint8Array or "wait"
-  let holds = { xz: new Int32Array(0), asked: 0 };
+  // What has been asked for and not answered yet is a ticket, { wait: true }, standing where the
+  // answer will go. The engine's client marks a ticket cancelled when it drops the question.
+  const tiles = new Map();           // "dim|scale|tx|tz" -> { ids, canvas, used } or a ticket
+  const areas = new Map();           // "dim|tx|tz" -> { kind: Int32Array or a ticket }
+  const slimes = new Map();          // "tx|tz" -> Uint8Array or a ticket
+  let holds = { xz: new Int32Array(0), asked: 0, ticket: null };
   let tick = 0, frame = 0, planning = 0, shownMarks = [];
 
   function fmt(n) { return Math.round(n).toLocaleString("en-US"); }
@@ -130,10 +133,20 @@
   }
 
   // ---------- the engine: asking, and keeping what came back ----------
-  function ask(kind, args, priority) {
+  function ask(kind, args, priority, ticket) {
     const w = world;
     args.seed = S.seed; args.version = S.version;
-    return map[kind](args, { priority: priority }).then(function (r) { if (w !== world) throw { cancelled: true }; return r; });
+    return map[kind](args, { priority: priority, ticket: ticket }).then(function (r) { if (w !== world) throw { cancelled: true }; return r; });
+  }
+  /* Drop every question still in the queue, and with it every ticket that will now never be
+     answered, so the next plan asks again. (Leaving them would leave holes in the map: the view
+     that wanted them is gone, and nothing else would notice they never came.) */
+  function dropWaiting() {
+    map.cancel();
+    tiles.forEach(function (t, key) { if (t.wait && t.cancelled) tiles.delete(key); });
+    areas.forEach(function (have) { Object.keys(have).forEach(function (k) { if (have[k] && have[k].wait && have[k].cancelled) delete have[k]; }); });
+    slimes.forEach(function (t, key) { if (t.wait && t.cancelled) slimes.delete(key); });
+    if (holds.ticket && holds.ticket.cancelled) { holds.ticket = null; holds.asked = holds.xz.length / 2; }
   }
   function quiet(err) { if (!(err && err.cancelled)) { S.engine = "failed"; invalidate(); } }
 
@@ -162,12 +175,13 @@
     if (have) { have.used = tick; return; }
     const lim = Math.floor(E.MAX_COORD / scale) - 1;
     if (tx * TILE - 1 < -lim || tz * TILE - 1 < -lim || (tx + 1) * TILE > lim || (tz + 1) * TILE > lim) return;
-    tiles.set(key, { wait: true, used: tick });
-    ask("biomes", { dim: S.dim, scale: scale, x: tx * TILE - 1, z: tz * TILE - 1, w: TILE + 1, h: TILE + 1 }, priority).then(function (ids) {
+    const ticket = { wait: true, used: tick };
+    tiles.set(key, ticket);
+    ask("biomes", { dim: S.dim, scale: scale, x: tx * TILE - 1, z: tz * TILE - 1, w: TILE + 1, h: TILE + 1 }, priority, ticket).then(function (ids) {
       tiles.set(key, { ids: ids, canvas: paint(ids), used: tick });
       trim(tiles, MAX_TILES, tick);
       invalidate();
-    }, function (err) { if (tiles.get(key) && tiles.get(key).wait) tiles.delete(key); quiet(err); });
+    }, function (err) { if (tiles.get(key) === ticket) tiles.delete(key); quiet(err); });
   }
   function wantArea(tx, tz, kinds) {
     const key = S.dim + "|" + tx + "|" + tz;
@@ -179,32 +193,35 @@
     const x0 = Math.max(-E.MAX_COORD, tx * STRUCT), z0 = Math.max(-E.MAX_COORD, tz * STRUCT);
     const x1 = Math.min(E.MAX_COORD, tx * STRUCT + STRUCT - 1), z1 = Math.min(E.MAX_COORD, tz * STRUCT + STRUCT - 1);
     if (x0 > x1 || z0 > z1) return;
-    missing.forEach(function (k) { have[k] = "wait"; });
-    ask("structures", { kinds: missing, x0: x0, z0: z0, x1: x1, z1: z1 }, 2).then(function (found) {
+    const ticket = { wait: true };
+    missing.forEach(function (k) { have[k] = ticket; });
+    ask("structures", { kinds: missing, x0: x0, z0: z0, x1: x1, z1: z1 }, 2, ticket).then(function (found) {
       missing.forEach(function (k) { have[k] = found[k] || new Int32Array(0); });
       trim(areas, MAX_AREAS, tick);
       invalidate();
-    }, function (err) { missing.forEach(function (k) { if (have[k] === "wait") delete have[k]; }); quiet(err); });
+    }, function (err) { missing.forEach(function (k) { if (have[k] === ticket) delete have[k]; }); quiet(err); });
   }
   function wantSlime(tx, tz) {
     const key = tx + "|" + tz;
     if (slimes.has(key)) return;
-    slimes.set(key, "wait");
-    ask("slime", { cx: tx * SLIME, cz: tz * SLIME, w: SLIME, h: SLIME }, 2).then(function (bits) {
-      if (slimes.size > 300) slimes.clear();
+    const ticket = { wait: true };
+    slimes.set(key, ticket);
+    ask("slime", { cx: tx * SLIME, cz: tz * SLIME, w: SLIME, h: SLIME }, 2, ticket).then(function (bits) {
+      if (slimes.size > 300) slimes.forEach(function (t, k) { if (!t.wait) slimes.delete(k); });
       slimes.set(key, bits); invalidate();
-    }, function (err) { if (slimes.get(key) === "wait") slimes.delete(key); quiet(err); });
+    }, function (err) { if (slimes.get(key) === ticket) slimes.delete(key); quiet(err); });
   }
   function wantStrongholds(reach) {
     let need = 128;
     for (let i = 0; i < RINGS.length; i++) if (reach <= RINGS[i][0]) { need = RINGS[i][1]; break; }
     if (holds.asked >= need) return;
-    const before = holds;
-    holds.asked = need;
-    ask("strongholds", { count: need }, 3).then(function (xz) {
+    const before = holds, ticket = { wait: true };
+    holds.asked = need; holds.ticket = ticket;
+    ask("strongholds", { count: need }, 3, ticket).then(function (xz) {
       if (holds === before && xz.length >= holds.xz.length) holds.xz = xz;
+      if (holds.ticket === ticket) holds.ticket = null;
       invalidate();
-    }, function (err) { if (holds === before) holds.asked = holds.xz.length / 2; quiet(err); });
+    }, function (err) { if (holds.ticket === ticket) { holds.ticket = null; holds.asked = holds.xz.length / 2; } quiet(err); });
   }
 
   /* Work out what the view needs and ask for whatever is missing. Everything still waiting from
@@ -212,7 +229,7 @@
   function plan() {
     planning = 0;
     if (S.engine !== "ready" || S.seed === null || !palette || !S.W) return;
-    map.cancel();
+    dropWaiting();
     tick++;
     const a = toWorld(0, 0), b = toWorld(S.W, S.H);
     if (shown("biomes")) {
@@ -244,7 +261,7 @@
   function newWorld() {
     world++;
     if (map) map.cancel();
-    tiles.clear(); areas.clear(); slimes.clear(); holds = { xz: new Int32Array(0), asked: 0 };
+    tiles.clear(); areas.clear(); slimes.clear(); holds = { xz: new Int32Array(0), asked: 0, ticket: null };
     S.target = null;
     S.seed = E.parseSeed(S.text);
     const asNumber = S.seed !== null && String(S.seed) !== S.text.trim();
@@ -270,7 +287,7 @@
       kindsOf(l).forEach(function (k) {
         for (let tz = Math.floor(a[1] / STRUCT); tz <= Math.floor(b[1] / STRUCT); tz++) for (let tx = Math.floor(a[0] / STRUCT); tx <= Math.floor(b[0] / STRUCT); tx++) {
           const have = areas.get(S.dim + "|" + tx + "|" + tz), xz = have && have[k];
-          if (!xz || xz === "wait") continue;
+          if (!xz || xz.wait) continue;
           for (let i = 0; i < xz.length; i += 2) {
             if (xz[i] < a[0] || xz[i] > b[0] || xz[i + 1] < a[1] || xz[i + 1] > b[1]) continue;
             out.push({ layer: l.id, x: xz[i], z: xz[i + 1], name: E.KINDS[k].name, id: k + xz[i] + "_" + xz[i + 1] });
@@ -332,7 +349,7 @@
     if (live && shown("slime") && s >= 1) {
       for (let cz = Math.floor(w0[1] / 16); cz <= Math.floor(w1[1] / 16); cz++) for (let cx = Math.floor(w0[0] / 16); cx <= Math.floor(w1[0] / 16); cx++) {
         const tx = Math.floor(cx / SLIME), tz = Math.floor(cz / SLIME), bits = slimes.get(tx + "|" + tz);
-        if (!bits || bits === "wait" || !bits[(cz - tz * SLIME) * SLIME + (cx - tx * SLIME)]) continue;
+        if (!bits || bits.wait || !bits[(cz - tz * SLIME) * SLIME + (cx - tx * SLIME)]) continue;
         const p = toScreen(cx * 16, cz * 16);
         g.fillStyle = "rgba(139,224,90,.38)"; g.fillRect(p[0], p[1], 16 * s, 16 * s);
         g.strokeStyle = "rgba(139,224,90,.9)"; g.lineWidth = 1; g.strokeRect(p[0] + 0.5, p[1] + 0.5, 16 * s - 1, 16 * s - 1);
@@ -373,8 +390,13 @@
       if (tp && tp.id === m.id) { g.strokeStyle = "#ffffa0"; g.lineWidth = 2; const q = px * 7 / 2 + px * 2 + 3; g.strokeRect(p[0] - q, p[1] - q, q * 2, q * 2); }
     });
 
+    if (S.keys) {     // moved by keyboard: mark the middle, which is what Enter measures to
+      g.fillStyle = "#000"; g.fillRect(W / 2 - 8, H / 2 - 2, 16, 4); g.fillRect(W / 2 - 2, H / 2 - 8, 4, 16);
+      g.fillStyle = "#ffffa0"; g.fillRect(W / 2 - 7, H / 2 - 1, 14, 2); g.fillRect(W / 2 - 1, H / 2 - 7, 2, 14);
+    }
+
     // ----- the words around the map -----
-    const at = S.hover || S.point || { x: Math.round(S.cx), z: Math.round(S.cz) };
+    const at = S.hover || (S.keys ? null : S.point) || { x: Math.round(S.cx), z: Math.round(S.cz) };
     const coords = $("coords"); coords.textContent = "";
     coords.appendChild(el("b", "", "X " + Math.round(at.x) + " · Z " + Math.round(at.z)));
     const biome = live ? biomeAt(at.x, at.z) : "";
@@ -386,6 +408,7 @@
     const ms = $("measure"), lines = [];
     if (S.engine === "failed") lines.push(["span", "The map engine could not start in this browser."]);
     else if (S.engine === "loading") lines.push(["span", "Loading the map engine..."]);
+    else if (S.flash) lines.push(["span", S.flash]);
     else if (S.seed === null) lines.push(["span", "Type a seed to see its map."]);
     else if (o && tp) {
       const d = Math.hypot(tp.x - o.x, tp.z - o.z);
@@ -395,7 +418,7 @@
       else if (S.dim === "nether") lines.push(["span", fmt(d * 8) + " blocks in the Overworld"]);
     }
     else if (shown("slime") && s < 1) lines.push(["span", "Zoom in to see slime chunks."]);
-    else lines.push(["span", o ? "Click a marker or the map to measure." : "Click the map to pick a starting point."]);
+    else lines.push(["span", o ? CLICK + " a marker or the map to measure." : CLICK + " the map to pick a starting point."]);
     const sig = JSON.stringify(lines);
     if (ms.dataset.sig !== sig) {           // only when the words change, so a screen reader is not told the same thing twice
       ms.dataset.sig = sig; ms.textContent = "";
@@ -424,7 +447,7 @@
       const items = ls.filter(function (l) { return l.group === grp[0]; }); if (!items.length) return;
       const open = S.open[grp[0]], nOn = items.filter(function (l) { return S.on.has(l.id); }).length;
       const gh = el("button", "mm-gh " + grp[0]); gh.type = "button"; gh.dataset.group = grp[0]; gh.setAttribute("aria-expanded", open ? "true" : "false");
-      gh.appendChild(el("span", "mm-tw", open ? "v" : ">")); gh.appendChild(el("span", "", grp[1])); gh.appendChild(el("span", "mm-gn", open ? "" : nOn + " on"));
+      gh.appendChild(el("span", "mm-tw", open ? "v" : ">")).setAttribute("aria-hidden", "true"); gh.appendChild(el("span", "", grp[1])); gh.appendChild(el("span", "mm-gn", open ? "" : nOn + " on"));
       box.appendChild(gh);
       if (!open) return;
       items.forEach(function (l) {
@@ -463,8 +486,57 @@
     buildGroups(); syncChrome(); replan();
   }
 
+  // ---------- measuring: a click, a tap, or the keyboard ----------
+  function pickAt(px, py) {
+    let best = null, bd = 16;
+    shownMarks.forEach(function (m) { const q = toScreen(m.x, m.z), dd = Math.hypot(q[0] - px, q[1] - py); if (dd < bd) { bd = dd; best = m; } });
+    if (best) S.target = best;
+    else { const w = toWorld(px, py); S.point = { x: Math.round(w[0]), z: Math.round(w[1]) }; if (S.origin !== "point") S.target = null; }
+    invalidate();
+  }
+  /* The markers in view, nearest the middle first; each press of M measures to the next one. */
+  function stepMarker(dir) {
+    const list = shownMarks.map(function (m) { const q = toScreen(m.x, m.z); return { m: m, x: q[0], y: q[1], d: Math.hypot(q[0] - S.W / 2, q[1] - S.H / 2) }; })
+      .filter(function (e) { return e.x >= 0 && e.y >= 0 && e.x <= S.W && e.y <= S.H; })
+      .sort(function (a, b) { return a.d - b.d || (a.m.id < b.m.id ? -1 : 1); });
+    if (!list.length) { flash("No markers in view."); return; }
+    let i = -1;
+    if (S.target) list.forEach(function (e, n) { if (e.m.id === S.target.id) i = n; });
+    S.target = list[(i + dir + list.length + (i < 0 && dir < 0 ? 1 : 0)) % list.length].m;
+    invalidate();
+  }
+  let flashTimer = 0;
+  function flash(words) { clearTimeout(flashTimer); S.flash = words; flashTimer = setTimeout(function () { S.flash = ""; invalidate(); }, 2600); invalidate(); }
+
+  /* A seed can arrive in the address, after the "#" (browsers never send that part to a server):
+     /seed#seed=<seed>&v=<version>. It is read once, put in the box, and taken out of the address
+     again, so the address never shows a seed that is no longer the one on screen. */
+  function readLink() {
+    const hash = window.location.hash;
+    if (!hash || hash.length < 2) return false;
+    let seed = null, version = null;
+    hash.slice(1).split("&").forEach(function (part) {
+      const i = part.indexOf("="), key = i < 0 ? part : part.slice(0, i);
+      let value = "";
+      try { value = decodeURIComponent(i < 0 ? "" : part.slice(i + 1)); } catch (_) { return; }
+      if (key === "seed") seed = value.slice(0, 32); else if (key === "v") version = value;
+    });
+    try { window.history.replaceState(null, "", window.location.pathname); } catch (_) { /* the address just keeps it */ }
+    if (version !== null && E.VERSIONS.some(function (x) { return x.id === version; })) { S.version = version; $("verSel").value = version; }
+    if (seed !== null) { S.text = seed; $("seedIn").value = seed; }
+    return seed !== null || version !== null;
+  }
+  function copyLink() {
+    if (S.seed === null) { flash("Type a seed first."); return; }
+    const link = window.location.origin + "/seed#seed=" + encodeURIComponent(S.text) + "&v=" + encodeURIComponent(S.version);
+    const failed = function () { flash("This browser would not copy the link."); };
+    try { navigator.clipboard.writeText(link).then(function () { flash("Link to this seed copied."); }, failed); } catch (_) { failed(); }
+  }
+
   function bind() {
     let seedTimer = 0;
+    $("copyLink").addEventListener("click", copyLink);
+    window.addEventListener("hashchange", function () { if (readLink()) newWorld(); });
     $("seedIn").addEventListener("input", function () {
       clearTimeout(seedTimer);
       const text = $("seedIn").value;
@@ -495,7 +567,7 @@
     const down = new Map(); let drag = null, pinch = null;
     function pos(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
     cv.addEventListener("pointerdown", function (e) {
-      const p = pos(e); down.set(e.pointerId, p);
+      const p = pos(e); down.set(e.pointerId, p); S.keys = false;
       try { cv.setPointerCapture(e.pointerId); } catch (_) { /* a pointer that is already gone */ }
       if (down.size === 1) drag = { x: p[0], y: p[1], cx: S.cx, cz: S.cz, moved: false };
       else if (down.size === 2) { const q = Array.from(down.values()); pinch = { d: Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) || 1, s: S.s }; if (drag) drag.moved = true; }
@@ -510,7 +582,7 @@
         const dx = p[0] - drag.x, dy = p[1] - drag.y;
         if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
         if (drag.moved) { moveTo(drag.cx - dx / S.s, drag.cz - dy / S.s); replan(); }
-      } else if (e.pointerType === "mouse") { const w = toWorld(p[0], p[1]); S.hover = { x: Math.round(w[0]), z: Math.round(w[1]) }; invalidate(); }
+      } else if (e.pointerType === "mouse") { const w = toWorld(p[0], p[1]); S.hover = { x: Math.round(w[0]), z: Math.round(w[1]) }; S.keys = false; invalidate(); }
     });
     function up(e) {
       const was = drag, pinched = !!pinch;
@@ -519,11 +591,7 @@
       if (down.size === 1) { const q = Array.from(down.values())[0]; drag = { x: q[0], y: q[1], cx: S.cx, cz: S.cz, moved: true }; return; }   // one finger left: carry on dragging
       drag = null;
       if (e.type !== "pointerup" || !was || was.moved || pinched) return;
-      const p = pos(e); let best = null, bd = 16;
-      shownMarks.forEach(function (m) { const q = toScreen(m.x, m.z), dd = Math.hypot(q[0] - p[0], q[1] - p[1]); if (dd < bd) { bd = dd; best = m; } });
-      if (best) S.target = best;
-      else { const w = toWorld(p[0], p[1]); S.point = { x: Math.round(w[0]), z: Math.round(w[1]) }; if (S.origin !== "point") S.target = null; }
-      invalidate();
+      const p = pos(e); pickAt(p[0], p[1]);
     }
     cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
     cv.addEventListener("pointerleave", function () { S.hover = null; invalidate(); });
@@ -534,9 +602,17 @@
     }, { passive: false });
     cv.addEventListener("keydown", function (e) {
       const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      S.keys = true; S.hover = null;
       if (k) { e.preventDefault(); moveTo(S.cx + k[0] * 48 / S.s, S.cz + k[1] * 48 / S.s); replan(); }
       else if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomStep(1); }
       else if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomStep(-1); }
+      else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickAt(S.W / 2, S.H / 2); }
+      else if (e.key === "m" || e.key === "M") { e.preventDefault(); stepMarker(e.shiftKey ? -1 : 1); }
+      else if (e.key === "Escape") { S.point = null; S.target = null; invalidate(); }
+      else invalidate();
+    });
+    cv.addEventListener("blur", function () { S.keys = false; invalidate();
     });
     if (window.ResizeObserver) new ResizeObserver(invalidate).observe(cv); else window.addEventListener("resize", invalidate);
   }
@@ -545,7 +621,7 @@
     stone();
     E.VERSIONS.forEach(function (v) { const o = el("option", "", v.id); o.value = v.id; $("verSel").appendChild(o); });
     $("verSel").value = S.version; $("seedIn").value = S.text; $("fromSel").value = S.origin;
-    bind(); syncChrome(); newWorld();
+    readLink(); bind(); syncChrome(); newWorld();
     try {
       map = window.SeedMap.connect({ worker: $("seedmapWorker").href, engine: $("seedmapEngine").href, wasm: $("seedmapWasm").href });
       map.ready.then(function () { S.engine = "ready"; newWorld(); }, function () { S.engine = "failed"; invalidate(); });

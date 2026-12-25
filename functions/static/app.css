@@ -203,8 +203,9 @@ body.owner .owner-only { display: grid; }
 /* The privacy note, small, just above the version (opens in a new tab, so this page keeps running). */
 .corner.privacy { left: 10px; bottom: 24px; font-size: 7px; color: #d8d2c4; text-decoration: underline; text-underline-offset: 2px; pointer-events: auto; }
 .corner.privacy:hover { color: #ffffa0; } .corner.privacy:focus-visible { outline: 3px solid #fff3b0; outline-offset: 2px; }
-/* The way to the seed viewer (/seed), until the world map's layer menu carries it: a small link over the right corner. */
-.corner.seedlink { right: 10px; bottom: 26px; font-size: 8px; color: #ffd36b; text-decoration: underline; text-underline-offset: 2px; pointer-events: auto; }
+/* The way to the seed viewer (/seed), until the world map's layer menu carries it: a small link beside Privacy, on the left, where
+   the status line (right corner, as many lines as it needs) can never run through it. Padded so a finger can hit it. */
+.corner.seedlink { left: 73px; bottom: 14px; padding: 10px 0; max-width: none; white-space: nowrap; font-size: 7px; color: #ffd36b; text-decoration: underline; text-underline-offset: 2px; pointer-events: auto; }
 .corner.seedlink:hover { color: #ffffa0; } .corner.seedlink:focus-visible { outline: 3px solid #fff3b0; outline-offset: 2px; }
 @media (max-width: 520px) { .corner { font-size: 7px; } }
 

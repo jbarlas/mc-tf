@@ -32,6 +32,7 @@
       <select class="inp" id="verSel"></select>
     </div>
     <div class="mm-zoom">
+      <button class="btn sm" id="copyLink" type="button"><span class="long">Copy link</span><span class="short">Link</span></button>
       <button class="btn sm sq" id="zoomIn" type="button" aria-label="Zoom in">+</button>
       <button class="btn sm sq" id="zoomOut" type="button" aria-label="Zoom out">-</button>
     </div>
@@ -40,15 +41,19 @@
     <aside class="mm-panel dirt" id="panel" aria-label="Layers"><div class="mm-panel-in">
       <div class="mm-ph"><b>Layers</b></div>
       <div class="mm-fromrow"><label class="mm-from" for="fromSel"><span>Measure from</span></label>
-        <select class="inp" id="fromSel"><option value="zero">X 0, Z 0</option><option value="point">A point I click</option></select></div>
+        <select class="inp" id="fromSel"><option value="zero">X 0, Z 0</option><option value="point">A point I pick</option></select></div>
       <div class="mm-groups" id="groups"></div>
-      <p class="mm-key">Everything here is a prediction for the seed you typed, by vanilla rules. It is not your server's world.</p>
-      <p class="mm-key">Slime chunks are exact and strongholds are close. Other structures are places the game would try to build one, so some will not be there. Mods that change world generation are not modelled.</p>
-      <p class="mm-key" id="seedNumber" hidden>This seed as a number: <b id="seedNumberText"></b></p>
-      <p class="mm-key">Worked out in your browser by <b>cubiomes</b> (Cubitect, <a href="/static/seedmap/LICENSE-cubiomes.txt" target="_blank" rel="noopener noreferrer">MIT licence</a>). Nothing you type here is sent anywhere.</p>
+      <div class="mm-foot">
+        <details class="mm-about">
+          <summary>Predicted from this seed by vanilla rules. Not your server's world. <i class="mm-i">i<span class="offscreen"> How accurate is it?</span></i></summary>
+          <p>Slime chunks are exact and strongholds are close. Other structures are places the game would try to build one, so some will not be there. Mods that change world generation are not modelled.</p>
+        </details>
+        <p class="mm-fine" id="seedNumber" hidden>Seed as a number: <b id="seedNumberText"></b></p>
+        <p class="mm-fine">Worked out in your browser by <b>cubiomes</b> (Cubitect, <a href="/static/seedmap/LICENSE-cubiomes.txt" target="_blank" rel="noopener noreferrer">MIT licence</a>). Nothing you type is sent anywhere.</p>
+      </div>
     </div></aside>
     <div class="mm-map">
-      <canvas id="map" tabindex="0" aria-label="Predicted map for the seed you typed. Drag or use the arrow keys to move, plus and minus to zoom, click a marker to measure to it."></canvas>
+      <canvas id="map" tabindex="0" aria-label="Predicted map for the seed you typed. Drag or use the arrow keys to move, plus and minus to zoom. Click a marker to measure to it, or press M to step through the markers in view, Enter to measure to the middle of the view, Escape to clear."></canvas>
       <div class="mm-float tl">
         <div class="mm-dims" role="group" aria-label="Dimension">
           <button class="btn sm" type="button" data-dim="over" aria-pressed="true"><span class="long">Overworld</span><span class="short">Over</span></button>

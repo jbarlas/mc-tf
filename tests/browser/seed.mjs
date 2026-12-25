@@ -174,6 +174,48 @@ async function open(opts) {
   await page.close();
 }
 
+// ---------------------------------------------------------------- a slow device, in a hurry
+// Every answer from the workers arrives 150 ms late, and the view changes many times while
+// answers are still on their way. Whatever was asked for and then dropped must be asked for again:
+// once the screen says it is idle, the map has to be complete. The proof: step away and back to
+// the same view (which asks again for anything missing) and nothing on the canvas may change.
+{
+  const page = await open({ width: 1280, height: 800 });
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const Real = window.Worker; window.Worker = function (url) { const w = new Real(url);
+    return { postMessage: (m, t) => w.postMessage(m, t), terminate: () => w.terminate(), set onmessage(f) { w.onmessage = (e) => setTimeout(() => f(e), 150); }, set onerror(f) { w.onerror = f; } }; }; })()` });
+  await page.goto(BASE + "/seed", "!!document.getElementById('seedView').dataset.engine");
+  const state = () => page.eval("(() => { const c = document.getElementById('map'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 2166136261; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619); } return (h >>> 0) + ' ' + Array.from(document.querySelectorAll('[data-count]')).map((n) => n.dataset.count + '=' + n.textContent).join(' '); })()");
+  const settle = async () => { await page.idle(90000); await sleep(400); await page.idle(90000); };
+  const there = async (key) => { await page.tapKey(key, 20); await sleep(40); };
+  await page.waitFor(READY, 30000);
+  await page.eval("document.getElementById('map').focus()");
+  for (let round = 0; round < 3; round++) {
+    for (let i = 0; i < 6; i++) await there("ArrowRight");
+    await page.eval("document.getElementById('zoomOut').click()"); await sleep(60);
+    for (let i = 0; i < 4; i++) await there("ArrowUp");
+    await page.eval("document.querySelector('[data-layer=mansion]').click(); document.querySelector('[data-layer=city]').click()"); await sleep(50);
+    await page.eval("document.getElementById('zoomOut').click()"); await sleep(30);
+    await page.eval("document.getElementById('zoomIn').click()"); await sleep(70);
+    for (let i = 0; i < 5; i++) await there("ArrowLeft");
+    await page.eval("document.getElementById('zoomOut').click()"); await sleep(40);
+  }
+  await page.eval("document.getElementById('map').focus()");
+  await settle();
+  const first = await state();
+  await there("ArrowRight"); await settle(); await there("ArrowLeft"); await settle();
+  const again = await state();
+  ok(first === again, "slow device: after a flurry of moves the idle map is complete", [first, again]);
+  ok(/stronghold=[1-9]/.test(first) && /village=[1-9]/.test(first), "slow device: strongholds and villages arrived", first);
+  // the same for a seed typed while the old one is still being worked out
+  await page.type("slow-seed-1"); await sleep(80); await page.type("slow-seed-2"); await sleep(120); for (let i = 0; i < 3; i++) await there("ArrowDown");
+  await settle();
+  const typed = await state();
+  await there("ArrowRight"); await settle(); await there("ArrowLeft"); await settle();
+  ok(typed === await state(), "slow device: and after a seed typed mid-flight", typed);
+  ok(page.errors.length === 0 && page.outside.length === 0, "slow device: no errors", [page.errors, page.outside]);
+  await page.close();
+}
+
 // ---------------------------------------------------------------- phone
 {
   const page = await open({ width: 390, height: 780, dpr: 2, mobile: true, touch: true });
@@ -183,6 +225,8 @@ async function open(opts) {
   ok(await page.eval("document.getElementById('menuBtn').getAttribute('aria-expanded') === 'false' && getComputedStyle(document.getElementById('panel')).visibility === 'hidden'"), "phone: the menu starts closed");
   ok(await page.eval("document.documentElement.scrollWidth <= innerWidth && document.getElementById('seedIn').getBoundingClientRect().right <= innerWidth"), "phone: nothing wider than the screen");
   ok(await page.eval("Array.from(document.querySelectorAll('.mm-bar .btn, .mm-float .btn')).every((b) => b.getBoundingClientRect().height >= 40)"), "phone: buttons are big enough to tap");
+  ok(await page.eval("['seedIn', 'verSel', 'fromSel'].every((id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize) >= 16)"), "phone: text boxes are 16 px, so an iPhone does not zoom in on them");
+  ok(await page.text("measure") === "Tap a marker or the map to measure.", "phone: the sign says tap", await page.text("measure"));
   if (SHOTS) await page.shot(join(SHOTS, "seed-phone.png"));
   const box = await page.box();
   // one finger drags
@@ -199,6 +243,95 @@ async function open(opts) {
   ok(await page.eval("getComputedStyle(document.getElementById('panel')).visibility === 'visible' && document.getElementById('panel').getBoundingClientRect().bottom <= innerHeight + 1 && document.getElementById('panel').getBoundingClientRect().top > 100"), "phone: the menu opens as a sheet from the bottom");
   if (SHOTS) await page.shot(join(SHOTS, "seed-phone-menu.png"));
   ok(page.outside.length === 0 && page.errors.length === 0, "phone: nothing left the machine, no errors", [page.outside, page.errors]);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- keyboard only, the small print, links
+{
+  const page = await open({ width: 1280, height: 800 });
+  await page.goto(BASE + "/seed", "!!document.getElementById('seedView').dataset.engine");
+  await page.idle();
+  const box = await page.box(), mid = [box.w / 2, box.h / 2];
+  await page.eval("document.getElementById('map').focus()");
+  await page.tapKey("m"); await sleep(120);
+  const one = await page.text("measure");
+  ok(/^[\d,]+ blocks [NESW]{1,2}X 0, Z 0 to .+ at -?\d+, -?\d+ predicted/.test(one), "keys: M measures to the nearest marker", one);
+  ok(JSON.stringify(await page.pixel(mid[0], mid[1])) === "[255,255,160]", "keys: the middle of the view is marked", await page.pixel(mid[0], mid[1]));
+  await page.tapKey("m"); await sleep(120);
+  const two = await page.text("measure");
+  ok(two !== one && / predicted/.test(two), "keys: M again steps to the next one", two);
+  await page.eval("document.getElementById('map').dispatchEvent(new KeyboardEvent('keydown', { key: 'M', shiftKey: true, bubbles: true }))"); await sleep(120);
+  ok(await page.text("measure") === one, "keys: Shift+M steps back", await page.text("measure"));
+  await page.tapKey("Escape"); await sleep(120);
+  ok(await page.text("measure") === "Click a marker or the map to measure.", "keys: Escape clears", await page.text("measure"));
+  await page.tapKey("ArrowRight"); await page.tapKey("ArrowRight"); await page.tapKey("ArrowDown"); await sleep(120);
+  ok((await page.text("coords")).startsWith("X 192 · Z 96"), "keys: the readout follows the middle", await page.text("coords"));
+  await page.mouse("mouseMoved", box.x + 40, box.y + 300); await sleep(120);
+  ok(JSON.stringify(await page.pixel(mid[0], mid[1])) !== "[255,255,160]", "keys: the mark goes when the mouse takes over", await page.pixel(mid[0], mid[1]));
+  await page.eval("document.querySelector('[data-layer=village]').click(); document.querySelector('[data-layer=temple]').click(); document.querySelector('[data-layer=rportal]').click(); document.getElementById('map').focus()");
+  await page.tapKey("Enter"); await sleep(120);
+  ok((await page.text("measure")).startsWith("215 blocks SEX 0, Z 0 to Clicked point at 192, 96"), "keys: Enter measures to the middle", await page.text("measure"));
+  ok(await page.eval("Array.from(document.querySelectorAll('.mm-tw')).length === 2 && Array.from(document.querySelectorAll('.mm-tw')).every((n) => n.getAttribute('aria-hidden') === 'true')"), "the fold arrows are not read aloud");
+
+  // the small print: at the foot of the menu, smaller than the layers, detail folded away
+  const foot = await page.eval("(() => { const f = document.querySelector('.mm-foot').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect(), g = document.getElementById('groups').getBoundingClientRect(), d = document.querySelector('.mm-about'); return { below: f.top >= g.bottom, pinned: Math.abs(p.bottom - f.bottom) <= 12, gap: f.top - g.bottom, open: d.open, size: parseFloat(getComputedStyle(document.querySelector('.mm-foot')).fontSize), row: parseFloat(getComputedStyle(document.querySelector('[data-layer]')).fontSize), tall: f.height, stamp: document.getElementById('stamp').textContent }; })()");
+  ok(foot.below && foot.pinned && foot.gap > 20 && !foot.open && foot.size < foot.row && foot.tall < 130 && foot.stamp === "Seed viewer · not your world", "the small print is small, folded, and at the foot of the menu", foot);
+  if (SHOTS) await page.shot(join(SHOTS, "seed-desktop.png"));
+  await page.eval("document.querySelector('.mm-about summary').click()"); await sleep(100);
+  ok(await page.eval("document.querySelector('.mm-about').open && document.querySelector('.mm-about p').getBoundingClientRect().height > 20 && document.querySelector('.mm-foot').getBoundingClientRect().bottom <= innerHeight"), "the i opens how accurate it is");
+  if (SHOTS) await page.shot(join(SHOTS, "seed-about-open.png"));
+
+  // Copy link: the seed goes after the "#", where no server is sent it
+  await page.eval("window.__copied = []; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } } })");
+  await page.type("two words & more"); await page.idle();
+  await page.eval("(() => { const s = document.getElementById('verSel'); s.value = '1.19.4'; s.dispatchEvent(new Event('change', { bubbles: true })); })()"); await page.idle();
+  const want = await page.text("seedNumberText");
+  await page.eval("document.getElementById('copyLink').click()"); await sleep(150);
+  const copied = await page.eval("window.__copied");
+  ok(copied.length === 1 && copied[0] === BASE + "/seed#seed=two%20words%20%26%20more&v=1.19.4", "Copy link makes a link with the seed after the #", copied);
+  ok(await page.text("measure") === "Link to this seed copied.", "and says so", await page.text("measure"));
+  ok(await page.eval("location.hash === '' && location.pathname === '/seed'"), "the address itself stays bare");
+  const before = (await seen()).length;
+  await page.close();
+
+  // opening that link: the same seed and version, the address cleaned, and the server never told
+  const other = await open({ width: 1280, height: 800 });
+  await other.goto(copied[0], "!!document.getElementById('seedView').dataset.engine");
+  await other.idle();
+  ok(await other.eval("document.getElementById('seedIn').value === 'two words & more' && document.getElementById('verSel').value === '1.19.4'") && await other.text("seedNumberText") === want, "a copied link opens the same seed and version", await other.text("seedNumberText"));
+  ok(await other.eval("location.hash === '' && location.pathname === '/seed' && location.href.indexOf('#') < 0"), "the seed is taken out of the address once read");
+  const after = (await seen()).slice(before);
+  ok(after.length > 0 && !JSON.stringify(after).includes("words") && after.every((r) => r.path === "/seed" || r.path.startsWith("/static/")), "the server saw no seed from the link", after.map((r) => r.path + "?" + r.query));
+  // a link pasted into the tab that is already open
+  await other.eval("location.hash = 'seed=12345&v=1.21.4'"); await sleep(300); await other.idle();
+  ok(await other.eval("document.getElementById('seedIn').value === '12345' && document.getElementById('verSel').value === '1.21.4' && location.hash === '' && document.getElementById('seedNumber').hidden"), "a link pasted into the open tab is read too");
+  await other.eval("location.hash = 'seed=%E0%A4%A&v=9.9.9&x=<img src=x onerror=document.title=1>'"); await sleep(300); await other.idle();
+  ok(await other.eval("document.getElementById('seedIn').value === '12345' && document.getElementById('verSel').value === '1.21.4' && document.title === 'Seed viewer' && !document.querySelector('img')"), "a broken or hostile link changes nothing");
+
+  // a seed in the path, as people will try
+  await other.goto(BASE + "/seed/-3758564597907581668", "!!document.getElementById('seedView') && !!document.getElementById('seedView').dataset.engine");
+  await other.idle();
+  ok(await other.eval("location.pathname === '/seed' && location.hash === '' && document.getElementById('seedIn').value === '-3758564597907581668' && document.getElementById('seedNumber').hidden"), "/seed/<seed> opens the viewer on that seed", await other.eval("location.href + ' ' + document.getElementById('seedIn').value"));
+  ok(await other.text("stamp") === "Seed viewer · not your world" && (await other.text("coords")).length > 12, "and draws it", await other.text("coords"));
+  await other.goto(BASE + "/seed/" + encodeURIComponent("hello there/x") + "/", "!!document.getElementById('seedView') && !!document.getElementById('seedView').dataset.engine");
+  await other.idle();
+  ok(await other.eval("location.pathname === '/seed' && document.getElementById('seedIn').value === 'hello there/x'"), "words in the path work too", await other.eval("document.getElementById('seedIn').value"));
+  ok(other.errors.length === 0 && other.outside.length === 0, "links: no errors", [other.errors, other.outside]);
+  await other.close();
+}
+
+// ---------------------------------------------------------------- the title page's corner
+// The link to this screen must stay clear of everything else down there, whatever the status says.
+for (const width of [320, 390, 768, 1280]) {
+  const page = await open(width < 700 ? { width, height: 780, dpr: 2, mobile: true, touch: true } : { width, height: 800 });
+  await page.goto(BASE + "/", "!!document.querySelector('.seedlink')");
+  await sleep(300);
+  for (const status of ["", "Nobody online · turns off after 30 min with nobody playing", "3 players online · turns off after 120 min with nobody playing · restarting soon for a backup"]) {
+    const hit = await page.eval("(() => { document.getElementById('cornerStatus').textContent = " + JSON.stringify(status) + "; document.getElementById('versionText').textContent = 'Minecraft 1.21.4'; const r = (q) => document.querySelector(q).getBoundingClientRect(), words = document.createRange(); words.selectNodeContents(document.querySelector('a.seedlink')); const a = words.getBoundingClientRect(), box = r('a.seedlink'), out = []; for (const q of ['#cornerStatus', 'a.privacy', '#versionText']) { const b = r(q); if (b.width && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) out.push([q, Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)]); } return { out, a: [Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)], inside: a.left >= 0 && a.right <= innerWidth && a.bottom <= innerHeight, tall: box.height, top: document.elementFromPoint((a.left + a.right) / 2, (a.top + a.bottom) / 2) === document.querySelector('a.seedlink') }; })()");
+    ok(hit.out.length === 0 && hit.inside && hit.top && hit.tall >= 24, "title page " + width + " px: the Seed viewer link is clear of the status, Privacy and the version (" + (status.length || "no") + " chars of status)", hit);
+  }
+  if (SHOTS && width <= 390) { await page.eval("document.getElementById('cornerStatus').textContent = 'Nobody online · turns off after 30 min with nobody playing'"); await page.shot(join(SHOTS, "title-phone-" + width + ".png")); }
+  if (SHOTS && width === 1280) await page.shot(join(SHOTS, "title-desktop.png"));
   await page.close();
 }
 

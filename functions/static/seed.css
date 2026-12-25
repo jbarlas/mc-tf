@@ -50,7 +50,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); 
 .mm-map { flex: 1; min-width: 0; position: relative; overflow: hidden; }
 .mm-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; cursor: crosshair; }
 .mm-float { position: absolute; top: 8px; display: flex; gap: 4px; } .mm-float.tl { left: 8px; }
-.mm-dims .short { display: none; }
+.mm-dims .short, .mm-zoom .short { display: none; }
 
 /* text over the map */
 .mm-coords, .mm-stamp { position: absolute; margin: 0; font: 8px/1.5 var(--pix); color: #fff; background: rgba(0,0,0,.72); padding: 5px 7px; pointer-events: none; max-width: calc(100% - 16px); }
@@ -64,7 +64,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); 
 
 /* the layer menu: a side panel on a wide screen, a sheet on a phone; closed or open on both */
 .mm-panel { width: 236px; flex: none; overflow: auto; display: none; } .menu-open .mm-panel { display: block; }
-.mm-panel-in { padding: 10px; display: grid; gap: 4px; background: rgba(0,0,0,.35); min-height: 100%; align-content: start; }
+.mm-panel-in { padding: 10px; display: flex; flex-direction: column; gap: 4px; background: rgba(0,0,0,.35); min-height: 100%; }
 .mm-ph { display: flex; align-items: center; justify-content: space-between; font: 9px/1 var(--pix); color: #fff; text-shadow: 2px 2px 0 #000; margin: 0 0 4px; }
 .mm-fromrow { display: grid; gap: 4px; } .mm-from span { font: 7px/1.4 var(--pix); color: var(--light-soft); } .mm-fromrow .inp { width: 100%; }
 .mm-groups { display: grid; gap: 4px; }
@@ -82,14 +82,20 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); 
 .mm-row[aria-checked="false"] { color: #a69d88; } .mm-row[aria-checked="false"] canvas { opacity: .4; }
 .mm-rn { font: 7px/1 var(--pix); color: var(--light-soft); }
 canvas.ic { width: 22px; height: 22px; flex: none; image-rendering: pixelated; vertical-align: middle; }
-.mm-key { font: 11px/1.45 var(--body); color: var(--light-soft); margin: 8px 2px 0; }
-.mm-key b { color: var(--light); font-weight: 400; overflow-wrap: anywhere; }
-.mm-key a { color: var(--gold); }
+/* The small print, at the foot of the menu: one line, with how accurate it is behind the "i". */
+.mm-foot { margin-top: auto; padding: 14px 2px 0; display: grid; gap: 5px; font: 10px/1.4 var(--body); color: var(--light-soft); }
+.mm-foot p { margin: 0; } .mm-foot b { color: var(--light); font-weight: 400; overflow-wrap: anywhere; } .mm-foot a { color: var(--gold); }
+.mm-about summary { list-style: none; cursor: pointer; color: var(--light); } .mm-about summary::-webkit-details-marker { display: none; }
+.mm-about summary:hover .mm-i, .mm-about[open] .mm-i { color: #000; background: var(--sel); box-shadow: none; }
+.mm-about summary:focus-visible { outline: 3px solid #fff3b0; outline-offset: 2px; }
+.mm-i { display: inline-block; font: 7px/1 var(--pix); font-style: normal; padding: 3px 4px 2px 5px; margin-left: 2px; color: var(--sel); box-shadow: inset 0 0 0 1px var(--sel); vertical-align: 1px; }
+.mm-about p { margin-top: 5px; padding: 6px 7px; background: rgba(0,0,0,.45); box-shadow: inset 0 0 0 1px #4b3a2c; }
+.mm-fine { color: #b9b0a2; }
 
 /* ---------- phone ---------- */
 @media (max-width: 640px) {
   .mm-seedform { order: 3; width: 100%; } .mm-seedform input { flex: 1; min-width: 0; width: auto; }
-  .mm-dims .long { display: none; } .mm-dims .short { display: inline; }
+  .mm-dims .long, .mm-zoom .long { display: none; } .mm-dims .short, .mm-zoom .short { display: inline; }
   .mm-stamp { bottom: 34px; font-size: 7px; } .mm-coords { font-size: 7px; }
   .mm-coords .wide { display: none; }
   .mm-measure { top: 42px; left: 8px; transform: none; text-align: left; padding: 6px 8px; } .mm-measure b { font-size: 8px; }
@@ -101,6 +107,8 @@ canvas.ic { width: 22px; height: 22px; flex: none; image-rendering: pixelated; v
 @media (pointer: coarse) {
   .mm-bar .btn, .mm-float .btn, .mm-bar .inp { min-height: 40px; } .mm-bar .btn.sm, .mm-float .btn.sm { padding-top: 14px; padding-bottom: 14px; }
   .btn.sq { width: 40px; } .mm-row, .mm-gh { min-height: 40px; } .mm-fromrow .inp { min-height: 40px; }
+  .inp { font-size: 16px; }   /* under 16 px an iPhone zooms the whole page in when the box is tapped, and stays there */
+  .mm-about summary { padding: 6px 0; }
   .mm-measure { top: 60px; }
 }
 @media (prefers-reduced-motion: reduce) { .mm-panel, .menu-open .mm-panel { transition: none; } }

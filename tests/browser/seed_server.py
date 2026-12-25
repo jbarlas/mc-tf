@@ -17,7 +17,7 @@ import json
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from helpers import FakeCompute, FakeRequest, load_main  # noqa: E402
@@ -35,7 +35,8 @@ class Handler(BaseHTTPRequestHandler):
             body, status, headers = json.dumps(SEEN).encode(), 200, {"Content-Type": "application/json", "Cache-Control": "no-store"}
         else:
             n = int(self.headers.get("Content-Length") or 0)
-            req = FakeRequest(method, url.path, self.headers.get("X-Key"), raw=self.rfile.read(n) if n else b"",
+            # the path decoded, as the real server hands it to the function
+            req = FakeRequest(method, unquote(url.path), self.headers.get("X-Key"), raw=self.rfile.read(n) if n else b"",
                               headers={"X-Forwarded-For": self.client_address[0]}, host=self.headers.get("Host") or "",
                               args=dict(parse_qsl(url.query)))
             body, status, headers = main.page(req)
