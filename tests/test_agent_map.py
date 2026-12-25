@@ -295,6 +295,50 @@ class MapFiles(MapCase):
         for n in bad:
             self.assertFalse(self.a.MAP_FILE_RE.fullmatch(n), repr(n))
 
+    # -- heights: <dim>/h/<x>_<z>.png beside the Overworld's and the End's level-0 tiles --
+
+    def test_the_name_pattern_takes_heights_for_the_overworld_and_the_end_only(self):
+        ok = ("over/h/0_0.png", "over/h/-12_7.png", "end/h/0_0.png", "end/h/999999_-999999.png", "over/h/-999999_999999.png")
+        bad = ("nether/h/0_0.png",                                   # under the roof there is no surface: never uploaded
+               "over/h/x.json", "over/h/0_0.json", "over/h/map.json", "over/hh/0_0.png", "over/h0/0_0.png", "over/0h/0_0.png",
+               "over/H/0_0.png", "over/h/../0/0_0.png", "over/h/../../map.json", "over/h/../..", "over/h/..", "over/h/",
+               "over/h", "h/0_0.png", "h/over/0_0.png", "over/h/h/0_0.png", "over/h/0/0_0.png", "over/0/h/0_0.png",
+               "over/h/0_0.png\n", "over/h/0_0.png\x00", "over/h/0_0.png/..", "over/h/0_0.PNG", "over/h/0_0.png.tmp",
+               "over/h/1234567_0.png", "over/h/0_0_0.png", "over/h/+1_0.png", "over/h/ 0_0.png", "over/h/evil.png",
+               "over/h/0_0.html", "over/h/0_0.svg", "over/h//0_0.png", "over\\h\\0_0.png", "the_end/h/0_0.png",
+               "other/h/0_0.png", "maptiles/world/over/h/0_0.png", "/over/h/0_0.png", "over/4/0_0.png", "over/5/0_0.png",
+               "over/a/0_0.png", "over/-/0_0.png", "over/[0-3h]/0_0.png", "over/*/0_0.png", "end/hh/0_0.png", "nether/H/0_0.png")
+        for n in ok:
+            self.assertTrue(self.a.MAP_FILE_RE.fullmatch(n), n)
+        for n in bad:
+            self.assertFalse(self.a.MAP_FILE_RE.fullmatch(n), repr(n))
+
+    def test_heights_are_listed_with_the_tiles_and_before_the_two_json_files(self):
+        for n in ("over/0/0_0.png", "over/3/0_0.png", "over/h/0_0.png", "over/h/-1_12.png", "nether/0/0_0.png",
+                  "end/0/0_0.png", "end/h/0_0.png",
+                  "nether/h/0_0.png",                                 # not the renderer's: left where it is
+                  "over/h/evil.png", "over/h/0_0.json", "over/h/0_0.png.tmp", "over/h/sub/0_0.png", "over/hh/0_0.png",
+                  "end/H/0_0.png", "h/0_0.png"):
+            self.tile(n)
+        names = self.a.map_files(self.out)
+        self.assertEqual(names, ["over/0/0_0.png", "over/3/0_0.png", "over/h/-1_12.png", "over/h/0_0.png", "nether/0/0_0.png",
+                                 "end/0/0_0.png", "end/h/0_0.png", "markers.json", "map.json"])
+        self.assertTrue(all(self.a.MAP_FILE_RE.fullmatch(n) for n in names))
+        self.assertEqual(names[-2:], ["markers.json", "map.json"])   # the index still last: it never names what isn't up yet
+        self.assertEqual([n for n in names if n.startswith("nether/h")], [])
+
+    def test_a_symlinked_heights_folder_is_not_entered(self):
+        elsewhere = os.path.join(self.tmp.name, "elsewhere")
+        write(os.path.join(elsewhere, "7_7.png"))
+        self.tile("over/0/0_0.png")
+        os.symlink(elsewhere, os.path.join(self.out, "over", "h"))               # the folder itself
+        os.makedirs(os.path.join(self.out, "end"))
+        os.symlink(elsewhere, os.path.join(self.out, "end", "h"))
+        self.assertEqual(self.a.map_files(self.out), ["over/0/0_0.png", "markers.json", "map.json"])
+        os.remove(os.path.join(self.out, "over", "h"))
+        write(os.path.join(self.out, "over", "h"), b"a file, not a folder")
+        self.assertEqual(self.a.map_files(self.out), ["over/0/0_0.png", "markers.json", "map.json"])
+
     def test_read_small(self):
         p = os.path.join(self.tmp.name, "f")
         write(p, b"12345")
@@ -426,6 +470,27 @@ class Upload(MapCase):
             self.assertIn(b'filename="f"\r\nContent-Type: ' + TYPES[kind].encode() + b"\r\n\r\n", r["body"])
         self.assertEqual([r["parts"][1][1] for r in self.gcs.requests],
                          [b"image/png"] * 3 + [b"application/json"] * 2)
+
+    def test_heights_go_up_as_tiles_under_the_same_prefix_and_before_the_index(self):
+        self.tile("over/h/0_0.png", b"heights one")
+        self.tile("end/h/-3_4.png", b"heights two")
+        self.tile("nether/h/-1_-1.png", b"never")                    # the Nether has none; one put there is not sent
+        self.assertTrue(self.upload())
+        keys = self.gcs.keys()
+        self.assertEqual(keys, ["maptiles/world/over/0/0_0.png", "maptiles/world/over/1/0_0.png", "maptiles/world/over/h/0_0.png",
+                                "maptiles/world/nether/0/-1_-1.png", "maptiles/world/end/h/-3_4.png",
+                                "maptiles/world/markers.json", "maptiles/world/map.json"])
+        prefix = policy_doc()["prefix"]
+        for r in self.gcs.requests:
+            key = r["parts"][0][1].decode()
+            self.assertTrue(key.startswith(prefix), key)             # what the signed policy allows: nothing new was needed
+            if "/h/" in key:
+                self.assertEqual(r["parts"][1], ("Content-Type", b"image/png"), key)
+                self.assertEqual({n: v.decode() for n, v in r["parts"][2:7]}, FIELDS, key)       # the PNG policy's signature
+                self.assertIn(b'filename="f"\r\nContent-Type: image/png\r\n\r\n', r["body"])
+        self.assertEqual(self.gcs.requests[2]["parts"][7][1], b"heights one")
+        self.assertNotIn(b"never", b"".join(r["body"] for r in self.gcs.requests))
+        self.assertEqual(self.a.MAP_TYPES["png"], "image/png")
 
     def test_a_policy_for_another_world_sends_nothing(self):
         other = self.a.parse_map_policy(json.dumps(policy_doc("two")), NOW)

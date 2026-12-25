@@ -309,6 +309,11 @@ def clean_world(w):
     title = clean_title(w.get("title"))
     if title:
         out["title"] = title
+    # The world's waypoint presets (waypoints.py), if its owner changed them. A list that isn't
+    # valid is only dropped: the world then has the ones every world starts with.
+    presets = waypoints.clean_presets(w.get("presets")) if "presets" in w else None
+    if presets is not None:
+        out["presets"] = presets
     # "new": made on the page under a folder name the page chose, without the VM's word that
     # the name is free. The VM then only ever uses a folder it made itself for this world
     # (mc-agent.py, usable_target): a folder someone copied in by hand is never taken over.
@@ -1792,6 +1797,8 @@ PERMS = {
     # Waypoints on the map. Seeing them needs no line: whoever may open the page sees them.
     "waypoints.add": _STAFF,        # drop a pin on the page; friends add in the game with !save
     "waypoints.remove": _STAFF,     # remove any waypoint on the page (moderation)
+    "waypoints.edit": _STAFF,       # change any waypoint's icon and display on the page; its maker does in the game with !wp
+    "waypoints.presets.set": _OWNER,   # a world's presets: the +words players type with !save
 }
 
 
@@ -2162,6 +2169,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
             d = on_disk.get(name, {})
             worlds.append({"name": name, "title": world_title(cfg, name),
                            **{k: w[k] for k in ("seed", "mode", "difficulty", "level_type", "hardcore")},
+                           "presets": waypoints.presets_of(w), "presets_own": "presets" in w,
                            "mb": d.get("mb"), "played": d.get("played")})
         for name, d in ({} if kept else on_disk).items():
             if name not in cfg["worlds"] and name not in cfg["delete"]:
@@ -2806,6 +2814,37 @@ def world_rename(role, body):
         return 200, {"message": f"Renamed to {world_title(cfg, name)}.", **describe(get_instance(), role, cfg=cfg)}
 
 
+def world_presets(role, body):
+    """Set a world's waypoint presets: the +words players type with !save (waypoints.py).
+    {"name", "presets": [[word, icon, display, name]]}; "presets": null goes back to the ones
+    every world starts with. Only the settings change: no restart, and no waypoint that exists
+    is touched (a waypoint doesn't remember its preset)."""
+    no = denied(role, "waypoints.presets.set", "change a world's waypoint presets")
+    if no:
+        return no
+    name, presets = body.get("name"), body.get("presets")
+    if not valid_world_name(name):
+        return _bad("That's not a valid world name.")
+    if "presets" not in body:
+        return _bad(waypoints.PRESET_RULES)
+    new = None if presets is None else waypoints.clean_presets(presets)
+    if presets is not None and new is None:
+        return _bad(waypoints.PRESET_RULES)
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        if name not in cfg["worlds"]:
+            return _bad("There's no world with that name.", 404)
+        w = {k: v for k, v in cfg["worlds"][name].items() if k != "presets"}
+        if new is not None and new != [list(p) for p in waypoints.DEFAULT_PRESETS]:
+            w["presets"] = new
+        if w == cfg["worlds"][name]:
+            return 200, {"message": "No change.", **describe(inst, role, cfg=cfg)}
+        cfg = save_config(inst, dict(cfg, worlds=dict(cfg["worlds"], **{name: w})))
+        return 200, {"message": "Presets saved. Waypoints that exist keep their icon and display.",
+                     **describe(get_instance(), role, cfg=cfg)}
+
+
 def world_delete(role, body):
     no = denied(role, "world.delete", "delete worlds")
     if no:
@@ -3319,6 +3358,7 @@ try:
 except ValueError:
     MAP_LIVE_MINUTES = 0
 _map_tiles = collections.OrderedDict()   # (world, dim, level, x, z, version) -> bytes
+_map_no_height = {}                      # a heights tile that wasn't there -> when it was looked for
 _map_tile_bytes = [0]
 _map_fetches = collections.deque()
 
@@ -3431,6 +3471,57 @@ def map_details(role):
     if not index:
         return 200, dict(out, why="none")
     return 200, dict(out, map=maps.view(index, markers, may(role, "map.beds")))
+
+
+def map_height(world, dim, x, z):
+    """The y of the top block at (x, z), from the heights the renderer keeps beside each tile
+    (maps.height_at), or None: no map, the Nether, or nothing drawn there. `dim` is the game's
+    name. Only for a tile the cleaned index names, like map_tile. Raises ComputeError if the
+    bucket can't be read."""
+    d = maps.HEIGHT_DIMS.get(dim)
+    if not d or not map_ready():
+        return None
+    index, _ = map_docs(world)
+    tx, tz = x >> 9, z >> 9
+    ver = ((index or {}).get("dims", {}).get(d, {}).get("tiles", {}).get("0", {})).get(f"{tx}_{tz}")
+    if ver is None:
+        return None
+    key = (world, d, "h", tx, tz, ver)
+    with _map_lock:
+        data = _map_tiles.get(key)
+        if data is not None:
+            _map_tiles.move_to_end(key)
+        elif time.time() - _map_no_height.get(key, 0) < MAP_CACHE_SECONDS:
+            return None      # looked for a moment ago and not there (heights come with the tile's next drawing)
+        else:                # a read of the bucket: counted with the tiles'
+            now = time.time()
+            while _map_fetches and now - _map_fetches[0] > 60:
+                _map_fetches.popleft()
+            if len(_map_fetches) >= MAP_FETCHES_PER_MINUTE:
+                return None
+            _map_fetches.append(now)
+    if data is None:
+        # From the set that holds this version of the tile, as map_tile: the live passes' if one
+        # has redrawn the tile since the last session, else (or if it isn't there) the session's.
+        # Heights have no version of their own in the index, so beside a live tile they may be a
+        # pass older or newer than it: still the ground there, a moment apart.
+        from_live = maps.tile_version(_map_pair(world, False)[0], d, 0, tx, tz) != ver
+        data = _gcs_bytes(maps.height_object(world, d, tx, tz, True), maps.MAX_TILE_BYTES) if from_live else None
+        if not maps.is_tile(data):
+            data = _gcs_bytes(maps.height_object(world, d, tx, tz), maps.MAX_TILE_BYTES)
+        if not maps.is_tile(data):
+            with _map_lock:
+                if len(_map_no_height) > 500:
+                    _map_no_height.clear()
+                _map_no_height[key] = time.time()
+            return None
+        with _map_lock:
+            if key not in _map_tiles:
+                _map_tiles[key] = data
+                _map_tile_bytes[0] += len(data)
+            while _map_tile_bytes[0] > MAP_TILE_CACHE_BYTES and _map_tiles:
+                _map_tile_bytes[0] -= len(_map_tiles.popitem(last=False)[1])
+    return maps.height_at(data, x & 511, z & 511)
 
 
 def map_tile(role, args):
@@ -3680,6 +3771,7 @@ ACTIONS = {
     "/api/world/create/cancel": world_create_cancel,
     "/api/world/delete": world_delete,
     "/api/world/rename": world_rename,
+    "/api/world/presets": world_presets,
     "/api/players": players_change,
     "/api/backups/now": backup_now,
     "/api/backups/restore": backup_restore,
@@ -3689,13 +3781,14 @@ ACTIONS = {
     "/api/roles": roles_change,
     "/api/map/waypoints/add": WAYPOINTS.add,
     "/api/map/waypoints/remove": WAYPOINTS.remove,
+    "/api/map/waypoints/edit": WAYPOINTS.edit,
 }
 ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups"),
            ("GET", "/api/map"), ("GET", "/api/map/tile"),
            ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
            ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
-ROUTES |= {("GET", "/api/map/waypoints")}
+ROUTES |= {("GET", "/api/map/waypoints"), ("GET", "/api/map/height")}
 
 
 def client_ip(request):
@@ -3847,6 +3940,8 @@ def _dispatch(request, path, role):
             return map_details(role)
         if path == "/api/map/waypoints":
             return WAYPOINTS.list(role, request.args.get("world"))
+        if path == "/api/map/height":
+            return WAYPOINTS.height(role, request.args)
         if path == "/api/start":
             return denied(role, "start", "start the server") or start_vm(role)
         if path == "/api/stop":

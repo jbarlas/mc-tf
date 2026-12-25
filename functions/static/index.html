@@ -123,13 +123,13 @@
             <select class="inp" id="mmFrom"></select>
           </label>
           <div id="mmGroups"></div>
-          <p class="mm-key">Solid frame: read from the world or reported by the server. Click a marker, or anywhere, to measure to it. A flag is a waypoint: a place someone saved with !save in the game, or a pin from the owner or a moderator. Point at a flag to see whose it is. Drag to move, scroll or +/- to zoom.</p>
+          <p class="mm-key">Solid frame: read from the world or reported by the server. Click a marker, or anywhere, to measure to it. A waypoint is a place someone saved with !save in the game, or a pin from the owner or a moderator. Each has its own icon; a prominent one is large and always named, the others are dots from far away and get their icon and name as you zoom in. Point at one to see whose it is. Drag to move, scroll or +/- to zoom.</p>
         </div>
       </aside>
       <div class="mm-map" id="mmMap">
         <canvas id="mmCanvas" tabindex="0" role="img" aria-label="Map of the world. Arrow keys move it, plus and minus zoom."></canvas>
         <p class="mm-empty hide" id="mmEmpty" role="status"></p>
-        <div class="mm-measure hide" id="mmMeasure" role="status"><b id="mmMTitle"></b><span id="mmMRoute"></span><span id="mmMOther"></span></div>
+        <div class="mm-measure hide" id="mmMeasure" role="status"><b id="mmMTitle"></b><span id="mmMRoute"></span><span id="mmMOther"></span><button type="button" class="mm-mx" id="mmMClear" aria-label="Clear the measurement">X</button></div>
         <p class="mm-said hide" id="mmSaid" role="status"></p>
         <div class="mm-pin" id="mmPin"></div>
         <div class="mm-pop hide" id="mmPop" role="group" aria-label="Waypoint"></div>
@@ -248,6 +248,7 @@
       <div class="row-actions">
         <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
         <button class="btn" id="renBtn" type="button" data-can="world.rename">RENAME...</button>
+        <button class="btn" id="preBtn" type="button" data-can="waypoints.presets.set">WAYPOINT PRESETS...</button>
         <button class="btn stop" id="delBtn" type="button" data-can="world.delete">DELETE...</button>
       </div>
       <p class="small hide" id="delNote" data-can="world.delete">Switch to another world before deleting this one.</p>
@@ -258,6 +259,15 @@
         <p class="small draft-note hide" id="renDraft">Restored what you were typing. CANCEL discards it.</p>
         <p class="small" id="renHint">Shown on the title, the tab and in chat. Up to 32 characters; emoji are fine. Each world needs its own name.</p>
         <div class="row-actions gap-above"><button class="btn go" id="renSave" type="submit">SAVE NAME</button><button class="btn" id="renCancel" type="button">CANCEL</button></div>
+      </form>
+      <form class="warnbox calm" id="preBox" novalidate data-can="waypoints.presets.set">
+        <p><b id="preName"></b>: the words players can add to <code>!save</code>, like <code>!save +home</code>. A preset fills in a waypoint's icon and display when it is made, and names it if no name was typed. Changing or removing one changes no waypoint that exists.</p>
+        <div class="presets" id="preList"></div>
+        <div class="row-actions"><button class="btn" id="preAdd" type="button">ADD A PRESET</button><span class="small" id="preCount"></span></div>
+        <p class="err" id="preErr" role="status"></p>
+        <p class="pre-try" id="preTry"></p>
+        <p class="small" id="preHint">A word is 1 to 12 small letters or numbers. A name is up to 20 letters, numbers, spaces, - _ or ', and may start with {player}'s, which stands for whoever saves it. Players can also use any icon's name (+star) and +big or +normal.</p>
+        <div class="row-actions gap-above"><button class="btn go" id="preSave" type="submit">SAVE PRESETS</button><button class="btn" id="preReset" type="button">THE STARTING SEVEN</button><button class="btn" id="preCancel" type="button">CANCEL</button></div>
       </form>
       <div class="warnbox" id="delBox">
         <p>Delete <b id="delName"></b> for good? Type its name to confirm. (All worlds are backed up first; see Backups.)</p>
@@ -415,6 +425,7 @@
             <li>switch, create and rename worlds</li>
             <li>take a backup, and download the current world</li>
             <li>read Logs and Activity</li>
+            <li>drop pins on the map, and change or remove any waypoint</li>
           </ul>
         </div>
         <div>
@@ -424,6 +435,7 @@
             <li>delete worlds, or see their seeds and sizes</li>
             <li>restore a backup</li>
             <li>cancel what someone else queued</li>
+            <li>change a world's waypoint presets</li>
             <li>see the budget, or start past the budget limit</li>
             <li>see or change this list</li>
           </ul>

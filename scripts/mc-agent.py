@@ -26,7 +26,7 @@ Installed to /usr/local/sbin/mc-agent by the startup script and run as root.
                     stopped it draws the map (mc-map, in its own container) and
                     uploads the tiles with the upload policy the page signed.
                     For the page's world map it keeps the waypoints players
-                    save in chat (!save <name>, !unsave <name>, !waypoints),
+                    save in chat (!save, !home, !wp, !unsave, !waypoints),
                     one file per world on the world disk, and publishes the
                     current world's list in guest attribute mc/waypoints.
 
@@ -209,6 +209,9 @@ def clean_world(w):
         out["title"] = title
     if w.get("new") is True:   # made on the page without the VM's word that the folder name is free
         out["new"] = True
+    presets = wp_clean_presets(w.get("presets")) if "presets" in w else None   # the world's +words for !save
+    if presets is not None:
+        out["presets"] = presets
     return out
 
 
@@ -1408,6 +1411,9 @@ def world_changed():
 # characters of letters, digits, space, - _ and ' : nothing that means anything to JSON, the
 # console or a web page. The only commands sent are `data get entity <name> Pos|Dimension` and
 # `tellraw <name> <json>`, with a name that fullmatches USER_RE and JSON made by json.dumps.
+# Options (+home, +star, +big) are whole words of small letters and digits, looked up in the
+# world's presets, the fixed icon names and the two displays; one that is none of those saves
+# nothing and is answered with the valid ones.
 # One command a player every WP_COOLDOWN seconds; faster ones are dropped without an answer, so
 # nobody can make the agent flood the chat. Keep the rules identical to functions/waypoints.py.
 WAYPOINT_DIR = MNT + "/mc-waypoints"
@@ -1417,15 +1423,30 @@ WP_DIMS = {"overworld": "the Overworld", "the_nether": "the Nether", "the_end": 
 WP_MAX_XZ = 30_000_000
 WP_MIN_Y, WP_MAX_Y = -2048, 4096
 WP_PER_PLAYER, WP_PER_WORLD = 100, 1000             # the defaults; the settings arrive in mc-waypoint-limits
-WP_HARD_PER_PLAYER, WP_HARD_PER_WORLD = 1000, 2000
+WP_HARD_PER_PLAYER, WP_HARD_PER_WORLD = 1000, 1500   # the published list must fit WP_MAX_DOC
 WP_MAX_GONE = 200
 WP_MAX_DOC = 262144        # bytes: the most a guest attribute value can hold
 WP_COOLDOWN = 5
-WP_REPLY = 240             # characters of an answer (an RCON command is short)
+WP_REPLY = 400             # characters of an answer (an RCON command is short): room for every option a world can have
 WP_RULES = "A name is 1 to 24 letters, numbers, spaces, - _ or '."
+# Icon and display: every waypoint has one of each. A preset is a word of the world (+home) that
+# fills them in when a waypoint is made, and names it if no name was typed; the waypoint doesn't
+# remember its preset. The presets arrive with the world's settings (only the owner edits them).
+WP_ICONS = ("pin", "home", "base", "portal", "farm", "mine", "village", "loot",
+            "star", "heart", "skull", "tree", "fish", "gem")
+WP_DISPLAYS = ("normal", "prominent")
+WP_DISPLAY_WORDS = {"big": "prominent", "normal": "normal"}
+WP_WORD_RE = re.compile(r"[a-z0-9]{1,12}\Z")
+WP_MAX_PRESETS = 12
+WP_OWNED = "{player}'s "
+WP_PRESET_NAME_MAX = 20
+WP_DEFAULT_PRESETS = (("home", "home", "prominent", "{player}'s home"), ("base", "base", "normal", "base"),
+                      ("portal", "portal", "normal", "portal"), ("farm", "farm", "normal", "farm"),
+                      ("mine", "mine", "normal", "mine"), ("village", "village", "normal", "village"),
+                      ("loot", "loot", "normal", "loot"))
 WP_LOG_HEAD = (r"^\[[0-9A-Za-z:. ]{8,40}\] \[Server thread/INFO\]"
                r"(?: \[net\.minecraft\.server\.MinecraftServer/\])?: ")
-CHAT_WP_RE = re.compile(WP_LOG_HEAD + r"(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> !(save|unsave|waypoints)(?: (.*))?\Z")
+CHAT_WP_RE = re.compile(WP_LOG_HEAD + r"(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> !(save|unsave|waypoints|home|wp)(?: (.*))?\Z")
 _WP_NUM = r"(-?[0-9]{1,9}(?:\.[0-9]{1,20})?(?:E-?[0-9]{1,3})?)d"
 WP_POS_RE = re.compile(r"([A-Za-z0-9_]{3,16}) has the following entity data: \[" + ", ".join([_WP_NUM] * 3) + r"\]\Z")
 WP_DIM_RE = re.compile(r'([A-Za-z0-9_]{3,16}) has the following entity data: "([a-z0-9_.-]{1,64}:[a-z0-9_./-]{1,64})"\Z')
@@ -1458,32 +1479,127 @@ def wp_clean_place(dim, x, y, z):
     return (dim, x, y, z) if ok else None
 
 
+def wp_clean_preset_name(text):
+    """A preset's default name as (name, owned), or None. owned: it started with "{player}'s "."""
+    if not isinstance(text, str) or len(text) > 200:
+        return None
+    owned = text.startswith(WP_OWNED)
+    name = wp_clean_name(text[len(WP_OWNED):] if owned else text)
+    return (name, owned) if name and len(name) <= WP_PRESET_NAME_MAX else None
+
+
+def wp_clean_presets(v):
+    """A world's presets, [[word, icon, display, name]], or None if anything about them is wrong."""
+    if not isinstance(v, (list, tuple)) or len(v) > WP_MAX_PRESETS:
+        return None
+    out, seen = [], set()
+    for p in v:
+        if not isinstance(p, (list, tuple)) or len(p) != 4 or not all(isinstance(f, str) for f in p):
+            return None
+        word, icon, display, name = p
+        got = wp_clean_preset_name(name)
+        if (not WP_WORD_RE.fullmatch(word) or word in WP_DISPLAY_WORDS or word in seen
+                or icon not in WP_ICONS or display not in WP_DISPLAYS or not got):
+            return None
+        seen.add(word)
+        out.append([word, icon, display, (WP_OWNED if got[1] else "") + got[0]])
+    return out
+
+
+def wp_presets_of(settings):
+    own = wp_clean_presets(settings.get("presets")) if isinstance(settings, dict) and "presets" in settings else None
+    return own if own is not None else [list(p) for p in WP_DEFAULT_PRESETS]
+
+
+def wp_shown(row):
+    """A row's name as people see it: one saved without a name carries its maker's."""
+    return f"{row[2]}'s {row[1]}" if row[10] else row[1]
+
+
+def wp_split(arg):
+    """What was typed after the command: (name words joined, [option words, lower case]), or None
+    if an option isn't a word. The name is plain words; anything starting with + is an option,
+    anywhere in the line. A name can't contain a +, so nothing needs quotes. Only a space
+    separates words (a tab is not a space: the name check refuses it)."""
+    words, options = [], []
+    for part in (arg or "").split(" "):
+        if part.startswith("+"):
+            word = part[1:].lower()
+            if not WP_WORD_RE.fullmatch(word):
+                return None
+            options.append(word)
+        elif part:
+            words.append(part)
+    return " ".join(words), options
+
+
+def wp_options(options, presets):
+    """What a line's options make: {"icon", "display", "name"} (each None if no option set it),
+    or the first word that is no option here. A preset is looked up first, then an icon's name,
+    then a display; later options win."""
+    out = {"icon": None, "display": None, "name": None}
+    by_word = {p[0]: p for p in presets}
+    for word in options:
+        if word in by_word:
+            _, out["icon"], out["display"], out["name"] = by_word[word]
+        elif word in WP_ICONS:
+            out["icon"], out["name"] = word, WP_OWNED + word
+        elif word in WP_DISPLAY_WORDS:
+            out["display"] = WP_DISPLAY_WORDS[word]
+        else:
+            return word
+    return out
+
+
+def wp_option_list(presets):
+    """The options a world has, for an answer in chat."""
+    words = [p[0] for p in presets]
+    parts = ["Presets: " + " ".join("+" + w for w in words) + "."] if words else []
+    icons = [i for i in WP_ICONS if i not in words]
+    if icons:
+        parts.append("Icons: " + " ".join("+" + i for i in icons) + ".")
+    return " ".join(parts + ["Display: +big +normal."])
+
+
+def wp_looks(icon, display):
+    """ "(home, big)" for an answer; nothing for the plain pin."""
+    bits = ([icon] if icon != "pin" or display == "prominent" else []) + (["big"] if display == "prominent" else [])
+    return f" ({', '.join(bits)})" if bits else ""
+
+
 def clean_waypoints(v, most=WP_HARD_PER_WORLD):
-    """The rows of a stored list, [id, name, player, dim, x, y, z, at] each; None if it isn't one."""
+    """The rows of a stored list, [id, name, player, dim, x, y, z, at, icon, display, auto, edited]
+    each (auto: 1 if saved without a name, see wp_shown; edited: the time of the last change from
+    the page written into it); None if it isn't one. A row of the first eight, as stored before
+    icons, becomes a pin icon shown normal."""
     if not isinstance(v, dict) or v.get("v") != 1 or not isinstance(v.get("list"), list):
         return None
     rows, ids, names = [], set(), set()
     for row in v["list"][:most * 2]:
-        if not isinstance(row, list) or len(row) != 8 or len(rows) >= most:
+        if not isinstance(row, list) or len(row) not in (8, 12) or len(rows) >= most:
             continue
-        wid, name, by, dim, x, y, z, made = row
+        wid, name, by, dim, x, y, z, made = row[:8]
+        icon, display, auto, edited = row[8:] or ["pin", "normal", 0, 0]
         if not (isinstance(wid, str) and WP_ID_RE.fullmatch(wid) and wid[0] == "g" and wid not in ids
                 and isinstance(name, str) and wp_clean_name(name) == name
                 and isinstance(by, str) and USER_RE.fullmatch(by)
-                and wp_clean_place(dim, x, y, z) and _wp_int(made, 1, 2**40) is not None):
+                and wp_clean_place(dim, x, y, z) and _wp_int(made, 1, 2**40) is not None
+                and isinstance(icon, str) and icon in WP_ICONS and isinstance(display, str) and display in WP_DISPLAYS
+                and _wp_int(auto, 0, 1) is not None and _wp_int(edited, 0, 2**40) is not None):
             continue
         key = (by.lower(), name.lower())
         if key in names:
             continue
         ids.add(wid)
         names.add(key)
-        rows.append([wid, name, by, dim, x, y, z, made])
+        rows.append([wid, name, by, dim, x, y, z, made, icon, display, auto, edited])
     return rows
 
 
 def parse_waypoint_sync(raw):
-    """Metadata mc-waypoints from the page: {world: {"gone": [ids], "pins": n, "since": t}}, where
-    `since` is the `created` time of the world the entry was written for. Never raises."""
+    """Metadata mc-waypoints from the page: {world: {"gone": [ids], "pins": n, "since": t,
+    "set": [[id, icon, display, when]]}}, where `since` is the `created` time of the world the
+    entry was written for and `set` the icon/display changes made on the page. Never raises."""
     try:
         v = json.loads(raw) if isinstance(raw, str) and len(raw) <= WP_MAX_DOC else None
     except (ValueError, RecursionError):
@@ -1495,8 +1611,15 @@ def parse_waypoint_sync(raw):
             continue
         gone = [g for g in (e.get("gone") if isinstance(e.get("gone"), list) else [])[:WP_MAX_GONE]
                 if isinstance(g, str) and WP_ID_RE.fullmatch(g) and g[0] == "g"]
+        sets, seen = [], set()
+        for c in (e.get("set") if isinstance(e.get("set"), list) else [])[:WP_MAX_GONE]:
+            if (isinstance(c, list) and len(c) == 4 and isinstance(c[0], str) and WP_ID_RE.fullmatch(c[0]) and c[0][0] == "g"
+                    and isinstance(c[1], str) and c[1] in WP_ICONS and isinstance(c[2], str) and c[2] in WP_DISPLAYS
+                    and _wp_int(c[3], 1, 2**40) is not None and c[0] not in seen):
+                seen.add(c[0])
+                sets.append(c)
         out[world] = {"gone": gone, "pins": _wp_int(e.get("pins"), 0, WP_HARD_PER_WORLD) or 0,
-                      "since": _wp_int(e.get("since"), 0, 2**40) or 0}
+                      "since": _wp_int(e.get("since"), 0, 2**40) or 0, "set": sets}
     return out
 
 
@@ -1555,6 +1678,7 @@ class WaypointBook:
         self.folder = folder or WAYPOINT_DIR
         self.world, self.created, self.rows = None, 0, []
         self.per_player, self.per_world, self.pins = WP_PER_PLAYER, WP_PER_WORLD, 0
+        self.presets = [list(p) for p in WP_DEFAULT_PRESETS]
         self.dirty, self.published = True, 0.0
         self.allowed = frozenset()   # the allowlist (lower case): nobody else's line counts
         self._last = {}   # player -> when their last command was taken
@@ -1571,10 +1695,30 @@ class WaypointBook:
             self.world, self.created, self.rows, self.dirty = world, created, [], True
             try:
                 with open(self.path()) as f:
-                    rows = clean_waypoints(json.loads(f.read(WP_MAX_DOC * 2)))
+                    text = f.read(WP_MAX_DOC * 2)
+                stored = json.loads(text)
+                rows = clean_waypoints(stored)
+                self.keep_cut(text, stored, rows)
             except (OSError, ValueError, RecursionError):
                 rows = None
             self.rows = [r for r in rows or [] if r[7] >= created]
+
+    def keep_cut(self, text, stored, rows):
+        """A list from before the limit came down to WP_HARD_PER_WORLD can hold more rows than
+        are read now, and the next save writes only those read. Say so in the log, and keep the
+        file as it was beside it (once), so the owner can get the rest back."""
+        had = len(stored["list"]) if rows is not None else 0
+        if had <= WP_HARD_PER_WORLD:
+            return
+        kept = self.path() + ".over-limit"
+        try:
+            if not os.path.exists(kept):
+                write_atomic(kept, text, 0o600)
+            log(f"waypoints: {self.world} holds {had} waypoints, more than the most a world can have ({WP_HARD_PER_WORLD}): "
+                f"the first {len(rows)} are kept, and the whole list as it was is in {kept}")
+        except OSError as exc:
+            log(f"waypoints: {self.world} holds {had} waypoints, more than the most a world can have ({WP_HARD_PER_WORLD}), "
+                f"and the list as it was could not be kept aside: {exc}")
 
     def doc(self, now=None):
         return {"v": 1, "world": self.world, "at": int(now or time.time()), "list": self.rows}
@@ -1611,18 +1755,25 @@ class WaypointBook:
         with self.lock:
             self.allowed = frozenset(p["name"].lower() for p in applied.get("players") or [])
             self.per_player, self.per_world = parse_waypoint_limits(attrs.get("mc-waypoint-limits"))
-            created = world_settings(cfg, world)["created"]
+            settings = world_settings(cfg, world)
+            created = settings["created"]
+            self.presets = wp_presets_of(settings)
             self.open_world(world, created)
             page = parse_waypoint_sync(attrs.get("mc-waypoints")).get(world)
             if not page or page["since"] != created:   # none, or written for an earlier world of this name
-                page = {"gone": [], "pins": 0}
+                page = {"gone": [], "pins": 0, "set": []}
             self.pins = page["pins"]
             gone = set(page["gone"])
-            if any(r[0] in gone for r in self.rows):
-                before = self.rows
-                self.rows = [r for r in before if r[0] not in gone]
+            # A change of icon and display made on the page: taken once (the row keeps its time),
+            # so what the maker does afterwards with !wp is not undone by the same change again.
+            change = {c[0]: c for c in page["set"]}
+            rows = [r[:8] + [change[r[0]][1], change[r[0]][2], r[10], change[r[0]][3]]
+                    if r[0] in change and change[r[0]][3] > r[11] else r for r in self.rows if r[0] not in gone]
+            if rows != self.rows:
+                before, self.rows = self.rows, rows
                 if self.save():
-                    log(f"waypoints: {len(before) - len(self.rows)} removed on the page")
+                    log(f"waypoints: {len(before) - len(rows)} removed and "
+                        f"{sum(1 for r in rows if r not in before)} changed on the page")
                 else:
                     self.rows = before
         self.publish()
@@ -1647,35 +1798,80 @@ class WaypointBook:
         if len(self._last) > 500:
             self._last.clear()
         self._last[who] = now
+        with self.lock:
+            presets = self.presets
         if cmd == "waypoints":
             with self.lock:
-                mine = sorted((r[1] for r in self.rows if r[2].lower() == who), key=str.lower)
+                mine = sorted((f"{wp_shown(r)} [{r[8]}]" for r in self.rows if r[2].lower() == who), key=str.lower)
                 total = f"{len(self.rows) + self.pins} on this world."
             if not mine:
                 return tell(player, f"You have none yet. Save one with !save <name>. {total}")
             shown, text = 0, ""
-            while shown < len(mine) and len(text) + len(mine[shown]) < 150:
+            while shown < len(mine) and len(text) + len(mine[shown]) < 220:
                 text += (", " if shown else "") + mine[shown]
                 shown += 1
             more = f" and {len(mine) - shown} more" if shown < len(mine) else ""
             return tell(player, f"Yours: {text}{more}. {total}")
-        name = wp_clean_name(arg)
-        if not name:
-            return tell(player, ("Not saved. " if cmd == "save" else "") + WP_RULES)
-        if cmd == "unsave":
+        if cmd == "wp" and not (arg or "").strip(" "):
+            return tell(player, "Change one of yours with !wp <name> +option. " + wp_option_list(presets))
+        no = "Not saved. " if cmd in ("save", "home") else "Not changed. " if cmd == "wp" else ""
+        split = wp_split(arg)
+        if split is not None and cmd == "unsave" and split[1]:
+            return tell(player, "Not removed. !unsave takes only the name: !unsave <name>.")
+        if split is None:
+            return tell(player, no + ("An option is + and a word, like +home. " + wp_option_list(presets)
+                                      if cmd != "unsave" else WP_RULES))
+        typed, options = split
+        if cmd == "home":           # a shortcut for !save ... +home; what was typed comes after it, so it wins
+            options = ["home"] + options
+        name = wp_clean_name(typed) if typed else None
+        if typed and not name or (not typed and cmd == "unsave"):
+            return tell(player, no + WP_RULES)
+        made = wp_options(options, presets)
+        if isinstance(made, str):
+            return tell(player, f"{no}There is no +{made}. {wp_option_list(presets)}")
+        if cmd in ("unsave", "wp"):
+            if not name:
+                return tell(player, "Not changed. Say which one: !wp <name> +option.")
             here = WP_DIM_RE.fullmatch(rcon_ask(player, "Dimension") or "")
             if not here or here.group(1).lower() != who:
-                return log("waypoints: !unsave by a player the server doesn't have online: ignored")
+                return log(f"waypoints: !{cmd} by a player the server doesn't have online: ignored")
             with self.lock:
                 before = self.rows
-                self.rows = [r for r in before if not (r[2].lower() == who and r[1].lower() == name.lower())]
-                if len(self.rows) == len(before):
+                row = self.find(who, name)
+                if not row:
                     return tell(player, f'You have no waypoint called "{name}".')
+                if cmd == "unsave":
+                    self.rows = [r for r in before if r is not row]
+                    done = f'Removed "{wp_shown(row)}".'
+                else:
+                    icon, display = made["icon"] or row[8], made["display"] or row[9]
+                    if not options:
+                        return tell(player, f'"{wp_shown(row)}" has the {row[8]} icon and is shown '
+                                            f'{"big" if row[9] == "prominent" else "normal"}. Change it with !wp <name> +option.')
+                    # Stamped like a change from the page: one made there before this, and not
+                    # written yet, no longer applies (the last change wins).
+                    stamp = max(int(time.time()), row[11] + 1)
+                    self.rows = [r[:8] + [icon, display, r[10], stamp] if r is row else r for r in before]
+                    done = (f'"{wp_shown(row)}" now has the {icon} icon and is shown '
+                            f'{"big" if display == "prominent" else "normal"}.')
                 if not self.save():
                     self.rows = before
-                    return tell(player, "Not removed: something went wrong. Try again.")
+                    return tell(player, ("Not removed" if cmd == "unsave" else "Not changed") + ": something went wrong. Try again.")
             self.publish()
-            return tell(player, f'Removed "{name}".')
+            return tell(player, done)
+        icon, display = made["icon"] or "pin", made["display"] or "normal"
+        # No name typed: the preset's, or "<player>'s pin". One that starts with the player is
+        # stored as its plain part and marked (auto), and put together when it is shown.
+        auto = 0
+        if not name:
+            template = made["name"] or WP_OWNED + "pin"
+            auto = 1 if template.startswith(WP_OWNED) else 0
+            base = template[len(WP_OWNED):] if auto else template
+            with self.lock:
+                name = self.free_name(who, base)
+            if not name:
+                return tell(player, f'Not saved. You already have "{base}" many times over. Give this one a name.')
         refusal = self.refusal(who, name)
         if refusal:
             return tell(player, refusal)
@@ -1691,20 +1887,39 @@ class WaypointBook:
                 return tell(player, refusal)
             used = {r[0] for r in self.rows}
             wid = next(i for i in iter(lambda: "g" + os.urandom(4).hex(), None) if i not in used)
-            self.rows = self.rows + [[wid, name, player, dim, x, y, z, int(time.time())]]
+            row = [wid, name, player, dim, x, y, z, int(time.time()), icon, display, auto, 0]
+            self.rows = self.rows + [row]
             if not self.save():
                 self.rows = self.rows[:-1]
                 return tell(player, "Not saved: something went wrong. Try again.")
             count = sum(1 for r in self.rows if r[2].lower() == who)
         self.publish()
-        return tell(player, f'Saved "{name}" at {x}, {y}, {z} in {WP_DIMS[dim]}. {count} of {self.per_player}.')
+        return tell(player, f'Saved "{wp_shown(row)}"{wp_looks(icon, display)} at {x}, {y}, {z} in {WP_DIMS[dim]}. '
+                            f'{count} of {self.per_player}.')
+
+    def find(self, who, name):
+        """`who`'s row called `name`, whatever its capitals: as stored, else as shown
+        ("mossy_fox's home" for one saved without a name)."""
+        mine = [r for r in self.rows if r[2].lower() == who]
+        return (next((r for r in mine if r[1].lower() == name.lower()), None)
+                or next((r for r in mine if wp_shown(r).lower() == name.lower()), None))
+
+    def free_name(self, who, base):
+        """`base`, or "base 2", "base 3"... : the first `who` doesn't have. None if there is none."""
+        taken = {r[1].lower() for r in self.rows if r[2].lower() == who}
+        for n in range(1, 1000):
+            name = base if n == 1 else f"{base} {n}"
+            if name.lower() not in taken:
+                return name if WP_NAME_RE.fullmatch(name) else None
+        return None
 
     def refusal(self, who, name):
         """Why `who` can't save `name` now, or None."""
         with self.lock:
             mine = [r for r in self.rows if r[2].lower() == who]
-            if any(r[1].lower() == name.lower() for r in mine):
-                return f'Not saved. You already have "{name}". Remove it first with !unsave.'
+            have = next((r for r in mine if r[1].lower() == name.lower()), None)
+            if have:
+                return f'Not saved. You already have "{wp_shown(have)}". Remove it first with !unsave.'
             if len(mine) >= self.per_player:
                 return f"Not saved. You have {len(mine)} waypoints, the most a player can have. Remove one with !unsave."
             if len(self.rows) + self.pins >= self.per_world:
@@ -1881,7 +2096,8 @@ STOP_FRESH = 300                           # a stop request older than this is i
 WAKE_FRESH = 900                           # a wake request older than this is ignored
 MAP_STATES = ("drawing", "uploading", "done", "kept", "failed", "stopped")
 MAP_DIMS = ("over", "nether", "end")
-MAP_FILE_RE = re.compile(r"^(?:(?:over|nether|end)/[0-3]/-?[0-9]{1,6}_-?[0-9]{1,6}\.png|markers\.json|map\.json)\Z")
+MAP_FILE_RE = re.compile(r"^(?:(?:over|nether|end)/[0-3]/-?[0-9]{1,6}_-?[0-9]{1,6}\.png"
+                         r"|(?:over|end)/h/-?[0-9]{1,6}_-?[0-9]{1,6}\.png|markers\.json|map\.json)\Z")
 MAP_TILE_NAME_RE = re.compile(r"^-?[0-9]{1,6}_-?[0-9]{1,6}\.png\Z")
 MAP_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]\Z")
 MAP_FIELDS = {
@@ -2111,11 +2327,12 @@ def read_small(path, limit):
 
 
 def map_files(out):
-    """Names (relative to out) of what may be uploaded: tiles, then markers.json, then map.json
-    last, so the index never names a tile that isn't there yet. Only real folders are entered."""
+    """Names (relative to out) of what may be uploaded: tiles (and the heights kept beside the
+    Overworld's and the End's, in h/), then markers.json, then map.json last, so the index never
+    names a tile that isn't there yet. Only real folders are entered."""
     names = []
     for dim in MAP_DIMS:
-        for level in "0123":
+        for level in "0123h" if dim != "nether" else "0123":
             folder = os.path.join(out, dim, level)
             if os.path.islink(os.path.join(out, dim)) or os.path.islink(folder) or not os.path.isdir(folder):
                 continue

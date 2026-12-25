@@ -12,8 +12,14 @@ import time
 import unittest
 import zlib
 
+import sys
+
 import mapworld
-from helpers import HAVE_NUMPY, ROOT, load_map
+from helpers import FUNCTIONS, HAVE_NUMPY, ROOT, load_map
+
+if FUNCTIONS not in sys.path:
+    sys.path.insert(0, FUNCTIONS)
+import maps  # noqa: E402 - the page's side (pure logic): it reads the heights the renderer writes
 
 NEEDS_NUMPY = unittest.skipUnless(HAVE_NUMPY, "numpy is not installed (mc-map needs it)")
 
@@ -199,6 +205,88 @@ class Hostile(unittest.TestCase):
         self.assertEqual(cut["dims"]["end"], first["dims"]["end"])
         self.m.read_markers = real
         self.assertEqual(self.m.render(self.data, "world", self.out, seconds=5, log=lambda s: None)["drawn"], 0)
+
+    # -- heights (<dim>/h): the page reads a pin's y from them, so they are held to the same rules --
+
+    def heights_match_the_index(self):
+        """Every level-0 tile of the Overworld and the End has its heights file, and there is no other."""
+        index = load(os.path.join(self.out, "map.json"))["dims"]
+        for dim in ("over", "end"):
+            folder = os.path.join(self.out, dim, "h")
+            have = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+            self.assertEqual(have, sorted(k + ".png" for k in index.get(dim, {}).get("tiles", {}).get("0", {})), dim)
+            for n in have:
+                with open(os.path.join(folder, n), "rb") as f:
+                    self.assertTrue(maps.is_tile(f.read()), n)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "nether", "h")))
+
+    def test_a_region_left_out_or_given_up_has_no_heights_either(self):
+        w = self.world()
+        mapworld.write(os.path.join(w, "region", "r.1.0.mca"), shared_sector_region(bomb_chunk("sections", 16_000_000)))
+        mapworld.write(os.path.join(w, "region", "r.2.0.mca"), mapworld.region({(0, 0): b"\x04\x22\x4d\x18" + bytes(40)}, kind=4))
+        slow = os.path.join(w, "region", "r.3.3.mca")
+        mapworld.write(slow, mapworld.region({(x, 0): mapworld.chunk(96 + x, 96, mapworld.grass) for x in range(12)}))
+        self.m.REGION_SECONDS = 0.05
+        real = self.m.chunk_surface
+
+        def crawl(chunk, pal):
+            if chunk.get("xPos", 0) >= 96:
+                until = time.monotonic() + 0.03
+                while time.monotonic() < until:
+                    pass
+            return real(chunk, pal)
+        self.m.chunk_surface = crawl
+        summary = self.m.render(self.data, "world", self.out, seconds=5, log=lambda s: None)
+        self.assertEqual(summary["slow"], 1)
+        self.heights_match_the_index()
+        self.assertEqual(sorted(os.listdir(os.path.join(self.out, "over", "h"))), ["-1_-1.png", "0_0.png"])
+        # Quick enough the next time: it gets its tile and its heights together.
+        self.m.REGION_SECONDS = 30
+        os.utime(slow, ns=(1, 1))
+        self.assertEqual(self.m.render(self.data, "world", self.out, seconds=5, log=lambda s: None)["drawn"], 1)
+        self.heights_match_the_index()
+        self.assertIn("3_3.png", os.listdir(os.path.join(self.out, "over", "h")))
+
+    def test_a_run_out_of_time_never_leaves_heights_without_their_tile(self):
+        self.world()
+        clock = [0.0]
+        real = time.monotonic
+        self.addCleanup(setattr, time, "monotonic", real)
+        for seconds in (0, 1, 2, 3, 600):                           # each run gets a little further (the clock jumps a second a look)
+            def tick():
+                clock[0] += 0.3
+                return clock[0]
+            time.monotonic = tick
+            self.m.render(self.data, "world", self.out, seconds=seconds, log=lambda s: None)
+            time.monotonic = real
+            self.heights_match_the_index()
+        self.assertEqual(load(os.path.join(self.out, "map.json"))["left"], 0)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.out, "end", "h"))), ["0_0.png"])
+
+    def test_a_chunk_that_lies_about_how_high_it_is_cannot_write_a_height_the_page_would_misread(self):
+        """yPos and the heightmap are the file's word. Whatever they say, the heights file is still
+        one of ours, and each height the page reads is a whole number its own bounds can judge."""
+        w = self.world()
+        lies = {}
+        for i, ypos in enumerate((-64, 64, -4, 0, 20)):
+            lies[(i, 0)] = mapworld.chunk(96 + i, 96, lambda x, z: (ypos * 16 + 3 * x, "minecraft:stone"), ypos=ypos)
+        doc = bytearray(mapworld.chunk(110, 96, mapworld.grass))
+        at = doc.index(b"yPos") + 4
+        struct.pack_into(">i", doc, at, 2**31 - 1)                  # a yPos far outside any world
+        lies[(14, 0)] = bytes(doc)
+        mapworld.write(os.path.join(w, "region", "r.3.3.mca"), mapworld.region(lies))
+        self.m.render(self.data, "world", self.out, seconds=30, log=lambda s: None)
+        self.heights_match_the_index()
+        with open(os.path.join(self.out, "over", "h", "3_3.png"), "rb") as f:
+            data = f.read()
+        seen = set()
+        for x in range(0, 16 * 16):
+            y = maps.height_at(data, x, 0)
+            self.assertTrue(y is None or (isinstance(y, int) and -maps.HEIGHT_BASE <= y <= 65535 - maps.HEIGHT_BASE), (x, y))
+            seen.add(y)
+        self.assertIn(-1024, seen)                                  # yPos -64: the lowest a chunk may claim
+        self.assertIn(1024, seen)                                   # yPos 64: the highest
+        self.assertEqual(maps.height_at(data, 14 * 16, 0), 63)      # the absurd yPos is read as the usual -4
 
     def test_region_names(self):
         folder = os.path.join(self.tmp.name, "region")
