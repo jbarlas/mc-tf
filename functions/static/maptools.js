@@ -18,6 +18,7 @@ const MAP_LOCKED = { id: "spoil", title: "Spoilers", state: "off for this world"
 // perm: the server sends the data only to who may see it (PERMS in main.py); this just hides the row.
 // "waypoints": places saved with !save in the game, and pins dropped on this page by the owner or
 // a moderator (GET /api/map/waypoints; the contract is at the top of functions/waypoints.py).
+// Each has an icon (MAP_WP_ICONS) and a display (prominent or normal) of its own.
 // Stage 2 adds a "spoil" group here (unvisited caves, and what is worked out from the seed).
 // It is not built: nothing on this map comes from a seed.
 const MAP_LAYERS = [
@@ -44,6 +45,26 @@ const MAP_ICON = {
   waypoints: [".#####.", ".#####.", ".#####.", ".#.....", ".#.....", ".#.....", "###...."],
   players: [".#####.", ".#####.", ".#.#.#.", ".#####.", ".##.##.", ".#####.", "......."],
 };
+// A waypoint's icon: one of these 14, drawn for this project, 7 by 7 like the rest (the same
+// names as ICONS in functions/waypoints.py; the tests compare them). "pin" is the layer's flag.
+const MAP_WP_ICONS = {
+  pin: MAP_ICON.waypoints,
+  home: ["...#...", "..###..", ".#####.", "#######", ".#####.", ".##.##.", ".##.##."],
+  base: ["#.#.#.#", "#######", ".#####.", ".##.##.", ".##.##.", ".#####.", "#######"],
+  portal: [".#####.", ".#...#.", ".#.#.#.", ".#...#.", ".#.#.#.", ".#...#.", ".#####."],
+  farm: ["..#.#..", ".#.#.#.", "..#.#..", ".#.#.#.", "...#...", "...#...", "#######"],
+  mine: [".####..", "#...##.", "....###", "...#.#.", "..#....", ".#.....", "#......"],
+  village: [".#...#.", "###.###", "###.###", "#.#.#.#", "#.#.#.#", ".......", "#######"],
+  loot: [".......", ".#####.", "#######", "###.###", "#######", "#######", "......."],
+  star: ["...#...", "...#...", "#######", ".#####.", "..###..", ".##.##.", ".#...#."],
+  heart: [".#...#.", "###.###", "#######", "#######", ".#####.", "..###..", "...#..."],
+  skull: [".#####.", "#######", "#..#..#", "#######", ".##.##.", ".#####.", ".#.#.#."],
+  tree: ["..###..", ".#####.", "#######", ".#####.", "...#...", "...#...", "..###.."],
+  fish: [".......", "#..###.", "##.#.##", "#######", "##.####", "#..###.", "......."],
+  gem: [".......", ".#####.", "##.#.##", ".#####.", "..###..", "...#...", "......."],
+};
+const MAP_WP_ICON_IDS = Object.keys(MAP_WP_ICONS);
+const MAP_WP_DISPLAYS = [["normal", "Normal"], ["prominent", "Prominent (big)"]];
 const MAP_COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
 // Which level of tiles to draw at `s` screen pixels a block: the most detailed one that is not
@@ -65,6 +86,12 @@ function mapConvert(p, from, to, exact) {
   if (from === "nether" && to === "over") return { x: p.x * 8, z: p.z * 8 };
   return null;
 }
+// The sign while only the start of a measurement is set ("A point I click"): it says what the
+// next click does, and carries the button that clears it.
+function mapMeasureStart(touch) { return { title: "Start set", route: (touch ? "Tap" : "Click") + " where to measure to", other: (touch ? "Tap" : "Click") + " the start again to take it away" }; }
+// A click at screen distance `d` from the start point (or the clicked end point) takes it away,
+// unless a marker is nearer the click (`markerD`: its distance, or null).
+function mapHitsPoint(d, markerD) { return d <= 12 && (markerD == null || markerD > d); }
 // The distance sign: its three lines for a start and an end in the dimension being looked at.
 function mapMeasure(o, t, dim) {
   const d = Math.hypot(t.x - o.x, t.z - o.z);
@@ -115,8 +142,10 @@ function mapPrefs(raw, phone) {
   const known = ok && Array.isArray(p.known) ? p.known : MAP_LAYERS_BEFORE;
   const on = ok && Array.isArray(p.on) ? p.on.filter((id) => ids.includes(id)).concat(MAP_DEFAULT_ON.filter((id) => !known.includes(id))) : MAP_DEFAULT_ON.slice();
   const g = ok && p.groups && typeof p.groups === "object" ? p.groups : {};
+  // Waypoints: "Prominent only", and the icons switched off (names of icons, nothing about anyone).
+  const off = ok && Array.isArray(p.icons) ? MAP_WP_ICON_IDS.filter((i) => p.icons.includes(i)) : [];
   return { menu: ok && typeof p.menu === "boolean" ? p.menu : !phone, on: Array.from(new Set(on)),
-           groups: { real: g.real !== false, tool: g.tool !== false } };
+           groups: { real: g.real !== false, tool: g.tool !== false, icon: g.icon !== false, maker: g.maker !== false }, prom: !!(ok && p.prom === true), icons: off };
 }
 // Where the map looks first in a dimension: world spawn, else the middle of what has been drawn.
 function mapCenter(map, dim) {
@@ -135,7 +164,7 @@ function mapMarkers(map, dim, on, players, waypoints) {
   if (on.has("portals")) (m.portals || []).forEach((p) => out.push({ layer: "portals", x: p[0], z: p[2], name: "Portal at " + p[0] + ", " + p[2], id: "portal" + p.join("_") }));
   if (on.has("beds")) (m.beds || []).forEach((p) => out.push({ layer: "beds", x: p[0], z: p[2], name: "Bed", id: "bed" + p.join("_") }));
   if (on.has("waypoints")) (waypoints || []).filter((w) => w.dim === dim).forEach((w) => {
-    const m = { layer: "waypoints", x: w.x, z: w.z, name: w.name, id: "w:" + w.id };
+    const m = { layer: "waypoints", x: w.x, z: w.z, name: w.name, id: "w:" + w.id, icon: w.icon, display: w.display };
     if (w.col) { m.col = w.col; m.by = w.by; }           // whose it is: mapWithMakers
     out.push(m);
   });
@@ -171,8 +200,10 @@ function mapWaypoints(answer) {
     if (typeof w.name !== "string" || !w.name || w.name.length > 64 || !MAP_WP_DIM[w.dim] || !whole(w.x, 3e7) || !whole(w.z, 3e7)) return;
     ids.add(w.id);
     out.push({ id: w.id, name: w.name, by: typeof w.by === "string" && w.by && w.by.length <= 40 ? w.by : null,
+               icon: typeof w.icon === "string" && MAP_WP_ICON_IDS.includes(w.icon) ? w.icon : "pin", display: w.display === "prominent" ? "prominent" : "normal",
                via: w.via === "game" ? "game" : "page", role: MAP_STAFF_NAME[w.role] ? w.role : null, dim: MAP_WP_DIM[w.dim],
-               x: w.x, y: whole(w.y, 1e5) ? w.y : null, z: w.z, removable: w.removable === true });
+               x: w.x, y: whole(w.y, 1e5) ? w.y : null, surface: w.ysrc === "surface", z: w.z,
+               removable: w.removable === true, editable: w.editable === true });
   });
   return out;
 }
@@ -181,6 +212,59 @@ function mapNameMax(answer) {
   const n = answer && answer.limits && answer.limits.name_max;
   return Number.isInteger(n) && n >= 1 && n <= 64 ? n : 24;
 }
+// ---- icon and display
+function mapCap(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+// How a waypoint is drawn at `s` screen pixels a block: 0 a dot in its colour, 1 a small icon,
+// 2 an icon and its name, 3 a large icon and its name. Prominent is 3 at every zoom. A normal one
+// is a dot from far away (more than 1 block a pixel), an icon at 1 block a pixel, and named closer
+// than that, or when it is pointed at or picked.
+function mapWpLevel(display, s, picked) {
+  if (display === "prominent") return 3;
+  if (picked) return 2;
+  return s < 1 ? 0 : s < 2 ? 1 : 2;
+}
+// What has room on the map. `list` is in the order of who goes first, each {icon: [x, y, w, h],
+// dot: the smaller box it may be drawn as instead (or null), names: the places its name may go,
+// the best first (may be empty), keep: true for the one pointed at or picked, last: its name is
+// placed after everyone else's (players)}. An icon that would lie over one before it becomes its
+// dot, if it has one. A name takes the first of its places that lies over no icon but its own
+// and no name already placed, and is left out if there is none. One with `keep` is never made a
+// dot and always has its first place. Returns {small, name: the place's index or -1} for each.
+function mapDeclutter(list) {
+  const hit = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+  const icons = [], names = [];
+  const out = list.map((q) => {
+    const small = !!q.dot && !q.keep && icons.some((t) => hit(t, q.icon));
+    icons.push(small ? q.dot : q.icon);
+    return { small, name: -1 };
+  });
+  const place = (q, i) => {
+    if (out[i].small || !q.names || !q.names.length) return;
+    let at = q.names.findIndex((n) => !icons.some((t, k) => k !== i && hit(t, n)) && !names.some((t) => hit(t, n)));
+    if (at < 0 && q.keep) at = 0;
+    if (at >= 0) { out[i].name = at; names.push(q.names[at]); }
+  };
+  list.forEach((q, i) => { if (!q.last) place(q, i); });
+  list.forEach((q, i) => { if (q.last) place(q, i); });
+  return out;
+}
+// The viewer's own filters (Layers menu): a waypoint shows when it passes all three.
+// f: {prom: only prominent ones, icons: Set of icons switched off, makers: Set of maker keys switched off}.
+function mapWpSeen(w, f) { return !(f.prom && w.display !== "prominent") && !f.icons.has(w.icon) && !f.makers.has(w.maker); }
+// "By icon": the icons in use in `dim` (and any switched off, so they can be switched back on),
+// in the set's order: [{icon, label, n}]. It doubles as the key to the icons.
+function mapIconsInUse(wps, dim, off) {
+  return MAP_WP_ICON_IDS.map((icon) => ({ icon, label: mapCap(icon), n: wps.filter((w) => w.dim === dim && w.icon === icon).length }))
+    .filter((r) => r.n > 0 || off.has(r.icon));
+}
+// A card's line under the name: "Home icon · prominent".
+function mapWaypointLooks(w) { return mapCap(w.icon) + " icon \u00b7 " + w.display; }
+// The line of a new pin's form: where it goes, and the y the server would give it (`y`: a whole
+// number, null for none, undefined while it is being asked for).
+function mapPinWhere(x, z, y, dimName) {
+  return "X " + x + " \u00b7 " + (y === undefined ? "Y \u2026" : y === null ? "no Y here" : "Y " + y + " (surface)") + " \u00b7 Z " + z + " \u00b7 " + dimName;
+}
+
 // ---- whose waypoints they are
 // A player's flags have one colour, worked out from the name so it is the same on every device
 // and every visit. Colour is never the only sign: the label and the "By player" list name them.
@@ -232,10 +316,10 @@ function mapWaypointBy(w) {
 // What a new pin will be shown as. Hook: `linked` is the Minecraft name linked to the account,
 // once the server reports one; until then pins carry the role.
 function mapPinAs(role, linked) { return linked || MAP_STAFF_NAME[role] || ""; }
-function mapWaypointWhere(w) { return "X " + w.x + (w.y == null ? "" : " \u00b7 Y " + w.y) + " \u00b7 Z " + w.z; }
-// For someone who may not remove it: who can.
+function mapWaypointWhere(w) { return "X " + w.x + " \u00b7 " + (w.y == null ? "Y not recorded" : "Y " + w.y + (w.surface ? " (surface)" : "")) + " \u00b7 Z " + w.z; }
+// For someone who may not change it: who can.
 function mapWaypointNote(w) {
-  return "Read-only here. " + (w.via === "game" ? (w.by || "Whoever saved it") + " removes it in the game with !unsave; the" : "The") + " owner or a moderator can remove it on this page.";
+  return "Read-only here. " + (w.via === "game" ? (w.by || "Whoever saved it") + " changes it in the game (!wp, !unsave); the" : "The") + " owner or a moderator can change or remove it on this page.";
 }
 // A pin's name as it will be saved (runs of spaces become one), or null if the server would
 // refuse it. The server decides; this only answers before the round trip.

@@ -60,6 +60,35 @@ TILE = png()
 TILE_2 = png(fill=200)
 
 
+def heights_png(at=None, first=0, rest=2, extra=b"", parts=1, pad=b"", rows=512):
+    """A heights tile as the renderer writes one (scripts/mc-map/mc-map.py: png_bytes of
+    height_image; tests/test_map.py checks the real thing against maps.height_at): red and green
+    hold y + 2048, alpha 255 where there is a block, filter 0 on the first row and 2 ("up") on the
+    rest. at: {(x, z): y, or (red, green, blue, alpha) to write a pixel as it is}.
+    The other arguments damage it: other filter bytes, a chunk before the pixel data, the pixel
+    data in several IDAT chunks, bytes after the last row, fewer rows."""
+    width = 512 * 4
+    lines = {}
+    for (x, z), y in (at or {}).items():
+        px = y if isinstance(y, tuple) else ((y + 2048) >> 8, (y + 2048) & 255, 0, 255)
+        lines.setdefault(z, bytearray(width))[x * 4:x * 4 + 4] = bytes(px)
+    blank, raw = bytes(width), bytearray()
+    for z in range(rows):
+        here, above = lines.get(z, blank), lines.get(z - 1, blank)
+        if z == 0 or (here is blank and above is blank):
+            raw += bytes([first if z == 0 else rest]) + here
+        else:
+            raw += bytes([rest]) + bytes((a - b) & 255 for a, b in zip(here, above))
+    packed = zlib.compress(bytes(raw) + pad, 6)
+    step = -(-len(packed) // parts)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0)) + extra
+            + b"".join(chunk(b"IDAT", packed[i:i + step]) for i in range(0, len(packed), step)) + chunk(b"IEND", b""))
+
+
+HEIGHTS = heights_png({(10, 20): 74, (10, 21): 75, (10, 22): 75, (11, 20): -3, (0, 0): -64, (511, 511): 319, (300, 7): 0})
+HEIGHTS_2 = heights_png({(511, 5): 201})
+
+
 def index(dims=None, **over):
     doc = {"v": 1, "at": 1700000000, "left": 3,
            "dims": dims if dims is not None else {
@@ -403,6 +432,153 @@ class CleanMarkers(unittest.TestCase):
         self.assertEqual(got["over"], {"portals": pts, "beds": pts})
         self.assertEqual(got["nether"], {"portals": pts, "beds": []})
         self.assertEqual(got["end"], {"portals": [], "beds": []})
+
+
+class HeightNames(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(maps.height_object("world", "over", 0, 0), "maptiles/world/over/h/0_0.png")
+        self.assertEqual(maps.height_object("my-world-2", "end", -12, 7), "maptiles/my-world-2/end/h/-12_7.png")
+        self.assertEqual(maps.height_object("world", "over", 58593, -58594), "maptiles/world/over/h/58593_-58594.png")
+        self.assertEqual(maps.HEIGHT_DIMS, {"overworld": "over", "the_end": "end"})      # the game's names; no Nether
+        self.assertNotIn("nether", maps.HEIGHT_DIMS.values())
+        self.assertLessEqual(set(maps.HEIGHT_DIMS.values()), set(maps.DIMS))
+
+    def test_nothing_else_can_be_named(self):
+        for args in (("world", "nether", 0, 0), ("world", "overworld", 0, 0), ("world", "the_end", 0, 0), ("world", "h", 0, 0),
+                     ("world", "over/h", 0, 0), ("world", "over/..", 0, 0), ("world", "", 0, 0), ("world", None, 0, 0),
+                     ("../x", "over", 0, 0), ("World", "over", 0, 0), ("", "over", 0, 0), ("a/b", "over", 0, 0),
+                     ("world\n", "over", 0, 0), ("world", "over", "1", 0), ("world", "over", 0, "0"), ("world", "over", 1.5, 0),
+                     ("world", "over", 0, None), ("world", "over", 10**6, 0), ("world", "over", 0, -10**6),
+                     ("world", "over", "../0", 0), ("world", "over", 0, "0.png/../../x")):
+            with self.assertRaises(AssertionError, msg=args):
+                maps.height_object(*args)
+
+    def test_a_heights_name_is_under_the_worlds_prefix_and_is_a_png_like_a_tile(self):
+        # So the upload policy signed for tiles (prefix maptiles/<world>/, image/png) already covers it.
+        for dim in maps.HEIGHT_DIMS.values():
+            name = maps.height_object("world", dim, -3, 4)
+            self.assertTrue(name.startswith(maps.PREFIX + "world/") and name.endswith(".png"), name)
+            self.assertRegex(name, r"^maptiles/world/(over|end)/h/-?[0-9]{1,6}_-?[0-9]{1,6}\.png$")
+            self.assertNotEqual(name, maps.tile_object("world", dim, 0, -3, 4))
+        a = load_agent()
+        for dim in maps.HEIGHT_DIMS.values():                       # and the agent uploads exactly these names
+            self.assertTrue(a.MAP_FILE_RE.fullmatch(maps.height_object("world", dim, -3, 4)[len("maptiles/world/"):]))
+
+
+class HeightAt(unittest.TestCase):
+    """maps.height_at: the y a pin gets, read from a file the VM uploaded."""
+
+    def test_the_test_heights_tile_is_a_tile(self):
+        for data in (HEIGHTS, HEIGHTS_2, heights_png()):
+            self.assertTrue(maps.is_tile(data))
+        kinds, pos = [], 8
+        while pos < len(HEIGHTS):
+            size, kind = struct.unpack_from(">I4s", HEIGHTS, pos)
+            kinds.append(kind)
+            pos += 12 + size
+        self.assertEqual(kinds, [b"IHDR", b"IDAT", b"IEND"])
+        raw = zlib.decompress(HEIGHTS[41:41 + struct.unpack_from(">I", HEIGHTS, 33)[0]])
+        self.assertEqual((len(raw), raw[0], {raw[r * 2049] for r in range(1, 512)}), (512 * 2049, 0, {2}))
+
+    def test_the_height_of_a_block(self):
+        want = {(10, 20): 74, (10, 21): 75, (10, 22): 75, (11, 20): -3, (0, 0): -64, (511, 511): 319, (300, 7): 0}
+        for (x, z), y in want.items():
+            self.assertEqual(maps.height_at(HEIGHTS, x, z), y, (x, z))
+            self.assertEqual(maps.height_at(bytearray(HEIGHTS), x, z), y, (x, z))
+        self.assertEqual(maps.height_at(HEIGHTS_2, 511, 5), 201)
+        self.assertEqual(maps.HEIGHT_BASE, 2048)
+        ends = heights_png({(0, 0): -2048, (1, 0): 4096, (2, 0): 63487, (0, 511): -2048, (511, 0): 255, (511, 1): 256, (511, 2): -1})
+        self.assertEqual([maps.height_at(ends, x, z) for x, z in ((0, 0), (1, 0), (2, 0), (0, 511), (511, 0), (511, 1), (511, 2))],
+                         [-2048, 4096, 63487, -2048, 255, 256, -1])
+
+    def test_none_where_nothing_is_drawn(self):
+        for x, z in ((9, 20), (12, 20), (10, 19), (10, 23), (1, 0), (0, 1), (510, 511), (511, 510), (256, 256)):
+            self.assertIsNone(maps.height_at(HEIGHTS, x, z), (x, z))
+        self.assertIsNone(maps.height_at(heights_png(), 0, 0))
+        # Only a pixel that is fully there counts: any other alpha is "nothing drawn", whatever red and green say.
+        odd = heights_png({(0, 0): (8, 74, 0, 0), (1, 0): (8, 74, 0, 254), (2, 0): (8, 74, 0, 1), (3, 0): (8, 74, 0, 255),
+                           (4, 0): (8, 74, 99, 255)})
+        self.assertEqual([maps.height_at(odd, x, 0) for x in range(5)], [None, None, None, 74, 74])
+
+    def test_only_a_pixel_inside_the_tile(self):
+        for x, z in ((-1, 0), (0, -1), (512, 0), (0, 512), (-512, -512), (10**9, 10), (10, -10**9), (2**63, 0)):
+            self.assertIsNone(maps.height_at(HEIGHTS, x, z), (x, z))
+
+    def test_a_picture_tile_and_other_pictures_give_nothing(self):
+        for name, data in {"a picture tile": TILE, "another": TILE_2, "256 wide": png(width=256), "1x1": png(1, 1),
+                           "RGB": png(colour=2), "16-bit": png(depth=16), "interlaced": png(interlace=1)}.items():
+            self.assertIsNone(maps.height_at(data, 0, 0), name)
+
+    def test_damaged_and_hostile_files_give_nothing_and_never_raise(self):
+        n = struct.unpack_from(">I", HEIGHTS, 33)[0]
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>'
+        bomb = (HEIGHTS[:33] + chunk(b"IDAT", zlib.compress(bytes(60_000_000), 9)) + HEIGHTS[-12:])
+        self.assertTrue(maps.is_tile(bomb))                         # small, and a tile by its header: it would be fetched
+        self.assertLess(len(bomb), 100_000)
+        bad = {
+            "empty": b"", "not a PNG": b"GIF89a" + bytes(200), "svg": svg + bytes(100), "json": json.dumps(index()).encode(),
+            "truncated": HEIGHTS[:-12], "half": HEIGHTS[:len(HEIGHTS) // 2], "header only": HEIGHTS[:33],
+            "header and end": HEIGHTS[:33] + HEIGHTS[-12:], "trailing junk": HEIGHTS + b"<script>",
+            "pixel data cut short": HEIGHTS[:41 + n // 2] + HEIGHTS[-12:],
+            "a length past the end": HEIGHTS[:33] + struct.pack(">I", 2**32 - 1) + HEIGHTS[37:],
+            "a length of the whole file": HEIGHTS[:33] + struct.pack(">I", len(HEIGHTS)) + HEIGHTS[37:],
+            "a length of nothing": HEIGHTS[:33] + struct.pack(">I", 0) + HEIGHTS[37:],
+            "not zlib": HEIGHTS[:33] + chunk(b"IDAT", bytes(range(256)) * 4) + HEIGHTS[-12:],
+            "no pixel data": HEIGHTS[:33] + chunk(b"IDAT", b"") + HEIGHTS[-12:],
+            "a comment before the pixel data": heights_png({(0, 0): 74}, extra=chunk(b"tEXt", b"Comment\0hello")),
+            "pixel data in two chunks": heights_png({(0, 0): 74}, parts=2),
+            "pixel data in many chunks": heights_png({(0, 0): 74}, parts=7),
+            "first row filtered up": heights_png({(0, 0): 74}, first=2), "first row filtered sub": heights_png({(0, 0): 74}, first=1),
+            "rows not filtered": heights_png({(0, 0): 74}, rest=0), "rows filtered sub": heights_png({(0, 0): 74}, rest=1),
+            "rows filtered average": heights_png({(0, 0): 74}, rest=3), "rows filtered paeth": heights_png({(0, 0): 74}, rest=4),
+            "a filter that is none": heights_png({(0, 0): 74}, rest=200),
+            "one row short": heights_png({(0, 0): 74}, rows=511), "one row": heights_png({(0, 0): 74}, rows=1),
+            "a bomb": bomb,
+        }
+        for name, data in bad.items():
+            for x, z in ((0, 0), (511, 511), (10, 20)):
+                self.assertIsNone(maps.height_at(data, x, z), name)
+        for other in (None, "", HEIGHTS.decode("latin-1"), 5, [HEIGHTS], {"data": HEIGHTS}, memoryview(HEIGHTS)):
+            self.assertIsNone(maps.height_at(other, 0, 0))
+
+    def test_what_follows_the_last_row_is_never_read(self):
+        """Every row is there, and then the stream goes on (or its checksum is cut off). Nothing
+        past one tile's worth is inflated, and the answer is a height of the rows or nothing."""
+        n = struct.unpack_from(">I", HEIGHTS, 33)[0]
+        for name, data in {"more after the rows": heights_png({(10, 20): 74}, pad=b"<script>" * 1000),
+                           "a great deal more": heights_png({(10, 20): 74}, pad=bytes(30_000_000)),
+                           "the checksum cut off": HEIGHTS[:33] + chunk(b"IDAT", HEIGHTS[41:41 + n - 1]) + HEIGHTS[-12:]}.items():
+            self.assertTrue(maps.is_tile(data), name)
+            self.assertIn(maps.height_at(data, 10, 20), (None, 74), name)
+            self.assertIsNone(maps.height_at(data, 9, 20), name)
+
+    def test_a_bomb_is_never_inflated_past_one_tile(self):
+        seen = []
+        real = zlib.decompressobj
+
+        class Watched:
+            def __init__(self):
+                self.d = real()
+
+            def decompress(self, data, most=0):
+                out = self.d.decompress(data, most)
+                seen.append((most, len(out)))
+                return out
+
+            eof = property(lambda self: self.d.eof)
+            unused_data = property(lambda self: self.d.unused_data)
+        maps.zlib.decompressobj = Watched
+        self.addCleanup(setattr, maps.zlib, "decompressobj", real)
+        bomb = HEIGHTS[:33] + chunk(b"IDAT", zlib.compress(bytes(60_000_000), 9)) + HEIGHTS[-12:]
+        self.assertIsNone(maps.height_at(bomb, 0, 0))
+        self.assertEqual(seen, [(512 * 2049, 512 * 2049)])
+        self.assertNotIn("zlib.decompress(", open(os.path.join(FUNCTIONS, "maps.py")).read())     # never the unbounded call
+
+    def test_reading_is_quick_enough_to_do_on_a_request(self):
+        began = time.monotonic()
+        for i in range(50):
+            maps.height_at(HEIGHTS, 511, 511)
+        self.assertLess(time.monotonic() - began, 5)
 
 
 class IsTile(unittest.TestCase):
@@ -1096,6 +1272,178 @@ class Tiles(PageBase):
 # --------------------------------------------------------------------------
 # Status
 # --------------------------------------------------------------------------
+
+class Heights(PageBase):
+    """main.map_height: the y of the top block, from the heights file beside a level-0 tile.
+    (The routes that use it, add a pin and GET /api/map/height, are in tests/test_waypoints.py.)"""
+
+    def setUp(self):
+        super().setUp()
+        self.bucket.update({"maptiles/world/over/h/0_0.png": HEIGHTS, "maptiles/world/over/h/-1_2.png": HEIGHTS_2})
+
+    def y(self, dim, x, z, world="world"):
+        return self.main.map_height(world, dim, x, z)
+
+    def heights_read(self):
+        return [n for n in self.reads if "/h/" in n]
+
+    def test_the_height_of_a_block(self):
+        self.assertEqual(self.y("overworld", 10, 20), 74)
+        self.assertEqual(self.reads, ["maptiles/world/map.json", "maptiles/world/markers.json", "maptiles/world/live/map.json", "maptiles/world/over/h/0_0.png"])
+        self.assertEqual([self.y("overworld", x, z) for x, z in ((10, 21), (11, 20), (0, 0), (511, 511), (300, 7))],
+                         [75, -3, -64, 319, 0])
+        self.assertEqual(self.y("overworld", -1, 1029), 201)        # tile -1,2: the block's place inside it is x & 511, z & 511
+        self.assertEqual(self.y("overworld", -512, 1024), None)
+        self.assertEqual(self.heights_read(), ["maptiles/world/over/h/0_0.png", "maptiles/world/over/h/-1_2.png"])
+
+    def test_none_where_nothing_is_drawn(self):
+        for x, z in ((9, 20), (1, 1), (256, 256), (-2, 1029)):
+            self.assertIsNone(self.y("overworld", x, z), (x, z))
+
+    def test_a_heights_file_is_read_once_and_then_kept(self):
+        for _ in range(5):
+            self.assertEqual(self.y("overworld", 10, 20), 74)
+            self.assertEqual(self.y("overworld", 11, 20), -3)
+        self.assertEqual(self.heights_read(), ["maptiles/world/over/h/0_0.png"])
+        self.assertEqual(self.main._map_tiles[("world", "over", "h", 0, 0, 7)], HEIGHTS)     # under the tile's version
+        self.assertEqual(self.main._map_tile_bytes[0], len(HEIGHTS))                         # and counted in the tile cache
+        self.assertNotIn(("world", "over", 0, 0, 0, 7), self.main._map_tiles)                # not under the picture's key
+
+    def test_heights_and_pictures_never_stand_in_for_each_other(self):
+        self.assertEqual(self.tile()[0], TILE)
+        self.assertEqual(self.y("overworld", 10, 20), 74)
+        self.assertEqual(self.tile()[0], TILE)
+        self.assertEqual(self.tile_reads(), ["maptiles/world/over/0/0_0.png", "maptiles/world/over/h/0_0.png"])
+        # No request can ask the tile route for a heights file: its level is one of 0 to 3.
+        for over in ({"l": "h"}, {"l": "H"}, {"d": "over/h"}, {"l": "h/0"}, {"l": ""}):
+            out, code, _ = self.tile(**over)
+            self.assertEqual((code, json.loads(out)), (400, {"error": "Bad request."}), over)
+        self.assertEqual(self.heights_read(), ["maptiles/world/over/h/0_0.png"])
+
+    def test_a_new_version_of_the_tile_is_a_new_read(self):
+        self.assertEqual(self.y("overworld", 10, 20), 74)
+        self.bucket["maptiles/world/map.json"] = json.dumps(index(dims={"over": {"at": 5, "tiles": {"0": {"0_0": 8}}}})).encode()
+        self.bucket["maptiles/world/over/h/0_0.png"] = heights_png({(10, 20): 90})
+        self.main._map_docs.clear()
+        self.assertEqual(self.y("overworld", 10, 20), 90)
+        self.assertEqual(len(self.heights_read()), 2)
+
+    def test_only_where_the_cleaned_index_has_a_level_0_tile(self):
+        # The files are there, but the index doesn't name a level-0 tile for them: never fetched.
+        self.bucket.update({f"maptiles/world/{d}/h/{k}.png": HEIGHTS for d, k in
+                            (("over", "1_0"), ("over", "9_9"), ("end", "0_0"), ("over", "0_-1"), ("nether", "0_0"))})
+        for dim, x, z in (("overworld", 512 + 10, 20), ("overworld", 9 * 512 + 10, 9 * 512 + 20), ("the_end", 10, 20),
+                          ("overworld", 10, -492), ("overworld", 29_999_999, -29_999_999), ("overworld", -30_000_000, 30_000_000)):
+            self.assertIsNone(self.y(dim, x, z), (dim, x, z))
+        self.assertEqual(self.heights_read(), [])
+        # Level 1 has 0_0 only; level 0 decides. And an index that isn't one is no index.
+        self.bucket["maptiles/world/map.json"] = json.dumps(index(dims={"over": {"at": 5, "tiles": {"1": {"0_0": 8}}}})).encode()
+        self.main._map_docs.clear()
+        self.assertIsNone(self.y("overworld", 10, 20))
+        for junk in (b"<html>", b"{}", json.dumps(index(v=2)).encode(),
+                     json.dumps(index(dims={"over": {"at": 5, "tiles": {"0": {"../../x": 1, "0_0": "7", "0_0 ": 7}}}})).encode()):
+            self.bucket["maptiles/world/map.json"] = junk
+            self.main._map_docs.clear()
+            self.assertIsNone(self.y("overworld", 10, 20), junk[:20])
+        del self.bucket["maptiles/world/map.json"]
+        self.main._map_docs.clear()
+        self.assertIsNone(self.y("overworld", 10, 20))
+        self.assertEqual(self.heights_read(), [])
+        self.assertTrue(all(n.endswith(("/map.json", "/markers.json")) for n in self.reads), self.reads)
+
+    def test_the_end_has_heights_once_it_is_drawn(self):
+        self.bucket["maptiles/world/map.json"] = json.dumps(index(dims={"end": {"at": 5, "tiles": {"0": {"0_0": 3}}}})).encode()
+        self.bucket["maptiles/world/end/h/0_0.png"] = heights_png({(0, 0): 60})
+        self.assertEqual(self.y("the_end", 0, 0), 60)
+        self.assertIsNone(self.y("overworld", 0, 0))                # not in this index any more
+        self.assertEqual(self.heights_read(), ["maptiles/world/end/h/0_0.png"])
+
+    def test_never_for_the_nether_or_a_dimension_that_is_not_the_games_name(self):
+        self.bucket["maptiles/world/nether/h/0_0.png"] = HEIGHTS    # the index has nether 0_0; there is still no "surface"
+        for dim in ("the_nether", "nether", "over", "end", "minecraft:overworld", "Overworld", "overworld ", "", None, 0, "h"):
+            self.assertIsNone(self.y(dim, 10, 20), dim)
+        self.assertEqual(self.reads, [])                            # not even the index is asked for
+
+    def test_none_while_the_map_is_off(self):
+        for env in ({"EXPORT_BUCKET": ""}, {"PAGE_SA": ""}):
+            self.load(**env)
+            self.bucket["maptiles/world/over/h/0_0.png"] = HEIGHTS
+            self.assertIsNone(self.y("overworld", 10, 20), env)
+            self.assertEqual(self.reads, [])
+
+    def test_each_world_has_its_own(self):
+        self.assertIsNone(self.y("overworld", 10, 20, world="second"))          # no map of that world yet
+        self.assertEqual(self.heights_read(), [])
+        self.bucket.update({"maptiles/second/map.json": json.dumps(index(dims={"over": {"at": 5, "tiles": {"0": {"0_0": 7}}}})).encode(),
+                            "maptiles/second/over/h/0_0.png": heights_png({(10, 20): -40})})
+        self.main._map_docs.clear()
+        self.assertEqual((self.y("overworld", 10, 20, world="second"), self.y("overworld", 10, 20)), (-40, 74))
+        self.assertEqual(self.heights_read(), ["maptiles/second/over/h/0_0.png", "maptiles/world/over/h/0_0.png"])
+
+    def test_what_the_bucket_holds_is_not_trusted(self):
+        html = b"<!DOCTYPE html><html><body><script>alert(document.cookie)</script></body></html>"
+        for name, data in {"missing": None, "html": html, "html, padded": html + b" " * 400, "256 wide": png(width=256),
+                           "truncated": HEIGHTS[:-12], "trailing junk": HEIGHTS + b"<script>", "json": b'{"y": 74}',
+                           "too large": png(extra=chunk(b"tEXt", b"p\0" + b"x" * maps.MAX_TILE_BYTES))}.items():
+            self.bucket["maptiles/world/over/h/0_0.png"] = data
+            if data is None:
+                del self.bucket["maptiles/world/over/h/0_0.png"]
+            self.main._map_no_height.clear()
+            self.assertIsNone(self.y("overworld", 10, 20), name)
+            self.assertEqual(len(self.main._map_tiles), 0, name)                 # and nothing of it is kept
+        # A tile by its header, but not heights as the renderer writes them: nothing, whatever it holds.
+        for name, data in {"a picture tile": TILE_2, "rows not filtered": heights_png({(10, 20): 74}, rest=0),
+                           "two chunks": heights_png({(10, 20): 74}, parts=2),
+                           "a bomb": HEIGHTS[:33] + chunk(b"IDAT", zlib.compress(bytes(60_000_000), 9)) + HEIGHTS[-12:]}.items():
+            self.bucket["maptiles/world/over/h/0_0.png"] = data
+            self.main._map_tiles.clear()
+            self.main._map_tile_bytes[0] = 0
+            self.assertIsNone(self.y("overworld", 10, 20), name)
+            self.assertIsNone(self.y("overworld", 0, 0), name)
+        # A heights tile that isn't there, or isn't one, is not asked for again for a moment.
+        self.bucket["maptiles/world/over/h/0_0.png"] = "not bytes"
+        self.main._map_no_height.clear()
+        self.assertIsNone(self.y("overworld", 10, 20))
+        self.bucket["maptiles/world/over/h/0_0.png"] = HEIGHTS
+        self.assertIsNone(self.y("overworld", 10, 20))
+        self.main._map_no_height.clear()
+        self.main._map_tiles.clear()
+        self.assertEqual(self.y("overworld", 10, 20), 74)
+
+    def test_the_answer_is_a_whole_number_or_none_whatever_the_file_says(self):
+        # Red and green can say anything from -2048 to 63487. The caller holds it to a y the game can have
+        # (waypoints.Page._height); here it is only ever an int.
+        self.bucket["maptiles/world/over/h/0_0.png"] = heights_png({(0, 0): (255, 255, 0, 255), (1, 0): (0, 0, 0, 255),
+                                                                    (2, 0): (255, 255, 255, 254)})
+        got = [self.y("overworld", x, 0) for x in range(3)]
+        self.assertEqual(got, [63487, -2048, None])
+        self.assertTrue(all(g is None or type(g) is int for g in got))
+
+    def test_a_bucket_that_cannot_be_read_is_an_error_not_a_height(self):
+        def broken(name, limit):
+            self.reads.append(name)
+            raise self.main.ComputeError("GET map object: HTTP 503")
+        fine = self.main._gcs_bytes
+        self.assertEqual(self.y("overworld", -1, 1029), 201)        # the index, and one heights file, are already kept
+        self.main._gcs_bytes = broken
+        with self.assertRaises(self.main.ComputeError):
+            self.y("overworld", 10, 20)
+        self.assertEqual(self.y("overworld", -1, 1029), 201)        # what is kept still answers
+        self.assertIsNone(self.y("the_nether", 10, 20))
+        self.main._gcs_bytes = fine
+        self.assertEqual(self.y("overworld", 10, 20), 74)           # the failure was not remembered
+
+    def test_the_cache_is_bounded_together_with_the_tiles(self):
+        self.main.MAP_TILE_CACHE_BYTES = len(HEIGHTS) + len(HEIGHTS_2) + 10
+        self.assertEqual(self.y("overworld", 10, 20), 74)
+        self.assertEqual(self.y("overworld", -1, 1029), 201)
+        self.assertEqual(self.tile()[1], 200)                       # a picture pushes the oldest (the first heights) out
+        self.assertNotIn(("world", "over", "h", 0, 0, 7), self.main._map_tiles)
+        self.assertLessEqual(self.main._map_tile_bytes[0], self.main.MAP_TILE_CACHE_BYTES)
+        self.assertEqual(self.main._map_tile_bytes[0], sum(len(v) for v in self.main._map_tiles.values()))
+        self.assertEqual(self.y("overworld", 10, 20), 74)           # read again, that is all
+        self.assertEqual(self.main._map_tile_bytes[0], sum(len(v) for v in self.main._map_tiles.values()))
+
 
 class CleanState(unittest.TestCase):
     def setUp(self):
@@ -2299,6 +2647,28 @@ class TwoSets(PageBase):
             "maptiles/world/live/over/0/0_0.png": TILE_2, "maptiles/world/live/over/0/9_9.png": TILE_2,
             "maptiles/world/live/over/1/0_0.png": TILE_2})
 
+    def test_a_pins_height_comes_from_the_set_its_tile_is_in(self):
+        heights = lambda: [n for n in self.reads if "/h/" in n]
+        live, new = heights_png({(10, 20): 91}), heights_png({(5, 5): 12})
+        self.bucket.update({"maptiles/world/over/h/0_0.png": HEIGHTS, "maptiles/world/over/h/-1_2.png": HEIGHTS_2,
+                            "maptiles/world/live/over/h/0_0.png": live, "maptiles/world/live/over/h/9_9.png": new,
+                            "maptiles/world/live/over/h/-1_2.png": heights_png({(511, 5): 7})})
+        self.assertEqual(self.main.map_height("world", "overworld", 10, 20), 91)                 # redrawn by a live pass: its heights
+        self.assertEqual(self.main.map_height("world", "overworld", 9 * 512 + 5, 9 * 512 + 5), 12)   # a region only the live set has
+        self.assertEqual(self.main.map_height("world", "overworld", -1, 1029), 201)              # not redrawn: the session's, never the live folder's
+        self.assertEqual(heights(), ["maptiles/world/live/over/h/0_0.png", "maptiles/world/live/over/h/9_9.png", "maptiles/world/over/h/-1_2.png"])
+        # A live tile whose heights have not arrived (two uploads), or are not a heights file: the session's.
+        for missing in (None, b"<html>", TILE[:40]):
+            self.main._map_tiles.clear(); self.main._map_tile_bytes[0] = 0; self.main._map_no_height.clear(); del self.reads[:]
+            self.bucket["maptiles/world/live/over/h/0_0.png"] = missing
+            if missing is None:
+                del self.bucket["maptiles/world/live/over/h/0_0.png"]
+            self.assertEqual(self.main.map_height("world", "overworld", 10, 20), 74, missing)
+            self.assertEqual(heights(), ["maptiles/world/live/over/h/0_0.png", "maptiles/world/over/h/0_0.png"], missing)
+        # Only ever the two objects of a tile the index names.
+        self.assertIsNone(self.main.map_height("world", "overworld", 3 * 512, 3 * 512))
+        self.assertEqual(len(heights()), 2)
+
     def test_everyone_is_given_the_live_map(self):
         views = {role: self.get("/api/map", role)[1]["map"] for role in ROLES}
         for role, view in views.items():
@@ -2482,7 +2852,7 @@ class NoSeed(PageBase):
         self.assertNotRegex(code_of(status_part), r"(?i)seed")
         # And maps.py stays pure: no network, no Google modules.
         self.assertEqual(sorted(re.findall(r"^(?:import|from) (\S+)", maps_src, re.M)),
-                         ["base64", "datetime", "json", "re", "struct"])
+                         ["base64", "datetime", "json", "re", "struct", "zlib"])    # zlib: a pin's y, from the heights tile
 
 
 if __name__ == "__main__":

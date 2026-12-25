@@ -19,6 +19,10 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
 address the page shows into Minecraft › Multiplayer › Direct Connection. The IP changes at every
 start. Only usernames on the allowlist can join. More: [docs/START-PAGE.md](docs/START-PAGE.md).
 
+**In the game,** `!save` in chat marks where you stand as a waypoint on the page's world map, with
+an icon and a display of its own (`!save Beach house +home`, `!home`, `!wp <name> +option`,
+`!waypoints`, `!unsave <name>`). All of it: [docs/OPERATIONS.md › Waypoints](docs/OPERATIONS.md#waypoints).
+
 ## Quick start
 
 **Prerequisites:**
@@ -102,7 +106,7 @@ IP. Those live only in `terraform.tfvars`, `backend.hcl`, state and Secret Manag
 |---|---|
 | [docs/START-PAGE.md](docs/START-PAGE.md) | How players use it, and everything on the start page |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Full setup: credentials and wrong-project guards, project, owner sign-in, shorter address, fixed server name. Every variable, and where each secret lives |
-| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Runbook: the day-to-day table, budget lock, moderators and roles, restore and download, cost, troubleshooting |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Runbook: the day-to-day table, waypoints and their chat commands, budget lock, moderators and roles, restore and download, cost, troubleshooting |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, resources, data flow, auto-off, start-up progress, backups, endpoints, storage, security model |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Why it is built this way: choices, rejected alternatives, trade-offs |
 | [docs/UPGRADING.md](docs/UPGRADING.md) | Notes for moving an existing deployment to a newer version |

@@ -832,7 +832,7 @@ function renderWorlds() {
     const m = document.createElement("span"); m.className = "wm";
     m.textContent = worldMeta(w, can("worlds.detail"), known);
     li.append(n, b, m);
-    const choose = () => { selected = w.name; wSay(""); ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
+    const choose = () => { selected = w.name; wSay(""); ["switchWarn", "delBox", "renBox", "preBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
     ul.appendChild(li);
   });
@@ -844,6 +844,7 @@ function renderWorlds() {
   setDis($("delBtn"), !st || isCur);
   setCls($("delNote"), "hide", !(st && isCur));
   setDis($("renBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk));
+  setDis($("preBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk && Array.isArray(w.presets)));
   const disk = st && st.disk;
   setText($("diskText"), diskText(disk));
   setText($("worldsNote"), st ? worldsNote(report) : "");
@@ -866,13 +867,13 @@ $("switchConfirm").onclick = doSwitch;
 $("switchCancel").onclick = () => $("switchWarn").classList.remove("on");
 // A world is known by its name (what the title shows): that is what is typed to confirm a delete.
 const delTyped = () => typedName($("delInput").value, worldTitle(st, selected));
-$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
+$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("preBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
 $("delInput").oninput = () => { $("delConfirm").disabled = !delTyped(); };
 $("delCancel").onclick = () => $("delBox").classList.remove("on");
 // Rename: the world's name. What is typed is kept (a draft, per world) until it is saved or cancelled.
 function openRename(draft) {
   wSay("");
-  $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on");
+  $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on"); $("preBox").classList.remove("on");
   const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w) return false;
   $("renInput").value = draft || worldTitle(st, selected); $("renErr").textContent = "";
   setCls($("renDraft"), "hide", !draft);
@@ -899,6 +900,81 @@ $("renBox").onsubmit = async (e) => {
     draftPut("rename", null); $("renDraft").classList.add("hide"); $("renBox").classList.remove("on"); render(); wSay(st.message || "Renamed.");
   } catch (ex) { $("renErr").textContent = ex.message; }   // the box and what was typed stay
   $("renSave").disabled = false;
+};
+// Waypoint presets (owner): the +words of the selected world. A copy is edited here and sent
+// whole; nothing changes until SAVE PRESETS. Words and names go on the page as input values and
+// textContent only. The icons are the map's own 14 (maptools.js).
+let preEdit = [];
+function presetIcon(icon) {
+  // As on the map: the picture, three pixels a cell, in a dark box with a one-pixel frame.
+  const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = c.height = 27; c.className = "pre-ic";
+  g.fillStyle = "#000"; g.fillRect(0, 0, 27, 27); g.fillStyle = "#f2ead8";
+  g.fillRect(0, 0, 27, 1); g.fillRect(0, 26, 27, 1); g.fillRect(0, 0, 1, 27); g.fillRect(26, 0, 1, 27);
+  (MAP_WP_ICONS[icon] || MAP_WP_ICONS.pin).forEach((row, j) => { for (let i = 0; i < 7; i++) if (row[i] === "#") g.fillRect(3 + i * 3, 3 + j * 3, 3, 3); });
+  return c;
+}
+function paintPresets(focus) {
+  const box = $("preList"); box.textContent = "";
+  preEdit.forEach((p, i) => {
+    const row = document.createElement("div"); row.className = "preset"; row.setAttribute("role", "group"); row.setAttribute("aria-label", "Preset " + (i + 1));
+    const inp = (cls, val, max, label, at) => {
+      const e = document.createElement("input"); e.className = "inp " + cls; e.value = val; e.maxLength = max; e.autocomplete = "off"; e.spellcheck = false;
+      e.setAttribute("aria-label", label); e.dataset.pre = i + ":" + at;
+      e.oninput = () => {
+        if (at === 0 && e.value !== e.value.toLowerCase()) e.value = e.value.toLowerCase();    // a word is small letters: what is shown is what is kept
+        p[at] = at === 0 ? e.value.trim() : e.value; presetsSay();
+      };
+      return e;
+    };
+    const sel = (opts, val, label, at) => {
+      const e = document.createElement("select"); e.className = "inp"; e.setAttribute("aria-label", label); e.dataset.pre = i + ":" + at;
+      opts.forEach(([v, text]) => { const o = document.createElement("option"); o.value = v; o.textContent = text; e.append(o); });
+      e.value = val; e.onchange = () => { p[at] = e.value; paintPresets(i + ":" + at); };
+      return e;
+    };
+    const del = document.createElement("button"); del.type = "button"; del.className = "btn pre-del"; del.textContent = "X"; del.setAttribute("aria-label", "Remove the preset " + p[0]);
+    del.onclick = () => { preEdit.splice(i, 1); paintPresets(); $("preAdd").focus(); };
+    const plus = document.createElement("span"); plus.className = "pre-plus"; plus.textContent = "+";
+    row.append(presetIcon(p[1]), plus, inp("pre-word", p[0], 12, "Word", 0), sel(MAP_WP_ICON_IDS.map((k) => [k, mapCap(k)]), p[1], "Icon of " + p[0], 1),
+               sel([["normal", "Normal"], ["prominent", "Prominent"]], p[2], "Display of " + p[0], 2), inp("pre-name", p[3], 32, "Name when none is typed, for " + p[0], 3), del);
+    box.append(row);
+    row.querySelectorAll("select").forEach(themeSelect);     // the page's own dropdown (controls.js)
+  });
+  setDis($("preAdd"), preEdit.length >= PRESET_MAX);
+  presetsSay();
+  let back = focus && box.querySelector('[data-pre="' + focus + '"]');
+  if (back && back.dataset.themed) back = back.nextElementSibling.querySelector(".tsel-box");     // a themed select is used through its box
+  if (back) back.focus();
+}
+function presetsSay() {
+  setText($("preCount"), preEdit.length + " of " + PRESET_MAX + " presets");
+  const bad = presetProblem(preEdit, MAP_WP_ICON_IDS);
+  setText($("preErr"), bad);
+  setText($("preTry"), bad || !preEdit.length ? (preEdit.length ? "" : "No presets: players can still use any icon's name, like !save +star.") : preEdit.map((p) => presetTry(p, "mossy_fox")).join("\n"));
+}
+$("preBtn").onclick = () => {
+  const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w || !Array.isArray(w.presets)) return;
+  wSay(""); ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on"));
+  preEdit = w.presets.filter((p) => Array.isArray(p) && p.length === 4 && p.every((f) => typeof f === "string")).map((p) => p.slice());
+  setText($("preName"), worldTitle(st, selected));
+  paintPresets(); $("preBox").classList.add("on");
+  const first = $("preList").querySelector("input") || $("preAdd"); first.focus();
+};
+$("preAdd").onclick = () => {
+  const spare = ["shop", "camp", "dock", "tower", "bridge", "cave"].find((n) => !preEdit.some((p) => p[0] === n)) || "word" + (preEdit.length + 1);
+  preEdit.push([spare, "star", "normal", spare]); paintPresets((preEdit.length - 1) + ":0");
+};
+$("preReset").onclick = () => { preEdit = PRESET_START.map((p) => p.slice()); paintPresets(); };
+$("preCancel").onclick = () => $("preBox").classList.remove("on");
+$("preBox").onsubmit = async (e) => {
+  e.preventDefault();
+  if (presetProblem(preEdit)) { presetsSay(); return; }
+  $("preSave").disabled = true;
+  try {
+    st = await call("POST", "/api/world/presets", { name: selected, presets: preEdit.map((p) => [p[0], p[1], p[2], presetName(p[3])]) });
+    $("preBox").classList.remove("on"); render(); wSay(st.message || "Presets saved.");
+  } catch (ex) { setText($("preErr"), ex.message); }   // the box and what was typed stay
+  $("preSave").disabled = false;
 };
 $("delConfirm").onclick = async () => {
   $("delConfirm").disabled = true;

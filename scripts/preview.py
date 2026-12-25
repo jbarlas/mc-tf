@@ -20,9 +20,12 @@ What is faked, and how it differs from the real thing:
   - the world map: made up (a few flat-colour tiles, a spawn, portals, beds), or a folder that
     scripts/mc-map/mc-map.py rendered (--map DIR); with two players online, their places are
     made up too. "resting" is the server stopped by itself while the VM draws the map;
-  - waypoints: made up (four "saved in the game" and two pins, in all three dimensions). The
-    owner and a moderator can drop and remove pins; what they change lasts until "Reset
-    everything" or until this stops. "Player names to friends: hidden" is the
+  - waypoints: made up (a world full of them: every icon, prominent and normal ones, two homes
+    of one player, names put together from the maker, two stored the old way, and pins, in all
+    three dimensions). The owner and a moderator can drop and remove pins and change any
+    waypoint's icon and display; what they change lasts until "Reset everything" or until this
+    stops. A pin gets its Y from made-up heights (none in the Nether, none on the fog). The
+    owner edits a world's presets in Server settings > Worlds. "Player names to friends: hidden" is the
     show_online_names_to_friends setting turned off: a friend then sees the waypoints without
     who saved them, in one colour.
 """
@@ -87,15 +90,45 @@ STORED = {}      # the waypoint documents of the bucket: {object name: document}
 def invented_waypoints():
     """{object name in the bucket: document}: what the page reads for the world's waypoints."""
     at = int(time.time()) - 86400
+    def g(n, name, by, dim, x, y, z, icon="pin", display="normal", auto=0):
+        return [f"g{n + 256:08x}", name, by, dim, x, y, z, at + n * 60, icon, display, auto, 0]
+    game = [
+        ["g0000000a", "cow pen", "BlockFan_42", "overworld", -180, 71, 140, at],                 # stored before icons: a pin, normal
+        ["g0000000c", "Bob's-place_2 by a lake", "BlockFan_42", "overworld", -40, 63, -150, at + 120],
+        g(1, "home", "BlockFan_42", "overworld", 306, 71, -252, "home", "prominent", 1),         # !save +home: "BlockFan_42's home"
+        g(2, "Beach house", "BlockFan_42", "overworld", -330, 63, -60, "home", "prominent"),     # a second home
+        g(3, "home", "pixel_pal", "overworld", -262, 68, 216, "home", "prominent", 1),
+        g(4, "Guest hut", "pixel_pal", "overworld", -200, 66, 300, "home"),
+        g(5, "home", "OwnerName", "overworld", -96, 64, -330, "home", "prominent", 1),
+        g(6, "Nether hub", "OwnerName", "overworld", 262, 70, -300, "portal", "prominent"),
+        g(7, "the big oak", "OwnerName", "overworld", 260, 64, -200, "tree"),
+        g(8, "Wheat", "BlockFan_42", "overworld", 410, 65, -112, "farm"),
+        g(9, "farm", "pixel_pal", "overworld", 380, 64, -60, "farm"),
+        g(10, "Deep slate", "OwnerName", "overworld", 150, -20, 96, "mine"),
+        g(11, "mine", "BlockFan_42", "overworld", 96, 12, 180, "mine"),
+        g(12, "village", "pixel_pal", "overworld", -312, 70, -168, "village"),
+        g(13, "loot", "BlockFan_42", "overworld", 230, 40, 260, "loot"),
+        g(14, "Shipwreck", "pixel_pal", "overworld", 120, 58, -140, "loot"),
+        g(15, "base", "OwnerName", "overworld", 330, 72, -230, "base"),
+        g(16, "Lookout", "BlockFan_42", "overworld", -60, 110, 60, "star", "prominent"),
+        g(17, "Pond", "pixel_pal", "overworld", 40, 62, 260, "fish"),
+        g(18, "First diamonds", "OwnerName", "overworld", -150, -52, -40, "gem"),
+        g(19, "Where I fell", "pixel_pal", "overworld", 200, 30, 20, "skull"),
+        g(20, "Dog park", "BlockFan_42", "overworld", -20, 66, -260, "heart"),
+        g(21, "pin", "pixel_pal", "overworld", 356, 70, -270, "pin", "normal", 1),               # a bare !save: "pixel_pal's pin"
+        g(22, "Storage", "OwnerName", "overworld", 300, 70, -216, "loot"),
+        g(23, "Sugar cane", "BlockFan_42", "overworld", 350, 63, -180, "farm"),
+        g(24, "blaze farm", "BlockFan_42", "the_nether", 30, 70, -40, "farm", "prominent"),
+        g(25, "portal", "OwnerName", "the_nether", 33, 70, -37, "portal"),
+        g(26, "Fortress", "pixel_pal", "the_nether", -120, 64, 90, "skull"),
+        g(27, "End gate", "OwnerName", "the_end", 100, 75, 0, "portal"),
+    ]
     return {
-        "maps/world/waypoints-game.json": {"v": 1, "world": "world", "at": at + 3600, "list": [
-            ["g0000000a", "cow pen", "BlockFan_42", "overworld", -180, 71, 140, at],
-            ["g0000000b", "the big oak", "OwnerName", "overworld", 260, 64, -200, at + 60],
-            ["g0000000c", "Bob's-place_2 by a lake", "BlockFan_42", "overworld", -40, 63, -150, at + 120],
-            ["g0000000d", "blaze farm", "BlockFan_42", "the_nether", 30, 70, -40, at + 180]]},
+        "maps/world/waypoints-game.json": {"v": 1, "world": "world", "at": at + 3600, "list": game},
         "maps/world/waypoints-page.json": {"v": 1, "world": "world", "gone": {}, "pins": [
-            ["p0000000a", "meeting spot", "owner", "overworld", 60, None, 120, at + 240],
-            ["p0000000b", "way home", "moderator", "the_end", 90, None, -30, at + 300]]},
+            ["p0000000a", "meeting spot", "owner", "overworld", 60, None, 120, at + 240],        # stored before icons
+            ["p0000000c", "Town hall", "owner", "overworld", 20, 71, -40, at + 250, "village", "prominent"],
+            ["p0000000b", "way home", "moderator", "the_end", 90, None, -30, at + 300, "star", "normal"]]},
     }
 
 
@@ -113,12 +146,19 @@ def cloud(method, url, timeout=15, **kw):
     return fake(method, url, timeout=timeout, **kw)
 
 
-def _png(colour_at):
-    """A 512x512 RGBA tile of 16x16-block squares; colour_at(i, j) -> (r, g, b, a) for square i, j."""
-    rows = []
+def _png(colour_at, up=False):
+    """A 512x512 RGBA tile of 16x16-block squares; colour_at(i, j) -> (r, g, b, a) for square i, j.
+    up: written the way the renderer writes (PNG filter "up" on every row after the first), which
+    is the only way a heights tile is read (functions/maps.py, height_at)."""
+    rows, last = [], None
     for j in range(32):
-        row = b"\x00" + b"".join(bytes(colour_at(i, j)) * 16 for i in range(32))
-        rows.append(row * 16)
+        line = b"".join(bytes(colour_at(i, j)) * 16 for i in range(32))
+        if up:
+            first = b"\x02" + bytes((a - b) & 255 for a, b in zip(line, last)) if last else b"\x00" + line
+            rows.append(first + (b"\x02" + bytes(len(line))) * 15)
+        else:
+            rows.append((b"\x00" + line) * 16)
+        last = line
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -128,9 +168,9 @@ def _png(colour_at):
 
 def invented_map():
     """{object name under maptiles/<world>/: bytes}: a made-up map, enough to try every control."""
-    def land(tx, tz, dim):
+    def land_colour(tx, tz, dim, scale=1):
         def colour(i, j):
-            x, z = tx * 32 + i, tz * 32 + j
+            x, z = (tx * 32 + i) * scale, (tz * 32 + j) * scale
             h = (x * 73856093 ^ z * 19349663 ^ (x // 5) * 83492791 ^ (z // 7) * 2654435761) & 0xFFFF
             if dim == "nether":
                 return (217, 112, 42, 255) if h % 9 == 0 else (110 - h % 12, 42, 42, 255)
@@ -141,7 +181,10 @@ def invented_map():
             if x * x + z * z > 2300:
                 return (0, 0, 0, 0)                  # not explored: nothing drawn
             return (95 + h % 22, 150 + h % 25, 62, 255)
-        return _png(colour)
+        return colour
+
+    def land(tx, tz, dim):
+        return _png(land_colour(tx, tz, dim))
     files, index = {}, {}
     for dim in ("over", "nether", "end"):
         index[dim] = {"at": int(time.time()) - 7200, "tiles": {str(lv): {} for lv in range(4)}}
@@ -149,6 +192,15 @@ def invented_map():
             for tz in (-1, 0):
                 data = land(tx, tz, dim)
                 files[f"{dim}/0/{tx}_{tz}.png"] = data
+                if dim != "nether":      # the heights beside the tile: a pin's Y (functions/maps.py, height_at)
+                    def height(i, j, tx=tx, tz=tz, colour=land_colour(tx, tz, dim)):
+                        y = 2048 + 62 + ((tx * 32 + i) * 7 + (tz * 32 + j) * 13) % 12
+                        return (y >> 8, y & 255, 0, 255) if colour(i, j)[3] else (0, 0, 0, 0)
+                    files[f"{dim}/h/{tx}_{tz}.png"] = _png(height, up=True)
+                for lv in (1, 2, 3):     # the zoomed-out levels: the same land, coarser
+                    data = _png(land_colour(tx, tz, dim, 1 << lv))
+                    files[f"{dim}/{lv}/{tx}_{tz}.png"] = data
+                    index[dim]["tiles"][str(lv)][f"{tx}_{tz}"] = zlib.crc32(data)
                 index[dim]["tiles"]["0"][f"{tx}_{tz}"] = zlib.crc32(data)
     files["map.json"] = json.dumps({"v": 1, "at": int(time.time()) - 7200, "left": 0, "dims": index}).encode()
     files["markers.json"] = json.dumps({

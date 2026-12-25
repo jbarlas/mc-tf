@@ -20,6 +20,38 @@ function fmtAgo(ts, known, now) {
   return d < 1 ? "played today" : d < 2 ? "played yesterday" : d < 30 ? "played " + Math.floor(d) + " days ago" : "played " + new Date(ts * 1000).toLocaleDateString();
 }
 
+// ---- waypoint presets (Server settings > Worlds; the rules are the server's: functions/waypoints.py)
+// A preset is [word, icon, display, name]: a word players add to !save (+home) that fills in the
+// icon and the display of a new waypoint, and its name if none was typed.
+const PRESET_MAX = 12, PRESET_OWNED = "{player}'s ";
+const PRESET_START = [["home", "home", "prominent", "{player}'s home"], ["base", "base", "normal", "base"], ["portal", "portal", "normal", "portal"],
+  ["farm", "farm", "normal", "farm"], ["mine", "mine", "normal", "mine"], ["village", "village", "normal", "village"], ["loot", "loot", "normal", "loot"]];
+// What is wrong with a list of presets, in the owner's words ("" if nothing). The server decides;
+// this only answers before the round trip.
+function presetProblem(list, icons) {
+  if (list.length > PRESET_MAX) return "At most " + PRESET_MAX + " presets.";
+  const seen = new Set();
+  for (const [word, icon, display, name] of list) {
+    if (!/^[a-z0-9]{1,12}$/.test(word)) return (word ? '"' + word + '": a' : "A") + " word is 1 to 12 small letters or numbers.";
+    if (word === "big" || word === "normal") return "+" + word + " already sets the display. Pick another word.";
+    if (seen.has(word)) return "There are two presets with the word " + word + ".";
+    seen.add(word);
+    if ((icons && !icons.includes(icon)) || (display !== "normal" && display !== "prominent")) return "+" + word + ": pick one of the icons, and Normal or Prominent.";
+    const rest = (name.startsWith(PRESET_OWNED) ? name.slice(PRESET_OWNED.length) : name).replace(/ +/g, " ").trim();
+    if (!rest || rest.length > 20 || !/^[A-Za-z0-9 _'\-]+$/.test(rest)) return "+" + word + ": a name is 1 to 20 letters, numbers, spaces, - _ or ', and may start with {player}'s.";
+  }
+  return "";
+}
+// A preset's name as the server keeps it (runs of spaces become one).
+function presetName(name) {
+  const owned = name.startsWith(PRESET_OWNED);
+  return (owned ? PRESET_OWNED : "") + (owned ? name.slice(PRESET_OWNED.length) : name).replace(/ +/g, " ").trim();
+}
+// What a player gets from one, as a line: `!save +home` makes "mossy_fox's home": home icon, prominent.
+function presetTry(p, player) {
+  return "!save +" + p[0] + ' makes "' + presetName(p[3]).replace("{player}", player) + '": ' + p[1] + " icon, " + p[2] + ".";
+}
+
 // The small line under a world's name. `detail`: this visitor sees seeds and sizes (the owner).
 function worldMeta(w, detail, known, now) {
   const parts = detail

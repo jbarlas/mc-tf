@@ -12,7 +12,7 @@ Running the server day to day. Setup is in [the README](../README.md) and [CONFI
 | **Add a friend** | Server settings › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
 | **Make someone an operator** | Server settings › Players › **OP** |
 | **New world / switch / delete** | Server settings › Worlds or New world. Deleting needs the name typed again; the disk is backed up first, so a restore can bring a world back |
-| **Mark a place for the map** | in game: `!save <name>`, `!unsave <name>`, `!waypoints` (see [Waypoints](#waypoints)) |
+| **Mark a place for the map** | in game: `!save [name] [+option…]`, `!home [name]`, `!wp <name> +option…`, `!unsave <name>`, `!waypoints` (see [Waypoints](#waypoints)) |
 | **Back up now / restore / download the world** | Server settings › Backups. In game, an operator can type `!backup` in chat |
 | **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
 | Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
@@ -30,65 +30,197 @@ Running the server day to day. Setup is in [the README](../README.md) and [CONFI
 ## Waypoints
 
 A waypoint is a named place somebody chose to mark for the world map. Each world has its own: a new
-world starts with none, and switching worlds switches the list. (The map screen that draws them
-comes with the map; this is the data behind it.)
+world starts with none, and switching worlds switches the list. Every waypoint has an **icon** (one
+of 14) and a **display** (normal or prominent); the two are independent.
 
-**In the game**, a player on the page's allowlist types one of three things in chat:
+**In the game**, a player on the page's allowlist types one of these in chat:
 
 | Chat | What happens |
 |---|---|
-| `!save <name>` | marks where you stand, in the dimension you are in (Overworld, Nether or End) |
+| `!save [name] [+option…]` | marks where you stand, in the dimension you are in (Overworld, Nether or End). Without a name it is called after you ("mossy_fox's pin"), or what the preset says |
+| `!home [name] [+option…]` | the same as `!save` with `+home` put first |
+| `!wp <name> +option…` | changes the icon or the display of one of your own |
+| `!wp <name>` | says which icon it has and how it is shown |
+| `!wp` | lists the options this world has |
 | `!unsave <name>` | removes one of your own |
-| `!waypoints` | lists yours, and how many the world has |
+| `!waypoints` | lists yours, each with its icon in brackets, and how many the world has |
+
+**Options.** An option is `+` and a word, anywhere in the line. A word can be:
+
+- a **preset** of this world (`+home`, `+base`, …; see below): it sets the icon and the display,
+  and names the waypoint if you typed no name;
+- an **icon's name**: `pin`, `home`, `base`, `portal`, `farm`, `mine`, `village`, `loot`, `star`,
+  `heart`, `skull`, `tree`, `fish`, `gem`. It sets the icon only. If a preset has the same word,
+  the preset is used. With no name typed the waypoint is called after you and the icon ("mossy_fox's fish");
+- `+big` (prominent) or `+normal`: the display.
+
+Later options win over earlier ones. Capitals in an option don't count. With an option the world
+doesn't have, nothing is saved or changed, and the answer lists the valid ones.
+
+| mossy_fox types | What it makes |
+|---|---|
+| `!save` | "mossy_fox's pin": pin icon, normal |
+| `!save Nether hub` | "Nether hub": pin icon, normal |
+| `!save +home` | "mossy_fox's home": home icon, prominent |
+| `!home` | the same; with one saved that way already, "mossy_fox's home 2" |
+| `!save Beach house +home` | "Beach house": home icon, prominent |
+| `!save Nether hub +portal +big` | "Nether hub": portal icon, prominent |
+| `!save Guest hut +home +normal` | "Guest hut": home icon, normal |
+| `!save Pond +fish` | "Pond": fish icon, normal |
+| `!wp Beach house +normal` | "Beach house" keeps its icon and is shown normal |
+| `!wp Wheat +mine +big` | "Wheat" gets the mine icon and is shown prominent |
+| `!save Dock +boat` | nothing saved: "Not saved. There is no +boat." and the list of options |
 
 - Everyone sees the line you typed (it is ordinary chat); the yellow `[Map]` answer goes to you alone.
-- A name is 1 to 24 letters, numbers, spaces, `-`, `_` or `'`. Anything else is refused, not repaired.
-- You can't have two with the same name (capitals don't count).
+- A name is 1 to 24 letters, numbers, spaces, `-`, `_` or `'`. Anything else is refused, not
+  repaired. A name can't contain `+`, so nothing needs quotes.
+- You can't have two with the same name (capitals don't count). A waypoint saved without a name
+  gets a number instead when the name is taken: "home 2", "home 3". Several homes are fine.
+- In `!wp` and `!unsave`, capitals in the name don't count, and a waypoint saved without a name
+  answers to its plain name or the one shown: `!unsave home` and `!unsave mossy_fox's home` are the same.
+- In `!wp`, a preset sets both the icon and the display, as it does in `!save`; it never renames.
 - One command every 5 seconds a player; faster ones are dropped without an answer.
 - The commands work on vanilla and Forge servers only (`mc_type`). On Paper and Fabric the server
-  writes chat to its log in another shape, which is deliberately not accepted: the three commands
+  writes chat to its log in another shape, which is deliberately not accepted: the commands
   quietly do nothing there.
 - Only players added on the page (Server settings › Players) are heard. Someone allowed only with
   `/whitelist add` in the console gets no answer until they are added on the page.
 
-**On the page**, everyone with the link sees every waypoint of the current world. Who saved a
-waypoint in the game is shown to friends only if `show_online_names_to_friends` is on (the same
-setting as the list of who is online); the owner and moderators always see it. Friends only read.
-The signed-in owner and moderators can also drop a pin and remove any waypoint (a rude name is the
-obvious case), up to 10 tries a minute per account. A pin is shown as made by "the owner" or "a
-moderator": the role is stored with it, never a Google address. Nobody can edit or move a waypoint:
-remove it and save it again. There is no linking of a browser to a player.
+**Presets.** A preset is a word of the world. It fills in the icon and the display when a waypoint
+is made, and the name if none was typed. A waypoint does not remember its preset. Every world
+starts with these seven:
 
-On the **world map** (WORLD MAP on the title screen) the Waypoints layer is on to begin with: each
-waypoint is a flag with its name (on a phone, the name of the one you tapped). Click a flag for its
-card: the name, who made it and where it is; the distance sign measures to it like to any marker.
-The owner and moderators also get **Drop pin** (bottom right of the map: press it, click the map,
-or move it with the arrow keys and press Enter for its middle, type a name, save; it works while
-the server is off) and **Remove** on every card, which asks once more before it removes the
-waypoint for everyone. Friends are shown neither button.
+| Word | Icon | Display | Name when none is typed |
+|---|---|---|---|
+| `+home` | home | prominent | the player's name and "home": mossy_fox's home |
+| `+base` | base | normal | base |
+| `+portal` | portal | normal | portal |
+| `+farm` | farm | normal | farm |
+| `+mine` | mine | normal | mine |
+| `+village` | village | normal | village |
+| `+loot` | loot | normal | loot |
 
-**Whose they are.** Each player's flags have one colour, worked out from the name, so it is the
-same for everyone and on every visit; pins from the page keep the layer's pink. Point at a flag (or
-tap it on a phone) and its label also says who made it. Under Waypoints in the Layers panel, "By
-player" lists the makers with their colour and a switch each, all on to begin with; the switches
-last for the visit and are not stored. When `show_online_names_to_friends` is off, a friend gets
-none of this: every flag is the one pink, there is no list, and no label or card names a player.
+The owner changes them for each world in Server settings › Worlds: pick the world, then
+**WAYPOINT PRESETS...**. A word is 1 to 12 small letters or numbers, not `big` or `normal`, and no
+word twice. A name is 1 to 20 of the characters a waypoint's name may have, and may start with
+`{player}'s`, which stands for whoever saves it. A world has at most 12 presets and may have none
+(players can still use any icon's name). **THE STARTING SEVEN** puts the list above back. Saving
+needs no restart, and editing or removing a preset changes no waypoint that exists.
+
+**On the page**, everyone with the link sees the waypoints of the current world, with one
+exception: while `show_online_names_to_friends` is off, a friend is sent no waypoint with the home
+icon, whoever made it and whatever it is called (a home says where somebody lives). A player who
+wants a place seen by everyone picks another icon. Who saved a waypoint in the game is shown to
+friends only if `show_online_names_to_friends` is on (the same setting as the list of who is
+online); the owner and moderators always see it. While it is off, a waypoint saved without a name
+reaches a friend as its plain name ("pin", "fish") without the player's name. A name a player
+typed is always shown as typed, so someone who types their own name into it shows it. Friends only
+read.
+
+The signed-in owner and moderators can also drop a pin, change any waypoint's icon and display,
+and remove any waypoint (a rude name is the obvious case), up to 10 tries a minute per account. A
+pin is shown as made by "the owner" or "a moderator": the role is stored with it, never a Google
+address. There is no linking of a browser to a player: a friend on the page is not signed in, so
+the page cannot know which waypoints are theirs. That is why the maker changes their own in the
+game with `!wp`. Nobody can rename or move a waypoint: remove it and save it again.
+
+On the **world map** (WORLD MAP on the title screen) the Waypoints layer is on to begin with. How
+a waypoint is drawn depends on its display and on the zoom:
+
+| Zoom | Normal | Prominent |
+|---|---|---|
+| Far out (more than 1 block a pixel) | a dot | a large icon and its name |
+| 1 block a pixel | an icon | a large icon and its name |
+| Closer | an icon and its name | a large icon and its name |
+
+An icon is its picture in a dark box with a one-pixel frame in its maker's colour and a dark
+edge around that, so it reads on any land; the Layers lists, the card and the preset editor draw
+it the same way. A normal one you point at or
+pick shows its icon and name at any zoom. On a phone a prominent icon is the size of a normal
+one; it still keeps its name.
+
+Nothing on the map is drawn over anything else. This counts every marker: waypoints, players,
+portals and the world spawn.
+
+- A normal waypoint whose icon would lie over another marker's stays a dot until there is room.
+- A name goes under its icon, or else over it or beside it, wherever it covers no icon and no
+  other name. If there is no such place it is left out.
+- Who goes first: the one you point at or picked (always drawn in full), then the prominent
+  waypoints, then the other waypoints. Players' names are placed last, so a player's name never
+  covers a waypoint's.
+
+Every waypoint is still there as an icon or a dot: point at one, or zoom in, for its name.
+
+Click a waypoint for its card: the name, the icon and the display, who made it, and X, Y and Z (a
+pin with no height says "Y not recorded"); the distance sign measures to it like to any marker.
+
+To measure between two places of your own, pick "A point I click" under Measure from: the first
+click sets the start, the next ones measure to wherever you click. To take a measurement (or
+just its start) away, click the start point again, press the X on the distance sign, or press
+Escape. On a phone, tap instead of click.
+The owner and moderators also get:
+
+- **Icon** and **Display** on every card. A change is saved when it is picked (looking down the
+  list with the arrow keys saves nothing; Enter or a click picks). On a waypoint from
+  the game it shows on the map at once and reaches the game within about 20 seconds while the
+  server runs (otherwise at its next start).
+- **Drop pin** (bottom right of the map: press it, click the map, or move it with the arrow keys
+  and press Enter for its middle, type a name, pick an icon and a display, save; it works while the
+  server is off). The pin takes its height from the drawn map: the form says "Y 74 (surface)", and
+  "(surface)" always means the Y of the top block there (the grass, the water, the leaves), one
+  below where a player standing on it would be. In
+  the Nether, and where nothing is drawn yet, it says "no Y here" and the pin has no height. The
+  heights come with the map's tiles: a map drawn before this feature gets them the next time it is
+  drawn (each tile is redrawn once), so until then pins have no height.
+- **Remove** on every card, which asks once more before it removes the waypoint for everyone.
+
+Friends are shown none of these.
+
+**Whose they are.** Each player's waypoints have one colour, worked out from the name, so it is the
+same for everyone and on every visit; pins from the page keep the layer's pink. Point at one (or
+tap it on a phone) and its label also says who made it. When `show_online_names_to_friends` is
+off, a friend gets none of this: every waypoint is the one pink, and no label or card names a
+player.
+
+**Which ones show.** Under Waypoints in the Layers panel:
+
+| Switch | What it does | Kept |
+|---|---|---|
+| Prominent only | hides the normal ones | on the device |
+| By icon | the icons in use in this dimension, a switch each; it is also the key to the icons | on the device (icon names only) |
+| By player | the makers with their colour, a switch each, all on to begin with. Not there for a friend while names are hidden | for the visit only: player names are not stored in the browser |
+
+A waypoint shows when it passes all three. One you just dropped or changed is never hidden: the
+switch that would hide it is turned back.
+
+**Waypoints saved before icons** need nothing done: each is a pin icon shown normal, and its maker,
+the owner or a moderator can change that like any other.
 
 **Limits** are `waypoints_per_player` (100) and `waypoints_per_world` (1000) in
 [`terraform.tfvars`](./CONFIGURATION.md#variables). Pins made on the page count toward the world
 limit only. After changing one, apply: the page uses it at once, the game from the VM's next start.
 
+The most `waypoints_per_world` can be is 1500 (it was 2000 before waypoints had icons). A world
+that already holds more than 1500 is read up to the first 1500 from then on, and the game's next
+save writes only those. If you had raised the limit above 1500, remove the extra waypoints before
+upgrading. If you didn't, nothing is lost for good: the VM agent keeps the whole list as it was
+beside the world's list (`<world>.json.over-limit`, written once) and says so in its log
+(`journalctl -u mc-agent`, a line with "more than the most a world can have").
+
 **Good to know**
 
 - A waypoint removed on the page disappears from the map at once, and from the game within about
-  20 seconds while the server runs (otherwise at its next start). If that update fails it is tried
-  again by itself, at most once a minute, whenever someone has the map's list open.
+  20 seconds while the server runs (otherwise at its next start). An icon or display changed on the
+  page travels the same way. If that update fails it is tried again by itself, at most once a
+  minute, whenever someone has the map's list open.
+- A change made on the page is applied in the game once. What the maker does afterwards with `!wp`
+  stands.
 - While the server is off the page shows the list as it was last copied, at most a minute before
   the stop. A waypoint saved in that last minute shows up, and can be removed on the page, once the
   server has started again.
 - The list lives on the world disk. A disk backup holds it and a restore brings back the list of
-  that moment, including a waypoint removed on the page after that backup (remove it again). It is
-  not inside a world's .zip download.
+  that moment, including a waypoint removed on the page after that backup (remove it again) and
+  the icons and displays of that moment. It is not inside a world's .zip download.
 - Deleting a world leaves two small files of it in the exports bucket
   (`maps/<world>/waypoints-game.json` and `waypoints-page.json`, a few kB). They are never shown
   again, also not for a new world of the same name. To remove them:
@@ -97,12 +229,12 @@ limit only. After changing one, apply: the page uses it at once, the game from t
   `<` and `>` on its own chat line, which is the account's name on this server (online mode, enforced
   allowlist). A mod or a team prefix that makes the server write a display name or nickname there
   usually just stops the commands working for that player. But a nickname mod that lets someone
-  *choose* another allowed player's exact name would let them remove that player's waypoints
-  (`!unsave` also needs that player to be online). Don't install one, or expect that.
+  *choose* another allowed player's exact name would let them remove or change that player's
+  waypoints (`!unsave` and `!wp` also need that player to be online). Don't install one, or expect that.
 - **Chat bridges (Discord and the like).** A bridge that relays outside messages into the game as
   a server message written `<name> text` produces the same log line as real chat. Someone outside
   whose name there equals an allowed player's, while that player is online, could then `!unsave`
-  that player's waypoints, or `!save` under their name where they stand. If you install a bridge,
+  or `!wp` that player's waypoints, or `!save` under their name where they stand. If you install a bridge,
   set its relay format to anything other than `<name> message` (for example
   `[Discord] name: message`), or don't install one.
 
@@ -150,8 +282,9 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | Backups: restore one | | | yes |
 | Budget: see spend, start past the budget lock | | | yes |
 | See who the moderators are, add or remove one | | | yes |
-| [Waypoints](#waypoints): see every waypoint of the current world | yes (who saved it: only if `show_online_names_to_friends`) | yes | yes (any world) |
-| Waypoints: drop a pin on the page, remove anyone's waypoint there | | yes | yes |
+| [Waypoints](#waypoints): see the waypoints of the current world | yes (who saved it, and any with the home icon: only if `show_online_names_to_friends`) | yes | yes (any world) |
+| Waypoints: drop a pin on the page, change anyone's waypoint's icon and display there, remove anyone's waypoint there | | yes | yes |
+| Waypoints: change a world's presets (the `+` words) | | | yes |
 
 A moderator creates worlds only while the server is running: a folder copied onto the disk by hand
 shows only in the server's report from its current boot, and making a world with that folder's name
