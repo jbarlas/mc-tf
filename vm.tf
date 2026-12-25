@@ -3,8 +3,10 @@ locals {
   managed_env = ["LEVEL", "MODE", "DIFFICULTY", "HARDCORE", "LEVEL_TYPE", "SEED", "WHITELIST", "OPS"]
 
   // Starting point for the start page's settings: the first world and the
-  // allowlist from terraform.tfvars. Once the owner changes anything on the
-  // page, its own metadata key (mc-config) takes over; terraform ignores it.
+  // allowlist from terraform.tfvars. Used only to make the page's settings
+  // record (settings.json in the state bucket, state.tf) the first time, when
+  // there is none; after that the record wins and the page pushes its copy into
+  // mc-config (which terraform ignores), even onto a replaced VM.
   mc_defaults = jsonencode({
     world      = "world"
     difficulty = var.mc_difficulty
@@ -232,10 +234,13 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // mc-config holds the owner's world/player settings, written by the start
     // page: an apply must never reset them.
     // mc-export is the page's request for a world .zip (see backup.tf).
-    // mc-roles holds the moderators the owner added on the page (Server settings > Roles).
+    // mc-roles held the moderators the owner added on the page; they are in the state bucket now (state.tf).
     // mc-map is the upload policy for the map tiles, signed by the page at each start; mc-wake is
     // the page asking the agent to start the server again while the VM is still on (see "World map").
     // mc-waypoints is what the page tells the agent about waypoints (functions/waypoints.py).
+    // metadata["mc-roles"] stays listed for now: on a deployment from before the
+    // state bucket, the page moves it into roles.json on its first read and then
+    // removes the key; an apply must not remove it first.
     ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"], metadata["mc-map"], metadata["mc-wake"], metadata["mc-stop"], metadata["mc-waypoints"]]
   }
 

@@ -205,9 +205,10 @@ then `./scripts/tf.sh apply`. Those show as **TFVARS** in Roles and can only be 
    moderator role and stay until you remove them.
 3. Optional: remove them from the test users in the console.
 
-The moderators added on the page are kept in the VM's own metadata (the `mc-roles` key, next to the
-world settings), which Terraform leaves alone. Like the world settings, a process on the VM could
-read that list (the VM never acts on it).
+The moderators added on the page are kept in `roles.json` in the state bucket, which only the
+page's account can read; the VM never gets them. (Before the state bucket they were in the VM's
+`mc-roles` metadata key, where a process on the VM could read them: the page moves them on its
+first read and removes the key.)
 
 If an address is in both lists it counts as an owner address. Friends can tell that the server has
 Google sign-in (the start page shows the button), but not who the owner or the moderators are.
@@ -239,6 +240,47 @@ Nobody's role, world or setting changes. Until the key has been stored once (ste
 [Owner sign-in](./CONFIGURATION.md#4-owner-sign-in-google)), sign-ins last an hour, as they did
 before.
 
+## Settings: where they live, recovery and rollback
+
+The worlds, players and operators set on the page are recorded in `settings.json`, and the
+moderators in `roles.json`, in the state bucket (`./scripts/tf.sh output -raw state_bucket`). The
+VM's `mc-config` metadata is only a copy the page pushes for the agent
+([ARCHITECTURE.md](./ARCHITECTURE.md#where-the-settings-live)).
+
+- **The VM was replaced or its metadata reset:** nothing to do. The next status check (open the
+  page) or Start puts the settings back on the VM from the record. Players and moderators you
+  removed stay removed; the tfvars `whitelist`, `ops` and `mc_difficulty` are not used again.
+- **"The settings changed somewhere else at the same moment":** two changes raced (for example
+  during a deploy, when two copies of the page run for a moment). Nothing was saved; look again
+  and repeat the change.
+- **"The saved settings can't be read right now":** Cloud Storage didn't answer. The page shows
+  the VM's copy, refuses changes and refuses to start a stopped VM until it can read them again.
+  The function logs say why (`settings:`).
+
+**Rolling settings back** (a wrong removal, a delete queued for the wrong world). Every save is a
+version; the last 50 are kept (the last 5 always, the others up to 90 days):
+
+```bash
+B=$(./scripts/tf.sh output -raw state_bucket)
+gcloud storage ls --all-versions --long gs://$B/settings.json    # time and #generation of each
+gcloud storage cat gs://$B/settings.json#GENERATION              # look before you copy
+gcloud storage cp gs://$B/settings.json#GENERATION gs://$B/settings.json
+```
+
+Within about 10 seconds the page reads it, gives it a new `rev` and pushes it to the VM (running
+or not). Do the same with `roles.json` for the moderators; the two are separate on purpose, so a
+settings rollback never brings back a moderator you removed. Don't hand-edit the live object
+without increasing `rev`, and keep it valid JSON with `"v": 1`: the page refuses to use (or
+replace) an object it can't validate.
+
+**After a disk restore**, the settings stay as they are now (a world created after the backup is
+still listed until you delete it; one deleted since shows up under Worlds once the VM reports it).
+To put the settings back to the moment of the backup as well, pick the `settings.json` version
+whose time is just before the backup's and copy it back as above.
+
+The bucket has `prevent_destroy`: `terraform destroy` stops at it. Remove that line from
+`state.tf` first if you really mean to delete the settings.
+
 ## Restore and download
 
 How backups are taken, kept and what each identity is granted: [ARCHITECTURE.md › Backups](./ARCHITECTURE.md#backups).
@@ -260,7 +302,9 @@ restore is over. If the backup function can't be reached, starts stay refused. A
 disk refuses starts as well. It takes a few minutes; then press Start. To undo a
 restore, restore the `pre-restore` backup. Pending world deletions are cancelled by a restore (or
 they'd delete the restored world again); a world that's back on disk but no longer in the list
-shows up under Worlds and can be switched to. Don't run `terraform apply` while a restore is running.
+shows up under Worlds and can be switched to. A restore doesn't change the settings; see
+[Rolling settings back](#settings-where-they-live-recovery-and-rollback) to match them to the backup.
+Don't run `terraform apply` while a restore is running.
 
 **Download world (.zip).** Works while the server is running: the page signs a 30-minute upload URL
 for one object in the private exports bucket and puts it in the VM's `mc-export` metadata. The

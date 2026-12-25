@@ -68,13 +68,16 @@ resource "google_service_account" "page" {
 // Granted on the one VM only (instance-level IAM), not the project.
 // setScheduling: switch Spot/standard before a start (Spot fallback).
 // setLabels: clear the budget lock when the owner starts the server.
-// setMetadata: save world/player settings (the mc-config key) for mc-agent.
+// setMetadata: push the copy of the world/player settings (the mc-config key)
+//   that mc-agent reads; the record itself is settings.json in the state bucket
+//   (state.tf).
 //   NOTE: setMetadata can change any metadata key, including startup-script,
 //   so this service account can effectively run code as root on the VM. The VM
 //   has no service account (no Google API access), and the page only ever
-//   rewrites mc-config, but treat the page identity as VM-admin. See README.
-//   The same key space carries mc-export (the request for a world .zip) and
-//   mc-roles (moderators the owner added on the page; the VM ignores it).
+//   rewrites its own keys, but treat the page identity as VM-admin. See README.
+//   The same key space carries mc-export (the request for a world .zip). The
+//   moderators (mc-roles before) now live in the state bucket: the page reads
+//   mc-roles once to move them, then removes the key.
 // getGuestAttributes: read mc-agent's progress report (mc/state).
 resource "google_project_iam_custom_role" "instance_control" {
   role_id     = "minecraftInstanceControl"
@@ -303,6 +306,8 @@ resource "google_cloudfunctions2_function" "page" {
       OWNER_EMAILS     = join(",", [for e in var.owner_emails : lower(e)])
       BACKUP_URL       = google_cloudfunctions2_function.backup.service_config[0].uri
       EXPORT_BUCKET    = google_storage_bucket.world_exports.name
+      // The record of the owner's settings and moderators (state.tf).
+      STATE_BUCKET     = google_storage_bucket.state.name
       EXPORT_MAX_GB    = tostring(var.export_max_gb)
       PAGE_SA          = google_service_account.page.email
       MODERATOR_EMAILS = join(",", [for e in var.moderator_emails : lower(e)])
@@ -354,6 +359,7 @@ resource "google_cloudfunctions2_function" "page" {
     google_secret_manager_secret_version.start_token,
     google_secret_manager_secret_iam_member.page_start_token,
     google_secret_manager_secret_iam_member.page_session_key,
+    google_storage_bucket_iam_member.page_state,
   ]
 }
 

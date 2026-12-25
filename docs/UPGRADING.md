@@ -2,6 +2,19 @@
 
 Notes for existing deployments moving to a newer version, newest first (the last section is the oldest).
 
+## Upgrading to the settings record in Cloud Storage
+
+`./scripts/tf.sh apply` creates the state bucket (`mc-state-<random>`, versioned, `prevent_destroy`)
+and lets the page's account read and replace objects in it. Nothing else to do:
+
+- On its first status check the page saves the current settings (the VM's `mc-config`, or the tfvars
+  seeds if there were none) as `settings.json`, and the moderators added on the page (`mc-roles`) as
+  `roles.json`, then removes `mc-roles` from the VM's metadata. Nobody loses a role or a setting.
+- From then on the record wins: replacing the VM no longer resets the worlds, players or
+  moderators ([OPERATIONS.md](./OPERATIONS.md#settings-where-they-live-recovery-and-rollback)).
+- `metadata["mc-roles"]` stays in the VM's `ignore_changes` for this release, so the apply can't
+  remove the key before the page has moved it.
+
 ## Upgrading to 24-hour sign-in
 
 With sign-in set up, `./scripts/tf.sh apply` creates an empty secret, `mc-session-key`, and lets the
