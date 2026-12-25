@@ -5,7 +5,11 @@ The cloud is stubbed the way the unit tests stub it (tests/helpers.py), so no Go
 and nothing leaves this machine. Every header the page sets goes out unchanged: the seed viewer
 depends on its Content-Security-Policy, so the browser must see the real one.
 
-    python3 tests/browser/seed_server.py [port]     then http://127.0.0.1:8823/seed
+    python3 tests/browser/seed_server.py [port] [running]     then http://127.0.0.1:8823/seed
+
+It doubles as a local preview to click through by hand: the title page is at /#k=friend-token
+(a friend's view; the server "asleep", or "running" with the second argument). Local only: it
+listens on this machine alone, holds no secret and no real data.
 
 GET /__seen lists every request this server has answered (for the "no requests" check).
 """
@@ -19,7 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from helpers import FakeCompute, FakeRequest, load_main  # noqa: E402
 
 main = load_main()
-main._api = FakeCompute(main)
+main._api = FakeCompute(main, status="RUNNING" if "running" in sys.argv[2:] else "TERMINATED")
 main.ping_cached = lambda host, port: None
 SEEN = []
 
@@ -61,5 +65,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8823
-    print(f"seed viewer test server on http://127.0.0.1:{port}/seed", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    print(f"seed viewer test server on http://localhost:{port}/seed", flush=True)
+    ThreadingHTTPServer(("localhost", port), Handler).serve_forever()
