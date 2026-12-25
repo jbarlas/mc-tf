@@ -351,12 +351,12 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   weight, the idle scheduling class, 384 MB and no swap, 45 seconds (ended from outside 30
   seconds later at the latest) and at most 24 region files or 256 MB read from the disk; what
   is left waits for the next pass. **Memory:** the game has nearly all of the VM's (a 6 GB heap
-  on 8 GB by default), so a pass only starts with 768 MB to spare on the VM (`MemAvailable`),
+  on 8 GB by default), so a pass (which uses 70 to 150 MB) only starts with 512 MB to spare on the VM (`MemAvailable`),
   and its container is marked as the first thing the kernel ends if the VM does run out
   (`--oom-score-adj 1000`): the game is never the one to go. On a VM whose memory is that
-  tight most of the time the live map pauses (the agent's log says `no pass (memory)`) and the
-  map is drawn when the server stops; a smaller `memory` setting or a larger machine brings it
-  back. **Disk:** the reads ask for the idle I/O class, which only counts where the disk's
+  tight most of the time the live map pauses (the agent's log says `no pass (memory: 430 MB
+  available, 512 MB needed)` each time) and the map is drawn when the server stops; a smaller
+  `mc_memory` or a larger machine brings it back (see OPERATIONS, Troubleshooting). **Disk:** the reads ask for the idle I/O class, which only counts where the disk's
   scheduler honours it, hence the cap on what a pass reads. **The image** is never built
   beside the game: the startup script builds it before the server starts when it is missing,
   and a live pass without it is skipped. **The upload policy** is signed at Start for two

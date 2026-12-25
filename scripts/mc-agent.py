@@ -1912,7 +1912,7 @@ MAP_LIVE_SETTLE = 15                       # seconds a region file must have bee
 MAP_LIVE_REGION_BYTES = 64_000_000         # a larger region file waits for the full pass
 MAP_LIVE_CPUS = "0.5"
 MAP_LIVE_MEMORY = "384m"
-MAP_LIVE_FREE = 768_000_000          # no pass with less memory than this to spare on the VM
+MAP_LIVE_FREE = 512_000_000          # no pass with less memory than this to spare on the VM
 MAP_LIVE_PASS_BYTES = 256_000_000    # region files read from the disk in one pass, at most
 MAP_LIVE_FILES = 20000                     # the most the live passes of one boot upload: files, and bytes in all
 MAP_LIVE_BYTES = 1_000_000_000
@@ -2034,11 +2034,16 @@ def live_step(applied, attrs, now, starting=False):
         return skip("policy")
     if server_lagging():
         return skip("lag")
-    # The game has the VM's memory nearly to itself. A pass may use MAP_LIVE_MEMORY at most; it
-    # only starts with twice that to spare (and is the first thing ended if memory runs out).
+    # The game has the VM's memory nearly to itself. A pass uses 70 to 150 MB (MAP_LIVE_MEMORY at
+    # the very most); it only starts with MAP_LIVE_FREE to spare, and is the first thing ended
+    # if memory runs out. Said every time, with the figure: it is what tells the owner to give
+    # the game a smaller heap or the VM more memory.
     free = mem_available()
     if free is None or free < MAP_LIVE_FREE:
-        return skip("memory")
+        _live["why"] = "memory"
+        log("live map: no pass (memory: " + ("unknown" if free is None else f"{free // 1_000_000} MB") +
+            f" available, {MAP_LIVE_FREE // 1_000_000} MB needed)")
+        return "memory"
     if not map_image(build=False):
         return skip("image")         # built before the server starts, or by the pass after it stops: never beside the game
     _live.update(seen=bool(names), why="", began=now, stop=threading.Event())

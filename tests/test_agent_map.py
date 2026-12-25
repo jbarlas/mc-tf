@@ -795,8 +795,8 @@ class Draw(MapCase):
         a = self.a
         self.assertEqual((a.MAP_LIVE_SECONDS, a.MAP_LIVE_UPLOAD_SECONDS, a.MAP_LIVE_REGIONS, a.MAP_LIVE_SETTLE), (45, 60, 24, 15))
         self.assertEqual((a.MAP_LIVE_REGION_BYTES, a.MAP_LIVE_CPUS, a.MAP_LIVE_MEMORY), (64_000_000, "0.5", "384m"))
-        self.assertEqual((a.MAP_LIVE_FREE, a.MAP_LIVE_PASS_BYTES), (768_000_000, 256_000_000))
-        self.assertGreaterEqual(a.MAP_LIVE_FREE, 2 * 384_000_000)        # twice what a pass may use
+        self.assertEqual((a.MAP_LIVE_FREE, a.MAP_LIVE_PASS_BYTES), (512_000_000, 256_000_000))
+        self.assertGreater(a.MAP_LIVE_FREE, 384_000_000)                 # more than a pass may ever use
         self.assertEqual((a.MAP_LIVE_FILES, a.MAP_LIVE_BYTES), (20000, 1_000_000_000))
         self.assertEqual((a.MAP_LAG_SECONDS, a.MAP_LAG_WORDS, a.MAP_LIVE_KEY), (600, "Can't keep up!", "mc-map-live"))
         self.assertLess(a.MAP_LIVE_SECONDS + 30 + a.MAP_LIVE_UPLOAD_SECONDS, 120 + 60)   # a pass is over well inside the shortest interval
@@ -1802,12 +1802,14 @@ class LiveStep(LiveCase):
 
     def test_no_pass_without_memory_to_spare(self):
         # (review) The game has nearly all of the VM's memory: a pass starts only with room for it.
-        for free in (0, 767_999_999, None):
+        for free in (0, 511_999_999, None):
             self.free = free
             self.assertEqual(self.due(), "memory", free)
         self.assertEqual(self.passes, [])
-        self.assertEqual(self.logs, ["live map: no pass (memory)"])
-        self.free = 768_000_000
+        self.assertEqual(self.logs, ["live map: no pass (memory: 0 MB available, 512 MB needed)",     # every time, with the figure
+                                     "live map: no pass (memory: 511 MB available, 512 MB needed)",
+                                     "live map: no pass (memory: unknown available, 512 MB needed)"])
+        self.free = 512_000_000
         self.assertEqual(self.due(), "")
         self.assertTrue(self.started.acquire(timeout=10))
 
