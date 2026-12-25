@@ -18,8 +18,14 @@ What is faked, and how it differs from the real thing:
   - backups: a fixed list; BACK UP NOW and RESTORE answer "ok" and change nothing;
   - the world map: made up (a few flat-colour tiles, a spawn, portals, beds), or a folder that
     scripts/mc-map/mc-map.py rendered (--map DIR); with two players online, their places are
-    made up too. "resting" is the server stopped by itself while the VM draws the map.
+    made up too. "resting" is the server stopped by itself while the VM draws the map;
+  - waypoints: made up (four "saved in the game" and two pins, in all three dimensions). The
+    owner and a moderator can drop and remove pins; what they change lasts until "Reset
+    everything" or until this stops. "Player names to friends: hidden" is the
+    show_online_names_to_friends setting turned off: a friend then sees the waypoints without
+    who saved them, in one colour.
 """
+import copy
 import html
 import json
 import os
@@ -31,7 +37,7 @@ import zlib
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -73,6 +79,36 @@ S = {"who": "owner", "rest": False, "online": 0, "since": 0.0, "made": {"world":
      "zip": None, "copied": False}   # copied: a folder "copied in by hand" takes the next new world's name
 LOCK = threading.Lock()
 fake = None
+STORED = {}      # the waypoint documents of the bucket: {object name: document}
+
+
+def invented_waypoints():
+    """{object name in the bucket: document}: what the page reads for the world's waypoints."""
+    at = int(time.time()) - 86400
+    return {
+        "maps/world/waypoints-game.json": {"v": 1, "world": "world", "at": at + 3600, "list": [
+            ["g0000000a", "cow pen", "BlockFan_42", "overworld", -180, 71, 140, at],
+            ["g0000000b", "the big oak", "OwnerName", "overworld", 260, 64, -200, at + 60],
+            ["g0000000c", "Bob's-place_2 by a lake", "BlockFan_42", "overworld", -40, 63, -150, at + 120],
+            ["g0000000d", "blaze farm", "BlockFan_42", "the_nether", 30, 70, -40, at + 180]]},
+        "maps/world/waypoints-page.json": {"v": 1, "world": "world", "gone": {}, "pins": [
+            ["p0000000a", "meeting spot", "owner", "overworld", 60, None, 120, at + 240],
+            ["p0000000b", "way home", "moderator", "the_end", 90, None, -30, at + 300]]},
+    }
+
+
+def cloud(method, url, timeout=15, **kw):
+    """The fake cloud, plus the waypoint documents (maps/<world>/waypoints-*.json, kept in STORED)."""
+    if "//storage.googleapis.com/" in url:
+        if method == "POST" and str((kw.get("params") or {}).get("name", "")).startswith("maps/"):
+            STORED[kw["params"]["name"]] = json.loads(kw["data"])
+            return {}
+        name = unquote(url.rsplit("/o/", 1)[-1])
+        if method == "GET" and name.startswith("maps/"):
+            if name not in STORED:
+                raise main.NotFound(name)
+            return copy.deepcopy(STORED[name])
+    return fake(method, url, timeout=timeout, **kw)
 
 
 def _png(colour_at):
@@ -146,7 +182,12 @@ def reset(status="TERMINATED"):
              {"key": "mc-config", "value": json.dumps({"v": 1, "rev": 1, "world": "world", "worlds": WORLDS, "players": PLAYERS, "delete": []})}]
     fake = FakeCompute(main, status=status, items=items)
     fake.inst["lastStopTimestamp"] = "2020-01-02T00:00:00+00:00"   # its last run ended long ago
-    main._api = fake
+    main._api = cloud
+    STORED.clear()
+    STORED.update(invented_waypoints())
+    for kept in (main.WAYPOINTS._page, main.WAYPOINTS._copy, main.WAYPOINTS._changes, main.WAYPOINTS._caught_up):
+        kept.clear()
+    main.SHOW_ONLINE_NAMES = True
     main._guest_cache[:] = [0.0, None]
     main._world_report[0] = None
     main._export_starts.clear()
@@ -230,6 +271,7 @@ def switches():
                                   ("stopping", "stopping", st == "STOPPING")])
         + f"<p>now: {html.escape(st)}. START on the page takes about {START_SECONDS} s here.</p>",
         row("Players online:", "online", [(str(n), str(n), S["online"] == n) for n in (0, 2)]),
+        row("Player names to friends:", "names", [("shown", "shown", main.SHOW_ONLINE_NAMES), ("hidden", "hidden (waypoints then say nobody's name)", not main.SHOW_ONLINE_NAMES)]),
         row("Next new world's folder was copied in by hand:", "copied", [("0", "no", not S["copied"]), ("1", "yes (the server refuses it)", S["copied"])]),
         row("Budget stop:", "budget", [("0", "off", fake.inst["labels"].get("mc-budget-lock") != "true"), ("1", "on", fake.inst["labels"].get("mc-budget-lock") == "true")]),
         '<p><a href="/__preview?cold=1">The page function restarts</a> (it forgets what it kept in memory; the settings stay). '
@@ -272,6 +314,8 @@ def flip(q):
             fake.inst["status"] = "RUNNING"
             fake.inst["lastStartTimestamp"] = datetime.fromtimestamp(time.time() - 600, timezone.utc).isoformat()
             S.update(was="RUNNING", since=time.time() - 600)
+    if q.get("names", [""])[0] in ("shown", "hidden"):
+        main.SHOW_ONLINE_NAMES = q["names"][0] == "shown"
     if "online" in q:
         S["online"] = 2 if q["online"][0] == "2" else 0
     if "copied" in q:
@@ -322,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                 # No game server answers here: the names and (for who may see them) the places a running one would give.
                 j = json.loads(body)
                 if j.get("ready"):
-                    j["online_players"] = [p["name"] for p in POSITIONS]
+                    j["online_players"] = [p["name"] for p in POSITIONS] if main.SHOW_ONLINE_NAMES or "online.names" in j.get("can", []) else []
                     if "map.positions" in j.get("can", []):
                         j["positions"] = POSITIONS
                     body = json.dumps(j)

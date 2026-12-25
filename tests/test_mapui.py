@@ -5,9 +5,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 
 from helpers import ROOT
+
+sys.path.insert(0, os.path.join(ROOT, "functions"))
+import waypoints  # noqa: E402  (the server's rules, which the page's words must match)
 
 STATIC = os.path.join(ROOT, "functions", "static")
 NODE = shutil.which("node")
@@ -42,21 +46,22 @@ PLAYERS = [{"name": "Alex_1", "dim": "over", "x": 0, "y": 70, "z": 0}, {"name": 
 @unittest.skipUnless(NODE, "node is not installed")
 class Tools(unittest.TestCase):
     def test_defaults_are_what_people_already_know(self):
-        self.assertEqual(run("MAP_DEFAULT_ON"), ["terrain", "players", "spawn", "portals"])
+        self.assertEqual(run("MAP_DEFAULT_ON"), ["terrain", "players", "spawn", "portals", "waypoints"])
         layers = {l["id"]: l for l in run("MAP_LAYERS")}
         self.assertEqual(layers["beds"]["perm"], "map.beds")           # beds: owner and moderators
         self.assertEqual(layers["players"]["perm"], "map.positions")
-        # Stage 1 has no spoiler or seed layer of any kind, and no waypoints yet.
-        self.assertEqual(sorted(layers), ["beds", "grid", "players", "portals", "spawn", "terrain"])
+        # No spoiler or seed layer of any kind. Waypoints are for everyone (no permission), in every dimension.
+        self.assertEqual(sorted(layers), ["beds", "grid", "players", "portals", "spawn", "terrain", "waypoints"])
+        self.assertEqual((layers["waypoints"].get("perm"), layers["waypoints"]["dims"], layers["waypoints"]["group"]), (None, ["over", "nether", "end"], "real"))
         self.assertEqual(run("MAP_GROUPS"), [["real", "Explored"], ["tool", "Tools"]])
 
     def test_layers_by_permission_and_dimension(self):
         ids = lambda dim, perms: [l["id"] for l in run("mapLayersFor(%s, (p) => %s.includes(p))" % (json.dumps(dim), json.dumps(perms)))]
-        self.assertEqual(ids("over", []), ["terrain", "spawn", "portals", "grid"])                       # a friend
-        self.assertEqual(ids("over", ["map.positions"]), ["terrain", "players", "spawn", "portals", "grid"])
-        self.assertEqual(ids("over", ["map.positions", "map.beds"]), ["terrain", "players", "spawn", "portals", "beds", "grid"])
-        self.assertEqual(ids("end", ["map.positions", "map.beds"]), ["terrain", "players", "grid"])
-        self.assertEqual(ids("nether", ["map.beds"]), ["terrain", "portals", "grid"])
+        self.assertEqual(ids("over", []), ["terrain", "spawn", "portals", "waypoints", "grid"])          # a friend
+        self.assertEqual(ids("over", ["map.positions"]), ["terrain", "players", "spawn", "portals", "waypoints", "grid"])
+        self.assertEqual(ids("over", ["map.positions", "map.beds"]), ["terrain", "players", "spawn", "portals", "waypoints", "beds", "grid"])
+        self.assertEqual(ids("end", ["map.positions", "map.beds"]), ["terrain", "players", "waypoints", "grid"])
+        self.assertEqual(ids("nether", ["map.beds"]), ["terrain", "portals", "waypoints", "grid"])
 
     def test_the_distance_sign(self):
         m = run('mapMeasure({x: 0, z: 0, name: "Alex_1"}, {x: 300, z: -400, name: "Portal at 300, -400"}, "over")')
@@ -203,12 +208,25 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("mapCenter(null, 'over')"), {"x": 0, "z": 0})
 
     def test_remembered_choices_are_read_as_untrusted(self):
-        self.assertEqual(run("mapPrefs(null, false)"), {"menu": True, "on": ["terrain", "players", "spawn", "portals"], "groups": {"real": True, "tool": True}})
+        first = ["terrain", "players", "spawn", "portals", "waypoints"]
+        self.assertEqual(run("mapPrefs(null, false)"), {"menu": True, "on": first, "groups": {"real": True, "tool": True}})
         self.assertFalse(run("mapPrefs(null, true)")["menu"])                   # a phone starts with the sheet closed
         p = run("mapPrefs(%s, false)" % json.dumps(json.dumps({"menu": False, "on": ["grid", "seed", "<b>", "grid", 7], "groups": {"real": False, "x": 1}})))
-        self.assertEqual(p, {"menu": False, "on": ["grid"], "groups": {"real": False, "tool": True}})
+        # Saved before waypoints existed: the new layer starts on, as its default says.
+        self.assertEqual(p, {"menu": False, "on": ["grid", "waypoints"], "groups": {"real": False, "tool": True}})
         for junk in ('"{"', '"[1,2]"', '"7"', '"\\"x\\""'):
-            self.assertEqual(run("mapPrefs(%s, false)" % junk)["on"], ["terrain", "players", "spawn", "portals"], junk)
+            self.assertEqual(run("mapPrefs(%s, false)" % junk)["on"], first, junk)
+
+    def test_a_layer_switched_off_stays_off(self):
+        # What the map saves names the layers the device had been offered ("known"): waypoints
+        # switched off by someone who has seen the layer stays off; junk there changes nothing.
+        prefs = lambda doc: run("mapPrefs(%s, false)" % json.dumps(json.dumps(doc)))["on"]
+        known = ["terrain", "players", "spawn", "portals", "waypoints", "beds", "grid"]
+        self.assertEqual(prefs({"on": ["terrain"], "known": known}), ["terrain"])
+        self.assertEqual(prefs({"on": ["terrain", "waypoints"], "known": known}), ["terrain", "waypoints"])
+        self.assertEqual(prefs({"on": ["terrain"], "known": ["terrain", "players", "spawn", "portals", "<b>", 7]}), ["terrain", "waypoints"])
+        self.assertEqual(prefs({"on": ["terrain"], "known": "waypoints"}), ["terrain", "waypoints"])
+        self.assertIn('known: MAP_LAYERS.map((l) => l.id)', read("map.js"))
 
     def test_words(self):
         self.assertEqual(run("[30, 600, 7200, 400000].map(mapAgo)"), ["just now", "10 min ago", "2 h ago", "5 days ago"])
@@ -223,6 +241,312 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("mapEmptyText('', null, 'over', true)"), "")
 
 
+# The answer of GET /api/map/waypoints (the contract at the top of functions/waypoints.py); invented.
+WAYPOINTS = {"world": "world", "live": True, "at": 1798000000, "limits": {"per_player": 100, "per_world": 1000, "name_max": 24},
+             "can": {"add": False, "remove": False},
+             "waypoints": [
+                 {"id": "g1a2b3c4d", "name": "peaking mountain", "by": "mossy_fox", "via": "game", "role": None, "dim": "overworld",
+                  "x": -50, "y": 118, "z": -230, "at": 1798000000, "removable": False},
+                 {"id": "g1a2b3c4e", "name": "blaze farm", "by": None, "via": "game", "role": None, "dim": "the_nether",
+                  "x": 120, "y": 70, "z": -64, "at": 1798000001, "removable": False},
+                 {"id": "p00000001", "name": "meeting spot", "by": "the owner", "via": "page", "role": "owner", "dim": "overworld",
+                  "x": 60, "y": None, "z": 120, "at": 1798000002, "removable": True},
+                 {"id": "p00000002", "name": "way home", "by": "a moderator", "via": "page", "role": "moderator", "dim": "the_end",
+                  "x": 90, "y": None, "z": -30, "at": 1798000003, "removable": True}]}
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class Waypoints(unittest.TestCase):
+    def wps(self, answer=WAYPOINTS):
+        return run("mapWaypoints(%s)" % json.dumps(answer))
+
+    def test_the_answer_in_the_maps_terms(self):
+        w = self.wps()
+        self.assertEqual([(x["id"], x["dim"]) for x in w], [("g1a2b3c4d", "over"), ("g1a2b3c4e", "nether"), ("p00000001", "over"), ("p00000002", "end")])
+        self.assertEqual(w[0], {"id": "g1a2b3c4d", "name": "peaking mountain", "by": "mossy_fox", "via": "game", "role": None, "dim": "over",
+                                "x": -50, "y": 118, "z": -230, "removable": False})
+        self.assertEqual((w[2]["by"], w[2]["role"], w[2]["y"], w[2]["removable"]), ("the owner", "owner", None, True))
+        self.assertEqual(run("[MAP_WP_SEND.over, MAP_WP_SEND.nether, MAP_WP_SEND.end]"), ["overworld", "the_nether", "the_end"])
+
+    def test_the_answer_is_read_as_untrusted(self):
+        good = WAYPOINTS["waypoints"][0]
+        for junk in (None, 7, "x", [], {}, {"waypoints": "x"}, {"waypoints": {"0": good}}):
+            self.assertEqual(self.wps(junk), [], junk)
+        bad = [None, 7, "x", [], dict(good, id=7), dict(good, id="../x"), dict(good, id="g" * 41), dict(good, name=""), dict(good, name=7),
+               dict(good, name="x" * 65), dict(good, dim="moon"), dict(good, dim="over"), dict(good, x=1.5), dict(good, x="1"),
+               dict(good, z=None), dict(good, x=30000001), dict(good, z=-30000001)]
+        self.assertEqual(self.wps({"waypoints": bad}), [])
+        self.assertEqual([w["id"] for w in self.wps({"waypoints": bad + [good, dict(good, name="again")]})], ["g1a2b3c4d"])   # one row an id
+        odd = self.wps({"waypoints": [dict(good, by=7, via="<b>", role="admin", y="118", removable="yes", extra="<img>")]})[0]
+        self.assertEqual(odd, {"id": "g1a2b3c4d", "name": "peaking mountain", "by": None, "via": "page", "role": None, "dim": "over",
+                               "x": -50, "y": None, "z": -230, "removable": False})          # only `true` is removable
+        self.assertEqual(run("[mapNameMax(%s), mapNameMax(null), mapNameMax({limits: {name_max: 12}}), mapNameMax({limits: {name_max: 1e9}}), mapNameMax({limits: {name_max: '9'}})]"
+                             % json.dumps(WAYPOINTS)), [24, 24, 12, 24, 24])
+
+    def test_flags_on_the_map_only_in_their_dimension_and_only_when_on(self):
+        marks = lambda on, dim: run("mapMarkers(%s, %s, new Set(%s), [], mapWaypoints(%s))" % (json.dumps(MAP), json.dumps(dim), json.dumps(on), json.dumps(WAYPOINTS)))
+        self.assertEqual(marks(["waypoints"], "over"), [
+            {"layer": "waypoints", "x": -50, "z": -230, "name": "peaking mountain", "id": "w:g1a2b3c4d"},
+            {"layer": "waypoints", "x": 60, "z": 120, "name": "meeting spot", "id": "w:p00000001"}])
+        self.assertEqual([m["name"] for m in marks(["waypoints"], "nether")], ["blaze farm"])
+        self.assertEqual([m["name"] for m in marks(["waypoints"], "end")], ["way home"])
+        self.assertEqual(marks(["spawn", "portals"], "nether"), [])
+        self.assertEqual(run("mapMarkers(%s, 'over', new Set(['waypoints']), [])" % json.dumps(MAP)), [])   # no list yet
+
+    def test_the_distance_sign_measures_to_a_waypoint(self):
+        m = run('mapMeasure({x: 8, z: -24, name: "World spawn"}, mapMarkers(null, "over", new Set(["waypoints"]), [], mapWaypoints(%s))[1], "over")' % json.dumps(WAYPOINTS))
+        self.assertEqual(m, {"title": "153 blocks S", "route": "World spawn to meeting spot", "other": "19 blocks through the Nether"})
+
+    def test_the_card(self):
+        w = self.wps()
+        line = lambda f, x: run("%s(%s)" % (f, json.dumps(x)))
+        self.assertEqual(line("mapWaypointBy", w[0]), "by mossy_fox \u00b7 saved in the game")
+        self.assertEqual(line("mapWaypointBy", w[2]), "by the owner \u00b7 pinned on the page")
+        self.assertEqual(line("mapWaypointBy", w[3]), "by a moderator \u00b7 pinned on the page")
+        self.assertEqual(line("mapWaypointWhere", w[0]), "X -50 \u00b7 Y 118 \u00b7 Z -230")
+        self.assertEqual(line("mapWaypointWhere", w[2]), "X 60 \u00b7 Z 120")                       # a pin has no height
+        self.assertEqual(line("mapWaypointNote", w[0]), "Read-only here. mossy_fox removes it in the game with !unsave; the owner or a moderator can remove it on this page.")
+        self.assertEqual(line("mapWaypointNote", w[2]), "Read-only here. The owner or a moderator can remove it on this page.")
+
+    def test_the_maker_is_left_out_when_the_server_leaves_it_out(self):
+        # show_online_names_to_friends off: the server sends by = null to a friend, and the card
+        # then has no name in it and no empty "by".
+        hidden = self.wps()[1]
+        self.assertIsNone(hidden["by"])
+        self.assertEqual(run("mapWaypointBy(%s)" % json.dumps(hidden)), "Saved in the game")
+        self.assertEqual(run("mapWaypointNote(%s)" % json.dumps(hidden)), "Read-only here. Whoever saved it removes it in the game with !unsave; the owner or a moderator can remove it on this page.")
+
+    def test_a_pin_is_shown_by_role_until_accounts_are_linked(self):
+        self.assertEqual(run("[mapPinAs('owner'), mapPinAs('moderator'), mapPinAs('friend'), mapPinAs(null)]"), ["the owner", "a moderator", "", ""])
+        self.assertEqual(run("mapPinAs('owner', 'Alex_1')"), "Alex_1")       # the hook: a linked Minecraft name, once the server has one
+        self.assertEqual(run("MAP_STAFF_NAME"), waypoints.STAFF_NAMES)        # the page's words are the server's
+
+    def test_the_name_rule_is_the_servers(self):
+        names = ["base", "  cow   pen ", "Bob's-place_2", "x" * 24, "x" * 25, "7", "a  -  b", "", "   ", "bad/name", "<b>", "tab\there", "new\nline",
+                 "caf\u00e9", "a.b", "semi;colon", "q\"uote"]
+        mine = run("%s.map((n) => mapPinName(n, 24))" % json.dumps(names))
+        self.assertEqual(mine, [waypoints.clean_name(n) for n in names])
+        self.assertEqual(mine[:4], ["base", "cow pen", "Bob's-place_2", "x" * 24])
+        self.assertEqual(run("[mapPinName(null), mapPinName(undefined), mapPinName(7), mapPinName('abcd', 3)]"), [None, None, "7", None])
+        self.assertEqual(run("mapPinRule(24)"), waypoints.NAME_RULES)
+
+    def test_where_the_card_goes(self):
+        place = lambda *a: run("mapPopPlace(%s)" % ", ".join(json.dumps(x) for x in a))
+        self.assertEqual(place(500, 400, 200, 100, 1000, 700, False), {"left": 400, "top": 284})        # above the flag, centred
+        self.assertEqual(place(500, 120, 200, 100, 1000, 700, False), {"left": 400, "top": 154})        # under it: clear of the distance sign
+        self.assertEqual(place(10, 400, 200, 100, 1000, 700, False)["left"], 4)                          # never off the map
+        self.assertEqual(place(995, 400, 200, 100, 1000, 700, False)["left"], 796)
+        self.assertEqual(place(500, 690, 200, 100, 1000, 700, False)["top"], 574)
+        self.assertEqual(place(195, 180, 236, 150, 390, 700, True), {"left": 77, "top": 214})           # a phone: the sign sits lower
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class Makers(unittest.TestCase):
+    """Whose waypoints they are: a colour a player, the label, the "By player" list."""
+    NAMED = dict(WAYPOINTS, waypoints=[dict(w, by=w["by"] or "kettle99") for w in WAYPOINTS["waypoints"]]
+                 + [dict(WAYPOINTS["waypoints"][0], id="g1a2b3c4f", name="second peak", x=5, z=6)])
+
+    def made(self, answer=None):
+        return run("mapWithMakers(mapWaypoints(%s))" % json.dumps(answer or self.NAMED))
+
+    def test_a_players_colour_comes_from_the_name_and_nothing_else(self):
+        cols = run("['mossy_fox', 'MOSSY_FOX', 'Mossy_Fox', 'kettle99', 'Alex_1', 'Sam_2', '', 'x'].map(mapMakerColour)")
+        palette = run("MAP_WP_COLOURS")
+        self.assertEqual(len(set(cols[:3])), 1)                      # the same whatever the case, on every device
+        self.assertTrue(all(c in palette for c in cols))
+        self.assertGreater(len(set(run("Array.from({length: 200}, (_, i) => mapMakerColour('player' + i))"))), 6)   # the palette is used
+        self.assertEqual(cols, run("['mossy_fox', 'MOSSY_FOX', 'Mossy_Fox', 'kettle99', 'Alex_1', 'Sam_2', '', 'x'].map(mapMakerColour)"))
+
+    def test_every_colour_can_be_read(self):
+        from test_static import contrast
+        rgb = lambda c: tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+        palette, neutral = run("MAP_WP_COLOURS"), run("MAP_WP_NEUTRAL")
+        self.assertEqual(len(set(palette)), len(palette))
+        self.assertNotIn(neutral, palette)                            # a pin's colour is nobody's
+        for c in palette + [neutral, "#ffffff", "#c9c2b0"]:           # flags, and the two colours of a label, on black
+            self.assertGreaterEqual(contrast(rgb(c), (0, 0, 0)), 7, c)
+        js = code(read("map.js"))
+        self.assertIn('g.fillStyle = "#fff"; g.fillText(t.name,', js)
+        self.assertIn('g.fillStyle = "#c9c2b0"; g.fillText(t.by,', js)                 # whose: dimmer
+        self.assertIn('g.font = "7px " + PIX; g.fillStyle = "#c9c2b0"', js)            # and smaller than the 8px name
+
+    def test_flags_carry_their_makers_colour(self):
+        w = self.made()
+        by = {x["name"]: x for x in w}
+        self.assertEqual(by["peaking mountain"]["col"], run("mapMakerColour('mossy_fox')"))
+        self.assertEqual(by["second peak"]["col"], by["peaking mountain"]["col"])       # one colour a player
+        self.assertEqual((by["peaking mountain"]["maker"], by["blaze farm"]["maker"]), ("n:mossy_fox", "n:kettle99"))
+        self.assertEqual((by["meeting spot"]["col"], by["meeting spot"]["maker"]), (run("MAP_WP_NEUTRAL"), "s:owner"))    # pins: the layer's own colour
+        self.assertEqual(by["way home"]["maker"], "s:moderator")
+        m = run("mapMarkers(null, 'over', new Set(['waypoints']), [], mapWithMakers(mapWaypoints(%s)))" % json.dumps(self.NAMED))[0]
+        self.assertEqual(m, {"layer": "waypoints", "x": -50, "z": -230, "name": "peaking mountain", "id": "w:g1a2b3c4d", "col": by["peaking mountain"]["col"], "by": "mossy_fox"})
+
+    def test_the_label_names_the_maker_only_when_asked(self):
+        m = {"name": "peaking mountain", "by": "mossy_fox"}
+        self.assertEqual(run("mapFlagLabel(%s, false)" % json.dumps(m)), {"name": "peaking mountain", "by": ""})
+        self.assertEqual(run("mapFlagLabel(%s, true)" % json.dumps(m)), {"name": "peaking mountain", "by": " \u00b7 mossy_fox"})
+        self.assertEqual(run("mapFlagLabel({name: 'x', by: null}, true)"), {"name": "x", "by": ""})
+        js = code(read("map.js"))
+        self.assertIn("const t = mapFlagLabel(m, picked || over === m.id);", js)       # under the pointer, or picked (a tap on a phone)
+
+    def test_the_by_player_list(self):
+        makers = lambda dim: run("mapMakers(mapWithMakers(mapWaypoints(%s)), %s)" % (json.dumps(self.NAMED), json.dumps(dim)))
+        over = makers("over")
+        self.assertEqual([(m["key"], m["label"], m["n"]) for m in over],
+                         [("n:kettle99", "kettle99", 0), ("n:mossy_fox", "mossy_fox", 2), ("s:moderator", "a moderator", 0), ("s:owner", "the owner", 1)])
+        self.assertEqual([m["n"] for m in makers("nether")], [1, 0, 0, 0])              # the same people; the count is this dimension's
+        self.assertEqual(over[1]["col"], run("mapMakerColour('mossy_fox')"))
+
+    def test_names_hidden_means_no_colours_and_no_list(self):
+        # show_online_names_to_friends off: the server sends by = null for the game's waypoints.
+        # Then nobody is told apart: one neutral colour, no list, no name on a label.
+        hidden = dict(self.NAMED, waypoints=[dict(w, by=None) if w["via"] == "game" else w for w in self.NAMED["waypoints"]])
+        w = self.made(hidden)
+        self.assertEqual({x["col"] for x in w}, {run("MAP_WP_NEUTRAL")})
+        self.assertEqual({x["maker"] for x in w}, {""})
+        self.assertEqual(run("mapMakers(mapWithMakers(mapWaypoints(%s)), 'over')" % json.dumps(hidden)), [])
+        self.assertFalse(run("mapMakersNamed(mapWaypoints(%s))" % json.dumps(hidden)))
+        # Even one waypoint without its maker hides everyone: a colour would tell two players apart.
+        one = dict(self.NAMED, waypoints=self.NAMED["waypoints"][:-1] + [dict(self.NAMED["waypoints"][-1], by=None)])
+        self.assertEqual({x["col"] for x in self.made(one)}, {run("MAP_WP_NEUTRAL")})
+        game = [x for x in run("mapMarkers(null, 'over', new Set(['waypoints']), [], mapWithMakers(mapWaypoints(%s)))" % json.dumps(hidden)) if x["by"] is None]
+        self.assertEqual(run("mapFlagLabel(%s, true)" % json.dumps(game[0]))["by"], "")
+
+    def test_a_linked_minecraft_name_on_a_pin_counts_as_that_player(self):
+        # The hook: when the server sends a player's name in `by` for a pin, it joins their flags.
+        linked = dict(self.NAMED, waypoints=self.NAMED["waypoints"] + [dict(self.NAMED["waypoints"][2], id="p00000009", name="linked pin", by="Mossy_Fox")])
+        pin = [x for x in self.made(linked) if x["name"] == "linked pin"][0]
+        self.assertEqual((pin["maker"], pin["col"]), ("n:mossy_fox", run("mapMakerColour('mossy_fox')")))
+
+    def test_the_list_on_the_screen(self):
+        js = code(read("map.js"))
+        self.assertIn('if (l.id === "waypoints" && on.has("waypoints")) paintMakers(rows);', js)
+        self.assertIn('const list = mapMakers(wps, dim); if (!list.length) return;', js)                   # nothing at all when names are hidden
+        self.assertIn('row.setAttribute("aria-checked", makersOff.has(mk.key) ? "false" : "true");', js)   # all on to begin with
+        self.assertIn('el("span", "mm-rl", mk.label)', js)                                                  # the name beside the colour: never colour alone
+        self.assertIn("wps.filter((w) => !makersOff.has(w.maker))", js)
+        self.assertNotIn("makersOff", js[js.index("function savePrefs()"):js.index("const isOpen")])        # names are not left in the browser's storage
+
+
+class ReviewNotes(unittest.TestCase):
+    def setUp(self):
+        self.js = code(read("map.js"))
+
+    def test_an_answer_for_another_world_is_never_shown(self):
+        self.assertIn("if (a.world !== world) { busy = false; load(); return; }", self.js)
+        for part in ("async function savePin()", "async function removeWaypoint("):
+            body = self.js[self.js.index(part):]
+            self.assertLess(body.index("if (a.world !== world) {"), body.index("takeWaypoints(a)"))
+
+    def test_drop_pin_stays_when_the_layer_is_off_and_brings_it_back(self):
+        self.assertIn('if (pin && !on.has("waypoints")) { on.add("waypoints"); savePrefs(); paintMenu(); }', self.js)
+
+    def test_focus_stays_in_the_map_after_a_save(self):
+        self.assertIn('paintPop(); ($("mmPopClose") || canvas).focus({ preventScroll: true });', self.js)
+
+    def test_a_pin_can_be_dropped_without_a_pointer(self):
+        # Enter or Space on the map is a press in its middle (mapview.js): while a pin is being
+        # dropped, that is where it goes. Drop pin hands the keys to the map.
+        self.assertIn('else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.pick(v.W / 2, v.H / 2); }', read("mapview.js"))
+        self.assertIn('if (pin.stage === "place") { const b = blockAt(q); pin = { stage: "name", x: b.x, z: b.z }; draw(); }', self.js)
+        self.assertIn("if (!pin) canvas.focus({ preventScroll: true });", self.js)
+        self.assertIn("or press Enter for the middle of the map", self.js)
+
+    def test_a_waypoint_someone_else_removed_says_so(self):
+        self.assertIn("if (e.status === 404) { said(errText(e)); loadWaypoints();", self.js)
+
+
+class WaypointScreen(unittest.TestCase):
+    def setUp(self):
+        self.js, self.css, self.html = code(read("map.js")), read("app.css"), read("index.html")
+        self.screen = re.search(r'<section class="screen map-screen" id="mapScreen".*?</section>', self.html, re.S).group(0)
+
+    def test_friends_get_no_drop_pin_and_no_remove_at_all(self):
+        # Neither button is in the page: map.js builds each one, and only when the server says
+        # this visitor may use it (and the server checks again on every change).
+        self.assertNotIn("Drop pin", self.screen)
+        self.assertNotIn("Remove", self.screen)
+        self.assertIn('<div class="mm-pin" id="mmPin"></div>', self.screen)
+        self.assertIn('const canPin = () => !!map && wpAdd && can("waypoints.add");', self.js)
+        pin = self.js[self.js.index("function paintPin()"):self.js.index("function paintPop()")]
+        self.assertLess(pin.index("if (may) {"), pin.index('"Drop pin"'))
+        self.assertIn('if (may !== !!box.firstChild) {\n      box.textContent = "";', pin)             # taken away again when it stops being true
+        self.assertIn('const mayRemove = !!w && w.removable && can("waypoints.remove");', self.js)
+        card = self.js[self.js.index("function buildCard("):self.js.index("function buildPinForm(")]
+        self.assertLess(card.index("if (mayRemove) {"), card.index('"Remove"'))
+        self.assertIn("if (!mayRemove) box.append(el(\"p\", \"mm-popmeta\", mapWaypointNote(w)));", card)
+
+    def test_names_reach_the_screen_as_text(self):
+        # el() sets textContent; the canvas draws text. The only style set from script is the
+        # card's place: two whole numbers of pixels worked out here, nothing from the server.
+        self.assertIn("if (text != null) e.textContent = text;", self.js)
+        styled = re.findall(r"[^\n;]*\.style\b[^;]*;", self.js)
+        self.assertEqual([x.strip() for x in styled], ['box.style.left = p.left + "px";', 'box.style.top = p.top + "px";'])
+        self.assertIn("return { left: Math.round(", read("maptools.js"))
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "cssText", "setAttribute(\"style\""):
+            self.assertNotIn(banned, self.js)
+
+    def test_the_requests_are_the_documented_ones(self):
+        self.assertIn('call("GET", "/api/map/waypoints")', self.js)
+        self.assertIn('call("POST", "/api/map/waypoints/add", { name, dim: MAP_WP_SEND[dim], x: pin.x, z: pin.z, world })', self.js)
+        self.assertIn('call("POST", "/api/map/waypoints/remove", { id: w.id, world })', self.js)
+        self.assertEqual(len(re.findall(r'call\("(?:GET|POST)", "/api/map/waypoints', self.js)), 3)
+        # A list for another world, or one asked for before a change, is never shown.
+        self.assertIn("if (mine !== wpAsk || a.world !== world || forWorld !== world) return;", self.js)
+        # What the server refuses is shown in its own words, in the form.
+        self.assertIn("popError(errText(e));", self.js)
+
+    def test_per_world_and_per_dimension(self):
+        self.assertIn("pop = null; pin = null; wps = []; makersOff = new Set(); over = null; wpAdd = false; world = a.world;", self.js)     # a world switch starts empty
+        self.assertIn("dim = d; target = null; point = null; hover = null; pop = null; pin = null;", self.js)
+
+    def test_remove_takes_two_presses(self):
+        self.assertIn('sure === w.id ? "Remove for everyone?" : "Remove"', self.js)
+        self.assertIn("if (sure === w.id) removeWaypoint(w, del); else { sure = w.id;", self.js)
+
+    def test_a_flag_opens_its_card_and_escape_closes_it_first(self):
+        self.assertIn('const flag = !!near && near.m.layer === "waypoints";', self.js)
+        self.assertIn("pop = flag && target && target.id === near.m.id ? near.m.id : null;", self.js)
+        self.assertIn('if (e.key !== "Escape" || !(pin || pop)) return;\n    if (pop && target && target.id === pop) target = null;\n    e.stopPropagation();', self.js)
+        self.assertIn('<div class="mm-pop hide" id="mmPop" role="group" aria-label="Waypoint"></div>', self.screen)
+        self.assertIn('err.setAttribute("role", "alert")', self.js)
+
+    def test_a_phone_names_only_the_flag_picked(self):
+        self.assertIn('if (m.layer !== "waypoints" || (PHONE_MAP.matches && !picked)) return;', self.js)
+        self.assertIn(".mm.is-phone .mm-pinhint {", self.css)
+        self.assertIn(".mm.can-pin .mm-coords, .mm.can-pin .mm-stamp { max-width: calc(100% - 128px); }", self.css)
+
+    def test_the_card_is_in_the_pages_style(self):
+        pop = re.search(r"\.mm-pop \{(.*?)\}", self.css, re.S).group(1)
+        self.assertIn("inset 0 0 0 4px #ff9be0", pop)                        # the layer's own colour frames it
+        self.assertIn(".mm-pop > b { font: 9px/1.5 var(--pix);", self.css)
+        self.assertIn('"#ff9be0"', read("maptools.js"))
+        hint = re.search(r"\.mm-pinhint, \.mm-said \{(.*?)\}", self.css, re.S).group(1)
+        self.assertIn("var(--tex-planks)", hint)
+
+
+class Preview(unittest.TestCase):
+    def test_the_previews_invented_waypoints_are_ones_the_server_would_show(self):
+        # scripts/preview.py is read, not imported (it loads the page handler with its own stubs).
+        import time
+        with open(os.path.join(ROOT, "scripts", "preview.py"), encoding="utf-8") as f:
+            src = f.read()
+        scope = {"time": time}
+        exec(re.search(r"^def invented_waypoints\(\):.*?^    }\n", src, re.S | re.M).group(0), scope)
+        docs = scope["invented_waypoints"]()
+        game, page = docs["maps/world/waypoints-game.json"], docs["maps/world/waypoints-page.json"]
+        self.assertEqual(len(waypoints.clean_game(game)["list"]), len(game["list"]))       # no row is dropped
+        self.assertEqual(len(waypoints.clean_page(page)["pins"]), len(page["pins"]))
+        dims = {row[3] for row in game["list"] + page["pins"]}
+        self.assertEqual(dims, {"overworld", "the_nether", "the_end"})
+        self.assertEqual({row[2] for row in page["pins"]}, {"owner", "moderator"})
+        # Invented names only: the ones the preview already uses for its players.
+        self.assertLessEqual({row[2] for row in game["list"]}, {"OwnerName", "BlockFan_42"})
+        self.assertIn('PLAYERS = [{"name": "OwnerName", "op": True}, {"name": "BlockFan_42", "op": False}', src)
+        # The names switch is the server's own setting, and the online list follows it too.
+        self.assertIn('main.SHOW_ONLINE_NAMES = q["names"][0] == "shown"', src)
+
+
 class Screen(unittest.TestCase):
     def setUp(self):
         self.js, self.tools = code(read("map.js")), code(read("maptools.js"))
@@ -232,8 +556,11 @@ class Screen(unittest.TestCase):
     def test_untrusted_data_never_becomes_markup(self):
         # Names, numbers and words reach the screen as text (textContent, canvas text), never as HTML.
         for src in (self.js, self.tools):
-            for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "cssText", ".style"):
+            for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "cssText"):
                 self.assertFalse(banned in src, banned)
+        self.assertNotIn(".style", self.tools)
+        # map.js sets one thing through .style: where the waypoint card is (WaypointScreen below).
+        self.assertEqual(self.js.count(".style"), 2)
 
     def test_tiles_fit_the_content_security_policy(self):
         # img-src is 'self' data: only, so no blob: or object URLs and no <img>: a tile is fetched
@@ -339,7 +666,7 @@ class Screen(unittest.TestCase):
         self.assertFalse("MAP_VOID" in self.js + self.tools)
         # The locked group is a fold with a note and nothing else: no switch, no request.
         self.assertIn('el("p", "mm-note spoil", MAP_LOCKED.note)', self.js)
-        self.assertEqual(self.js.count("/api/"), 2)                           # the details and the tiles, as before
+        self.assertEqual(self.js.count("/api/"), 5)                           # the details and the tiles, as before, and the three waypoint routes
         self.assertIn(".mm-gh.spoil { color: #cdb4ff; }", self.css)
 
     def test_escape_and_done_leave_the_map(self):

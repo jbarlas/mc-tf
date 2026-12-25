@@ -98,8 +98,10 @@
 
 <!-- ================= MENU SCREENS ================= -->
 <!-- The world map (map.js). Everything on it by default is something a player could already
-     know by having been there. Stage 2 (not built): waypoints, the per-world "Allow spoilers on
-     the map" setting with its Spoilers group, and the seed viewer; nothing here reads a seed. -->
+     know by having been there, or a place someone chose to share (waypoints: the card in #mmPop;
+     Drop pin and Remove are added by map.js, only for the owner and moderators). Stage 2 (not
+     built): the per-world "Allow spoilers on the map" setting with its Spoilers group, and the
+     seed viewer; nothing here reads a seed. -->
 <section class="screen map-screen" id="mapScreen" role="dialog" aria-modal="true" aria-labelledby="mapTitle">
   <div class="mm" id="mm">
     <div class="mm-bar">
@@ -120,13 +122,16 @@
             <select class="inp" id="mmFrom"></select>
           </label>
           <div id="mmGroups"></div>
-          <p class="mm-key">Solid frame: read from the world or reported by the server. Click a marker, or anywhere, to measure to it. Drag to move, scroll or +/- to zoom.</p>
+          <p class="mm-key">Solid frame: read from the world or reported by the server. Click a marker, or anywhere, to measure to it. A flag is a waypoint: a place someone saved with !save in the game, or a pin from the owner or a moderator. Point at a flag to see whose it is. Drag to move, scroll or +/- to zoom.</p>
         </div>
       </aside>
       <div class="mm-map" id="mmMap">
         <canvas id="mmCanvas" tabindex="0" role="img" aria-label="Map of the world. Arrow keys move it, plus and minus zoom."></canvas>
         <p class="mm-empty hide" id="mmEmpty" role="status"></p>
         <div class="mm-measure hide" id="mmMeasure" role="status"><b id="mmMTitle"></b><span id="mmMRoute"></span><span id="mmMOther"></span></div>
+        <p class="mm-said hide" id="mmSaid" role="status"></p>
+        <div class="mm-pin" id="mmPin"></div>
+        <div class="mm-pop hide" id="mmPop" role="group" aria-label="Waypoint"></div>
         <p class="mm-stamp hide" id="mmStamp"></p>
         <p class="mm-coords" id="mmCoords"></p>
       </div>

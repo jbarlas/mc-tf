@@ -346,7 +346,10 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
 Map tiles are small (a few MB for a well-travelled world) and are not expired by a lifecycle
 rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
 
-Not built yet (stage 2): waypoints, an "Allow spoilers on the map" setting kept with each world,
+[Waypoints](#waypoints) are a layer of this map (`functions/static/map.js`, the words and the
+reading of the server's answer in `maptools.js`): the browser treats the list as untrusted like
+everything else, and builds the Drop pin and Remove buttons only for someone the server says may
+use them. Not built yet (stage 2): an "Allow spoilers on the map" setting kept with each world,
 and a seed-based viewer.
 
 ## Endpoints
