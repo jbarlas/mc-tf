@@ -18,9 +18,8 @@ named in the cleaned index and is a PNG of the one expected size (is_tile).
 The prefix is the VM's alone. The page's own files (the waypoints, functions/waypoints.py) live
 under maps/, which this policy cannot write to.
 
-Stage 2 hooks (not built): waypoints would be two more files beside markers.json; the
-underground slices would be more levels of tiles under <dim>/y<depth>/; everything computed from
-the seed stays in the browser and is never stored here.
+Stage 2 hooks (not built): the underground slices would be more levels of tiles under
+<dim>/y<depth>/; everything computed from the seed stays in the browser and is never stored here.
 """
 
 import base64

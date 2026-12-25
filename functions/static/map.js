@@ -9,9 +9,13 @@
 // Everything from the server is treated as data: names and numbers reach the screen through
 // textContent or canvas text, never as HTML.
 //
-// Stage 2 hooks (not built): a "waypoints" layer (read-only in the browser for friends; Drop pin
-// and Remove for the owner and moderators), the per-world "Allow spoilers on the map" setting
-// with its Spoilers group, and the seed viewer. Nothing here asks for, holds or draws from a seed.
+// Waypoints (GET /api/map/waypoints, the contract is at the top of functions/waypoints.py): a
+// flag and a name on the map, and a card when one is clicked. Friends only read them: the Drop pin
+// button and the Remove button are built here, and only for someone the server says may use
+// them (it checks again on every change). A world has its own waypoints.
+//
+// Stage 2 hooks (not built): the per-world "Allow spoilers on the map" setting with its Spoilers
+// group, and the seed viewer. Nothing here asks for, holds or draws from a seed.
 
 (() => {
   const mm = $("mm"), canvas = $("mmCanvas"), g = canvas.getContext("2d");
@@ -29,13 +33,16 @@
   const fogs = {};                                             // dimension -> the fog pattern
   let keys = false, spoilOpen = false;                         // keys: the keyboard is moving the map (the middle is marked)
   let fetching = 0, shownFor = "";
+  // Waypoints: the list as the server last gave it; `pop` is the marker whose card is open;
+  // `pin` is a pin being dropped ({stage: "place"}, then {stage: "name", x, z}).
+  let wps = [], makersOff = new Set(), over = null, wpMax = 24, wpAdd = false, wpAsk = 0, pop = null, pin = null, sure = null, busy = false, popSig = "", saidTimer = 0;
 
   function readPrefs() { let raw = null; try { raw = localStorage.getItem("mc-map"); } catch (e) { /* private mode */ } return mapPrefs(raw, PHONE_MAP.matches); }
-  function savePrefs() { try { localStorage.setItem("mc-map", JSON.stringify({ menu: prefs.menu, on: Array.from(on), groups: prefs.groups })); } catch (e) { /* private mode */ } }
+  function savePrefs() { try { localStorage.setItem("mc-map", JSON.stringify({ menu: prefs.menu, on: Array.from(on), groups: prefs.groups, known: MAP_LAYERS.map((l) => l.id) })); } catch (e) { /* private mode */ } }
   const isOpen = () => $("mapScreen").classList.contains("on");
   const players = () => (st && Array.isArray(st.positions) && can("map.positions") ? st.positions : []);
   const layers = () => mapLayersFor(dim, can);
-  const markers = () => mapMarkers(map, dim, new Set(layers().filter((l) => on.has(l.id)).map((l) => l.id)), players());
+  const markers = () => mapMarkers(map, dim, new Set(layers().filter((l) => on.has(l.id)).map((l) => l.id)), players(), wps.filter((w) => !makersOff.has(w.maker)));
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
   // ---- icons: our own 7x7 bitmaps in a solid frame (solid = real, read from the world)
@@ -68,6 +75,7 @@
     const m = (map && map.markers && map.markers[dim]) || {};
     if (l.id === "portals") return (m.portals || []).length;
     if (l.id === "beds") return (m.beds || []).length;
+    if (l.id === "waypoints") return wps.filter((w) => w.dim === dim).length;
     if (l.id === "players") return players().filter((p) => p.dim === dim).length;
     return null;
   }
@@ -78,11 +86,12 @@
     const all = layers(), box = $("mmGroups");
     $("mmCount").textContent = String(all.filter((l) => on.has(l.id)).length);
     paintFrom();
-    const sig = JSON.stringify([dim, spoilOpen, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)])]);
+    const sig = JSON.stringify([dim, spoilOpen, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)]),
+                                mapMakers(wps, dim).map((m) => [m.key, m.n, makersOff.has(m.key)])]);
     if (sig === menuSig) return;
     menuSig = sig;
     const had = box.contains(document.activeElement) ? document.activeElement : null;
-    const again = had && (had.dataset.layer ? '[data-layer="' + had.dataset.layer + '"]' : '[data-group="' + had.dataset.group + '"]');
+    const again = had && (had.dataset.maker ? '[data-maker="' + had.dataset.maker + '"]' : had.dataset.layer ? '[data-layer="' + had.dataset.layer + '"]' : '[data-group="' + had.dataset.group + '"]');
     build(all, box);
     const back = again && box.querySelector(again); if (back) back.focus({ preventScroll: true });
   }
@@ -107,6 +116,7 @@
         row.append(el("span", "mm-box"), iconCanvas(l), label, el("span", "mm-rn", n == null ? "" : String(n)));
         row.onclick = () => { if (on.has(l.id)) on.delete(l.id); else on.add(l.id); savePrefs(); paintMenu(); draw(); };
         rows.append(row);
+        if (l.id === "waypoints" && on.has("waypoints")) paintMakers(rows);
       });
       box.append(rows);
       if (gid === "real") {                 // the one thing on the map that is not a layer: what blank means
@@ -121,6 +131,24 @@
         if (spoilOpen) box.append(el("p", "mm-note spoil", MAP_LOCKED.note));
       }
     });
+  }
+  // Under Waypoints: whose they are, each with the colour of their flags and a switch. Kept for
+  // this visit only (a list of player names is not something to leave in a browser's storage).
+  function paintMakers(rows) {
+    const list = mapMakers(wps, dim); if (!list.length) return;
+    const box = el("div", "mm-makers"); box.setAttribute("role", "group"); box.setAttribute("aria-label", "Waypoints by player");
+    box.append(el("p", "mm-mh", "By player"));
+    list.forEach((mk, i) => {
+      const row = el("button", "mm-row mm-maker"); row.type = "button"; row.setAttribute("role", "switch"); row.dataset.maker = String(i);
+      row.setAttribute("aria-checked", makersOff.has(mk.key) ? "false" : "true");
+      row.append(el("span", "mm-box"), iconCanvas({ id: "waypoints", col: mk.col }), el("span", "mm-rl", mk.label), el("span", "mm-rn", String(mk.n)));
+      row.onclick = () => {
+        if (makersOff.has(mk.key)) makersOff.delete(mk.key); else makersOff.add(mk.key);
+        paintMenu(); draw();       // paintMenu puts the focus back on the row it rebuilt
+      };
+      box.append(row);
+    });
+    rows.append(box);
   }
   function paintFrom() {
     const sel = $("mmFrom"), list = mapOrigins(players(), dim, !!(map && map.spawn));
@@ -147,7 +175,7 @@
     });
   }
   function setDim(d) {
-    dim = d; target = null; point = null; hover = null; if (view) view.stop();
+    dim = d; target = null; point = null; hover = null; pop = null; pin = null; if (view) view.stop();
     if (!placed[d]) { const c = mapCenter(map, d); cx = c.x; cz = c.z; s = 1; remember(); }
     else { cx = placed[d].cx; cz = placed[d].cz; s = placed[d].s; }
     paintDims(); paintMenu(); chrome(); draw();
@@ -230,7 +258,9 @@
       g.strokeStyle = "#000"; g.lineWidth = 4; g.setLineDash([]); g.beginPath(); g.moveTo(sx(o.x), sz(o.z)); g.lineTo(sx(target.x), sz(target.z)); g.stroke();
       g.strokeStyle = "#ffffa0"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.moveTo(sx(o.x), sz(o.z)); g.lineTo(sx(target.x), sz(target.z)); g.stroke(); g.setLineDash([]);
     }
-    markers().forEach((m) => paintMarker(m, target && target.id === m.id));
+    const all = markers(), top = all.find((m) => m.id === over);        // the one under the pointer is drawn last, over its neighbours
+    all.forEach((m) => { if (m !== top) paintMarker(m, target && target.id === m.id); });
+    if (top) paintMarker(top, target && target.id === top.id);
     [origin === "point" && point, target && target.id === "pt" && target].forEach((p) => {
       if (!p) return;
       const x = sx(p.x), z = sz(p.z); g.fillStyle = "#000"; g.fillRect(x - 5, z - 5, 10, 10); g.fillStyle = "#ffffa0"; g.fillRect(x - 3, z - 3, 6, 6);
@@ -239,7 +269,9 @@
       g.fillStyle = "#000"; g.fillRect(W / 2 - 8, H / 2 - 2, 16, 4); g.fillRect(W / 2 - 2, H / 2 - 8, 4, 16);
       g.fillStyle = "#ffffa0"; g.fillRect(W / 2 - 7, H / 2 - 1, 14, 2); g.fillRect(W / 2 - 1, H / 2 - 7, 2, 14);
     }
+    if (pin && pin.stage === "name") drawIcon(g, "waypoints", "#ffffa0", 2, sx(pin.x) - 9, sz(pin.z) - 9);   // where the new pin will be
     paintSign(o);
+    paintPin(); paintPop();
     const d = map && map.dims[dim];
     const stamp = d ? mapStamp(d.at, Date.now() / 1000, on.has("players") && players().length > 0) : "";
     setText($("mmStamp"), stamp); setCls($("mmStamp"), "hide", !stamp);
@@ -267,7 +299,145 @@
     }
     const l = MAP_LAYERS.find((q) => q.id === m.layer);
     if (picked) { g.fillStyle = "#ffffa0"; g.fillRect(x - 11, z - 11, 22, 22); }
-    drawIcon(g, l.id, l.col, 2, x - 9, z - 9);
+    drawIcon(g, l.id, m.col || l.col, 2, x - 9, z - 9);
+    if (m.layer !== "waypoints" || (PHONE_MAP.matches && !picked)) return;   // a phone names only the one picked
+    // The name; under the pointer or picked, also whose it is, smaller and dimmer.
+    const t = mapFlagLabel(m, picked || over === m.id);
+    g.textAlign = "left"; g.textBaseline = "top";
+    g.font = "8px " + PIX; const wn = Math.ceil(g.measureText(t.name).width);
+    g.font = "7px " + PIX; const wb = t.by ? Math.ceil(g.measureText(t.by).width) : 0;
+    const w = wn + wb + 8, x0 = Math.round(x - w / 2);
+    g.fillStyle = t.by ? "rgba(0,0,0,.88)" : "rgba(0,0,0,.72)"; g.fillRect(x0, z + 13, w, 14);
+    g.font = "8px " + PIX; g.fillStyle = "#fff"; g.fillText(t.name, x0 + 4, z + 16);
+    if (t.by) { g.font = "7px " + PIX; g.fillStyle = "#c9c2b0"; g.fillText(t.by, x0 + 4 + wn, z + 17); }
+  }
+
+  // ---- waypoints: the card, and (owner and moderators) Drop pin and Remove
+  const popWaypoint = () => (pop && on.has("waypoints") ? wps.find((w) => "w:" + w.id === pop && w.dim === dim && !makersOff.has(w.maker)) : null);
+  const canPin = () => !!map && wpAdd && can("waypoints.add");
+  function said(text) {
+    const box = $("mmSaid"); setText(box, text || ""); setCls(box, "hide", !text);
+    clearTimeout(saidTimer); if (text) saidTimer = setTimeout(() => said(""), 5000);
+  }
+  function takeWaypoints(a) {
+    wpAsk++;                                  // an answer asked for before this one is out of date
+    wps = mapWithMakers(mapWaypoints(a)); wpMax = mapNameMax(a); wpAdd = !!(a && a.can && a.can.add === true);
+    if (target && String(target.id).startsWith("w:") && !wps.some((w) => "w:" + w.id === target.id)) target = null;
+    if (pop && !wps.some((w) => "w:" + w.id === pop)) pop = null;
+  }
+  async function loadWaypoints() {
+    const mine = ++wpAsk, forWorld = world;
+    try {
+      const a = await call("GET", "/api/map/waypoints");
+      if (mine !== wpAsk || a.world !== world || forWorld !== world) return;
+      takeWaypoints(a); paintMenu(); draw();
+    } catch (e) { /* the map still works; the next minute asks again */ }
+  }
+  // The Drop pin button exists only while this visitor may drop one.
+  function paintPin() {
+    const box = $("mmPin"), may = canPin();
+    if (!may) pin = null;
+    if (may !== !!box.firstChild) {
+      box.textContent = "";
+      if (may) {
+        const b = el("button", "btn mm-btn mm-pinbtn", "Drop pin"); b.type = "button"; b.id = "mmPinBtn";
+        b.onclick = () => {
+          if (!pin) canvas.focus({ preventScroll: true });          // arrows and Enter now go to the map
+          pin = pin ? null : { stage: "place" }; pop = null; sure = null;
+          if (pin && !on.has("waypoints")) { on.add("waypoints"); savePrefs(); paintMenu(); }   // a pin nobody could see: the layer comes back on
+          draw();
+        };
+        const hint = el("div", "mm-pinhint hide"); hint.id = "mmPinHint"; hint.setAttribute("role", "status");
+        const no = el("button", "btn mm-btn", "Cancel"); no.type = "button"; no.onclick = () => { pin = null; draw(); b.focus({ preventScroll: true }); };
+        const words = el("b", "", ""); words.id = "mmPinWords"; hint.append(words, no);
+        box.append(b, hint);
+      }
+    }
+    const placing = !!(pin && pin.stage === "place");
+    setCls(mm, "can-pin", may); setCls(mm, "pinning", placing);
+    if (!may) return;
+    $("mmPinBtn").setAttribute("aria-pressed", pin ? "true" : "false");
+    setCls($("mmPinHint"), "hide", !placing);
+    setText($("mmPinWords"), PHONE_MAP.matches ? "Tap where the pin goes" : "Click where the pin goes, or press Enter for the middle of the map");
+  }
+  // The card over a waypoint, or the form for a new pin. Rebuilt only when what it says changes,
+  // so a name being typed and the focus stay put while the map redraws.
+  function paintPop() {
+    const box = $("mmPop"), naming = pin && pin.stage === "name", w = naming ? null : popWaypoint();
+    if (!w && pop && !(pin && pin.stage === "place")) pop = null;
+    const mayRemove = !!w && w.removable && can("waypoints.remove");
+    const sig = naming ? "pin|" + pin.x + "|" + pin.z + "|" + (st && st.role) : w ? JSON.stringify([w, mayRemove, sure === w.id]) : "";
+    if (sig !== popSig) {
+      popSig = sig; box.textContent = "";
+      if (naming) buildPinForm(box); else if (w) buildCard(box, w, mayRemove);
+      setCls(box, "hide", !sig);
+      if (naming) $("mmPinName").focus({ preventScroll: true });
+    }
+    const a = naming ? pin : w; if (!a) return;
+    const p = mapPopPlace(sx(a.x), sz(a.z), box.offsetWidth, box.offsetHeight, W, H, PHONE_MAP.matches);
+    box.style.left = p.left + "px"; box.style.top = p.top + "px";     // two whole numbers of pixels, nothing from the server
+  }
+  function popError(text) { const err = $("mmPopErr"); if (!err) return; setText(err, text); setCls(err, "hide", !text); draw(); }
+  function buildCard(box, w, mayRemove) {
+    box.setAttribute("aria-label", "Waypoint");
+    box.append(el("b", "", w.name), el("p", "mm-popmeta", mapWaypointBy(w)), el("p", "mm-popmeta", mapWaypointWhere(w)));
+    if (!mayRemove) box.append(el("p", "mm-popmeta", mapWaypointNote(w)));
+    const err = el("p", "mm-err hide"); err.id = "mmPopErr"; err.setAttribute("role", "alert"); box.append(err);
+    const row = el("div", "mm-poprow");
+    if (mayRemove) {       // two presses: it goes for everyone, and a waypoint from the game can't be put back here
+      const del = el("button", "btn mm-btn", sure === w.id ? "Remove for everyone?" : "Remove"); del.type = "button"; del.id = "mmPopRemove";
+      del.onclick = () => { if (sure === w.id) removeWaypoint(w, del); else { sure = w.id; paintPop(); $("mmPopRemove").focus({ preventScroll: true }); } };
+      row.append(del);
+    }
+    const close = el("button", "btn mm-btn", "Close"); close.type = "button"; close.id = "mmPopClose";
+    close.onclick = () => { pop = null; sure = null; draw(); canvas.focus({ preventScroll: true }); };
+    row.append(close); box.append(row);
+  }
+  function buildPinForm(box) {
+    box.setAttribute("aria-label", "New pin");
+    const lab = el("label", "", "Name"); lab.htmlFor = "mmPinName";
+    const inp = el("input", "inp"); inp.id = "mmPinName"; inp.type = "text"; inp.maxLength = wpMax; inp.autocomplete = "off"; inp.spellcheck = false;
+    inp.setAttribute("aria-describedby", "mmPopErr");
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); savePin(); } });
+    const as = el("p", "mm-popmeta", "Shown to everyone as "); as.append(el("strong", "", mapPinAs(st && st.role)));
+    const err = el("p", "mm-err hide"); err.id = "mmPopErr"; err.setAttribute("role", "alert");
+    const save = el("button", "btn mm-btn", "Save pin"); save.type = "button"; save.id = "mmPinSave"; save.onclick = savePin;
+    const no = el("button", "btn mm-btn", "Cancel"); no.type = "button"; no.onclick = () => { pin = null; draw(); canvas.focus({ preventScroll: true }); };
+    const row = el("div", "mm-poprow"); row.append(save, no);
+    box.append(el("b", "", "New pin"), lab, inp, el("p", "mm-popmeta", "X " + pin.x + " \u00b7 Z " + pin.z + " \u00b7 " + MAP_DIM_NAME[dim]), as, err, row);
+  }
+  async function savePin() {
+    if (busy || !pin || pin.stage !== "name") return;
+    const name = mapPinName($("mmPinName").value, wpMax);
+    if (!name) { popError(mapPinRule(wpMax)); $("mmPinName").focus({ preventScroll: true }); return; }
+    busy = true; $("mmPinSave").disabled = true;
+    try {
+      const a = await call("POST", "/api/map/waypoints/add", { name, dim: MAP_WP_SEND[dim], x: pin.x, z: pin.z, world });
+      if (a.world !== world) { pin = null; busy = false; said("The world changed while that was saving. Look at the map again."); load(); return; }
+      takeWaypoints(a); pin = null;
+      const mine = a.waypoint && wps.find((w) => w.id === a.waypoint.id); if (mine) makersOff.delete(mine.maker);    // a pin just dropped is never hidden
+      const made = a.waypoint && markers().find((m) => m.id === "w:" + a.waypoint.id);
+      if (made) { pop = made.id; target = { x: made.x, z: made.z, name: made.name, id: made.id }; }
+      said(typeof a.message === "string" ? a.message : "Saved."); paintMenu();
+      paintPop(); ($("mmPopClose") || canvas).focus({ preventScroll: true });     // the focus stays in the map: Escape closes the card, not the map
+    } catch (e) {
+      if ($("mmPinSave")) $("mmPinSave").disabled = false;
+      popError(errText(e)); if ($("mmPinName")) $("mmPinName").focus({ preventScroll: true });
+    }
+    busy = false; draw();
+  }
+  async function removeWaypoint(w, button) {
+    if (busy) return;
+    busy = true; button.disabled = true;
+    try {
+      const a = await call("POST", "/api/map/waypoints/remove", { id: w.id, world });
+      if (a.world !== world) { busy = false; load(); return; }
+      takeWaypoints(a); sure = null; said(typeof a.message === "string" ? a.message : "Removed."); paintMenu(); canvas.focus({ preventScroll: true });
+    } catch (e) {
+      sure = null; popSig = ""; paintPop(); popError(errText(e));
+      if (e.status === 404) { said(errText(e)); loadWaypoints(); canvas.focus({ preventScroll: true }); }     // someone else already removed it: say so, the card goes with the flag
+    }
+    busy = false; draw();
   }
   function paintSign(o) {
     const show = !!(o && target);
@@ -295,7 +465,12 @@
   view = mapView(canvas, {
     v: V, min: MAP_MIN_S, max: MAP_MAX_S, edge: 30000000,
     changed() { remember(); chrome(); draw(); },
-    hover(p) { hover = p; paintCoords(); },
+    hover(p) {
+      hover = p; paintCoords();
+      // the flag under the pointer: its label then also says whose it is
+      const near = p ? markers().filter((m) => m.layer === "waypoints").map((m) => ({ m, d: Math.hypot((m.x - p.x) * s, (m.z - p.z) * s) })).filter((c) => c.d <= 16).sort((a, b) => a.d - b.d)[0] : null;
+      const now = near ? near.m.id : null; if (now !== over) { over = now; draw(); }
+    },
     pick(px, pz) { click({ px, pz }); },
     keys(on) { if (keys !== on) { keys = on; if (on) hover = null; draw(); } },
     // Escape puts the distance sign away first; with nothing measured it closes the map (app.js).
@@ -306,14 +481,28 @@
   function click(q) {
     if (PHONE_MAP.matches && prefs.menu) { setMenu(false); return; }   // a tap beside the sheet closes it
     if (!map) return;
+    if (pin) {                        // dropping a pin: this click is where it goes; then it waits for its name
+      if (pin.stage === "place") { const b = blockAt(q); pin = { stage: "name", x: b.x, z: b.z }; draw(); }
+      return;
+    }
+    sure = null;
     const near = markers().map((m) => ({ m, d: Math.hypot(sx(m.x) - q.px, sz(m.z) - q.pz) })).filter((c) => c.d <= 16).sort((a, b) => a.d - b.d)[0];
     const b = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id } : Object.assign(blockAt(q), { name: "Clicked point", id: "pt" });
-    if (origin === "point" && !point) { point = { x: b.x, z: b.z }; draw(); return; }
-    if (target && target.id === b.id && b.id !== "pt") target = null;   // the same marker again: put the sign away
+    const flag = !!near && near.m.layer === "waypoints";               // a flag always opens its card
+    if (origin === "point" && !point && !flag) { point = { x: b.x, z: b.z }; draw(); return; }
+    if (target && target.id === b.id && b.id !== "pt" && !(flag && pop !== b.id)) target = null;   // the same marker again: put the sign away (a flag whose card was closed opens it again)
     else if (near && "p:" + near.m.name === origin) target = null;         // measuring from someone to themselves says nothing
     else target = b;
+    pop = flag && target && target.id === near.m.id ? near.m.id : null;
     draw();
   }
+  // Escape puts away a pin being dropped or an open card (and the sign to it) first; only then
+  // does it leave the map.
+  mm.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !(pin || pop)) return;
+    if (pop && target && target.id === pop) target = null;
+    e.stopPropagation(); pin = null; pop = null; sure = null; draw(); canvas.focus({ preventScroll: true });
+  }, true);
   // A marker being measured to is followed: a player who has walked on, or gone (then the sign goes too).
   function follow() {
     if (!target || target.id === "pt") return;
@@ -336,10 +525,11 @@
     if (loading) { again = true; return; } loading = true;
     try {
       const a = await call("GET", "/api/map");
-      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); waiting.length = 0; placed = {}; target = null; point = null; world = a.world; }
+      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff = new Set(); over = null; wpAdd = false; world = a.world; }
       map = a.map; why = a.why || ""; loadedAt = Date.now();
       if (map && !map.dims[dim]) dim = MAP_DIMS.find((d) => map.dims[d]) || "over";
       if (!placed[dim]) setDim(dim); else { paintDims(); paintMenu(); draw(); }
+      loadWaypoints();
     } catch (e) { if (!map) { why = "error"; draw(); } }
     loading = false;
     if (again) { again = false; if (isOpen()) load(); }

@@ -58,6 +58,21 @@ obvious case), up to 10 tries a minute per account. A pin is shown as made by "t
 moderator": the role is stored with it, never a Google address. Nobody can edit or move a waypoint:
 remove it and save it again. There is no linking of a browser to a player.
 
+On the **world map** (WORLD MAP on the title screen) the Waypoints layer is on to begin with: each
+waypoint is a flag with its name (on a phone, the name of the one you tapped). Click a flag for its
+card: the name, who made it and where it is; the distance sign measures to it like to any marker.
+The owner and moderators also get **Drop pin** (bottom right of the map: press it, click the map,
+or move it with the arrow keys and press Enter for its middle, type a name, save; it works while
+the server is off) and **Remove** on every card, which asks once more before it removes the
+waypoint for everyone. Friends are shown neither button.
+
+**Whose they are.** Each player's flags have one colour, worked out from the name, so it is the
+same for everyone and on every visit; pins from the page keep the layer's pink. Point at a flag (or
+tap it on a phone) and its label also says who made it. Under Waypoints in the Layers panel, "By
+player" lists the makers with their colour and a switch each, all on to begin with; the switches
+last for the visit and are not stored. When `show_online_names_to_friends` is off, a friend gets
+none of this: every flag is the one pink, there is no list, and no label or card names a player.
+
 **Limits** are `waypoints_per_player` (100) and `waypoints_per_world` (1000) in
 [`terraform.tfvars`](./CONFIGURATION.md#variables). Pins made on the page count toward the world
 limit only. After changing one, apply: the page uses it at once, the game from the VM's next start.

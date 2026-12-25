@@ -34,6 +34,7 @@ If you write a new browser test, import `launch` from `cdp.mjs`. Don't start a b
 | `node tests/hosting.mjs` | `hosting_server.py` on 8814 and 8815 | Google sign-in behind a stand-in for Firebase Hosting and on the page's own address: the one `__session` cookie, the way back, cache headers. Google is played by the test; no request leaves the machine |
 | `node tests/tooltip.mjs` | `LIVE_FIXED_NAME=1 live_server.py` on 8813 | the backup-address tooltip: first hover and focus, Escape, (i) |
 | `node tests/tips.mjs` | `live_server.py` on 8813 | the themed tooltip (`data-tip`): hover, keyboard focus, Escape, a press, the screen edges, a phone-width window, a touch screen; no `title` attribute anywhere. `TIPS_SHOTS=<folder>` saves screenshots |
+| `node tests/waypoints.mjs` | nothing (it starts its own `scripts/preview.py` on 8816) | the waypoints layer of the world map: a friend reads (and with names hidden), the owner and a moderator drop and remove pins, a phone-size screen. `WP_SHOTS=<folder>` saves screenshots |
 | `node tests/title.mjs` | `live_server.py` on 8813 | the title screen: START SERVER on the sign, tap-to-copy, HOW TO JOIN, the corner sun and account buttons (1280 and 390 px) |
 | `node tests/soak.mjs <name> <keys\|touch\|ambient> <query> [seconds]` | `dev_server.py` on 8765 | long runs |
 
