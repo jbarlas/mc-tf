@@ -256,6 +256,26 @@ class Engine(unittest.TestCase):
             self.assertTrue(90 <= math.hypot(gates[i], gates[i + 1]) <= 100, gates[i:i + 2])        # the ring round the main island
             self.assertTrue(700 <= math.hypot(gates[i + 2], gates[i + 3]) <= 1400, gates[i + 2:i + 4])  # out among the outer islands
 
+    def test_treasure_and_end_ships_are_where_you_would_dig_and_land(self):
+        """Known places for a known seed ("friendly-llama", 1.20.1), checked by a reviewer against cubiomes itself."""
+        got = node(r"""
+            const seed = 601361555n, version = "1.20.1", box = { x0: -3000, z0: -3000, x1: 3000, z1: 3000 };
+            return { treasure: Array.from(e.structures({ seed, version, kind: "treasure", x0: -1500, z0: -1500, x1: 1500, z1: 1500 })),
+                     near: Array.from(e.nearestStructure({ seed, version, kind: "treasure", x: 100, z: -200 })),
+                     shafts: Array.from(e.structures({ seed, version, kind: "mineshaft", x0: -600, z0: -600, x1: 600, z1: 600 })),
+                     ships: Array.from(e.structures({ seed, version, kind: "end_ship", ...box })), cities: Array.from(e.structures({ seed, version, kind: "end_city", x0: -3200, z0: -3200, x1: 3200, z1: 3200 })) };
+        """)
+        self.assertGreater(len(got["treasure"]), 4)
+        self.assertTrue(all(v % 16 == 9 for v in got["treasure"]), got["treasure"])       # the chest: block 9, 9 of its chunk
+        self.assertEqual(got["near"], [1097, -1175])
+        self.assertTrue(all(v % 16 == 8 for v in got["shafts"]))                           # a mineshaft: only its chunk is known
+        ships, cities = list(zip(got["ships"][0::2], got["ships"][1::2])), list(zip(got["cities"][0::2], got["cities"][1::2]))
+        self.assertIn((1514, -2544), ships)                                                # the middle of that ship, not its corner (1528, -2550)
+        self.assertNotIn((1528, -2550), ships)
+        self.assertEqual(len(ships), 24)
+        for x, z in ships:                                                                 # every ship hangs off a city
+            self.assertLess(min(math.hypot(x - cx, z - cz) for cx, cz in cities), 160, (x, z))
+
     def test_nearest_biome_is_that_biome_and_near(self):
         got = node(r"""
             const seed = 601361555n, version = "1.21.4", t = e.biomeTable(version), out = [];

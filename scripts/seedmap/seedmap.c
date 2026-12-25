@@ -164,9 +164,10 @@ static int64_t floor_div(int64_t a, int64_t b)
  * (inclusive). Writes x, z pairs to sm_out() and returns how many. The position is the one
  * cubiomes reports for the structure's start. A kind that does not exist in this version or
  * belongs to another dimension gives 0. SM_TOO_MANY: ask for a smaller rectangle.
- * Mineshafts, buried treasure, desert wells, geodes and End gateways are decided chunk by chunk;
- * mineshafts and treasure are reported at the middle of their chunk. SM_END_SHIP gives the
- * position of the ship itself, for each End city that has one. */
+ * Mineshafts, buried treasure, desert wells, geodes and End gateways are decided chunk by chunk.
+ * A mineshaft is reported at the middle of its chunk (cubiomes knows only the chunk); buried
+ * treasure at block 9, 9 of its chunk, where the chest is. SM_END_SHIP gives the middle of the
+ * ship itself, for each End city that has one. */
 EXPORT int sm_structures(int kind, int x0, int z0, int x1, int z1)
 {
     StructureConfig sc;
@@ -224,12 +225,9 @@ EXPORT int sm_structures(int kind, int x0, int z0, int x1, int z1)
                     ;
                 if (i >= pieces)
                     continue;
-                p.x = city_pieces[i].pos.x;
-                p.z = city_pieces[i].pos.z;
-            }
-            if (type == Treasure) {                   /* cubiomes gives block 9, 9 of the chunk */
-                p.x -= 1;
-                p.z -= 1;
+                /* the middle of the ship's bounding box: its own position is one corner of it */
+                p.x = (int) floor_div((int64_t) city_pieces[i].bb0.x + city_pieces[i].bb1.x, 2);
+                p.z = (int) floor_div((int64_t) city_pieces[i].bb0.z + city_pieces[i].bb1.z, 2);
             }
             if (n >= SM_MAX_OUT)
                 return SM_TOO_MANY;

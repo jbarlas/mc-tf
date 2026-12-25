@@ -268,6 +268,12 @@ async function open(opts) {
   await page.eval("document.getElementById('menuBtn').click()"); await sleep(400);
   ok(await page.eval("getComputedStyle(document.getElementById('panel')).visibility === 'visible' && document.getElementById('panel').getBoundingClientRect().bottom <= innerHeight + 1 && document.getElementById('panel').getBoundingClientRect().top > 100"), "phone: the menu opens as a sheet from the bottom");
   if (SHOTS) await page.shot(join(SHOTS, "seed-phone-menu.png"));
+  // Find is in that sheet, and the sheet covers the map: a find closes it, so what was found can be seen
+  await page.eval("(() => { const e = document.getElementById('findSel'); e.value = 's:mansion'; document.getElementById('findBtn').click(); })()");
+  await page.waitFor("document.getElementById('seedView').dataset.finding === '0'", 60000); await sleep(400); await page.idle();
+  const seenOnPhone = await page.eval("(() => { const p = document.getElementById('panel'), c = document.getElementById('map').getBoundingClientRect(); return { menu: document.getElementById('menuBtn').getAttribute('aria-expanded'), sheet: getComputedStyle(p).visibility, sign: document.getElementById('measure').textContent, on: document.querySelector('[data-count=mansion]') ? document.querySelector('[data-count=mansion]').textContent : '', top: document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2) === document.getElementById('map') }; })()");
+  ok(seenOnPhone.menu === "false" && seenOnPhone.sheet === "hidden" && seenOnPhone.top && /to Woodland mansion at -?\d+, -?\d+/.test(seenOnPhone.sign) && +seenOnPhone.on >= 1, "phone: a find closes the menu, and the place found is in view", seenOnPhone);
+  if (SHOTS) await page.shot(join(SHOTS, "seed-phone-find.png"));
   ok(page.outside.length === 0 && page.errors.length === 0, "phone: nothing left the machine, no errors", [page.outside, page.errors]);
   await page.close();
 }
@@ -450,6 +456,9 @@ async function open(opts) {
   ok(await count("ship") > 0 && await count("ship") <= await count("endcity"), "End ships: some cities have one", [await count("ship"), await count("endcity")]);
   await page.eval("document.getElementById('zoomIn').click(); document.querySelector('[data-layer=gateway]').click()"); await page.idle();
   ok(await count("gateway") >= 40, "End gateways: the twenty round the island and their exits", await count("gateway"));
+  await page.eval("document.getElementById('zoomOut').click()"); await page.idle();
+  ok(await count("gateway") === 0 && await page.text("measure") === "Zoom in to see end gateways.", "zoomed out, no gateway is drawn, as the sign says", [await count("gateway"), await page.text("measure")]);
+  await page.eval("document.getElementById('zoomIn').click()"); await page.idle();
   await pick("findSel", "End ship"); await set("goX", ""); await set("goZ", "");
   await page.eval("document.getElementById('findBtn').click()"); await found();
   ok(/to End ship at -?\d+, -?\d+ predicted/.test(await page.text("measure")), "find nearest End ship", await page.text("measure"));
@@ -478,6 +487,42 @@ async function open(opts) {
   const step = await calm.eval("(() => { const c = document.getElementById('map'), read = () => { c.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', clientX: 1000, clientY: 400, bubbles: true })); return 0; }; c.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: 700, clientY: 400, bubbles: true, cancelable: true })); read(); return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => { const a = +document.getElementById('coords').textContent.match(/^X (-?\\d+)/)[1]; setTimeout(() => { c.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', clientX: 1000, clientY: 400, bubbles: true })); requestAnimationFrame(() => requestAnimationFrame(() => done([a, +document.getElementById('coords').textContent.match(/^X (-?\\d+)/)[1]]))); }, 500); }))); })()");
   ok(step[0] === step[1] && step[0] !== 0, "reduced motion: the wheel steps at once and then stays put", step);
   await calm.close();
+}
+
+// ---------------------------------------------------------------- a search overtaken by a switch
+// Every answer arrives 700 ms late. A search still under way when the dimension, the seed or the
+// version changes must leave nothing behind: no "Looking for...", and never its own late answer.
+{
+  const page = await open({ width: 1280, height: 800 });
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const Real = window.Worker; window.Worker = function (url) { const w = new Real(url);
+    return { postMessage: (m, t) => w.postMessage(m, t), terminate: () => w.terminate(), set onmessage(f) { w.onmessage = (e) => setTimeout(() => f(e), 700); }, set onerror(f) { w.onerror = f; } }; };
+    window.__signs = []; addEventListener("DOMContentLoaded", () => new MutationObserver(() => window.__signs.push(document.getElementById("measure").textContent)).observe(document.getElementById("measure"), { childList: true, subtree: true, characterData: true })); })()` });
+  await page.goto(BASE + "/seed", "!!document.getElementById('seedView').dataset.engine");
+  await page.idle(90000);
+  const state = () => page.eval("[document.getElementById('seedView').dataset.finding || '0', document.getElementById('measure').textContent]");
+  const find = (value) => page.eval("(() => { const e = document.getElementById('findSel'); e.value = " + JSON.stringify(value) + "; document.getElementById('findBtn').click(); return e.value; })()");
+  // 1. a search, then at once another dimension
+  await find("s:village"); await sleep(60);
+  ok((await state())[1] === "Looking for the nearest village...", "slow search: it says it is looking", await state());
+  await page.eval("document.querySelector('[data-dim=nether]').click()"); await sleep(120);
+  ok(JSON.stringify(await state()) === JSON.stringify(["0", "Click a marker or the map to measure."]), "a search dropped by a dimension switch leaves no message", await state());
+  // 2. and a new search there: the old one's answer must never be shown as its result
+  await page.eval("window.__signs.length = 0");
+  ok(await find("s:fortress") === "s:fortress", "the Nether offers fortresses");
+  await page.waitFor("document.getElementById('seedView').dataset.finding === '0'", 60000); await sleep(1800);
+  const signs = await page.eval("window.__signs");
+  ok(!signs.some((t) => t.includes("Village")) && /to Nether fortress at -?\d+, -?\d+ predicted/.test((await state())[1]), "an overtaken search's answer is never shown", signs);
+  // 3. the same for a new seed and a new version mid-search
+  await find("s:bastion"); await sleep(60);
+  await page.type("another-seed"); await sleep(250);
+  ok((await state())[0] === "0" && !(await state())[1].startsWith("Looking"), "a new seed mid-search leaves no message", await state());
+  await page.idle(90000);
+  await find("s:bastion"); await sleep(60);
+  await page.eval("(() => { const s = document.getElementById('verSel'); s.value = '1.21.4'; s.dispatchEvent(new Event('change', { bubbles: true })); })()"); await sleep(150);
+  ok((await state())[0] === "0" && !(await state())[1].startsWith("Looking"), "a new version mid-search leaves no message", await state());
+  await sleep(2500); await page.idle(90000);
+  ok(!(await state())[1].includes("Bastion") && page.errors.length === 0, "and its late answer is dropped", [await state(), page.errors]);
+  await page.close();
 }
 
 // ---------------------------------------------------------------- the title page's corner

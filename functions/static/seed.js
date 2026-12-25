@@ -308,7 +308,7 @@
     if (map) map.cancel();
     tiles.clear(); areas.clear(); slimes.clear(); holds = { xz: new Int32Array(0), asked: 0, ticket: null };
     once = { spawn: null, gates: null };
-    S.target = null; finding = 0;
+    S.target = null; stopFinding();
     S.seed = E.parseSeed(S.text);
     const asNumber = S.seed !== null && String(S.seed) !== S.text.trim();
     $("seedNumber").hidden = !asNumber; $("seedNumberText").textContent = asNumber ? String(S.seed) : "";
@@ -349,7 +349,7 @@
       }
     }
     if (shown("spawn") && once.spawn && !once.spawn.wait) out.push({ layer: "spawn", x: once.spawn[0], z: once.spawn[1], name: "World spawn", id: "spawn" });
-    if (shown("gateway") && once.gates && !once.gates.wait) {
+    if (shown("gateway") && near(LAYER.gateway) && once.gates && !once.gates.wait) {
       // the twenty the dragon fights make, and where each one sends you
       for (let i = 0; i < once.gates.length; i += 4) {
         out.push({ layer: "gateway", x: once.gates[i], z: once.gates[i + 1], name: "Gateway " + (i / 4 + 1) + " of 20", id: "gw" + i });
@@ -558,7 +558,7 @@
   }
   function setDim(dim) {
     if (dim === S.dim || DIMS.indexOf(dim) < 0) return;
-    glide.left = 0; finding = 0;                                 // a zoom still gliding belongs to the old map
+    glide.left = 0; stopFinding();                               // a zoom still gliding belongs to the old map
     // the same place on the other side of a portal; the End starts at its middle
     if (S.dim === "over" && dim === "nether") moveTo(S.cx / 8, S.cz / 8);
     else if (S.dim === "nether" && dim === "over") moveTo(S.cx * 8, S.cz * 8);
@@ -570,7 +570,13 @@
   }
 
   // ---------- go to, find nearest, pick out a biome ----------
-  let finding = 0;                   // goes up with every search: only the latest one's answer is used
+  let finding = 0;                   // goes up with every search and never back: only the latest one's answer is used
+  /* A search under way is for the map that is being left: its answer must not be shown, and its
+     "Looking for..." must not be left standing. */
+  function stopFinding() {
+    finding++;
+    if (root.dataset.finding === "1") { root.dataset.finding = "0"; clearTimeout(flashTimer); S.flash = ""; invalidate(); }
+  }
   function repaint() { tiles.forEach(function (t) { if (t.ids) t.canvas = paint(t.ids); }); invalidate(); }
   function option(sel, value, text) { const o = el("option", "", text); o.value = value; sel.appendChild(o); return o; }
   /* The two lists follow the dimension and version: only what can be found there is offered. */
@@ -630,6 +636,7 @@
         S.point = { x: from.x, z: from.z, name: "X " + from.x + ", Z " + from.z };
         S.target = { found: true, layer: l ? l.id : "biomes", x: xz[0], z: xz[1], name: what, id: kind === "stronghold" ? "sh" + xz[0] + "_" + xz[1] : kind ? kind + xz[0] + "_" + xz[1] : "biome" };
         S.flash = ""; glide.left = 0;
+        if (PHONE.matches) S.menu = false;                       // the menu is a sheet over the map there: out of the way of what was found
         if (l && l.minS && S.s < l.minS) S.s = l.minS;
         // both ends on screen when they fit, else the find in the middle
         const dx = Math.abs(xz[0] - from.x), dz = Math.abs(xz[1] - from.z);
