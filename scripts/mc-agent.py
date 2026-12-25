@@ -1368,9 +1368,13 @@ def world_changed():
 # the page's; all the agent hears of them (metadata key mc-waypoints, written by the page) is
 # which game waypoints a moderator removed there and how many pins count toward the world limit.
 #
-# Chat is untrusted. A line counts only if the whole line is a chat line by a player (the same
-# shape as !backup above; the sender's name is the one Minecraft wrote, and the server runs with
-# online mode and an enforced allowlist). A name is refused, never repaired, unless it is 1-24
+# Chat is untrusted. A line counts only if the whole line is a chat line by a player, written by
+# the game itself: the vanilla line (no logger name) or Forge's with exactly the server's own
+# logger (WP_LOG_HEAD). A line from any other logger never counts, so a mod that copies text into
+# the log under its own name (a chat bridge, say) can't speak for a player. The sender must also
+# be on the page's allowlist, and for !unsave the server must confirm they are online. The name
+# is the one the server wrote between < and >: a mod or team setting that makes the server write
+# display names there breaks the commands (the name no longer matches) rather than opening them. A name is refused, never repaired, unless it is 1-24
 # characters of letters, digits, space, - _ and ' : nothing that means anything to JSON, the
 # console or a web page. The only commands sent are `data get entity <name> Pos|Dimension` and
 # `tellraw <name> <json>`, with a name that fullmatches USER_RE and JSON made by json.dumps.
@@ -1389,7 +1393,9 @@ WP_MAX_DOC = 262144        # bytes: the most a guest attribute value can hold
 WP_COOLDOWN = 5
 WP_REPLY = 240             # characters of an answer (an RCON command is short)
 WP_RULES = "A name is 1 to 24 letters, numbers, spaces, - _ or '."
-CHAT_WP_RE = re.compile(LOG_HEAD + r"(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> !(save|unsave|waypoints)(?: (.*))?\Z")
+WP_LOG_HEAD = (r"^\[[0-9A-Za-z:. ]{8,40}\] \[Server thread/INFO\]"
+               r"(?: \[net\.minecraft\.server\.MinecraftServer/\])?: ")
+CHAT_WP_RE = re.compile(WP_LOG_HEAD + r"(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> !(save|unsave|waypoints)(?: (.*))?\Z")
 _WP_NUM = r"(-?[0-9]{1,9}(?:\.[0-9]{1,20})?(?:E-?[0-9]{1,3})?)d"
 WP_POS_RE = re.compile(r"([A-Za-z0-9_]{3,16}) has the following entity data: \[" + ", ".join([_WP_NUM] * 3) + r"\]\Z")
 WP_DIM_RE = re.compile(r'([A-Za-z0-9_]{3,16}) has the following entity data: "([a-z0-9_.-]{1,64}:[a-z0-9_./-]{1,64})"\Z')
@@ -1520,6 +1526,7 @@ class WaypointBook:
         self.world, self.created, self.rows = None, 0, []
         self.per_player, self.per_world, self.pins = WP_PER_PLAYER, WP_PER_WORLD, 0
         self.dirty, self.published = True, 0.0
+        self.allowed = frozenset()   # the allowlist (lower case): nobody else's line counts
         self._last = {}   # player -> when their last command was taken
 
     def path(self):
@@ -1572,6 +1579,7 @@ class WaypointBook:
         if not valid_world_name(world):
             return
         with self.lock:
+            self.allowed = frozenset(p["name"].lower() for p in applied.get("players") or [])
             self.per_player, self.per_world = parse_waypoint_limits(attrs.get("mc-waypoint-limits"))
             created = world_settings(cfg, world)["created"]
             self.open_world(world, created)
@@ -1602,6 +1610,8 @@ class WaypointBook:
         if cmd == "waypoints" and arg is not None:
             return   # "!waypoints something" isn't the command
         who = player.lower()
+        if who not in self.allowed:
+            return   # not on the page's allowlist: no answer, nothing done
         if now - self._last.get(who, 0) < WP_COOLDOWN:
             return
         if len(self._last) > 500:
@@ -1623,6 +1633,9 @@ class WaypointBook:
         if not name:
             return tell(player, ("Not saved. " if cmd == "save" else "") + WP_RULES)
         if cmd == "unsave":
+            here = WP_DIM_RE.fullmatch(rcon_ask(player, "Dimension") or "")
+            if not here or here.group(1).lower() != who:
+                return log("waypoints: !unsave by a player the server doesn't have online: ignored")
             with self.lock:
                 before = self.rows
                 self.rows = [r for r in before if not (r[2].lower() == who and r[1].lower() == name.lower())]

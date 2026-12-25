@@ -318,6 +318,8 @@ in Terraform's output.
 | `backup_interval_minutes` | `60` | at most this often while running, only if changed (min 10) |
 | `backup_keep_hours` / `_days` / `_weeks` | `48` / `14` / `8` | retention; see [Backups](./ARCHITECTURE.md#backups) |
 | `export_max_gb` | `20` | largest world .zip download (1–500) |
+| `waypoints_per_player` | `100` | most [waypoints](./OPERATIONS.md#waypoints) one player may save in a world (1–1000); declared in `waypoints.tf` |
+| `waypoints_per_world` | `1000` | most a world may hold: the game's, plus pins from the page (1–2000) |
 | `enable_snapshots` / `snapshot_retention_days` | `false` / `3` | the old fixed daily schedule |
 | `budget_amount` / `budget_currency` | `15` / `USD` | alerts at 50% and 90%; the [budget lock](./OPERATIONS.md#budget-lock) at 100% |
 | `budget_alert_emails` | `[]` | extra alert recipients. Private |

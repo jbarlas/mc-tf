@@ -147,8 +147,8 @@ class Rules(unittest.TestCase):
 # --------------------------------------------------------------------------------------------
 
 HEADS = ["[12:00:00] [Server thread/INFO]: ",                                       # vanilla
-         "[24Dec2026 12:00:00.123] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: ",   # Forge
-         "[12:00:00 INFO]: "]                                                        # Paper
+         "[24Dec2026 12:00:00.123] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: "]   # Forge
+PLAYERS = [{"name": n, "op": False} for n in ("mossy_fox", "Tindra", "kettle99")]
 
 
 class Game(unittest.TestCase):
@@ -180,6 +180,7 @@ class Game(unittest.TestCase):
         a.put_guest = lambda key, value, timeout=10: self.guest.__setitem__(key, json.loads(json.dumps(value))) or True
         self.book = a.WaypointBook(os.path.join(self.tmp.name, "mc-waypoints"))
         self.book.open_world("world")
+        self.book.allowed = frozenset(p["name"].lower() for p in PLAYERS)
         self.now = 1000.0
 
     def say(self, player, text, head=HEADS[0], gap=6):
@@ -227,7 +228,55 @@ class Game(unittest.TestCase):
         for i, head in enumerate(HEADS):
             self.assertIn("Saved", self.say("mossy_fox", f"!save a{i}", head)[0][1], head)
             self.assertIn("Saved", self.say("mossy_fox", f"!save b{i}", head + "[Not Secure] ")[0][1], head)
-        self.assertEqual(len(self.book.rows), 6)
+        self.assertEqual(len(self.book.rows), 4)
+
+    def test_a_line_from_any_other_logger_never_speaks_for_a_player(self):
+        """A mod that copies text into the server log (a chat bridge, a console echo) writes under its
+        own logger name. Only the game's own chat line counts: vanilla's, or Forge's from the server's logger."""
+        self.say("mossy_fox", "!save home")
+        self.say("Tindra", "!save home")
+        t = "[24Dec2026 12:00:00.123] [Server thread/INFO] "
+        for line in (t + "[discordbridge/]: <mossy_fox> !unsave home",
+                     t + "[com.example.ChatBridge/]: <mossy_fox> !unsave home",
+                     t + "[net.minecraft.server.MinecraftServer/CHAT]: <mossy_fox> !unsave home",
+                     t + "[net.minecraft.server.MinecraftServer]: <mossy_fox> !unsave home",
+                     t + "[net.minecraft.server.MinecraftServerX/]: <mossy_fox> !unsave home",
+                     t + "[net.minecraft.server.dedicated.DedicatedServer/]: <mossy_fox> !unsave home",
+                     t + "[net.minecraft.network.chat.Component/]: <mossy_fox> !save x",
+                     t + "[STDOUT/]: <mossy_fox> !unsave home",
+                     t + "[minecraft/MinecraftServer]: <mossy_fox> !waypoints",
+                     t + "[net.minecraft.server.MinecraftServer/] [x]: <mossy_fox> !unsave home",
+                     t + "[x] [net.minecraft.server.MinecraftServer/]: <mossy_fox> !unsave home",
+                     "[12:00:00 INFO]: <mossy_fox> !unsave home",                     # no thread, no logger
+                     "[12:00:00] [Server thread/INFO] [Bridge]: <mossy_fox> !unsave home",
+                     "[x]] [Server thread/INFO]: <mossy_fox> !unsave home",
+                     "[12:00:00] [Server thread/INFO]: [Discord] <mossy_fox> !unsave home",
+                     "[12:00:00] [Async Chat Thread - #1/INFO]: <mossy_fox> !unsave home"):
+            self.now += 60
+            self.cmds.clear()
+            self.book.handle_line(line, self.now)
+            self.assertEqual((self.cmds, self.names()), ([], ["home", "home"]), line)
+        self.assertIsNone(self.a.CHAT_WP_RE.fullmatch(t + "[" + "a" * 4000 + "/]: <mossy_fox> !unsave home"))
+
+    def test_only_players_on_the_allowlist_and_for_unsave_only_one_who_is_online(self):
+        self.say("mossy_fox", "!save home")
+        for text in ("!save x", "!unsave home", "!waypoints"):
+            self.assertEqual(self.say("Stranger_1", text), [])               # not on the page's allowlist
+            self.assertEqual(self.cmds, [])
+        del self.place["mossy_fox"]                                          # the server doesn't have them online
+        self.assertEqual(self.say("mossy_fox", "!unsave home"), [])
+        self.assertEqual(self.cmds, [["docker", "exec", "mc", "rcon-cli", "data", "get", "entity", "mossy_fox", "Dimension"]])
+        self.place["mossy_fox"] = ("minecraft:overworld", "1.0d, 2.0d, 3.0d")
+        self.answer_name = lambda name: "Tindra"                             # an answer about somebody else
+        self.assertEqual(self.say("mossy_fox", "!unsave home"), [])
+        self.assertEqual(self.names(), ["home"])
+        self.answer_name = lambda name: name
+        self.assertEqual(self.say("mossy_fox", "!unsave home"), [("mossy_fox", '[Map] Removed "home".')])
+        self.sync()                                                          # the allowlist follows the page's settings
+        self.assertEqual(self.book.allowed, {"mossy_fox", "tindra", "kettle99"})
+        self.book.sync({}, {"worlds": {}}, {"world": "world", "players": [{"name": "Tindra", "op": True}]})
+        self.assertEqual(self.say("mossy_fox", "!waypoints"), [])
+        self.assertTrue(self.say("Tindra", "!waypoints"))
 
     def test_only_a_whole_chat_line_by_a_player_counts(self):
         h = HEADS[0]
@@ -240,7 +289,7 @@ class Game(unittest.TestCase):
                      h + "<mossy_fox> !savex", h + "<mossy_fox> say !save x", h + "<[Team] mossy_fox> !save x",
                      h + "<mo> !save x", h + "<mossy fox> !save x", h + "<mossy_fox> !waypoints now",
                      "<mossy_fox> !save x", "[12:00:00] [Server thread/WARN]: <mossy_fox> !save x",
-                     "[12:00:00] [Netty IO #1/INFO]: <mossy_fox> !save x",
+                     "[12:00:00] [Netty IO #1/INFO]: <mossy_fox> !save x", "[12:00:00 INFO]: <mossy_fox> !save x",
                      h + "mossy_fox joined the game", h + "<mossy_fox> !save x\n" + h + "<Tindra> !save y"):
             self.now += 60
             self.cmds.clear()
@@ -393,7 +442,7 @@ class Game(unittest.TestCase):
 
     def sync(self, attrs=None, world="world", created=0):
         cfg = {"worlds": {world: {"created": created}}}
-        self.book.sync(attrs or {}, cfg, {"world": world, "rev": 1})
+        self.book.sync(attrs or {}, cfg, {"world": world, "rev": 1, "players": PLAYERS})
 
     def test_what_the_page_removed_is_dropped_and_pins_count(self):
         for n in ("a", "b", "c"):
@@ -433,7 +482,7 @@ class Game(unittest.TestCase):
         self.book.published -= 61
         self.sync(world="second")
         self.assertEqual(self.guest["waypoints"]["list"], [])
-        self.book.sync({}, {"worlds": {}}, {"world": "../x"})
+        self.book.sync({}, {"worlds": {}}, {"world": "../x", "players": PLAYERS})
         self.assertEqual(self.book.world, "second")
 
     def test_a_failed_save_changes_nothing(self):
@@ -596,6 +645,30 @@ class Reading(PageBase):
         for key in list(out) + list(out["waypoints"][0]) + list(out["limits"]) + list(out["can"]):
             if key != "signin":
                 self.assertIn(f'"{key}"', waypoints.__doc__, key)
+
+    def test_player_names_follow_the_owners_setting_for_friends(self):
+        self.cloud.game = game_doc(ROW1, ROW2)
+        self.cloud.objects["maps/world/waypoints-page.json"] = {"v": 1, "world": "world", "gone": {}, "pins": [
+            ["p0000000a", "swamp hut", "moderator", "overworld", -420, None, 330, 1700000150]]}
+        # who, show_online_names_to_friends -> may they see who saved a waypoint
+        for setting, seen in (("true", {"friend": True, "stranger": True, "moderator": True, "owner": True}),
+                              ("false", {"friend": False, "stranger": False, "moderator": True, "owner": True})):
+            game, objects = self.cloud.game, self.cloud.objects
+            self.start(SHOW_ONLINE_NAMES_TO_FRIENDS=setting)
+            self.cloud.game, self.cloud.objects = game, objects
+            for who, may in seen.items():
+                out = self.list(who)
+                by = {w["name"]: w["by"] for w in out["waypoints"]}
+                self.assertEqual(by, {"peaking mountain": "mossy_fox" if may else None, "swamp hut": "a moderator",
+                                      "blaze farm": "kettle99" if may else None}, (setting, who))
+                text = json.dumps(out)
+                self.assertEqual(("mossy_fox" in text, "kettle99" in text), (may, may), (setting, who))
+                self.assertEqual(len(out["waypoints"]), 3)                    # the places themselves are still shown
+        self.start(status="TERMINATED", SHOW_ONLINE_NAMES_TO_FRIENDS="false")   # the saved copy is treated the same
+        self.cloud.objects["maps/world/waypoints-game.json"] = game_doc(ROW1)
+        self.assertEqual([w["by"] for w in self.list("friend")["waypoints"]], [None])
+        self.assertEqual([w["by"] for w in self.list("moderator")["waypoints"]], ["mossy_fox"])
+        os.environ.pop("SHOW_ONLINE_NAMES_TO_FRIENDS", None)
 
     def test_staff_are_told_they_may_change_things(self):
         self.cloud.game = game_doc(ROW1)
@@ -892,7 +965,7 @@ class Changing(PageBase):
         for i in range(10):
             self.assertEqual(self.add("moderator", f"pin {i}")[0], 200)
         code, out = self.add("moderator", "one more")
-        self.assertEqual((code, out["error"]), (429, "That's 10 changes in a minute. Wait a moment."))
+        self.assertEqual((code, out["error"]), (429, "That's 10 tries in a minute. Wait a moment."))
         self.assertEqual(self.remove("moderator", self.page_file()["pins"][0][0])[0], 429)
         self.assertEqual(self.add("owner", "one more")[0], 200)                # another account
         key = self.main.email_key(MOD_EMAIL)
@@ -919,11 +992,67 @@ class Changing(PageBase):
         self.cloud.game = game_doc(ROW1)
         self.cloud.fail = "/setMetadata"
         code, out = self.remove("owner", "g0000000a")
-        self.assertEqual((code, out["message"]), (200, "Removed. The game hears about it with the next change made here."))
+        self.assertEqual((code, out["message"]), (200, "Removed. The game hears about it within a few minutes."))
         self.assertEqual(self.names(self.list()), [])
         self.cloud.fail = None
         self.assertEqual(self.add("owner", "one")[1]["message"], "Saved.")
         self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": ["g0000000a"], "pins": 1, "since": 0}}})
+
+    def writes(self):
+        return len([c for c in self.cloud.compute.calls if c[1] == "/setMetadata"])
+
+    def test_a_failed_update_for_the_agent_is_tried_again_when_the_list_is_read(self):
+        self.cloud.game = game_doc(ROW1, ROW2)
+        self.cloud.fail = "/setMetadata"
+        self.remove("moderator", "g0000000a")
+        self.assertIsNone(self.cloud.meta())
+        self.cloud.fail = None
+        self.assertEqual(self.names(self.list("friend")), ["blaze farm"])     # anybody's read brings it up to date
+        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": ["g0000000a"], "pins": 0, "since": 0}}})
+        n = self.writes()
+        for _ in range(3):
+            self.list("friend")
+        self.assertEqual(self.writes(), n)                                    # up to date: nothing more is written
+
+    def test_catching_up_is_tried_at_most_once_a_minute(self):
+        self.cloud.game = game_doc(ROW1)
+        self.cloud.fail = "/setMetadata"
+        self.remove("owner", "g0000000a")
+        seen = []
+        real = self.wp._tell_agent
+        self.wp._tell_agent = lambda *a: seen.append(a[0]) or real(*a)
+        for _ in range(4):
+            self.list()
+        self.assertEqual(seen, ["world"])
+        self.wp._caught_up["world"] -= 61
+        self.cloud.fail = None
+        self.list()
+        self.assertEqual((seen, self.cloud.meta()["worlds"]["world"]["gone"]), (["world", "world"], ["g0000000a"]))
+
+    def test_past_two_hundred_removals_the_rest_follow_as_the_agent_works_through_them(self):
+        self.start(status="TERMINATED")
+        rows = [["g%08x" % i, f"n{i}", "Tindra", "overworld", i, 64, i, 1700000000 + i] for i in range(260)]
+        self.cloud.objects["maps/world/waypoints-game.json"] = game_doc(*rows, at=1700000900)
+        self.cloud.objects["maps/world/waypoints-page.json"] = {"v": 1, "world": "world", "pins": [],
+                                                              "gone": {r[0]: 1700001000 + i for i, r in enumerate(rows)}}
+        self.assertEqual(self.list()["waypoints"], [])
+        first = self.cloud.meta()["worlds"]["world"]["gone"]
+        self.assertEqual(first, [r[0] for r in rows[:200]])                   # the oldest 200
+        # The server starts; the agent drops those and publishes what it has left.
+        self.cloud.compute.inst["status"] = "RUNNING"
+        self.cloud.game = game_doc(*rows[200:])
+        self.wp._caught_up.clear()
+        self.assertEqual(self.list()["waypoints"], [])
+        self.assertEqual(self.cloud.meta()["worlds"]["world"]["gone"], [r[0] for r in rows[200:]])
+
+    def test_only_the_pages_own_metadata_key_can_be_written(self):
+        self.assertEqual(waypoints.SYNC_KEY, "mc-waypoints")
+        with self.assertRaises(AssertionError):
+            self.main.set_metadata_key(self.cloud.compute.inst, "startup-script", "x")
+        with open(os.path.join(ROOT, "functions", "waypoints.py")) as f:
+            src = f.read()
+        self.assertNotIn("setMetadata", src.split('"""', 2)[2])              # only through main.set_metadata_key
+        self.assertIn("m.set_metadata_key(inst, SYNC_KEY,", src)
 
     def test_telling_the_agent_keeps_every_other_metadata_item_and_other_worlds(self):
         items = self.cloud.compute.inst["metadata"]["items"]
@@ -1075,7 +1204,7 @@ class EndToEnd(PageBase):
         def agent_tick():
             attrs = {i["key"]: i["value"] for i in self.cloud.compute.inst["metadata"]["items"]}
             book.published = 0
-            book.sync(attrs, a.load_cfg(attrs), {"world": "world", "rev": 3})
+            book.sync(attrs, a.load_cfg(attrs), {"world": "world", "rev": 3, "players": PLAYERS})
         agent_tick()
         book.handle_line(HEADS[1] + "[Not Secure] <mossy_fox> !save rude name", 100.0)
         book.handle_line(HEADS[1] + "<Tindra> !save old oak", 100.0)
@@ -1103,6 +1232,11 @@ class Wiring(unittest.TestCase):
         with open(os.path.join(ROOT, name)) as f:
             return f.read()
 
+    def docs(self):
+        """README.md and everything in docs/, as one text."""
+        names = ["README.md"] + [os.path.join("docs", n) for n in sorted(os.listdir(os.path.join(ROOT, "docs"))) if n.endswith(".md")]
+        return "\n".join(self.read(n) for n in names)
+
     def test_limits_are_settings_with_the_same_bounds_everywhere(self):
         tf = self.read("waypoints.tf")
         for name, default, hard in (("waypoints_per_player", waypoints.DEFAULT_PER_PLAYER, waypoints.HARD_PER_PLAYER),
@@ -1112,7 +1246,7 @@ class Wiring(unittest.TestCase):
             self.assertIn(f"var.{name} <= {hard}", block)
             self.assertIn(f"{name.upper()}", self.read("page.tf"))
             self.assertIn(f"# {name}", self.read("terraform.tfvars.example"))
-            self.assertIn(f"{name} ", self.read("README.md"))
+            self.assertIn(f"`{name}`", self.docs())
         self.assertIn("mc-waypoint-limits = local.waypoint_limits", self.read("vm.tf"))
         self.assertIn('metadata["mc-waypoints"]', self.read("vm.tf"))          # an apply never wipes what the page told the agent
 
@@ -1134,10 +1268,14 @@ class Wiring(unittest.TestCase):
         self.assertEqual(waypoints.page_object("w1"), "maps/w1/waypoints-page.json")
         self.assertEqual(waypoints.game_object("w1"), "maps/w1/waypoints-game.json")
 
-    def test_the_readme_covers_it(self):
-        readme = self.read("README.md")
-        for words in ("!save", "!unsave", "!waypoints", "waypoints-page.json", "waypoints-game.json", "mc-waypoints"):
-            self.assertIn(words, readme)
+    def test_the_docs_cover_it(self):
+        docs = self.docs()
+        for words in ("!save", "!unsave", "!waypoints", "waypoints-page.json", "waypoints-game.json", "mc-waypoints",
+                      "/api/map/waypoints", "show_online_names_to_friends", "`waypoints.add`"):
+            self.assertIn(words, docs)
+        ops = self.read(os.path.join("docs", "OPERATIONS.md"))
+        self.assertIn("## Waypoints", ops)
+        self.assertNotIn("aypoint", self.read("README.md").replace("docs/OPERATIONS.md#waypoints", ""))
 
 
 if __name__ == "__main__":

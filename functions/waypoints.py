@@ -21,6 +21,7 @@ Where they are kept: three things, one writer each
   plus the VM metadata key ``mc-waypoints`` (written only by the page, read by the agent): for
   each world, the ids of game waypoints removed on the page that the agent hasn't dropped yet,
   and how many pins the page holds (they count toward the world limit).
+  A deleted world's two bucket objects stay (a few kB); nothing in them is shown again.
 
   Why one writer each: the VM has no service account, so it can't write to the bucket, and the
   page must answer while the VM is off. With a single writer per object nothing ever has to be
@@ -45,7 +46,8 @@ The JSON the map screen draws (GET /api/map/waypoints, and the answer to add and
      "waypoints": [
        {"id": "g1a2b3c4d",        # "g...": saved in the game, "p...": a pin from the page
         "name": "peaking mountain",
-        "by": "mossy_fox",        # the player; for a pin "the owner" or "a moderator"
+        "by": "mossy_fox",        # the player; for a pin "the owner" or "a moderator"; null
+                                  # for a friend when show_online_names_to_friends is off
         "via": "game",            # or "page"
         "role": null,             # for a pin: "owner" or "moderator" (never an address)
         "dim": "overworld",       # or "the_nether", "the_end"
@@ -223,9 +225,10 @@ def since(rows, created):
     return [r for r in rows if r["at"] >= created] if created else list(rows)
 
 
-def merged(game, page, removable):
-    """One list for the map: the game's waypoints that weren't removed on the page, then the pins."""
-    out = [{"id": w["id"], "name": w["name"], "by": w["by"], "via": "game", "role": None, "dim": w["dim"],
+def merged(game, page, removable, names=True):
+    """One list for the map: the game's waypoints that weren't removed on the page, then the pins.
+    names=False: the caller may not see player names, so who saved a waypoint is left out."""
+    out = [{"id": w["id"], "name": w["name"], "by": w["by"] if names else None, "via": "game", "role": None, "dim": w["dim"],
             "x": w["x"], "y": w["y"], "z": w["z"], "at": w["at"], "removable": removable}
            for w in game if w["id"] not in page["gone"]]
     out += [{"id": p["id"], "name": p["name"], "by": STAFF_NAMES[p["role"]], "via": "page", "role": p["role"],
@@ -243,9 +246,10 @@ def page_object(world):
 
 
 GCS_URL = "https://storage.googleapis.com"
-CHANGES_PER_MINUTE = 10          # per signed-in account
+CHANGES_PER_MINUTE = 10          # per signed-in account: tries, whether or not they changed anything
 PAGE_CACHE_SECONDS = 60          # the page file, between writes (this instance is its only writer)
 COPY_CACHE_SECONDS = 30          # the copy of the game list, while the VM is off
+CATCH_UP_SECONDS = 60            # between tries to bring the metadata key up to date on a read
 
 
 class _Names:
@@ -271,6 +275,7 @@ class Page:
         self._page = {}                  # world -> (time read, cleaned page file)
         self._copy = {}                  # world -> (time read, cleaned copy of the game list or None)
         self._changes = {}               # account -> times of its recent changes
+        self._caught_up = {}             # world -> when the metadata key was last brought up to date on a read
 
     # -- reading ---------------------------------------------------------------------
 
@@ -365,7 +370,10 @@ class Page:
                 "limits": {"per_player": self.per_player, "per_world": self.per_world, "name_max": NAME_MAX},
                 "can": {"add": bool(self.bucket) and m.may(role, "waypoints.add"),
                         "remove": bool(self.bucket) and m.may(role, "waypoints.remove")},
-                "waypoints": merged(rows, page, bool(self.bucket) and m.may(role, "waypoints.remove"))}
+                # Player names follow the rule for who is online: friends see them only if the
+                # owner's setting says so (main.describe does the same).
+                "waypoints": merged(rows, page, bool(self.bucket) and m.may(role, "waypoints.remove"),
+                                    names=m.may(role, "online.names") or m.SHOW_ONLINE_NAMES)}
 
     def list(self, role, asked=None):
         """GET /api/map/waypoints: everyone who may open the page (the role is never None here)."""
@@ -374,7 +382,36 @@ class Page:
             return where
         inst, _, gs, world, created = where
         game, live = self.game_list(world, inst, gs)
-        return 200, self._view(role, world, created, game, live, self.page_file(world))
+        page = self.page_file(world)
+        self._catch_up(world, created, inst, game, page)
+        return 200, self._view(role, world, created, game, live, page)
+
+    def _entry(self, page, created):
+        """What the agent should know about one world: the oldest removals it hasn't carried out
+        (past MAX_GONE the rest follow as those are done), the pin count, and which world."""
+        oldest = sorted(page["gone"], key=lambda g: (page["gone"][g], g))[:MAX_GONE]
+        return {"gone": sorted(oldest), "pins": len(page["pins"]), "since": created}
+
+    def _catch_up(self, world, created, inst, game, page):
+        """If the metadata key is behind the page file (a write to it failed, or the agent has
+        worked through its first MAX_GONE removals), write it again. At most once a minute a
+        world, and never while a change is being made."""
+        if not self.bucket:
+            return
+        page = self._tidy({"pins": since(page["pins"], created), "gone": page["gone"]}, game)
+        want = self._entry(page, created)
+        now = parse_sync(self.m.metadata_items(inst).get(SYNC_KEY)).get(world) or {"gone": [], "pins": 0, "since": created}
+        if dict(now, gone=sorted(now["gone"])) == want or time.time() - self._caught_up.get(world, 0) < CATCH_UP_SECONDS:
+            return
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if len(self._caught_up) > 64:
+                self._caught_up.clear()
+            self._caught_up[world] = time.time()
+            self._tell_agent(world, page, created)
+        finally:
+            self.lock.release()
 
     # -- changing (signed-in owner and moderators) -----------------------------------------
 
@@ -385,7 +422,7 @@ class Page:
             self._changes.clear()
         if len(recent) >= CHANGES_PER_MINUTE:
             self._changes[who] = recent
-            return 429, {"error": f"That's {CHANGES_PER_MINUTE} changes in a minute. Wait a moment."}
+            return 429, {"error": f"That's {CHANGES_PER_MINUTE} tries in a minute. Wait a moment."}
         self._changes[who] = recent + [now]
         return None
 
@@ -435,7 +472,7 @@ class Page:
         return 200, {"message": "Saved." + ("" if synced else self.LATER),
                      "waypoint": next(w for w in out["waypoints"] if w["id"] == wid), **out}
 
-    LATER = " The game hears about it with the next change made here."
+    LATER = " The game hears about it within a few minutes."
 
     def remove(self, role, body):
         """POST /api/map/waypoints/remove: any waypoint, as moderation. A pin is deleted; a game
@@ -489,25 +526,19 @@ class Page:
 
     def _tell_agent(self, world, page, created):
         """Bring the metadata key up to date for `world`. False if that failed: the page file is
-        saved and the map is right either way, and the next change here tries again."""
+        saved and the map is right either way, and a later read of the list tries again (_catch_up)."""
         m = self.m
         try:
             with m._action_lock:
                 inst = m.get_instance()   # again: the fingerprint must be current
                 cfg, _ = m.load_config(inst)
-                meta = inst.get("metadata") or {}
-                items = [i for i in meta.get("items") or [] if i.get("key") != SYNC_KEY]
                 now = parse_sync(m.metadata_items(inst).get(SYNC_KEY))
                 want = {w: e for w, e in now.items() if w in cfg["worlds"] or w == cfg["world"]}
-                # The oldest removals first; past MAX_GONE the rest follow with later changes here.
-                oldest = sorted(page["gone"], key=lambda g: (page["gone"][g], g))[:MAX_GONE]
-                want[world] = {"gone": sorted(oldest), "pins": len(page["pins"]), "since": created}
+                want[world] = self._entry(page, created)
                 want = {w: e for w, e in want.items() if e["gone"] or e["pins"]}
                 if want == {w: dict(e, gone=sorted(e["gone"])) for w, e in now.items()}:
                     return True
-                items.append({"key": SYNC_KEY, "value": sync_wire(want)})
-                m.raise_on_error(m.run_op("POST", "setMetadata", {"fingerprint": meta.get("fingerprint"),
-                                                                  "items": items}), "setMetadata")
+                m.set_metadata_key(inst, SYNC_KEY, sync_wire(want))
             return True
         except m.ComputeError as exc:
             m.log_event("warn", f"waypoints: the agent wasn't told: {exc}")
