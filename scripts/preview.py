@@ -7,6 +7,10 @@ It serves the real page (functions/main.py and functions/static) with everything
 faked by the test helpers (tests/helpers.py): no Google module, no credentials, no network, no
 real world, names or data. It listens on localhost only.
 
+Direct links (role and state chosen, key included):
+    http://localhost:8802/_preview?role=owner&state=on&go=1      (role: friend, moderator, owner;
+                                                                  state: off, on, resting)
+
 http://localhost:8802/_preview is a small control page: pick who you are (friend, moderator,
 owner) and what the server is doing (off, on, resting = stopped by itself while the VM draws
 the map), then open the page. The choice is kept by this process, not by the browser, so a
@@ -33,6 +37,7 @@ import helpers  # noqa: E402  (the same fakes the unit tests use)
 
 ROLES = ("friend", "moderator", "owner")
 STATES = ("off", "on", "resting")
+TITLE = "Our Server"      # the lettering on the title screen (a world's title); invented
 PLAYERS = [{"name": "OwnerName", "dim": "over", "x": 40, "y": 70, "z": -60},
            {"name": "Friend_1", "dim": "nether", "x": 20, "y": 60, "z": 30}]
 
@@ -94,6 +99,9 @@ def main():
     page.time.sleep = time.sleep
     fake = helpers.FakeCompute(page, status="TERMINATED")
     page._api = fake
+    cfg, _ = page.load_config(fake.inst)                   # give the one world a neutral title
+    cfg["worlds"] = dict(cfg.get("worlds") or {}, world=dict((cfg.get("worlds") or {}).get("world") or {}, title=TITLE))
+    page.save_config(fake.inst, cfg)
     invented = None if opt.map else invented_map()
     view = {"role": "friend", "state": "on", "started": 0.0}
 
@@ -131,10 +139,15 @@ def main():
     def control():
         def row(kind, values):
             return " ".join(f'<a href="/_preview?{kind}={v}">{"<b>[" + v + "]</b>" if view[kind] == v else v}</a>' for v in values)
+
+        def direct():
+            return "".join(f"<li>{r}: " + " ".join(f'<a href="/_preview?role={r}&state={s}&go=1">{s}</a>' for s in STATES) + "</li>" for r in ROLES)
         return ("<!DOCTYPE html><meta charset=utf-8><title>Preview</title><body style='font:16px/1.8 sans-serif;margin:2em'>"
                 "<h1>Local preview</h1><p>Everything behind the page is fake. Nothing leaves this computer.</p>"
                 f"<p>Who you are: {row('role', ROLES)}</p><p>The server is: {row('state', STATES)}</p>"
                 f"<p><a href='/#k={html.escape(helpers.PAGE_KEY)}'><b>Open the page</b></a> (reload it after changing a choice)</p>"
+                f"<p>Or straight to the page as:</p><ul>{direct()}</ul>"
+                "<p>The page needs its key: use these links, not the bare address.</p>"
                 "<p>off: the VM is stopped (START SERVER works and turns it on after a few seconds).<br>"
                 "on: running, two invented players online.<br>"
                 "resting: the server stopped by itself and the VM is drawing the map.</p></body>").encode()
@@ -154,6 +167,12 @@ def main():
                     fake.inst["status"] = "TERMINATED"
                     page._guest_cache[0] = 0.0     # the page reads the fake VM's report again at once
                 body, code, headers = control(), 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+                if "go" in args:      # straight to the page, key included (the key is only ever in the fragment)
+                    body, code, headers = b"", 302, {"Location": "/#k=" + helpers.PAGE_KEY, "Cache-Control": "no-store"}
+            elif url.path == "/" and self.headers.get("Sec-Fetch-Dest", "document") == "document" and "seen" not in view:
+                # The bare address has no key in it, and the page would say NO KEY: start at the control page.
+                view["seen"] = True
+                body, code, headers = b"", 302, {"Location": "/_preview", "Cache-Control": "no-store"}
             else:
                 settle()
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
