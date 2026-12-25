@@ -311,10 +311,16 @@ The limits reach the agent in metadata `mc-waypoint-limits`, set by Terraform.
 
 - **Chat.** A log line counts only when the whole line is the game's own chat line by a player and
   starts with one of the three commands: vanilla's line, or Forge's from exactly the server's logger
-  (`net.minecraft.server.MinecraftServer`). A line from any other logger never counts, so a mod that
-  copies text into the log under its own name (a chat bridge, a console echo) can't speak for a
-  player; `/me`, `/say` and a message that merely contains a command don't match either. The sender
-  must be on the page's allowlist, and for `!unsave` the server must confirm they are online.
+  (`net.minecraft.server.MinecraftServer`). Paper's and Fabric's line shapes are not accepted, so
+  the commands do nothing on those server types. A line from any other logger never counts, so a
+  mod that copies text into the log under its own name can't speak for a player; `/me`, `/say` and
+  a message that merely contains a command don't match either. The sender must be on the page's
+  allowlist, and for `!unsave` the server must confirm they are online.
+  What this does not stop: a mod that makes the *server itself* write `<name> text` on that logger,
+  such as a chat bridge relaying outside messages in exactly that form, or a nickname mod. Such a
+  line is indistinguishable from chat, so it can act as that player if they are allowed and (for
+  `!unsave`, and in effect for `!save`) online. The advice for owners is in
+  [OPERATIONS.md](./OPERATIONS.md#waypoints).
 - **Names.** A waypoint's name must pass the rule (1-24 plain characters) before anything is done
   with it, and is never echoed back when it doesn't.
 - **The console.** The only commands sent are `data get entity <name> Pos|Dimension` and

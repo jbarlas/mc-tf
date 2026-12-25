@@ -44,6 +44,9 @@ comes with the map; this is the data behind it.)
 - A name is 1 to 24 letters, numbers, spaces, `-`, `_` or `'`. Anything else is refused, not repaired.
 - You can't have two with the same name (capitals don't count).
 - One command every 5 seconds a player; faster ones are dropped without an answer.
+- The commands work on vanilla and Forge servers only (`mc_type`). On Paper and Fabric the server
+  writes chat to its log in another shape, which is deliberately not accepted: the three commands
+  quietly do nothing there.
 - Only players added on the page (Server settings › Players) are heard. Someone allowed only with
   `/whitelist add` in the console gets no answer until they are added on the page.
 
@@ -80,6 +83,12 @@ limit only. After changing one, apply: the page uses it at once, the game from t
   usually just stops the commands working for that player. But a nickname mod that lets someone
   *choose* another allowed player's exact name would let them remove that player's waypoints
   (`!unsave` also needs that player to be online). Don't install one, or expect that.
+- **Chat bridges (Discord and the like).** A bridge that relays outside messages into the game as
+  a server message written `<name> text` produces the same log line as real chat. Someone outside
+  whose name there equals an allowed player's, while that player is online, could then `!unsave`
+  that player's waypoints, or `!save` under their name where they stand. If you install a bridge,
+  set its relay format to anything other than `<name> message` (for example
+  `[Discord] name: message`), or don't install one.
 
 How it is stored and why: [ARCHITECTURE.md](./ARCHITECTURE.md#waypoints).
 
