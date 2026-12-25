@@ -166,12 +166,13 @@ def main():
                     view.update(state=args["state"], started=0.0)
                     fake.inst["status"] = "TERMINATED"
                     page._guest_cache[0] = 0.0     # the page reads the fake VM's report again at once
-                body, code, headers = control(), 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+                seen = {"Set-Cookie": "mcpreview=1; Path=/; SameSite=Lax", "Cache-Control": "no-store"}
+                body, code, headers = control(), 200, {"Content-Type": "text/html; charset=utf-8", **seen}
                 if "go" in args:      # straight to the page, key included (the key is only ever in the fragment)
-                    body, code, headers = b"", 302, {"Location": "/#k=" + helpers.PAGE_KEY, "Cache-Control": "no-store"}
-            elif url.path == "/" and self.headers.get("Sec-Fetch-Dest", "document") == "document" and "seen" not in view:
-                # The bare address has no key in it, and the page would say NO KEY: start at the control page.
-                view["seen"] = True
+                    body, code, headers = b"", 302, {"Location": "/#k=" + helpers.PAGE_KEY, **seen}
+            elif url.path == "/" and "mcpreview=1" not in self.headers.get("Cookie", ""):
+                # A browser that hasn't seen the control page yet: the bare address has no key in it
+                # (the page would say NO KEY), so start there. Its links carry the key.
                 body, code, headers = b"", 302, {"Location": "/_preview", "Cache-Control": "no-store"}
             else:
                 settle()
