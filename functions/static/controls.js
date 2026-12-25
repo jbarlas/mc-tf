@@ -324,3 +324,17 @@ function themeTooltips() {
   }, { capture: true, passive: true });
   addEventListener("resize", () => { tapEl = null; hide(); });
 }
+
+// ---- Focus rings are for the keyboard
+// A ring says where the keyboard is. A click or a tap must never draw one, but the browser's
+// own rule (:focus-visible) still does in places: a thing given the focus from a script on a
+// press (the scene, so its keys work), a text box, a list that scrolls. So the page keeps
+// track itself: a press of a mouse, pen or finger marks the page (.ptr on <html>), and Tab
+// takes the mark off again. controls.css hides every ring while the mark is on. If this
+// never runs, the browser's rule applies as before.
+if (typeof document !== "undefined") {
+  const root = document.documentElement;
+  const mark = (on) => { if (root.classList.contains("ptr") !== on) root.classList.toggle("ptr", on); };
+  for (const type of ["pointerdown", "mousedown", "touchstart"]) document.addEventListener(type, () => mark(true), { capture: true, passive: true });
+  document.addEventListener("keydown", (e) => { if (e.key === "Tab") mark(false); }, true);
+}

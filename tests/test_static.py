@@ -859,6 +859,34 @@ class ThemedControls(unittest.TestCase):
         self.assertEqual(js.count('window.removeEventListener("scroll", follow, true)'), 1)
         self.assertNotIn("scrollIntoView", js[js.index("function themeSelect"):js.index("function themeControls")])
 
+    def test_focus_rings_are_for_the_keyboard_on_every_page(self):
+        """A click or a tap never draws a focus ring (the scene took one on every click); Tab brings it back."""
+        js, css, app, seed = (read(n).decode() for n in ("controls.js", "controls.css", "app.css", "seed.css"))
+        self.assertIn(":root.ptr :focus-visible { outline: none !important; }", css)
+        track = js[js.index("// ---- Focus rings are for the keyboard"):]
+        self.assertIn('if (typeof document !== "undefined") {', track)                 # (tests load this file without a page)
+        self.assertIn('for (const type of ["pointerdown", "mousedown", "touchstart"]) document.addEventListener(type, () => mark(true), { capture: true, passive: true });', track)
+        self.assertIn('document.addEventListener("keydown", (e) => { if (e.key === "Tab") mark(false); }, true);', track)
+        self.assertIn('if (root.classList.contains("ptr") !== on)', track)             # changes the page only when the answer changes
+        # every page with something to click that can hold the focus loads it
+        for page in ("index.html", "seed.html"):
+            html = read(page).decode()
+            self.assertIn('src="/static/controls.js"', html, page)
+            self.assertIn('href="/static/controls.css"', html, page)
+        # rings drawn as a shadow, which the outline rule can't reach, say it themselves
+        self.assertIn(":root:not(.ptr) canvas#fg:focus-visible { box-shadow:", app)
+        self.assertIn(":root:not(.ptr) .logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; }", app)
+        for name, sheet in (("app.css", app), ("seed.css", seed), ("controls.css", css)):
+            for rule in re.findall(r"(?m)^([^\n{}]*:focus-visible[^{]*)\{([^}]*)\}", sheet):
+                if "box-shadow" in rule[1] and "243,176" in rule[1].replace(" ", ""):
+                    self.assertIn(":root:not(.ptr)", rule[0], (name, rule[0]))
+            # no ring on plain :focus (which a click also gives), only the fields' white frame
+            for sel, body in re.findall(r"(?m)([^\n{}]*:focus\b(?!-)[^{]*)\{([^}]*)\}", sheet):
+                self.assertNotIn("#fff3b0", body, (name, sel))
+        # the keyboard's ring itself is unchanged: the page's cream, 3 px
+        self.assertIn("canvas#scene:focus-visible { outline: 3px solid #fff3b0; outline-offset: -5px; }", app)
+        self.assertIn(".mm canvas:focus-visible", seed)
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_where_the_list_opens(self):
         script = """

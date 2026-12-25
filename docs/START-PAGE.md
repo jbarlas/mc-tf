@@ -63,6 +63,12 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   makes a small one. Keys as a native select (Enter/Space, arrows, Home/End, typing, Escape,
   Tab); the open list is placed on the screen by script, so a scrolling panel doesn't cut it
   off and it opens upwards near the bottom edge; 44 px rows on touch screens.
+- **Focus rings:** for the keyboard only, on every page. The browser's `:focus-visible` still
+  draws one after a click in places (the scene, which takes the focus from a script so its keys
+  work; a text box), so `controls.js` marks `<html>` with `.ptr` on a press of a mouse, pen or
+  finger and takes the mark off on Tab, and `controls.css` hides every ring while it is on. A
+  clicked text box keeps its white frame. A ring drawn as a shadow instead of an outline must
+  say `:root:not(.ptr)` itself.
 - **Help text on hover:** one tooltip in the page's style, never the browser's grey box. Anything
   with a `data-tip` attribute gets it (`themeTooltips()`): on hover, and on keyboard focus reached
   with Tab or the arrow keys; Escape, leaving or pressing hides it, and it stays on the screen at

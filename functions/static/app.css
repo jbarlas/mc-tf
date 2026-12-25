@@ -172,7 +172,7 @@ select.inp { background-image: linear-gradient(45deg, transparent 50%, #f2ead8 5
 /* ================= screens ================= */
 body.loading canvas#bg, body.loading canvas#fg { visibility: hidden; }
 canvas#fg { position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; touch-action: manipulation; }
-canvas#fg:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
+:root:not(.ptr) canvas#fg:focus-visible { box-shadow: inset 0 0 0 3px rgba(255,243,176,.6); }
 .screen { position: fixed; inset: 0; display: none; z-index: 5; }
 .screen.on { display: flex; }
 
@@ -345,7 +345,7 @@ body.expired #ownerScreen .tabs, body.expired #ownerScreen .pane { display: none
 .logbox { height: min(52vh, 420px); overflow: auto; padding: 6px 8px 0; background: #000; box-shadow: inset 0 0 0 2px #555;
   font: 12px/1.45 var(--body); color: #d8d2c4; overflow-wrap: anywhere; white-space: pre-wrap;
   overflow-anchor: none; scrollbar-gutter: stable; }  /* the script keeps the reader's place; the scrollbar appearing moves nothing */
-.logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; outline: none; }
+.logbox:focus-visible { outline: none; } :root:not(.ptr) .logbox:focus-visible { box-shadow: inset 0 0 0 2px #fff3b0; }
 .logbox div { padding-left: 8px; border-left: 3px solid transparent; }
 .logbox .lv-warn { color: #ffd36b; border-left-color: #e3b23c; }
 .logbox .lv-error { color: #ffb4a8; border-left-color: #d9453b; }

@@ -10,6 +10,10 @@
    The real <select> stays for scripts and forms but is never shown. If controls.js didn't
    run, the plain select (the page's .inp) is still usable. */
 :root { --field-edge: #a0a0a0; --field-hot: #fff; --focus: #fff3b0; --pick: #ffffa0; }
+/* Focus rings are for the keyboard: after a press of a mouse, pen or finger (controls.js marks
+   <html> with .ptr until Tab is pressed) nothing draws one, on any page. Rings drawn as an
+   inset shadow say :root:not(.ptr) themselves (the scene, the log box). */
+:root.ptr :focus-visible { outline: none !important; }
 select.tsel-native { display: none; }
 .tsel { position: relative; min-width: 0; }
 .tsel-box, .tsel-opt, .check, .check input { -webkit-tap-highlight-color: transparent; }
