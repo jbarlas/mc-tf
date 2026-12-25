@@ -36,6 +36,8 @@ class FakeCloud:
         self.calls.append((method, url, kw.get("params")))
         if url.endswith("/instances/mc"):
             return {"status": self.status, "lastStartTimestamp": iso(self.start)}
+        if url.endswith("/getGuestAttributes?variableKey=mc%2Fwaypoints"):
+            raise self.main.NotFound("none")   # the game's waypoint list: tests/test_waypoints.py
         if "/getGuestAttributes" in url:
             assert url.endswith("?variableKey=mclog%2Ftail")
             if self.tail is None:

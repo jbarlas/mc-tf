@@ -211,6 +211,9 @@ MATRIX = [
     ("get the download link",       "N", "Y", "Y"),
     ("add a moderator",             "N", "N", "Y"),
     ("remove a moderator",          "N", "N", "Y"),
+    ("see waypoints",               "Y", "Y", "Y"),
+    ("drop a pin",                  "N", "Y", "Y"),
+    ("remove a waypoint",           "N", "Y", "Y"),
 ]
 ROLES = ("friend", "moderator", "owner")
 SECOND = {"v": 1, "rev": 3, "world": "world", "delete": [],
@@ -319,6 +322,31 @@ class Matrix(Base):
             # No export exists here, so the owner's answer is "expired" (404): past the gate, which is the point.
             code = self.as_role(role, "POST", "/api/backups/download", {"id": "0123456789abcdef"})[0]
             return (200 if code == 404 else code), True
+        if action in ("see waypoints", "drop a pin", "remove a waypoint"):
+            stored, wrote, compute = {}, [], self.api   # the page's file in the bucket
+
+            def cloud(method, url, timeout=15, **kw):
+                if "storage.googleapis.com" not in url:
+                    return compute(method, url, timeout, **kw)
+                if method == "POST":
+                    wrote.append(kw["params"]["name"])
+                    stored[kw["params"]["name"]] = json.loads(kw["data"])
+                    return {}
+                name = url.rsplit("/o/", 1)[1].replace("%2F", "/")
+                if name not in stored:
+                    raise self.main.NotFound(name)
+                return stored[name]
+            self.main._api = cloud
+            if action == "see waypoints":
+                return self.as_role(role, "GET", "/api/map/waypoints")[0], True
+            if action == "drop a pin":
+                code = self.as_role(role, "POST", "/api/map/waypoints/add",
+                                    {"name": "swamp hut", "dim": "overworld", "x": -420, "z": 330})[0]
+            else:
+                stored["maps/world/waypoints-page.json"] = {"v": 1, "world": "world", "gone": {}, "pins": [
+                    ["p0000000a", "swamp hut", "moderator", "overworld", -420, None, 330, 1700000000]]}
+                code = self.as_role(role, "POST", "/api/map/waypoints/remove", {"id": "p0000000a"})[0]
+            return code, wrote == ["maps/world/waypoints-page.json"]
         raise AssertionError(action)
 
     def test_matrix(self):
@@ -393,6 +421,7 @@ class Matrix(Base):
         covered = {"/api/status", "/api/start", "/api/stop", "/api/world/switch", "/api/world/create",
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
+                   "/api/map/waypoints", "/api/map/waypoints/add", "/api/map/waypoints/remove",
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout"}  # any valid key; see test_signin.Redirect
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
@@ -485,7 +514,8 @@ class Fields(Base):
         self.assertEqual(can["friend"], {"start"})
         self.assertEqual(can["moderator"], {"start", "start.unlimited", "stop", "world.switch", "players",
                                             "online.names", "logs", "activity", "backup.list", "backup.now",
-                                            "world.create", "world.rename", "backup.export"})
+                                            "world.create", "world.rename", "backup.export",
+                                            "waypoints.add", "waypoints.remove"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
         self.assertLess(can["moderator"], can["owner"])
