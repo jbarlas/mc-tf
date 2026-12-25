@@ -63,6 +63,7 @@ import socket
 import struct
 import threading
 import time
+import zlib
 import traceback
 import unicodedata
 from datetime import datetime
@@ -3397,12 +3398,24 @@ def _gcs_json(name):
 def map_settings(inst):
     """The owner's map settings, from the page's own metadata key. friends_live: are friends
     given the map as it changes while people play (True unless it was turned off)?"""
+    raw = metadata_items(inst).get(MAP_SET_KEY)
+    if not raw:
+        return {"friends_live": True}            # never set: the default
     try:
-        d = json.loads(metadata_items(inst).get(MAP_SET_KEY) or "null")
+        d = json.loads(raw)
     except ValueError:
         d = None
-    off = isinstance(d, dict) and d.get("v") == 1 and d.get("friends_live") is False
-    return {"friends_live": not off}
+    if isinstance(d, dict) and d.get("v") == 1 and isinstance(d.get("friends_live"), bool):
+        return {"friends_live": d["friends_live"]}
+    # Something is there that this page did not write (only it writes the key): what it meant is
+    # not known, so the private choice is taken. Saving the switch on the page puts it right.
+    if not _map_set_warned[0]:
+        _map_set_warned[0] = True
+        log_event("warn", "map settings: mc-map-set is not readable; live map updates are off for friends until it is saved again")
+    return {"friends_live": False}
+
+
+_map_set_warned = [False]
 
 
 def map_live_for(role, inst):
@@ -3515,6 +3528,17 @@ def map_tile(role, args):
             _map_fetches.append(now)
     if data is None:
         data = _gcs_bytes(maps.tile_object(world, dim, level, x, z, from_live), maps.MAX_TILE_BYTES)
+        if from_live and (data is None or zlib.crc32(data) != ver):
+            # A live tile is served only if it is the very version the index names (a tile's
+            # version is the checksum of its bytes): the live folder is written while people
+            # play, and index and tile are two uploads. Not there, or another version: the
+            # session's tile, if that is the version. (A pass after a session that did not
+            # finish uploading leaves tiles in the session's folder that its index does not
+            # name yet, tiles going up first and the index last, and a live pass does not
+            # upload those again.) Otherwise there is no such tile.
+            data = _gcs_bytes(maps.tile_object(world, dim, level, x, z), maps.MAX_TILE_BYTES)
+            if data is not None and zlib.crc32(data) != ver:
+                data = None
         if not maps.is_tile(data):
             return _json(404, {"error": "Not found."})
         with _map_lock:

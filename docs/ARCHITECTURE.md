@@ -417,8 +417,11 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   asked for, a status whose map version never moves and whose update interval is 0, and no
   hint that another set exists. Whoever is given the live map gets the newer of the two
   indexes (after a session, its pass is the newer one) and each tile from whichever folder
-  holds that version. The switch is stored in the page's own metadata key `mc-map-set` and
-  takes effect at the next request.
+  holds that version. A tile from the live folder is served only if its bytes are the
+  version the index names (the version is their checksum); otherwise the session's tile is
+  served if it is that version, and else none. The switch is stored in the page's own metadata
+  key `mc-map-set` and takes effect at the next request; a value there that the page cannot
+  read (only the page writes it) counts as off, and is logged, until the switch is saved again.
 
 Map tiles are small (a few MB for a well-travelled world; the live folder can hold a second
 copy of the tiles that changed) and are not expired by a lifecycle rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
