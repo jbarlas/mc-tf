@@ -2129,6 +2129,8 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     out["halting"] = bool(running and fresh and not gs["down"]
                           and 0 <= time.time() - parse_wake(asked.get(STOP_KEY)) < STOP_WINDOW
                           and parse_wake(asked.get(STOP_KEY)) > parse_wake(asked.get(WAKE_KEY)))
+    if dns:
+        map_tick(inst, asked, out["halting"])
     mapv = gs["mapv"] if fresh else 0
     if mapv:
         _map_live[0] = mapv          # map_docs reads the index again when this moves
@@ -2378,6 +2380,37 @@ def start_vm(role):
         note = do_start(inst, role)
         return 200, {"message": "Starting. Minecraft is usually ready 2-5 minutes after the VM is up." + note,
                      **describe(get_instance(), role)}
+
+
+STOP_AUTO = 180            # Stop was asked of the agent and the server is still up after this long: the VM is stopped
+MAP_TICK_SECONDS = 600     # how often a status request looks at the upload policy of a running VM
+_map_tick = [0.0]
+
+
+def map_tick(inst, items, halting):
+    """From GET /api/status, for a VM that is running. Two things nobody may have to press for:
+    - Stop server was asked of the VM's agent and the game server is still up STOP_AUTO seconds
+      later (the agent is gone, or could not do it): the VM is stopped as Stop used to do it.
+    - The upload policy for the map is signed at Start and lasts two days. On a long session it
+      is replaced when under half a day is left, so the map does not quietly stop updating.
+    Never in the way of the status answer."""
+    now = time.time()
+    try:
+        if halting and now - parse_wake(items.get(STOP_KEY)) > STOP_AUTO:
+            if _action_lock.acquire(blocking=False):
+                try:
+                    log_event("warn", "stop: the server was not stopped by the VM's agent; stopping the VM")
+                    kick_logs()
+                    kick_backup()
+                    _api("POST", f"{INSTANCE_URL}/stop")
+                finally:
+                    _action_lock.release()
+            return
+        if inst.get("status") == "RUNNING" and map_ready() and now - _map_tick[0] > MAP_TICK_SECONDS:
+            _map_tick[0] = now
+            hand_over_map_policy(inst, least=maps.POLICY_SECONDS / 4)
+    except Exception as exc:  # noqa: BLE001
+        log_event("warn", f"map tick: {type(exc).__name__}")
 
 
 def stop_vm(role):
@@ -3301,9 +3334,12 @@ def parse_wake(raw):
     return (_int(w.get("at"), 1, 2**40) or 0) if isinstance(w, dict) and w.get("v") == 1 else 0
 
 
-def hand_over_map_policy(inst):
+def hand_over_map_policy(inst, least=None):
     """Before a start: put a fresh upload policy in the VM's metadata. Returns the instance to go
-    on with. A start never fails because of the map: any problem is logged and the start goes on."""
+    on with. A start never fails because of the map: any problem is logged and the start goes on.
+    least: seconds the policy in place must still have for it to be kept (half its life at a
+    start; map_tick asks for less while the VM runs)."""
+    least = maps.POLICY_SECONDS / 2 if least is None else least
     if not map_ready():
         return inst
     try:
@@ -3311,7 +3347,7 @@ def hand_over_map_policy(inst):
         try:   # the one from an earlier start still has days left: nothing to do, and Start is that much quicker
             old = json.loads(metadata_items(inst).get(MAP_KEY) or "null")
             if (isinstance(old, dict) and old.get("v") == 2 and old.get("bucket") == EXPORT_BUCKET and old.get("world") == world
-                    and (_int(old.get("exp"), 1, 2**40) or 0) - time.time() > maps.POLICY_SECONDS / 2):
+                    and (_int(old.get("exp"), 1, 2**40) or 0) - time.time() > least):
                 return inst
         except ValueError:
             pass

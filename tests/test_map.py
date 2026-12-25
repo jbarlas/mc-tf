@@ -293,7 +293,7 @@ class Regions(unittest.TestCase):
             self.assertIsNone(self.m.draw_region(buf, "over", self.m.Palette(), {}))
 
     def test_bad_header_offsets_are_skipped(self):
-        buf = bytearray(mapworld.region({(x, 0): self.good for x in range(5)}))
+        buf = bytearray(mapworld.region({(x, 0): mapworld.chunk(x, 0, mapworld.grass) for x in range(5)}))
         set_header(buf, 0, 0, 0, 1)                                 # points into the header itself
         set_header(buf, 1, 0, 1, 1)
         set_header(buf, 2, 0, 500000, 1)                            # far past the end of the file
@@ -1216,6 +1216,34 @@ class Live(World):
 
     # -- so many region files in one pass, and none too large --
 
+    def test_a_chunk_in_another_chunks_place_is_a_bad_chunk(self):
+        # (review) A file read while the game rewrites it can hand over another chunk's bytes, whole
+        # and valid, in this place: it is not drawn there, and the read counts as a doubtful one.
+        m, stats = self.m, {}
+        here = mapworld.chunk(2, 3, mapworld.grass)
+        self.assertIsNotNone(m.draw_region(mapworld.region({(2, 3): here}), "over", m.Palette(), stats))
+        self.assertEqual((stats["chunks"], stats.get("bad", 0)), (1, 0))
+        self.assertIsNotNone(m.draw_region(mapworld.region({(2, 3): mapworld.chunk(34, -29, mapworld.grass)}), "over", m.Palette(), {}))
+        for cx, cz in ((3, 3), (2, 4), (34 + 1, 3), (0, 0)):
+            stats = {}
+            self.assertIsNone(m.draw_region(mapworld.region({(2, 3): mapworld.chunk(cx, cz, mapworld.grass)}), "over", m.Palette(), stats))
+            self.assertEqual((stats["chunks"], stats["bad"]), (0, 1), (cx, cz))
+        stats = {}
+        img = m.draw_region(mapworld.region({(2, 3): here, (5, 5): mapworld.chunk(6, 5, mapworld.grass)}), "over", m.Palette(), stats)
+        self.assertEqual((stats["chunks"], stats["bad"]), (1, 1))
+        self.assertEqual(tuple(img[5 * 16 + 8, 5 * 16 + 8]), (0, 0, 0, 0))      # nothing drawn in the wrong place
+
+    def test_a_pass_reads_only_so_many_bytes_from_the_disk(self):
+        # (review) Besides the count of files: the size of all of them together.
+        sizes = sorted(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(self.world)
+                       if os.path.basename(dp) == "region" for f in fs if f.endswith(".mca"))
+        s = self.live(total=sizes[0] - 1)
+        self.assertEqual((s["read"], s["drawn"]), (0, 0))
+        self.assertEqual(s["left"], len(sizes))
+        s = self.live(total=sum(sizes))
+        self.assertEqual((s["read"], s["left"]), (len(sizes), 0))
+        self.m.idle_io()                                             # (never an error, whatever the machine)
+
     def test_at_most_so_many_region_files_are_read_in_one_pass(self):
         seen = self.watch()
         want = [("world/region/r.-1.-1.mca", 1, 4, ["-1_-1"]),      # nearest the spawn
@@ -1535,13 +1563,16 @@ class Live(World):
         got = self.run_main("--live")
         self.assertEqual(got["nice"], [19])
         self.assertEqual(got["sched"], [(0, 5, ("param", 0))])       # this process, SCHED_IDLE
-        self.assertEqual(got["render"], [{"seconds": 600, "live": {"settle": 15, "regions": 24, "bytes": 64_000_000, "near": {}}}])
+        self.assertEqual(got["render"], [{"seconds": 600, "live": {"settle": 15, "regions": 24, "bytes": 64_000_000, "near": {}, "total": 256_000_000}}])
         self.assertEqual(json.loads(got["out"]), {"drawn": 0})
         got = self.run_main("--seconds", "45", "--live", "--settle", "7", "--regions", "3", "--max-bytes", "1000",
                             "--near", "over:10:-20;nether:1:2;bad")
         self.assertEqual(got["render"], [{"seconds": 45, "live": {"settle": 7, "regions": 3, "bytes": 1000,
-                                                                   "near": {"over": [(10, -20)], "nether": [(1, 2)]}}}])
+                                                                   "near": {"over": [(10, -20)], "nether": [(1, 2)]},
+                                                                   "total": 256_000_000}}])
         self.assertEqual(got["alarm"], 45 + 90)                      # the last resort is still set
+        got = self.run_main("--live", "--pass-bytes", "5000")
+        self.assertEqual(got["render"][0]["live"]["total"], 5000)
 
     def test_a_refused_priority_call_does_not_stop_the_pass(self):
         for nice, sched in ((OSError("no"), None), (None, OSError("no")), (PermissionError("no"), PermissionError("no")),

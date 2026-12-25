@@ -1563,6 +1563,40 @@ class StartHandsOverThePolicy(PageBase):
         self.start_again()
         self.assertEqual((len(self.signed), self.api.meta("mc-map")), (2, kept))
 
+    def test_on_a_long_session_the_policy_is_replaced_before_it_runs_out(self):
+        # (review) It was only signed at Start: after a day or two of running the map stopped updating, quietly.
+        self.post("/api/start", "owner")
+        self.api.inst["status"] = "RUNNING"
+        self.assertEqual((len(self.signed), self.api.wrote("mc-map")), (2, 1))
+        self.get("/api/status", "friend")                             # plenty of time left: nothing
+        self.assertEqual((len(self.signed), self.api.wrote("mc-map")), (2, 1))
+        self.main._map_tick[0] = 0
+        self.set_policy(lambda d: d.update(exp=int(time.time()) + maps.POLICY_SECONDS // 4 + 600))
+        self.get("/api/status", "friend")                             # just over half a day: still nothing
+        self.assertEqual((len(self.signed), self.api.wrote("mc-map")), (2, 1))
+        self.main._map_tick[0] = 0
+        self.set_policy(lambda d: d.update(exp=int(time.time()) + maps.POLICY_SECONDS // 4 - 600))
+        code, out = self.get("/api/status", "friend")
+        self.assertEqual(code, 200)
+        self.assertEqual((len(self.signed), self.api.wrote("mc-map")), (4, 2))
+        self.assertGreater(json.loads(self.api.meta("mc-map"))["exp"], time.time() + maps.POLICY_SECONDS - 60)
+        self.assertNotIn("policy", json.dumps(out))
+        # Looked at once in ten minutes, however many pages are open.
+        self.set_policy(lambda d: d.update(exp=int(time.time()) + 60))
+        for role in ROLES:
+            self.get("/api/status", role)
+        self.assertEqual((len(self.signed), self.api.wrote("mc-map")), (4, 2))
+        self.assertEqual(self.main.MAP_TICK_SECONDS, 600)
+        # A VM that is off is left alone (Start signs), and a signing problem never breaks the status.
+        self.main._map_tick[0] = 0
+        self.api.inst["status"] = "TERMINATED"
+        self.get("/api/status", "owner")
+        self.assertEqual(len(self.signed), 4)
+        self.api.inst["status"] = "RUNNING"
+        self.main._map_tick[0] = 0
+        self.main.sign_blob = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no signing"))
+        self.assertEqual(self.get("/api/status", "owner")[0], 200)
+
     def test_a_policy_that_will_not_do_is_replaced(self):
         half = maps.POLICY_SECONDS // 2
         self.assertEqual(half, 86400)
@@ -2134,6 +2168,30 @@ class StopDrawsTheMap(PageBase):
     def halting(self, role="friend"):
         return self.get("/api/status", role)[1]["halting"]
 
+    def test_a_stop_the_agent_never_acted_on_stops_the_vm_by_itself(self):
+        # (review) One press and the page left open: nobody has to press Stop a second time.
+        self.assertEqual((self.main.STOP_AUTO, self.main.STOP_WINDOW), (180, 300))
+        for ago in (10, 100, 179):
+            self.up(stop_ago=ago)
+            self.assertIs(self.halting(), True)
+            self.assertFalse(self.stopped_directly(), ago)
+        for role in ROLES:                                            # (any open page will do: the Stop itself was a permitted one)
+            self.up(stop_ago=200)
+            self.assertIs(self.halting(role), True)
+            self.assertTrue(self.stopped_directly(), role)
+            self.assertEqual(self.kicks, ["logs", "backup"])
+            self.assertEqual(self.api.wrote("mc-stop"), 0)
+        for why, kw in (("the server went down: the map is being drawn", {"stop_ago": 200, "down": True}),
+                        ("Start was pressed since", {"stop_ago": 200, "wake_ago": 100}),
+                        ("too old to mean anything", {"stop_ago": 400}),
+                        ("the agent is not answering (Stop goes to the VM at once then)", {"stop_ago": 200, "at": time.time() - 400})):
+            self.up(**kw)
+            self.halting()
+            self.assertFalse(self.stopped_directly(), why)
+        self.up(stop_ago=200)                                         # only GET /api/status does it
+        self.get("/api/map", "owner")
+        self.assertFalse(self.stopped_directly())
+
     def test_halting_while_the_agent_is_stopping_the_server(self):
         self.up()
         self.assertIs(self.halting(), False)                          # nobody asked
@@ -2302,7 +2360,7 @@ class NoSeed(PageBase):
             main_src = f.read()
         section = main_src.split("# World map\n", 1)[1].split("# ---- HTTP plumbing", 1)[0]
         self.assertIn("def map_tile(role, args):", section)
-        self.assertIn("def hand_over_map_policy(inst):", section)
+        self.assertIn("def hand_over_map_policy(inst, least=None):", section)
 
         def code_of(src):
             """The source without comments and docstrings (they may say that there is no seed)."""

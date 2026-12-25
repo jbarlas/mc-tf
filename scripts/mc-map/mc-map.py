@@ -566,6 +566,11 @@ def draw_region(buf, dim, pal, stats=None):
             chunk = nbt_load(raw, CHUNK_SPEC)
             if chunk.get("Status") not in ("minecraft:full", "full"):
                 continue
+            # The chunk must be the one this place in the file is for. (A file read while the game
+            # rewrites it can hand over another chunk's bytes, whole and valid, in this place.)
+            xp, zp = chunk.get("xPos"), chunk.get("zPos")
+            if (isinstance(xp, int) and xp & 31 != cx) or (isinstance(zp, int) and zp & 31 != cz):
+                raise ValueError("a chunk in another chunk's place")
             a, h, d = chunk_under_roof(chunk, pal) if dim == "nether" else chunk_surface(chunk, pal)
         except NBT_ERRORS:
             if stats is not None:
@@ -825,6 +830,7 @@ def render(data, world, out, seconds=600, log=print, live=None):
             put("markers.json", markers)
         put("map.json", idx)
 
+    read_bytes = 0                      # what a live pass has read from the disk so far
     new_index = {"v": 1, "at": int(time.time()), "dims": {}}
     markers = {"v": 1, "at": int(time.time()), "spawn": read_spawn(os.path.join(data, world))}
     for dim in DIMS:
@@ -863,10 +869,11 @@ def render(data, world, out, seconds=600, log=print, live=None):
                 continue
             if live:
                 if (time.time() - st.st_mtime < live["settle"] or summary["read"] >= live["regions"]
-                        or st.st_size > live["bytes"]):
+                        or st.st_size > live["bytes"] or read_bytes + st.st_size > live.get("total", 1 << 62)):
                     summary["left"] += 1               # still being written, or enough for one pass, or one for the full pass
                     continue
                 summary["read"] += 1
+                read_bytes += st.st_size
             bad_before = summary["bad"]
             buf = read_file(path)
             # The clock: this region's own limit, and never past the run's.
@@ -1023,6 +1030,20 @@ def bench(data, world, limit=8, log=print):
             f"PNG {t_png / n:.2f} s ({size // n // 1000} kB), every section {t_full / n:.2f} s")
 
 
+def idle_io():
+    """The idle class for this process's disk reads (what `ionice -c 3` does). It counts only
+    where the disk's scheduler looks at it (BFQ); elsewhere it is accepted and changes nothing,
+    which is why a live pass is also limited in how much it reads. Never an error."""
+    try:
+        import ctypes
+        import platform
+        nr = {"x86_64": 251, "aarch64": 30}.get(platform.machine())
+        if nr:
+            ctypes.CDLL(None, use_errno=True).syscall(nr, 1, 0, 3 << 13)    # ioprio_set(WHO_PROCESS, self, IDLE)
+    except Exception:  # noqa: BLE001 - only ever a courtesy
+        pass
+
+
 def parse_near(text):
     """{dim: [(x, z)]} from "dim:x:z;dim:x:z" (where the players are); anything odd is left out."""
     out = {}
@@ -1052,7 +1073,8 @@ def main(argv):
             # The game is running beside this: take the lowest place for the processor there is.
             # (Neither needs a privilege; both only ever give way.)
             live = {"settle": int(opt("--settle", "15")), "regions": int(opt("--regions", "24")),
-                    "bytes": int(opt("--max-bytes", "64000000")), "near": parse_near(opt("--near", ""))}
+                    "bytes": int(opt("--max-bytes", "64000000")), "near": parse_near(opt("--near", "")),
+                    "total": int(opt("--pass-bytes", "256000000"))}
             try:
                 os.nice(19)
             except OSError:
@@ -1061,6 +1083,7 @@ def main(argv):
                 os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
             except (OSError, AttributeError):
                 pass
+            idle_io()
         # The last resort, whatever the code above does: the kernel ends this process a little after
         # its time (SIGALRM is not caught). What was saved after each dimension is kept.
         if hasattr(signal, "alarm"):

@@ -329,25 +329,38 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   drawn first. The stamp on the map says how old the terrain is.
 - **Stop server with the map on.** The page asks the VM's agent to stop the game server
   (metadata `mc-stop`) instead of stopping the VM: the server saves and exits, the map is
-  drawn and uploaded, and the agent then powers the VM off. If the agent does not act, a
-  second Stop 45 seconds later stops the VM itself, as does Stop while the map is being drawn
-  (through the API; the page does not offer the button then). With the map off, Stop is as
-  before.
+  drawn and uploaded, and the agent then powers the VM off. If the agent does not act, the
+  page stops the VM itself: at a second Stop 45 seconds later, or by itself once the server has
+  still not gone down after 3 minutes (seen by any open page's status request; with no page
+  open, the server's own idle stop ends the session as always). Stop while the map is being
+  drawn also stops the VM (through the API; the page does not offer the button then). With the
+  map off, Stop is as before.
 - **Reading the save while the game writes it.** The live passes ask nothing of the server: no
   `save-all flush`. That command makes the game's main thread write every loaded chunk before
   the next tick, a pause everyone online feels, and it would come every few minutes. The game
   already saves by itself, so the renderer reads the region files as they are and is careful
   instead: a file changed in the last 15 seconds is left for the next pass; a chunk caught half
-  written fails its checks like any damaged chunk, and then the region keeps the tile it has
+  written fails its checks like any damaged chunk (and a whole chunk found in another chunk's
+  place in the file counts as one), and then the region keeps the tile it has
   (and a dimension its markers) and is read again next pass. If the file has not changed by
   then and reads the same way, the chunk is damaged rather than half written, and the region
   is drawn without it. A pass that finds nothing new writes and uploads nothing. The price is that the map is as
   old as the game's last save, a few minutes, plus the wait for the next pass.
 - **So that it is never felt in the game.** One pass at a time, never beside the full pass, an
   export or a world switch. The renderer's container gets half a processor at the lowest
-  weight, the idle scheduling class, 512 MB and no swap, 45 seconds (ended from outside 30
-  seconds later at the latest) and at most 24 region files; what is left waits for the next
-  pass. There is no pass while the server's log says "Can't keep up!" in the last 10 minutes,
+  weight, the idle scheduling class, 384 MB and no swap, 45 seconds (ended from outside 30
+  seconds later at the latest) and at most 24 region files or 256 MB read from the disk; what
+  is left waits for the next pass. **Memory:** the game has nearly all of the VM's (a 6 GB heap
+  on 8 GB by default), so a pass only starts with 768 MB to spare on the VM (`MemAvailable`),
+  and its container is marked as the first thing the kernel ends if the VM does run out
+  (`--oom-score-adj 1000`): the game is never the one to go. On a VM whose memory is that
+  tight most of the time the live map pauses (the agent's log says `no pass (memory)`) and the
+  map is drawn when the server stops; a smaller `memory` setting or a larger machine brings it
+  back. **Disk:** the reads ask for the idle I/O class, which only counts where the disk's
+  scheduler honours it, hence the cap on what a pass reads. **The image** is never built
+  beside the game: the startup script builds it before the server starts when it is missing,
+  and a live pass without it is skipped. **The upload policy** is signed at Start for two
+  days; on a longer session the page replaces it when under half a day is left. There is no pass while the server's log says "Can't keep up!" in the last 10 minutes,
   with more than `map_live_max_players` online (8), or when nobody has played since the last
   one. The limits for damaged or hostile files below apply as in the full pass.
 - **What it costs.** Measured with the renderer's own container limits on a generated world of
