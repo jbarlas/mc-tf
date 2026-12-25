@@ -307,7 +307,7 @@ class RolesPane(unittest.TestCase):
     CANT = {"players.ops": "operators", "world.delete": "delete worlds",
             "backup.restore": "restore a backup", "budget.view": "see the budget",
             "budget.override": "start past the budget limit", "roles.view": "see or change this list",
-            "roles.manage": "change this list"}
+            "roles.manage": "change this list", "queue.cancel.any": "cancel what someone else queued"}
 
     def test_two_lists_that_match_what_the_server_allows(self):
         pane = section(read("index.html"), 'id="pane-roles"', "</section>")
@@ -731,6 +731,14 @@ class Names(unittest.TestCase):
                  "typedName('Ice', 'Ice Run'), typedName('', ''), typedName('', 'Ice Run')]")
         self.assertEqual(got, [True, True, False, False, False, False])
 
+    def test_lookalikes_are_the_same_name_here_as_on_the_server(self):
+        main = load_main()
+        pairs = [("Spring Build", "\uff33\uff50\uff52\uff49\uff4e\uff47 Build"), ("fire", "\ufb01re"), (" A  b ", "a\u00a0B"),
+                 ("Caf\u00e9", "Cafe\u0301"), ("x\u00b2", "X2"), ("Spring", "Sprang"), ("Ice Run", "Ice  Run "), ("a", "b")]
+        got = js("%s.map(([a, b]) => sameName(a, b))" % json.dumps(pairs))
+        self.assertEqual(got, [main.title_key(a) == main.title_key(b) for a, b in pairs])
+        self.assertEqual(got, [True, True, True, True, True, False, True, False])
+
     def test_the_page_never_shows_a_folder_for_a_world_in_the_settings(self):
         html, app = read("index.html"), read("app.js")
         for pane in ("pane-worlds", "pane-create", "pane-backups"):
@@ -769,6 +777,14 @@ class Queued(unittest.TestCase):
         self.assertIn("Keep this page open", got[3][0])
         self.assertEqual(got[4], ["Queued: download of \u201cSpring Build\u201d \u2014 runs when the server is up.", True, "CANCEL"])
         self.assertEqual(got[5][1], False)
+        # somebody else's: the line without a CANCEL (only whoever asked, or the owner, cancels)
+        self.assertEqual(js("queuedLine('create', {title: 'Spring Build', state: 'waiting', cancel: false})"),
+                         ["Queued: create world \u201cSpring Build\u201d \u2014 runs when the server is up.", False, ""])
+        self.assertEqual(js("queuedLine('export', {title: 'World', state: 'waiting', cancel: true})")[1:], [True, "CANCEL"])
+        self.assertEqual(js("[queuedLine('create', {title: 'X', state: 'dropped', why: 'its author is no longer a moderator'}), queuedLine('export', {title: 'X', state: 'dropped'})]"),
+                         [["Dropped: create world \u201cX\u201d \u2014 its author is no longer a moderator.", False, ""],
+                          ["Dropped: download of \u201cX\u201d \u2014 its author is no longer a moderator.", False, ""]])
+        self.assertEqual(load_main().DROPPED_WHY, "its author is no longer a moderator")
 
     def test_the_list_shows_it_as_queued_not_running(self):
         got = js("[playButton('Spring Build', true, true, true), playButton('Spring Build', true, true, false), playButton('Spring Build', true, false, true)]")

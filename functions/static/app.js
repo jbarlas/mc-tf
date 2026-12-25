@@ -1025,6 +1025,7 @@ function renderQueue() {
   if (waitCreate) rows.push(["create", { title: waitCreate.title, state: "stopping" }]);
   if (q.create && !(seq && seq.kind === "create" && !seq.error && q.create.state === "running")) rows.push(["create", q.create]);
   if (q.export) rows.push(["export", q.export]);
+  (Array.isArray(q.dropped) ? q.dropped : []).forEach((d) => rows.push([d.kind === "create" ? "create" : "export", { title: d.title, why: d.why, state: "dropped" }]));
   const ul = $("queueList");
   setCls(ul, "hide", !rows.length);
   if (!changed("queue", rows)) return;
@@ -1032,7 +1033,7 @@ function renderQueue() {
   rows.forEach(([kind, item]) => {
     const [text, cancelable, word] = queuedLine(kind, item);
     const li = document.createElement("li"), t = document.createElement("span");
-    t.textContent = text; li.appendChild(t); setCls(li, "failed", item.state === "failed");
+    t.textContent = text; li.appendChild(t); setCls(li, "failed", item.state === "failed" || item.state === "dropped");
     if (cancelable) {
       const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = word;
       b.setAttribute("aria-label", word.charAt(0) + word.slice(1).toLowerCase() + ": " + text);

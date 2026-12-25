@@ -39,7 +39,8 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8803
 KEY = helpers.PAGE_KEY
 START_SECONDS, STOP_SECONDS, ZIP_SECONDS = 8, 5, 6
 
-main = load_main(MODERATOR_EMAILS=helpers.MOD_EMAIL, OWNER_MINECRAFT_NAME="OwnerName",
+MOD2 = "mod2@example.com"
+main = load_main(MODERATOR_EMAILS=helpers.MOD_EMAIL + "," + MOD2, OWNER_MINECRAFT_NAME="OwnerName",
                  BACKUP_URL="http://backup.invalid", EXPORT_BUCKET="preview", PAGE_SA="preview@example.iam.gserviceaccount.com",
                  PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}")
 main.skin._default_fetch = dev_server.fake_fetch
@@ -93,6 +94,7 @@ def tick():
         fake.inst["status"] = "RUNNING"
     if st == "STOPPING" and now - S["since"] > STOP_SECONDS:
         fake.inst["status"] = "TERMINATED"
+        fake.inst["lastStopTimestamp"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
     if fake.inst["status"] != "RUNNING":
         fake.guest = None
         S["zip"] = None
@@ -132,7 +134,8 @@ main.ping_cached = lambda host, port: ({"online": S["online"], "max": 10, "versi
 main.call_backup = lambda action, timeout=30, **args: ({"ok": True, "backups": BACKUPS, "restore": None} if action == "list"
                                                        else {"ok": True, "skipped": False, "name": BACKUPS[0]["name"]})
 
-TOKENS = {"owner": lambda: id_token(), "moderator": lambda: id_token(email=helpers.MOD_EMAIL)}
+TOKENS = {"owner": lambda: id_token(), "moderator": lambda: id_token(email=helpers.MOD_EMAIL),
+          "moderator2": lambda: id_token(email=MOD2)}
 
 
 def switches():
@@ -144,12 +147,15 @@ def switches():
     body = [
         "<h1>Preview switches</h1>",
         f'<p><a href="/#k={KEY}"><b>Open the page</b></a> (in this tab or another; the switches apply at its next status check, within 10 seconds, or on reload)</p>',
-        row("I am:", "who", [(w, w, S["who"] == w) for w in ("friend", "moderator", "owner")]),
+        row("I am:", "who", [(w, t, S["who"] == w) for w, t in (("friend", "friend"), ("moderator", "moderator"),
+                                                                 ("moderator2", "a second moderator"), ("owner", "owner"))]),
         row("Server:", "server", [("off", "off", st == "TERMINATED"), ("on", "on (ready)", st == "RUNNING"), ("stopping", "stopping", st == "STOPPING")])
         + f"<p>now: {html.escape(st)}. START on the page takes about {START_SECONDS} s here.</p>",
         row("Players online:", "online", [(str(n), str(n), S["online"] == n) for n in (0, 2)]),
         row("Next new world's folder was copied in by hand:", "copied", [("0", "no", not S["copied"]), ("1", "yes (the server refuses it)", S["copied"])]),
         row("Budget stop:", "budget", [("0", "off", fake.inst["labels"].get("mc-budget-lock") != "true"), ("1", "on", fake.inst["labels"].get("mc-budget-lock") == "true")]),
+        '<p><a href="/__preview?cold=1">The page function restarts</a> (it forgets what it kept in memory; the settings stay). '
+        '<a href="/__preview?unseen=1">The VM ran and stopped with no page open</a> (server off; nobody saw what it did)</p>',
         '<p><a href="/__preview?reset=1">Reset everything</a> (settings back to three worlds, server off)</p>',
         "<p>Nothing here is real: no Google calls, no secrets, made-up names. Sign-in is replaced by the switch above.</p>",
     ]
@@ -161,11 +167,22 @@ def flip(q):
     if "reset" in q:
         S.update(who="owner", online=0, copied=False)
         reset()
-    if q.get("who", [""])[0] in ("friend", "moderator", "owner"):
+    if "cold" in q or "unseen" in q:
+        main._world_report[0] = None
+        main._dropped.clear()
+        main._guest_cache[:] = [0.0, None]
+    if "unseen" in q:
+        fake.inst["status"] = "TERMINATED"
+        fake.inst["lastStartTimestamp"] = datetime.fromtimestamp(time.time() + 1, timezone.utc).isoformat()
+        fake.inst["lastStopTimestamp"] = datetime.fromtimestamp(time.time() + 2, timezone.utc).isoformat()
+        S.update(was="TERMINATED", since=time.time())
+    if q.get("who", [""])[0] in ("friend", "moderator", "moderator2", "owner"):
         S["who"] = q["who"][0]
     if "server" in q:
         v = q["server"][0]
         if v == "off":
+            if fake.inst["status"] != "TERMINATED":
+                fake.inst["lastStopTimestamp"] = datetime.fromtimestamp(time.time(), timezone.utc).isoformat()
             fake.inst["status"] = "TERMINATED"
         elif v == "stopping":
             fake.inst["status"] = "STOPPING"

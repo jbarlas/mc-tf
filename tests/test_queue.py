@@ -20,12 +20,15 @@ class Queue(test_roles.Base):
     env = dict(test_roles.Base.env, BACKUP_URL="https://backup.example", EXPORT_BUCKET="bkt",
                PAGE_SA="page@p.iam.gserviceaccount.com")
 
-    def fresh(self, status="TERMINATED", labels=None, guest=None, config=None, restoring=False):
-        self.main = load_main(**self.env)
+    def load(self, **env):
+        self.main = load_main(**dict(self.env, **env))
         self.main.ping_cached = lambda host, port: None
         self.main.call_backup = lambda action, timeout=30, **args: {"ok": True, "backups": []}
         self.main.kick_backup = lambda: None
         self.main.sign_blob = lambda payload: b"\x01"
+
+    def fresh(self, status="TERMINATED", labels=None, guest=None, config=None, restoring=False):
+        self.load()
         self.api = FakeCompute(self.main, status=status, labels=labels, guest=guest)
         self.api.inst["metadata"]["items"].append({"key": "mc-config", "value": json.dumps(config or SECOND)})
         self.main._api = self.api
@@ -44,10 +47,38 @@ class Queue(test_roles.Base):
     def up(self, **guest):
         """The VM is up and its agent reports (from this boot)."""
         self.api.inst["status"] = "RUNNING"
+        self.api.inst["lastStartTimestamp"] = "2020-01-01T00:00:00+00:00"   # (the fake's clock: before any report)
         c = self.cfg()
         self.api.guest = dict({"at": int(time.time()), "rev": c["rev"], "world": c["world"], "phase": "idle",
                                "worlds": [], "others": []}, **guest)
         self.main._guest_cache[:] = [0.0, None]
+
+    def cold(self, **env):
+        """The page function starts afresh (as after every idle spell): the cloud is as it was,
+        nothing is remembered in memory."""
+        self.load(**env)
+        self.api.main = self.main
+        self.main._api = self.api
+
+    def off(self, ran=True):
+        """The VM is off. ran: it has run and stopped since now (else: it never started)."""
+        self.api.inst["status"] = "TERMINATED"
+        self.api.guest = None
+        if ran:
+            self.api.inst["lastStartTimestamp"] = "2999-01-01T00:00:00+00:00"
+            self.api.inst["lastStopTimestamp"] = "2999-01-01T01:00:00+00:00"
+        self.main._guest_cache[:] = [0.0, None]
+
+    def made(self, folder):
+        self.up(world=folder, worlds=[{"name": folder, "mb": 3, "played": 1, "made": True}])
+
+    def create(self, role="moderator", **more):
+        code, out = self.as_role(role, "POST", "/api/world/create", dict(NEW, **more))
+        self.assertEqual(code, 200, out)
+        return out["created"]
+
+    def me(self, role):
+        return self.as_role(role, "GET", "/api/status")[1]["me"]
 
     def queued(self, role="moderator"):
         return self.as_role(role, "GET", "/api/status")[1].get("queued")
@@ -58,31 +89,33 @@ class FolderNames(unittest.TestCase):
         self.main = load_main()
         self.at = 1798070400  # 2026-12-24
 
-    def name(self, title, taken=()):
-        return self.main.world_folder(title, self.at, set(taken))
+    def name(self, title, taken=(), rand=lambda n: "a3f9"):
+        return self.main.world_folder(title, self.at, set(taken), rand)
 
-    def test_the_date_and_the_name_in_plain_letters(self):
-        self.assertEqual(self.name("Spring Build"), "2026-12-24-spring-build")
-        self.assertEqual(self.name("  Caf\u00e9 -- du_Monde!! "), "2026-12-24-cafe-du-monde")
+    def test_the_date_the_name_in_plain_letters_and_a_random_tail(self):
+        self.assertEqual(self.name("Spring Build"), "2026-12-24-spring-build-a3f9")
+        self.assertEqual(self.name("  Caf\u00e9 -- du_Monde!! "), "2026-12-24-cafe-du-monde-a3f9")
         for title in ("\U0001f332\U0001f332", "\u4e16\u754c", "---"):
-            self.assertEqual(self.name(title), "2026-12-24-world", title)   # nothing usable in it
+            self.assertEqual(self.name(title), "2026-12-24-world-a3f9", title)   # nothing usable in it
+        self.assertRegex(self.main.world_folder("Spring Build", self.at, set()), r"^2026-12-24-spring-build-[0-9a-f]{4}$")
 
     def test_fits_in_32_and_is_always_a_valid_name(self):
         long = self.name("The Extremely Long Winded Name Of A World")
-        self.assertEqual(long, "2026-12-24-the-extremely-long-wi")
+        self.assertEqual(long, "2026-12-24-the-extremely-lo-a3f9")
         self.assertEqual(len(long), 32)
-        for title in ("a", "A-", "x" * 64, "The Extremely Long Winded-", "mods", "CON"):
+        for title in ("a", "A-", "x" * 64, "The Extremely Lo-ng", "mods", "CON", "../../etc", "a\x00b"):
             n = self.name(title)
             self.assertTrue(self.main.valid_world_name(n), n)
-            self.assertFalse(n.endswith("-"), n)
+            self.assertNotIn("--", n)
 
-    def test_a_taken_name_gets_a_number_and_never_the_same_folder(self):
-        first = "2026-12-24-spring-build"
-        self.assertEqual(self.name("Spring Build", [first]), first + "-2")
-        self.assertEqual(self.name("Spring Build", [first, first + "-2"]), first + "-3")
-        long = "2026-12-24-the-extremely-long-wi"
-        self.assertEqual(self.name("The Extremely Long Winded Name", [long]), "2026-12-24-the-extremely-long-2")
-        self.assertIsNone(self.name("x", ["2026-12-24-x"] + [f"2026-12-24-x-{n}" for n in range(2, 100)]))
+    def test_the_same_name_on_the_same_day_is_never_the_same_folder(self):
+        # (the page can't see the disk with the server off: an earlier world's folder may still be there)
+        got = {self.main.world_folder("Spring Build", self.at, set()) for _ in range(40)}
+        self.assertGreater(len(got), 30)
+        tails = iter(["a3f9", "a3f9", "b111"])
+        self.assertEqual(self.name("Spring Build", ["2026-12-24-spring-build-a3f9"], lambda n: next(tails)),
+                         "2026-12-24-spring-build-b111")
+        self.assertIsNone(self.name("x", ["2026-12-24-x-a3f9"]))   # gives up rather than reuse
 
 
 class CreateWhileOff(Queue):
@@ -91,13 +124,14 @@ class CreateWhileOff(Queue):
         code, out = self.as_role("moderator", "POST", "/api/world/create", NEW)
         self.assertEqual(code, 200, out)
         folder = out["created"]
-        self.assertEqual(folder, DAY + "-spring-build")
+        self.assertRegex(folder, "^" + DAY + r"-spring-build-[0-9a-f]{4}$")
         cfg = self.cfg()
         self.assertEqual(cfg["world"], folder)
-        self.assertEqual({k: cfg["worlds"][folder][k] for k in ("title", "new", "prev")},
-                         {"title": "Spring Build", "new": True, "prev": "world"})
+        self.assertEqual({k: cfg["worlds"][folder][k] for k in ("title", "new", "prev", "by")},
+                         {"title": "Spring Build", "new": True, "prev": "world", "by": self.me("moderator")})
         self.assertEqual(self.did("/start"), 1)
-        self.assertEqual(out["queued"]["create"], {"name": folder, "title": "Spring Build", "state": "waiting"})
+        self.assertEqual(out["queued"]["create"], {"name": folder, "title": "Spring Build", "state": "waiting", "cancel": True})
+        self.assertNotIn(self.me("moderator"), json.dumps(out["queued"]))   # who asked is not sent
         self.assertEqual(out["world_title"], "Spring Build")
 
     def test_a_name_is_needed_and_a_folder_is_never_asked_for(self):
@@ -196,16 +230,6 @@ class CreateWhileOff(Queue):
         self.assertEqual((code, out["error"]), (409, "That world isn't waiting to be made any more."))
         self.assertIn(folder, self.cfg()["worlds"])
 
-    def test_the_folder_avoids_everything_known_to_be_on_the_disk(self):
-        first = DAY + "-spring-build"
-        taken_cfg = dict(SECOND, delete=[first])
-        self.fresh(config=taken_cfg)                                    # still being deleted
-        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create", NEW)[1]["created"], first + "-2")
-        self.fresh()                                                    # in the VM's last report, kept while it is off
-        self.main._world_report[0] = {"at": 5, "worlds": [{"name": first, "mb": 1, "played": 1, "made": False}],
-                                      "disk": None, "others": [first + "-2"]}
-        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create", NEW)[1]["created"], first + "-3")
-
     def test_a_folder_name_from_another_client_keeps_the_old_rule(self):
         self.fresh()   # server off: a moderator can't name a folder (it might be one copied in by hand)
         code, out = self.as_role("moderator", "POST", "/api/world/create", {"name": "copied-in", **WORLD})
@@ -218,8 +242,216 @@ class CreateWhileOff(Queue):
         self.assertNotIn("create", out["queued"])
 
 
+class ColdStart(Queue):
+    """Review of #51: "was it made?" must not live in memory. After a restart of the function
+    with the VM off, a world made long ago must not look queued, cancellable or never-made."""
+
+    def test_made_is_written_to_the_settings_when_the_vm_reports_it(self):
+        self.fresh()
+        folder = self.create()
+        self.assertTrue(self.cfg()["worlds"][folder]["new"])
+        self.made(folder)
+        rev = self.cfg()["rev"]
+        self.assertEqual(self.queued(), {})                    # a status check settles it
+        w = self.cfg()["worlds"][folder]
+        self.assertEqual([k for k in ("new", "prev", "by") if k in w], [])
+        self.assertEqual((w["title"], self.cfg()["world"], self.cfg()["rev"]), ("Spring Build", folder, rev + 1))
+        self.queued()
+        self.assertEqual(self.cfg()["rev"], rev + 1)           # once: later checks write nothing
+
+    def test_after_a_cold_start_a_made_world_is_an_ordinary_world(self):
+        self.fresh()
+        folder = self.create()
+        self.made(folder)
+        self.queued()
+        self.off()
+        self.cold()
+        self.assertEqual(self.queued(), {})
+        code, out = self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})
+        self.assertEqual((code, out["error"]), (409, "That world isn't waiting to be made any more."))
+        self.assertIn(folder, self.cfg()["worlds"])
+        # deleting it deletes its files, like any world
+        self.assertEqual(self.as_role("owner", "POST", "/api/world/switch", {"name": "world"})[0], 200)
+        self.off()
+        self.cold()
+        code, out = self.as_role("owner", "POST", "/api/world/delete", {"name": folder, "confirm": "Spring Build"})
+        self.assertEqual((code, self.cfg()["delete"]), (200, [folder]), out)
+        self.assertNotIn("never started", out["message"])
+
+    def test_made_but_nobody_saw_it_is_unknown_and_nothing_destructive_guesses(self):
+        self.fresh()
+        folder = self.create()
+        self.off()            # it ran, made the world and stopped while no page was open
+        self.cold()
+        self.assertEqual(self.queued(), {})                    # not claimed as waiting
+        for role in ("moderator", "owner"):
+            code, out = self.as_role(role, "POST", "/api/world/create/cancel", {"name": folder})
+            self.assertEqual(code, 409, role)
+        self.assertEqual(self.cfg()["world"], folder)
+        self.assertEqual(self.as_role("owner", "POST", "/api/world/switch", {"name": "world"})[0], 200)
+        self.off()
+        self.cold()
+        code, out = self.as_role("owner", "POST", "/api/world/delete", {"name": folder, "confirm": "Spring Build"})
+        self.assertEqual(code, 409, out)
+        self.assertIn("Start the server first", out["error"])
+        self.assertEqual((folder in self.cfg()["worlds"], self.cfg()["delete"]), (True, []))
+        # the next time it is up, its report settles it
+        self.made(folder)
+        self.queued()
+        self.assertNotIn("new", self.cfg()["worlds"][folder])
+
+    def test_a_restore_or_a_stopping_server_does_not_make_it_look_unmade(self):
+        self.fresh()
+        folder = self.create()
+        self.made(folder)       # seen by nobody; the kept report is dropped, as a restore does
+        self.main._world_report[0] = None
+        self.api.inst["status"] = "STOPPING"
+        self.api.guest = None
+        self.main._guest_cache[:] = [0.0, None]
+        self.assertEqual(self.queued(), {})
+        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})[0], 409)
+
+    def test_never_started_or_on_its_first_start_is_still_queued_after_a_cold_start(self):
+        self.fresh()
+        folder = self.create()
+        self.cold()                                             # starting: no report yet
+        self.assertEqual(self.queued()["create"]["state"], "waiting")
+        self.off(ran=False)                                     # the start never happened
+        self.cold()
+        self.assertEqual(self.queued()["create"]["state"], "waiting")
+        code, out = self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})
+        self.assertEqual(code, 200, out)
+        self.assertNotIn(folder, self.cfg()["worlds"])
+
+    def test_a_recreated_name_never_lands_on_the_earlier_folder(self):
+        self.fresh()
+        first = self.create()
+        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": first})[0], 200)
+        self.cold()             # nothing remembered, the disk not visible
+        second = self.create()
+        self.assertNotEqual(first, second)
+
+    def test_a_folder_that_is_not_the_pages_is_left_alone_on_delete(self):
+        self.fresh()
+        folder = self.create()
+        self.assertEqual(self.as_role("owner", "POST", "/api/world/switch", {"name": "world"})[0], 200)
+        self.up(world="world", worlds=[{"name": folder, "mb": 900, "played": 5}])   # somebody's world, not made by the agent
+        code, out = self.as_role("owner", "POST", "/api/world/delete", {"name": folder, "confirm": "Spring Build"})
+        self.assertEqual(code, 200, out)
+        self.assertIn("wasn't made by this page, so it was left alone", out["message"])
+        self.assertEqual((folder in self.cfg()["worlds"], self.cfg()["delete"]), (False, []))
+
+
+class Authors(Queue):
+    """A queued request belongs to whoever asked: they or the owner cancel it, and it is dropped
+    if they lose their role before the VM gets it."""
+    MOD2 = "mod2@example.org"
+    env = dict(Queue.env, MODERATOR_EMAILS=MOD_EMAIL + "," + MOD2)
+
+    def mod2(self, method, path, body=None):
+        return self.call(method, path, KEY, self.MOD2, body)
+
+    def test_only_the_author_or_the_owner_cancels_a_world(self):
+        self.fresh()
+        folder = self.create()
+        st = self.mod2("GET", "/api/status")[1]
+        self.assertEqual(st["queued"]["create"]["cancel"], False)     # seen, without a CANCEL
+        code, out = self.mod2("POST", "/api/world/create/cancel", {"name": folder})
+        self.assertEqual((code, out["error"]), (403, "Only whoever asked for that world, or the owner, can cancel it."))
+        self.assertIn(folder, self.cfg()["worlds"])
+        self.assertEqual(self.queued("owner")["create"]["cancel"], True)
+        self.assertEqual(self.as_role("owner", "POST", "/api/world/create/cancel", {"name": folder})[0], 200)
+        folder = self.create()
+        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})[0], 200)
+        folder = self.create("owner")
+        self.assertEqual(self.as_role("moderator", "POST", "/api/world/create/cancel", {"name": folder})[0], 403)
+
+    def test_only_the_author_or_the_owner_cancels_a_download(self):
+        self.fresh()
+        eid = self.as_role("moderator", "POST", "/api/backups/export", {})[1]["export"]["id"]
+        self.assertEqual(self.mod2("GET", "/api/status")[1]["queued"]["export"]["cancel"], False)
+        self.assertEqual(self.mod2("POST", "/api/backups/export/cancel", {"id": eid})[0], 403)
+        self.assertIn('"url"', self.items()["mc-export"])
+        self.assertEqual(self.as_role("owner", "POST", "/api/backups/export/cancel", {"id": eid})[0], 200)
+
+    def test_removing_a_moderator_drops_what_they_queued(self):
+        self.fresh()
+        added = "added@example.org"
+        self.assertEqual(self.as_role("owner", "POST", "/api/roles", {"action": "add", "email": added})[0], 200)
+        code, out = self.call("POST", "/api/world/create", KEY, added, NEW)
+        self.assertEqual(code, 200, out)
+        folder = out["created"]
+        self.api.inst["status"] = "TERMINATED"        # (so a download can be queued behind it)
+        self.assertEqual(self.call("POST", "/api/backups/export", KEY, added, {})[0], 200)
+        code, out = self.as_role("owner", "POST", "/api/roles", {"action": "remove", "email": added})
+        self.assertEqual(code, 200, out)
+        cfg = self.cfg()
+        self.assertEqual((cfg["world"], folder in cfg["worlds"]), ("world", False))
+        self.assertNotIn('"url"', self.items()["mc-export"])
+        self.assertEqual(out["queued"], {"dropped": [
+            {"kind": "create", "title": "Spring Build", "why": "its author is no longer a moderator"},
+            {"kind": "export", "title": "Spring Build", "why": "its author is no longer a moderator"}]})
+        self.assertNotIn("dropped", json.dumps(self.as_role("friend", "GET", "/api/status")[1]))
+
+    def test_a_moderator_taken_out_of_tfvars_is_caught_at_the_next_status_check(self):
+        self.fresh()
+        folder = self.create()
+        self.cold(MODERATOR_EMAILS=self.MOD2)          # applied without the author
+        st = self.as_role("owner", "GET", "/api/status")[1]
+        self.assertEqual(st["queued"], {"dropped": [{"kind": "create", "title": "Spring Build",
+                                                     "why": "its author is no longer a moderator"}]})
+        self.assertEqual((self.cfg()["world"], folder in self.cfg()["worlds"]), ("world", False))
+
+    def test_not_dropped_once_the_vm_has_it_and_never_for_someone_still_on_the_list(self):
+        self.fresh()
+        folder = self.create()
+        self.queued("owner")
+        self.assertIn(folder, self.cfg()["worlds"])     # the author is still a moderator
+        self.up(world=folder, phase="starting")         # the VM is making it
+        self.cold(MODERATOR_EMAILS=self.MOD2)
+        self.assertNotIn("dropped", self.queued("owner"))
+        self.assertIn(folder, self.cfg()["worlds"])
+
+    def test_the_agent_ignores_who_asked(self):
+        from helpers import load_agent
+        self.fresh()
+        self.as_role("moderator", "POST", "/api/backups/export", {})
+        got = load_agent().parse_export(self.items()["mc-export"])
+        self.assertEqual(sorted(got), ["id", "max_bytes", "url", "world"])
+
+    def test_cancel_says_so_when_the_vm_took_the_download_in_the_meantime(self):
+        self.fresh()
+        eid = self.as_role("owner", "POST", "/api/backups/export", {})[1]["export"]["id"]
+        self.up()
+        strip = self.main._strip_export
+
+        def racing(inst, q):
+            strip(inst, q)
+            self.up(export={"id": eid, "state": "zipping"})
+        self.main._strip_export = racing
+        code, out = self.as_role("owner", "POST", "/api/backups/export/cancel", {"id": eid})
+        self.assertEqual((code, out["error"]), (409, "Too late: the server had already started on that download."))
+
+
 class Names(Queue):
     """A world is known by its display name, so each world has its own."""
+
+    def test_lookalikes_count_as_the_same_name(self):
+        k = load_main().title_key
+        same = [("Spring Build", "\uff33\uff50\uff52\uff49\uff4e\uff47 Build"),   # fullwidth letters
+                ("fire", "\ufb01re"), ("Stra\u00dfe", "STRASSE"), (" A  b ", "a\u00a0B"), ("Caf\u00e9", "Cafe\u0301"),
+                ("x\u00b2", "X2")]
+        for a, b in same:
+            self.assertEqual(k(a), k(b), (a, b))
+        self.assertNotEqual(k("Spring"), k("Sprang"))
+        self.fresh()
+        code, out = self.as_role("owner", "POST", "/api/world/create", dict(WORLD, title="\uff37\uff4f\uff52\uff4c\uff44"))
+        self.assertEqual((code, out["error"]), (409, self.main.TITLE_TAKEN))
+        # ... and typing the plain letters confirms a delete of a world named in the other form
+        cfg = json.loads(json.dumps(SECOND))
+        cfg["worlds"]["second"]["title"] = "\uff29ce Run"
+        self.fresh(config=cfg)
+        self.assertEqual(self.as_role("owner", "POST", "/api/world/delete", {"name": "second", "confirm": "ice run"})[0], 200)
 
     def test_create_refuses_a_name_that_is_taken(self):
         for title in ("World", " world ", "SECOND", "second"):
@@ -265,6 +497,10 @@ class Names(Queue):
         self.fresh()
         folder = self.as_role("moderator", "POST", "/api/world/create", NEW)[1]["created"]
         self.assertEqual(self.as_role("owner", "POST", "/api/world/switch", {"name": "world"})[0], 200)
+        # while the server is starting, nobody knows yet: nothing is deleted or dropped on a guess
+        code, out = self.as_role("owner", "POST", "/api/world/delete", {"name": folder, "confirm": "Spring Build"})
+        self.assertEqual(code, 409, out)
+        self.up(world="world")                           # up: it reports no such world
         code, out = self.as_role("owner", "POST", "/api/world/delete", {"name": folder, "confirm": "Spring Build"})
         self.assertEqual(code, 200, out)
         self.assertIn("never started", out["message"])
@@ -292,7 +528,8 @@ class DownloadWhileOff(Queue):
         req = json.loads(self.items()["mc-export"])
         self.assertEqual((req["id"], req["world"]), (out["export"]["id"], "world"))
         self.assertTrue(req["url"].startswith("https://storage.googleapis.com/"))
-        self.assertEqual(self.queued("owner")["export"], {"id": req["id"], "title": "World", "state": "waiting"})
+        self.assertEqual(self.queued("owner")["export"], {"id": req["id"], "title": "World", "state": "waiting", "cancel": True})
+        self.assertEqual(req["by"], self.me("owner"))
         self.assertNotIn("queued", self.as_role("friend", "GET", "/api/status")[1])
 
     def test_one_at_a_time_and_gone_once_the_vm_has_it(self):

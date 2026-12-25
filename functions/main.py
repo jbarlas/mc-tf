@@ -300,12 +300,23 @@ def clean_world(w):
         # "prev": the world that was current before, to go back to if the creation is cancelled.
         if valid_world_name(w.get("prev")):
             out["prev"] = w["prev"]
+        # "by": who asked for it (account_id: an opaque id, not an address). Only they or the
+        # owner may cancel it, and it is dropped if they lose their role before the VM makes it.
+        if isinstance(w.get("by"), str) and ACCOUNT_ID_RE.fullmatch(w["by"]):
+            out["by"] = w["by"]
+    # All three are taken off again once the VM reports the folder as one it made (settle_queue).
     return out
 
 
+ACCOUNT_ID_RE = re.compile(r"[0-9a-f]{16}")
+
+
 def title_key(title):
-    """Display names are compared like this: trimmed, inner spaces as one, case ignored."""
-    return " ".join(str(title).split()).casefold()
+    """Display names are compared like this: compatibility forms folded together (NFKC: fullwidth
+    letters, ligatures...), case ignored, trimmed, inner spaces as one. Two names that differ only
+    in those ways would look the same in the list."""
+    fold = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", str(title)).casefold())
+    return " ".join(fold.split())
 
 
 def title_taken(cfg, title, but=None):
@@ -314,18 +325,29 @@ def title_taken(cfg, title, but=None):
     return any(title_key(world_title(cfg, n)) == key for n in cfg["worlds"] if n != but)
 
 
+def typed_title(typed, title):
+    """Did the person type this world's name (to confirm a delete or a restore)? Compared like
+    names are (title_key); anything with a control character in it (a line break...) is not it."""
+    return (isinstance(typed, str) and not any(unicodedata.category(c)[0] == "C" for c in typed)
+            and title_key(typed) == title_key(title))
+
+
 TITLE_TAKEN = "Another world is already called that. Pick a different name."
 
 
-def world_folder(title, now, taken):
-    """The folder for a new world called `title`: the date and the name in plain letters, e.g.
-    2026-12-24-spring-build ("-2", "-3"... if that is taken). Nobody types or sees it on the page.
-    None if no free name is found."""
+def world_folder(title, now, taken, rand=None):
+    """The folder for a new world called `title`: the date, the name in plain letters and a few
+    random characters, e.g. 2026-12-24-spring-build-a3f9. Nobody types or sees it on the page.
+
+    The random part is what makes it a folder nobody else has: with the server off the page
+    can't see the disk, and the same name on the same day must not land on a folder an earlier
+    world left behind. None if no free name is found."""
     plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
-    stem = time.strftime("%Y-%m-%d", time.gmtime(now)) + "-" + (re.sub(r"[^a-z0-9]+", "-", plain).strip("-") or "world")
-    for n in range(1, 100):
-        tail = "" if n == 1 else f"-{n}"
-        name = stem[:32 - len(tail)].rstrip("-") + tail
+    slug = re.sub(r"[^a-z0-9]+", "-", plain).strip("-") or "world"
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    for _ in range(20):
+        tail = (rand or secrets.token_hex)(2)
+        name = f"{day}-{slug[:32 - len(day) - len(tail) - 2].strip('-') or 'world'}-{tail}"
         if valid_world_name(name) and name not in taken:
             return name
     return None
@@ -1474,7 +1496,13 @@ def roles_change(role, body):
         remember_roles(parse_roles(json.dumps(new)))
         print(f"roles: the owner {'added' if action == 'add' else 'removed'} a moderator")  # Cloud Logging; no address
         done = f"{email} is now a moderator." if action == "add" else f"{email} is no longer a moderator."
-        return 200, {"message": done, **describe(get_instance(), role)}
+        inst = get_instance()
+        if action == "remove":
+            try:   # what they had queued is dropped with the role (see settle_queue)
+                inst = _settle_locked(inst)
+            except Exception as exc:  # noqa: BLE001 -- the removal itself is done
+                log_event("error", f"queue check: {exc}")
+        return 200, {"message": done, **describe(inst, role)}
 
 
 # ---- What each role may do -------------------------------------------------------
@@ -1491,6 +1519,7 @@ PERMS = {
     "world.adopt": _OWNER,          # switch to a folder found on disk that isn't in the settings yet
     "world.create": _STAFF,         # needs nothing owner-only: the form posts its own seed and settings
     "world.delete": _OWNER,
+    "queue.cancel.any": _OWNER,     # cancel a queued new world or download someone else asked for
     "world.rename": _STAFF,         # change a world's display name (its folder never changes)
     "worlds.detail": _OWNER,        # seeds, sizes, disk use
     "players": _STAFF,              # see the allowlist; add players, remove ordinary players
@@ -1529,6 +1558,27 @@ def denied(role, perm, what):
         return None
     who = "the owner" if PERMS[perm] == _OWNER else "the owner or a moderator"
     return 403, {"error": f"Only {who} can {what}."}
+
+
+def account_id(key):
+    """An opaque name for a signed-in account (`key`: its email_key): says nothing about the
+    address and can't be turned back into it without the page key. The page keeps drafts under
+    it, and a queued request records who asked with it."""
+    return hmac.new(START_TOKEN.encode(), b"draft:" + key.lower().encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def staff_ids():
+    """The account_id of everyone who is an owner or a moderator right now."""
+    return {account_id(k) for k in OWNER_KEYS | SEED_KEYS | page_moderator_keys()}
+
+
+def caller_id():
+    return account_id(caller_account()) if caller_account() else None
+
+
+def may_cancel(role, by):
+    """A queued request is taken back by whoever asked for it, or by the owner."""
+    return may(role, "queue.cancel.any") or (by is not None and by == caller_id())
 
 
 def permissions(role):
@@ -1859,15 +1909,21 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         out["export"] = gs["export"] if fresh else None  # progress of a world .zip
     # What was asked for while the server was off and runs when it is up (one of each kind).
     queued = {}
+    # "cancel": may this caller take it back (whoever asked, or the owner). Who asked is not sent.
     if may(role, "world.create"):
         q = world_queued(inst, cfg, gs)
         if q:
-            queued["create"] = q
+            queued["create"] = {"name": q["name"], "title": q["title"], "state": q["state"], "cancel": may_cancel(role, q["by"])}
     if may(role, "backup.export"):
         q = export_queued(inst, gs)
         if q:
-            queued["export"] = {"id": q["id"], "title": world_title(cfg, q["world"]), "state": q["state"]}
+            queued["export"] = {"id": q["id"], "title": world_title(cfg, q["world"]), "state": q["state"],
+                                "cancel": may_cancel(role, q["by"])}
     if may(role, "world.create") or may(role, "backup.export"):
+        dropped = [{"kind": d["kind"], "title": d["title"], "why": DROPPED_WHY} for d in _dropped
+                   if time.time() - d["at"] < DROPPED_SHOWN_SECONDS]
+        if dropped:
+            queued["dropped"] = dropped
         out["queued"] = queued
     if may(role, "dns.error"):
         out["dns_error"] = DNS_ERRORS[dns_error] if fixed and dns_error else None
@@ -2169,7 +2225,7 @@ def world_create(role, body):
             name = world_folder(w["title"], time.time(), taken)
             if not name:
                 return _bad("Couldn't make a folder for that name. Try a different name.", 409)
-            w = dict(w, new=True, prev=cfg["world"])
+            w = dict(w, new=True, prev=cfg["world"], **({"by": caller_id()} if caller_id() else {}))
         if name in _known_worlds(cfg, gs) or name in cfg["delete"]:
             return _bad("A world with that name already exists (or is still being deleted).", 409)
         if gs and name in gs["others"]:
@@ -2180,33 +2236,70 @@ def world_create(role, body):
         return code, (dict(out, created=name) if code == 200 else out)
 
 
-def world_queued(inst, cfg, gs):
-    """The creation that hasn't happened on the VM yet, or None: {"name", "title", "state"}.
+def new_world_state(inst, cfg, gs, name):
+    """What is KNOWN about the folder of a world made on the page (one still marked "new").
 
-    "waiting": the VM isn't up (or hasn't reported since it started); "running": it is up and
-    hasn't made the world yet; "failed": it refused (a folder it didn't make has that name)
-    and runs another world. Gone once the VM reports the folder as its own."""
-    w = cfg["worlds"].get(cfg["world"]) or {}
+    "made"     the VM reports the folder as one its agent made
+    "foreign"  the VM reports a world in that folder that its agent did not make
+    "unmade"   there is certainly no such world yet: the VM is up and reports none, or it has
+               not run since the world was asked for
+    "starting" the VM is on its first run since the world was asked for and hasn't reported yet
+    "unknown"  the VM has run and stopped since, and nothing here saw what it did
+
+    Only what survives a restart of this function is used: the VM's own report from this boot,
+    and the instance's start/stop times against the world's "created". The report kept in
+    memory from before the VM stopped is NOT: it is empty after every cold start, and "nothing
+    seen" must never read as "not made" (a made world would look cancellable). The "new" mark
+    itself is the durable record: settle_queue takes it off once the folder is reported made."""
+    if guest_fresh(inst, gs):
+        for x in gs["worlds"]:
+            if x["name"] == name:
+                return "made" if x["made"] else "foreign"
+        return "unmade"
+    status, asked = inst.get("status"), cfg["worlds"][name]["created"]
+    if _parse_ts(inst.get("lastStopTimestamp")) >= asked or status in BUSY_STATES:
+        return "unknown"
+    if status == "TERMINATED":
+        return "unmade" if _parse_ts(inst.get("lastStartTimestamp")) < asked else "unknown"
+    return "starting"
+
+
+def world_queued(inst, cfg, gs):
+    """The creation that hasn't happened on the VM yet, or None: {"name", "title", "state", "by"}.
+
+    "waiting": the VM isn't up yet; "running": it is up and hasn't made the world yet; "failed":
+    it refused (a folder it didn't make has that name) and runs another world. None once the
+    folder is made, and also when it isn't known (new_world_state): then nothing is claimed
+    and nothing can be cancelled."""
+    name = cfg["world"]
+    w = cfg["worlds"].get(name) or {}
     if not w.get("new"):
         return None
-    fresh = guest_fresh(inst, gs)
-    if fresh and any(x["name"] == cfg["world"] and x["made"] for x in gs["worlds"]):
+    known = new_world_state(inst, cfg, gs, name)
+    if known in ("made", "unknown"):
         return None
-    if not fresh:
-        # Made on an earlier run? The last report says so (it is gone when the function restarts;
-        # then this shows "waiting" until the VM is up again, which is harmless).
-        rep = last_world_report()
-        if rep and any(x["name"] == cfg["world"] and x.get("made") for x in rep["worlds"]):
-            return None
-    failed = fresh and gs["error"] == "world_refused" and (gs["rev"] or 0) >= cfg["rev"]
-    return {"name": cfg["world"], "title": world_title(cfg, cfg["world"]),
-            "state": "failed" if failed else "running" if fresh else "waiting"}
+    if guest_fresh(inst, gs):
+        failed = gs["error"] == "world_refused" and (gs["rev"] or 0) >= cfg["rev"] and gs["world"] != name
+        state = "failed" if failed else "running"
+    else:
+        state = "waiting"
+    return {"name": name, "title": world_title(cfg, name), "state": state, "by": w.get("by")}
+
+
+def _unqueue_world(cfg, name, gs):
+    """cfg without the queued world `name`, the world that was current before current again.
+    None if there is no other world to go back to."""
+    worlds = {k: v for k, v in cfg["worlds"].items() if k != name}
+    prev = cfg["worlds"][name].get("prev")
+    back = prev if prev in worlds else (gs["world"] if gs and gs["world"] in worlds else None) or (sorted(worlds)[0] if worlds else None)
+    return dict(cfg, world=back, worlds=worlds) if back else None
 
 
 def world_create_cancel(role, body):
     """Take back a creation the VM hasn't carried out: the world leaves the settings and the
-    world that was current before is current again. Nothing is stopped: if the server was
-    started for it, it comes up with the earlier world (and turns itself off when nobody joins)."""
+    world that was current before is current again. Only whoever asked for it, or the owner.
+    Nothing is stopped: if the server was started for it, it comes up with the earlier world
+    (and turns itself off when nobody joins)."""
     no = denied(role, "world.create", "create worlds")
     if no:
         return no
@@ -2220,16 +2313,80 @@ def world_create_cancel(role, body):
         q = world_queued(inst, cfg, gs)
         if not q or q["name"] != name:
             return _bad("That world isn't waiting to be made any more.", 409)
+        if not may_cancel(role, q["by"]):
+            return _bad("Only whoever asked for that world, or the owner, can cancel it.", 403)
         if q["state"] == "running" and (gs["world"] == name or gs["phase"] != "idle"):
             return _bad("The server is already making that world. Delete it afterwards if you don't want it.", 409)
-        worlds = {k: v for k, v in cfg["worlds"].items() if k != name}
-        prev = cfg["worlds"][name].get("prev")
-        back = prev if prev in worlds else (gs["world"] if gs and gs["world"] in worlds else None) or (sorted(worlds)[0] if worlds else None)
+        back = _unqueue_world(cfg, name, gs)
         if not back:
             return _bad("There's no other world to go back to.", 409)
-        cfg = save_config(inst, dict(cfg, world=back, worlds=worlds))
+        cfg = save_config(inst, back)
         said = "Removed" if q["state"] == "failed" else "Cancelled"
         return 200, {"message": f"{said}. {q['title']} won't be made.", **describe(get_instance(), role, gs=gs, cfg=cfg)}
+
+
+# Requests dropped because whoever asked lost their role first: told to the owner and moderators
+# for a while (kept in memory only; the event log has it too).
+DROPPED_SHOWN_SECONDS = 1800
+DROPPED_WHY = "its author is no longer a moderator"
+_dropped = []
+
+
+def _note_dropped(kind, title):
+    _dropped[:] = [d for d in _dropped if time.time() - d["at"] < DROPPED_SHOWN_SECONDS][-9:]
+    _dropped.append({"kind": kind, "title": title, "at": int(time.time())})
+    log_event("warn", f"queued {'new world' if kind == 'create' else 'download'} dropped: {DROPPED_WHY}")
+
+
+def settle_queue(inst):
+    """Keep the queue honest; called with every status check and after a moderator is removed.
+
+    1. A world the VM reports as made stops being "new": the mark (with "prev" and "by") comes
+       off in the settings, so "made" is remembered wherever this function restarts.
+    2. A request whose author is no longer an owner or a moderator is dropped before the VM
+       gets to it: a queued world leaves the settings, a queued download loses its upload link.
+    Returns the instance to describe (read again if something was written). Never raises: a
+    status check must answer."""
+    try:
+        cfg, _ = load_config(inst)
+        queued_zip = parse_export(metadata_items(inst).get(EXPORT_KEY))
+        if not any(w.get("new") for w in cfg["worlds"].values()) and not (queued_zip and queued_zip["by"]):
+            return inst
+        with _action_lock:
+            inst = get_instance()
+            return _settle_locked(inst)
+    except Exception as exc:  # noqa: BLE001
+        log_event("error", f"queue check: {exc}")
+        return inst
+
+
+def _settle_locked(inst):
+    cfg, _ = load_config(inst)
+    gs = guest_state() if inst.get("status") == "RUNNING" else None
+    staff, changed, before = None, False, cfg   # before: for the name of a world that is dropped here
+    worlds = dict(cfg["worlds"])
+    for name, w in cfg["worlds"].items():
+        if w.get("new") and new_world_state(inst, cfg, gs, name) == "made":
+            worlds[name] = {k: v for k, v in w.items() if k not in ("new", "prev", "by")}
+            changed = True
+    cfg = dict(cfg, worlds=worlds)
+    q = world_queued(inst, cfg, gs)
+    if q and q["by"] and q["state"] != "failed" and not (q["state"] == "running" and (gs["world"] == q["name"] or gs["phase"] != "idle")):
+        staff = staff_ids()
+        if q["by"] not in staff:
+            back = _unqueue_world(cfg, q["name"], gs)
+            if back:
+                cfg, changed = back, True
+                _note_dropped("create", q["title"])
+    if changed:
+        save_config(inst, cfg)
+        inst = get_instance()
+    z = export_queued(inst, gs)
+    if z and z["by"] and z["by"] not in (staff if staff is not None else staff_ids()):
+        _strip_export(inst, z)
+        _note_dropped("export", world_title(before, z["world"]))
+        inst = get_instance()
+    return inst
 
 
 TITLE_RULES = ("Display names are 1-32 characters: letters, digits, spaces, punctuation and emoji "
@@ -2279,21 +2436,27 @@ def world_delete(role, body):
         if name not in _known_worlds(cfg, gs):
             return _bad("There's no world with that name.", 404)
         # The name people know a world by is its display name: that is what is typed to confirm.
-        if confirm.casefold() != world_title(cfg, name).casefold():
+        if not typed_title(confirm, world_title(cfg, name)):
             return _bad("Type the world's name exactly to confirm.")
         if name == cfg["world"]:
             return _bad("That's the current world. Switch to another one first.", 409)
         cfg = _prune_deletes(cfg, gs)
-        # A world made on the page that the VM never made a folder for (it was never started,
-        # or the VM refused a folder that was already there): only its settings go. Nothing on
-        # the disk is deleted under its name, so a folder the page didn't make is never removed.
+        # A world made on the page whose folder the VM hasn't reported as its own (still "new").
+        # Its files are only ever deleted on positive knowledge; "not seen" is not "not there".
         if cfg["worlds"].get(name, {}).get("new"):
-            rep = gs or last_world_report() or {}
-            if not any(x["name"] == name and x.get("made") for x in rep.get("worlds") or []):
+            known = new_world_state(inst, cfg, gs, name)
+            if known in ("unknown", "starting"):
+                # It may or may not be on the disk, as the page's own or as somebody's folder.
+                return _bad("Start the server first (and wait until it's ready): it checks what is on its disk "
+                            "under that world before anything is deleted.", 409)
+            if known in ("unmade", "foreign"):
+                # Never made, or the folder there isn't the page's: only the settings go, and
+                # nothing on the disk is deleted under that name.
                 title = world_title(cfg, name)
                 cfg = save_config(inst, dict(cfg, worlds={k: v for k, v in cfg["worlds"].items() if k != name}))
-                return 200, {"message": f"Removed {title}. It was never started, so there were no files to delete.",
-                             **describe(get_instance(), role, gs=gs, cfg=cfg)}
+                why = ("It was never started, so there were no files to delete." if known == "unmade" else
+                       "The folder the server has under it wasn't made by this page, so it was left alone.")
+                return 200, {"message": f"Removed {title}. {why}", **describe(get_instance(), role, gs=gs, cfg=cfg)}
         if len(cfg["delete"]) >= MAX_DELETE:
             return _bad("Too many deletions are still pending. Start the server so they finish, then try again.", 409)
         try:
@@ -2559,7 +2722,7 @@ def backup_restore(role, body):
     with _action_lock:
         inst = get_instance()
         cfg, _ = load_config(inst)
-        if not isinstance(body.get("confirm"), str) or body["confirm"].casefold() != world_title(cfg, cfg["world"]).casefold():
+        if not typed_title(body.get("confirm"), world_title(cfg, cfg["world"])):
             return _bad("Type the current world's name exactly to confirm.")
         try:
             if cfg["delete"]:
@@ -2601,7 +2764,8 @@ def parse_export(raw):
             and isinstance(e.get("object"), str) and backups.OBJECT_RE.fullmatch(e["object"])
             and valid_world_name(e.get("world")) and _int(e.get("at")) is not None):
         return None
-    return {"id": e["id"], "object": e["object"], "world": e["world"], "at": e["at"]}
+    by = e.get("by") if isinstance(e.get("by"), str) and ACCOUNT_ID_RE.fullmatch(e["by"]) else None
+    return {"id": e["id"], "object": e["object"], "world": e["world"], "at": e["at"], "by": by}
 
 
 def export_rate_limited(now):
@@ -2663,7 +2827,8 @@ def export_start(role, body):
                                  headers={"x-goog-content-length-range": limit})
         set_metadata_key(inst, EXPORT_KEY, json.dumps(
             {"v": 1, "id": export_id, "world": gs["world"], "object": obj, "at": now, "url": url,
-             "max_bytes": EXPORT_MAX_BYTES}, separators=(",", ":"), sort_keys=True))
+             "max_bytes": EXPORT_MAX_BYTES, **({"by": caller_id()} if caller_id() else {})},
+            separators=(",", ":"), sort_keys=True))
         export_started(now)
         if not up:
             note = " Starting the server." + do_start(get_instance(), role) if status not in RUNNING_STATES else ""
@@ -2685,9 +2850,16 @@ def export_queued(inst, gs):
     return dict(exp, state="running" if fresh else "waiting")
 
 
+def _strip_export(inst, q):
+    """Rewrite the request without its upload link: the VM's agent then has nothing to run."""
+    set_metadata_key(inst, EXPORT_KEY, json.dumps({"v": 1, "id": q["id"], "object": q["object"], "world": q["world"],
+                                                   "at": q["at"]}, separators=(",", ":"), sort_keys=True))
+
+
 def export_cancel(role, body):
     """Take back a queued .zip request: the upload link leaves the VM's metadata, so the agent
-    has nothing to run. Too late once the agent has started on it."""
+    has nothing to run. Only whoever asked for it, or the owner. Too late once the agent has
+    started on it."""
     no = denied(role, "backup.export", "download the world")
     if no:
         return no
@@ -2697,8 +2869,15 @@ def export_cancel(role, body):
         q = export_queued(inst, gs)
         if not q or body.get("id") != q["id"]:
             return _bad("That download isn't queued any more.", 409)
-        set_metadata_key(inst, EXPORT_KEY, json.dumps({"v": 1, "id": q["id"], "object": q["object"], "world": q["world"],
-                                                       "at": q["at"]}, separators=(",", ":"), sort_keys=True))
+        if not may_cancel(role, q["by"]):
+            return _bad("Only whoever asked for that download, or the owner, can cancel it.", 403)
+        _strip_export(inst, q)
+        if inst.get("status") == "RUNNING":
+            # The agent may have picked it up between the look above and the write: say what happened.
+            _guest_cache[:] = [0.0, None]
+            now = guest_state()
+            if guest_fresh(inst, now) and now["export"] and now["export"]["id"] == q["id"]:
+                return _bad("Too late: the server had already started on that download.", 409)
     return 200, {"message": "Cancelled. Nothing will be zipped."}
 
 
@@ -3042,14 +3221,14 @@ def _page(request):
         if caller_account() and path == "/api/status":
             # A name for "this signed-in person" that says nothing about them: the page keeps what
             # they were typing (drafts) under it, so two people on one browser don't see each other's.
-            out["me"] = hmac.new(START_TOKEN.encode(), b"draft:" + caller_account().lower().encode(), hashlib.sha256).hexdigest()[:16]
+            out["me"] = account_id(caller_account())
     return _json(code, out)
 
 
 def _dispatch(request, path, role):
     try:
         if path == "/api/status":
-            return 200, describe(get_instance(), role, dns=True)
+            return 200, describe(settle_queue(get_instance()), role, dns=True)
         if path == "/api/logs":
             return logs_view(role, previous=request.args.get("prev") == "1")
         if path == "/api/backups":

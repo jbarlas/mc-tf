@@ -139,6 +139,73 @@ second of the next start. No new service, bucket or IAM.
 its fill now follows the real milestones and never moves backwards. With an older agent on the VM
 (before an apply), the page falls back to the plain steps.
 
+## Drafts and queued requests
+
+**Drafts.** What is typed in Server settings is kept in the browser (`localStorage`) until it is
+saved: the New world form, the Rename box and the add-player name. A draft is stored per form and
+per signed-in person (under an opaque id from the status, `me`: an HMAC of the account, not the
+address), comes back after a reload or the Google sign-in round trip, and is removed after a
+successful save or a discard (DISCARD, CANCEL, or emptying the field). Drafts older than 30 days
+are ignored. The moderator e-mail field is never stored: an address is someone's personal data.
+
+**Which actions need the server, and what happens with it off:**
+
+| Action | With the server off |
+|---|---|
+| Rename, delete, players, moderators | Saved at once (settings only); applied at the next start |
+| New world | Asks once, then saves the settings and starts the server. The server makes the world when it is up |
+| Play another world | Saves the settings and starts the server |
+| Download world (.zip) | Asks once, then queues the request and starts the server. It is zipped when Minecraft is up |
+| New world while the server is *stopping* | The page holds it and sends it when the server has stopped (needs the page open; a stopping VM can't be started) |
+| Restore in progress, budget stop | Refused with the reason; what was typed stays in the form |
+
+**The queue is on the server**, so it survives closing the tab, and there is one of each kind:
+
+- *New world:* the settings (`mc-config`) are the queue. The world is saved as the current world,
+  marked `new` (with `prev`, the world to go back to, and `by`, who asked), and the VM is started;
+  the VM's agent makes the folder at boot. Nothing can run twice: the settings say what exists.
+- *Download:* the request (`mc-export`, with its 30-minute upload link and `by`) is written before
+  the VM starts; the agent runs it once Minecraft is up, once per request id. The hourly limit
+  counts it when it is queued.
+- The status reports `queued.create` and `queued.export` (`waiting`, `running`, `failed`), each
+  with `cancel`: whether this caller may take it back. Only whoever asked, or the owner, can.
+  Who asked is never sent.
+- What would refuse START (a restore in progress, the budget stop, a stopping server) refuses
+  these too, before anything is saved.
+
+**"Was it made?" is never a guess.** The `new` mark is the durable record. With every status
+check (`settle_queue`) a world the VM reports as made by its agent loses the mark in the
+settings. Until then only facts that survive a restart of the page function count: the VM's
+report from this boot, and the instance's start and stop times against the world's `created`.
+If the VM has run and stopped since and nobody saw its report, the state is *unknown*: nothing is
+shown as queued, nothing can be cancelled, and deleting that world asks for the server to be
+started first. The report the function keeps in memory is used for sizes only.
+
+**Dropped when the author loses the role.** A queued request whose author is no longer an owner
+or a moderator is dropped before the VM gets it: at once when the owner removes them on the
+page, otherwise at the next status check by anyone (for example after `moderator_emails`
+changed). The queued world leaves the settings, the queued download loses its upload link, and
+the owner and moderators see "Dropped: … — its author is no longer a moderator" for half an
+hour (kept in memory; the event log has it too). Limit: the check runs in the page function, so
+if no page is open between the role change in `terraform.tfvars` and the VM's start, the VM
+still carries the request out.
+
+**Folder names.** The folder is the date, the name in plain letters and four random characters,
+e.g. `2026-12-24-spring-build-a3f9` (at most 32 characters; `…-world-…` when the name has no
+letters or digits). The random part makes the folder one no earlier world can have left behind,
+since with the server off the page can't see the disk. The last word is still the VM's: for a
+world marked `new`, the agent only uses a folder it made itself (it leaves a marker file in every
+folder it makes). If a folder with that name is there anyway, the agent refuses it, keeps
+running the earlier world, and the page says so with a REMOVE button; nothing is taken over or
+deleted under that name.
+
+**Trying a change on your own machine.** `python3 scripts/preview.py` serves the real page on
+`http://localhost:8803` with the cloud faked (no Google calls, no secrets, made-up data).
+`http://localhost:8803/__preview` has the switches: who you are (friend, moderator, a second
+moderator, owner), server off / on / stopping, players online, the budget stop, "the VM ran and
+stopped unseen" and "the next new world's folder was copied in by hand". A pretend VM starts in
+about 8 seconds, makes queued worlds and zips when asked.
+
 ## Backups
 
 Backups are **snapshots of the whole world disk** (every world, the allowlist files, mods' data),

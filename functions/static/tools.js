@@ -81,8 +81,14 @@ const STOPPING_ASK = "The server is stopping. Create the world as soon as it has
 // One line for each thing that is waiting: [text, can it still be cancelled, the cancel button's word].
 // q: {title, state} from the status ("waiting" | "running" | "failed"), or state "stopping" for
 // the one the page itself holds until the server has stopped.
+// q.cancel: may this person take it back (whoever asked for it, or the owner).
 function queuedLine(kind, q) {
-  const name = "\u201c" + q.title + "\u201d";
+  const name = "\u201c" + q.title + "\u201d", line = queuedText(kind, q, name);
+  return q.cancel === false ? [line[0], false, ""] : line;
+}
+function queuedText(kind, q, name) {
+  // Taken out by the server before it ran: whoever asked for it lost their role first.
+  if (q.state === "dropped") return ["Dropped: " + (kind === "create" ? "create world " : "download of ") + name + " \u2014 " + (q.why || "its author is no longer a moderator") + ".", false, ""];
   if (kind === "create") {
     if (q.state === "stopping") return ["Queued: create world " + name + " \u2014 sent as soon as the server has stopped. Keep this page open.", true, "CANCEL"];
     if (q.state === "failed") return ["Couldn't create " + name + ": the server already has a folder under its name that this page didn't make. Remove it here and make it again under a different name.", true, "REMOVE"];
@@ -94,12 +100,15 @@ function queuedLine(kind, q) {
 }
 
 // ---- Names: a world's display name is what people know it by, so each world needs its own
-const sameName = (a, b) => String(a).trim().replace(/\s+/g, " ").toLowerCase() === String(b).trim().replace(/\s+/g, " ").toLowerCase();
+// Compared like the server does (title_key in main.py): compatibility forms folded together
+// (fullwidth letters, ligatures), case ignored, trimmed, inner spaces as one.
+const nameKey = (t) => String(t).normalize("NFKC").toLowerCase().normalize("NFKC").trim().replace(/\s+/g, " ");
+const sameName = (a, b) => nameKey(a) === nameKey(b);
 // Is `title` the name of a world in `worlds` (each {name, title}), other than the one in folder `but`?
 function nameTaken(worlds, title, but) { return (worlds || []).some((w) => w.name !== but && sameName(w.title || "", title)); }
 const NAME_TAKEN = "Another world is already called that. Pick a different name.";
 // Typed to confirm a delete or a restore: the world's name, capitals aside.
-function typedName(typed, title) { return !!title && String(typed).trim().toLowerCase() === String(title).toLowerCase(); }
+function typedName(typed, title) { return !!title && sameName(typed, title); }
 
 // ---- Drafts: what was being typed in a Server settings form, kept in this browser until it is saved
 // Under a key per form and per person (`who`: the server's opaque id for the signed-in account).

@@ -64,15 +64,19 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   generating or loading, then ready.
 - **Server settings** (after signing in with the owner's Google account; see
   [Owner sign-in](./CONFIGURATION.md#4-owner-sign-in-google)):
-  - **Worlds:** switch, create (folder name, display name, seed, mode, difficulty, type, hardcore),
-    rename and delete worlds, plus disk use. New worlds use the server's configured type and version
+  - **Worlds:** switch, create (name, seed, mode, difficulty, type, hardcore),
+    rename and delete worlds, plus disk use. It works with the server off too: what you type is
+    kept until it is saved, and saving starts the server and queues the request (see
+    [Drafts and queued requests](./ARCHITECTURE.md#drafts-and-queued-requests)). New worlds use the server's configured type and version
     (`mc_type`/`mc_version`). Switching while people are playing sends a **30-second countdown in chat**, then saves.
     Last-played times and sizes come from the VM while it runs; with the server off, the page shows the
     last report it saw, marked "as of …" (empty after the page itself has been idle for a while).
   - **Questions before anything that affects people:** stopping the server, switching worlds or
     creating one while players are online, removing a player and making someone an operator each
     ask first. Deleting a world and restoring a backup ask you to type a name.
-  - **Display names:** each world has a display name, separate from its folder (which never changes):
+  - **World names:** a world is known by its name; the folder on the server's disk is chosen by the
+    page and never typed or shown. Each world needs its own name (capitals, spaces and lookalike
+    letter forms aside), and deleting a world or restoring a backup asks you to type that name:
     1-32 characters, emoji welcome, no line breaks, control characters or `§`. It is shown in the stone
     title (two lines when long; emoji are left out of the lettering unless the name is only emoji),
     the browser tab, the world lists, the chat countdown and Activity. Worlds made before this have
