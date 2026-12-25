@@ -36,9 +36,25 @@ too, once that screen exists).
 | Biomes | As cubiomes computes them for the version picked, sampled above the ground (cave biomes never show). |
 | Villages, temples, monuments, mansions, ruined portals, ancient cities, fortresses, bastions, end cities | Where the game would *try* to place one, kept only if the biome fits. The engine knows little about terrain, so some of them will not be there in a real world. |
 
+| Pillager outposts, shipwrecks, ocean ruins, trail ruins, trial chambers, End ships | The same: an attempt whose biome fits. |
+| Buried treasure, mineshafts, desert wells, amethyst geodes, End gateways | Looser: rolled chunk by chunk, and the game may still fail to place one. |
+| World spawn | An estimate; the real spot can be some blocks off. |
+
 Versions offered: 1.21.4, 1.20.1 (the server's), 1.19.4 and 1.18.2. Words typed as a seed are
 turned into a number the way the game does it (a whole number is used as it is; anything else is
 hashed like a Java string).
+
+The chunk-by-chunk kinds (buried treasure, mineshafts, desert wells, amethyst geodes, End
+gateways) are the loosest: the game rolls for them in every chunk and then may still fail to place
+one, which is not modelled. Trail ruins exist from 1.20 and trial chambers from 1.21. The world
+spawn point is the engine's estimate; the game then looks for grass nearby, so the real spot can be
+some blocks off. The twenty End gateways round the main island are shown in the order dragon kills
+make them, each with its exit. End ships are the End cities that have one, at the ship itself.
+
+What the screen adds on top: **Go to** coordinates, **Find nearest** structure or biome (from the
+typed X and Z, or the middle of the view; the answer goes on the distance sign with its bearing),
+and **Highlight biome**, which dims every other biome. What is not built yet is listed in
+[ROADMAP.md](ROADMAP.md).
 
 ## The engine: cubiomes, built to WebAssembly here
 
@@ -66,7 +82,7 @@ the tests, and commit the new `.wasm`, `SHA256SUMS` and `tests/seedmap_golden.js
 
 | File | What it is |
 |---|---|
-| `functions/static/seedmap/cubiomes.wasm` | cubiomes plus `seedmap.c`, ten exported functions |
+| `functions/static/seedmap/cubiomes.wasm` | cubiomes plus `seedmap.c`, twelve exported functions |
 | `functions/static/seedmap/engine.js` | The only code that talks to the module. Pure computation, no requests. Runs in a worker, on a page, or under node |
 | `functions/static/seedmap/worker.js` | The engine in a background worker |
 | `functions/static/seedmap/client.js` | The page's side: a few workers, a queue, one promise per question |
@@ -81,8 +97,16 @@ await map.biomes({ seed, version: "1.20.1", dim: "over", scale: 4, x, z, w, h })
 await map.structures({ seed, version, kinds: ["village"], x0, z0, x1, z1 });            // { village: Int32Array [x, z, ...] }
 await map.strongholds({ seed, version, count: 3 });                                    // Int32Array [x, z, ...]
 await map.slime({ seed, version, cx, cz, w, h });                                      // Uint8Array of 0 / 1
-await map.biomeTable({ version });                                                     // [{ id, key, name, color }]
+await map.biomeTable({ version });                                                     // [{ id, key, name, color, dim, surface }]
+await map.spawn({ seed, version });                                                    // Int32Array [x, z]
+await map.endGateways({ seed, version });                                              // Int32Array [x, z, exitX, exitZ, ...] x 20
+await map.nearestStructure({ seed, version, kind: "mansion", x, z });                  // Int32Array [x, z], or empty
+await map.nearestBiome({ seed, version, dim: "over", biome: id, x, z });               // Int32Array [x, z], or empty
 ```
+
+`SeedEngine.KINDS` lists every structure kind with its dimension, the first version that has it
+(`since`), and `each: "chunk"` for the kinds decided chunk by chunk: ask for those in small
+rectangles (the viewer uses 1,024 blocks), there are many of them.
 
 A question dropped by `map.cancel()` rejects with `error.cancelled === true`. Pass
 `{ ticket: anyObject }` as the second argument and `ticket.cancelled` is already `true` when

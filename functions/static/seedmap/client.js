@@ -104,6 +104,10 @@
       slime: function (a, o) { return ask("slime", a, o); },
       strongholds: function (a, o) { return ask("strongholds", a, o, true); },   // one worker keeps the ones already found
       biomeTable: function (a, o) { return ask("biomeTable", a, o); },
+      spawn: function (a, o) { return ask("spawn", a, o); },
+      endGateways: function (a, o) { return ask("endGateways", a, o); },
+      nearestStructure: function (a, o) { return ask("nearestStructure", a, o, a && a.kind === "stronghold"); },
+      nearestBiome: function (a, o) { return ask("nearestBiome", a, o); },
       waiting: function () { return waiting.length + workers.filter(function (w) { return w.busy; }).length; },
       cancel: drop,
       close: function () {

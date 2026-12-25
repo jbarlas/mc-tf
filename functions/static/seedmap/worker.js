@@ -29,6 +29,10 @@ const OPS = {
   slime: function (a) { return engine.slime(a); },
   strongholds: function (a) { return engine.strongholds(a); },
   biomeTable: function (a) { return engine.biomeTable(a.version); },
+  spawn: function (a) { return engine.spawn(a); },
+  endGateways: function (a) { return engine.endGateways(a); },
+  nearestStructure: function (a) { return engine.nearestStructure(a); },
+  nearestBiome: function (a) { return engine.nearestBiome(a); },
   // Several kinds for one rectangle in one message: { kind: Int32Array [x, z, ...] }.
   structures: function (a) {
     if (!Array.isArray(a.kinds) || a.kinds.length > 32) throw new RangeError("bad kinds");

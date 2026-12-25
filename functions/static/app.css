@@ -501,6 +501,8 @@ body.character canvas#bg, body.character canvas#fg { display: none; }
 body.loading canvas#scene { visibility: hidden; }
 .corner.top { top: 8px; bottom: auto; left: 10px; opacity: .8; font-size: 8px; }
 @media (max-width: 520px) { .corner.top { top: auto; bottom: 40px; max-width: 94vw; font-size: 7px; } }   /* clear of the title lettering */
+/* On the narrowest phones the version label wraps to two lines: the links and the hint above it move up a line. */
+@media (max-width: 360px) { .corner.privacy { bottom: 34px; } .corner.seedlink { bottom: 24px; } .corner.top { bottom: 52px; } }
 .t-hint { display: none; }
 @media (hover: none) { .k-hint { display: none; } .t-hint { display: inline; } }
 #meGrp .addrow { margin-top: 2px; }

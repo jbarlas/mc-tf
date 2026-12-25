@@ -20,7 +20,7 @@
 
 #define EXPORT __attribute__((used, visibility("default")))
 
-#define SM_ABI 1
+#define SM_ABI 2
 #define SM_MAX_SIDE 256             /* a biome or slime area is at most 256 x 256 cells */
 #define SM_MAX_OUT 4096             /* positions returned by one call */
 #define SM_MAX_COORD 30000000       /* the game's own world border, in blocks */
@@ -32,12 +32,17 @@ enum { SM_BAD_ARG = -1, SM_NO_WORLD = -2, SM_TOO_MANY = -3, SM_FAILED = -4 };
 enum {
     SM_VILLAGE = 1, SM_DESERT_PYRAMID, SM_JUNGLE_TEMPLE, SM_SWAMP_HUT, SM_IGLOO, SM_MONUMENT,
     SM_MANSION, SM_RUINED_PORTAL, SM_ANCIENT_CITY, SM_RUINED_PORTAL_NETHER, SM_FORTRESS,
-    SM_BASTION, SM_END_CITY, SM_KINDS
+    SM_BASTION, SM_END_CITY,
+    SM_OUTPOST, SM_SHIPWRECK, SM_OCEAN_RUIN, SM_TREASURE, SM_MINESHAFT, SM_TRAIL_RUINS,
+    SM_TRIAL_CHAMBERS, SM_DESERT_WELL, SM_GEODE, SM_END_GATEWAY, SM_END_SHIP, SM_KINDS
 };
 static const int KIND_TYPE[SM_KINDS] = {
     -1, Village, Desert_Pyramid, Jungle_Temple, Swamp_Hut, Igloo, Monument, Mansion, Ruined_Portal,
-    Ancient_City, Ruined_Portal_N, Fortress, Bastion, End_City
+    Ancient_City, Ruined_Portal_N, Fortress, Bastion, End_City,
+    Outpost, Shipwreck, Ocean_Ruin, Treasure, Mineshaft, Trail_Ruins,
+    Trial_Chambers, Desert_Well, Geode, End_Gateway, End_City /* the ship is a piece of a city */
 };
+#define SM_MAX_CHUNKS 65536         /* chunks looked at in one call, for kinds placed chunk by chunk */
 
 static Generator gen[3];            /* nether, overworld, end: index dim + 1 */
 static int gen_ready[3];
@@ -55,6 +60,10 @@ static int32_t out[SM_MAX_OUT * 2];
 static StrongholdIter sh_iter;
 static int32_t sh_pos[SM_STRONGHOLDS * 2];
 static int sh_done, sh_total;
+
+static Piece city_pieces[END_CITY_PIECES_MAX];
+static EndNoise end_noise;
+static int end_noise_ready;
 
 static unsigned char colors[256][3];
 static int colors_ready;
@@ -99,6 +108,7 @@ EXPORT int sm_setup(int version, uint64_t seed)
     world_seed = seed;
     gen_ready[0] = gen_ready[1] = gen_ready[2] = 0;
     end_surface_ready = 0;
+    end_noise_ready = 0;
     sh_done = sh_total = 0;
     return 0;
 }
@@ -153,7 +163,11 @@ static int64_t floor_div(int64_t a, int64_t b)
 /* Where structures of one kind are predicted inside the block rectangle [x0, x1] x [z0, z1]
  * (inclusive). Writes x, z pairs to sm_out() and returns how many. The position is the one
  * cubiomes reports for the structure's start. A kind that does not exist in this version or
- * belongs to another dimension gives 0. SM_TOO_MANY: ask for a smaller rectangle. */
+ * belongs to another dimension gives 0. SM_TOO_MANY: ask for a smaller rectangle.
+ * Mineshafts, buried treasure, desert wells, geodes and End gateways are decided chunk by chunk.
+ * A mineshaft is reported at the middle of its chunk (cubiomes knows only the chunk); buried
+ * treasure at block 9, 9 of its chunk, where the chest is. SM_END_SHIP gives the middle of the
+ * ship itself, for each End city that has one. */
 EXPORT int sm_structures(int kind, int x0, int z0, int x1, int z1)
 {
     StructureConfig sc;
@@ -177,9 +191,17 @@ EXPORT int sm_structures(int kind, int x0, int z0, int x1, int z1)
     region = (int64_t) sc.regionSize * 16;
     rx0 = floor_div(x0, region); rx1 = floor_div(x1, region);
     rz0 = floor_div(z0, region); rz1 = floor_div(z1, region);
-    if ((rx1 - rx0 + 1) * (rz1 - rz0 + 1) > SM_MAX_OUT)
+    if ((rx1 - rx0 + 1) * (rz1 - rz0 + 1) > (sc.regionSize == 1 ? SM_MAX_CHUNKS : SM_MAX_OUT))
         return SM_TOO_MANY;
 
+    if (type == Mineshaft) {
+        n = getMineshafts(world_mc, world_seed, (int) rx0, (int) rz0, (int) rx1, (int) rz1, (Pos *) out, SM_MAX_OUT);
+        if (n > SM_MAX_OUT)
+            return SM_TOO_MANY;
+        for (rx = 0; rx < n * 2; rx++)
+            out[rx] += 8;
+        return n;
+    }
     if (type == End_City && !end_surface_ready) {
         initSurfaceNoise(&end_surface, DIM_END, world_seed);
         end_surface_ready = 1;
@@ -197,6 +219,18 @@ EXPORT int sm_structures(int kind, int x0, int z0, int x1, int z1)
                 continue;
             if (type == End_City && !isViableEndCityTerrain(g, &end_surface, p.x, p.z))
                 continue;
+            if (kind == SM_END_SHIP) {
+                int i, pieces = getEndCityPieces(city_pieces, world_seed, p.x >> 4, p.z >> 4);
+                for (i = 0; i < pieces && city_pieces[i].type != END_SHIP; i++)
+                    ;
+                if (i >= pieces)
+                    continue;
+                /* the middle of the ship's bounding box: its own position is one corner of it */
+                p.x = (int) floor_div((int64_t) city_pieces[i].bb0.x + city_pieces[i].bb1.x, 2);
+                p.z = (int) floor_div((int64_t) city_pieces[i].bb0.z + city_pieces[i].bb1.z, 2);
+            }
+            if (n >= SM_MAX_OUT)
+                return SM_TOO_MANY;
             out[n * 2] = p.x;
             out[n * 2 + 1] = p.z;
             n++;
@@ -232,6 +266,47 @@ EXPORT int sm_strongholds(int count)
         count = sh_done;
     memcpy(out, sh_pos, (size_t) count * 2 * sizeof(int32_t));
     return count;
+}
+
+/* The world spawn point, as x, z in sm_out(). Returns 1. The game looks for grass near here, which
+ * is not modelled, so the real spot can be some blocks away. */
+EXPORT int sm_spawn(void)
+{
+    Generator *g = generator(0);
+    Pos p;
+    if (!g)
+        return SM_NO_WORLD;
+    p = getSpawn(g);
+    out[0] = p.x;
+    out[1] = p.z;
+    return 1;
+}
+
+/* The twenty End gateways that appear around the main island, one per dragon killed, in the order
+ * the game makes them, each followed by where it sends you: x, z, exit x, exit z. Returns 20. */
+EXPORT int sm_end_gateways(void)
+{
+    Pos src[20];
+    int i;
+    if (!generator(1))
+        return SM_NO_WORLD;
+    if (!end_surface_ready) {
+        initSurfaceNoise(&end_surface, DIM_END, world_seed);
+        end_surface_ready = 1;
+    }
+    if (!end_noise_ready) {
+        setEndSeed(&end_noise, world_mc, world_seed);
+        end_noise_ready = 1;
+    }
+    getFixedEndGateways(world_mc, world_seed, src);
+    for (i = 0; i < 20; i++) {
+        Pos dst = getLinkedGatewayPos(&end_noise, &end_surface, world_seed, src[i]);
+        out[i * 4] = src[i].x;
+        out[i * 4 + 1] = src[i].z;
+        out[i * 4 + 2] = dst.x;
+        out[i * 4 + 3] = dst.z;
+    }
+    return 20;
 }
 
 /* Slime chunks for a w x h area of chunks into sm_bytes(): 1 or 0 each, row by row.

@@ -24,7 +24,7 @@
 (function (root) {
   "use strict";
 
-  const ABI = 1;
+  const ABI = 2;
   // What the page offers. `code` is what seedmap.c takes; `since` is the first of these versions a layer exists in.
   const VERSIONS = [
     { id: "1.21.4", code: 121 },
@@ -34,6 +34,7 @@
   ];
   const DIMS = { over: 0, nether: -1, end: 1 };
   // The numbers are seedmap.c's SM_* kinds. dim: where it generates. since: first version code that has it.
+  // each: "chunk" for the kinds the game decides chunk by chunk (many, so ask for small rectangles).
   const KINDS = {
     village: { n: 1, dim: "over", name: "Village" },
     desert_pyramid: { n: 2, dim: "over", name: "Desert pyramid" },
@@ -47,8 +48,25 @@
     ruined_portal_nether: { n: 10, dim: "nether", name: "Ruined portal" },
     fortress: { n: 11, dim: "nether", name: "Nether fortress" },
     bastion: { n: 12, dim: "nether", name: "Bastion remnant" },
-    end_city: { n: 13, dim: "end", name: "End city" }
+    end_city: { n: 13, dim: "end", name: "End city" },
+    outpost: { n: 14, dim: "over", name: "Pillager outpost" },
+    shipwreck: { n: 15, dim: "over", name: "Shipwreck" },
+    ocean_ruin: { n: 16, dim: "over", name: "Ocean ruin" },
+    treasure: { n: 17, dim: "over", name: "Buried treasure", each: "chunk" },
+    mineshaft: { n: 18, dim: "over", name: "Mineshaft", each: "chunk" },
+    trail_ruins: { n: 19, dim: "over", name: "Trail ruins", since: 120 },
+    trial_chambers: { n: 20, dim: "over", name: "Trial chambers", since: 121 },
+    desert_well: { n: 21, dim: "over", name: "Desert well", each: "chunk" },
+    geode: { n: 22, dim: "over", name: "Amethyst geode", each: "chunk" },
+    end_gateway: { n: 23, dim: "end", name: "End gateway", each: "chunk" },
+    end_ship: { n: 24, dim: "end", name: "End ship" }
   };
+  const NETHER_BIOMES = { nether_wastes: 1, soul_sand_valley: 1, crimson_forest: 1, warped_forest: 1, basalt_deltas: 1 };
+  // Biomes the map can show and find: not the cave ones (the map looks at the surface), and each
+  // only from the version that added it.
+  const CAVE_BIOMES = { dripstone_caves: 1, lush_caves: 1, deep_dark: 1 };
+  const BIOME_SINCE = { mangrove_swamp: 119, deep_dark: 119, cherry_grove: 120, pale_garden: 121 };
+  const END_BIOMES = { the_end: 1, end_highlands: 1, end_midlands: 1, end_barrens: 1, small_end_islands: 1 };
   const SCALES = [1, 4, 16, 64, 256];
   // Map colours in the page's own muted style (design/map-layers), by biome name. A biome that is
   // not listed keeps the colour cubiomes gives it.
@@ -199,8 +217,109 @@
         int(a.w, 1, MAX_SIDE, "w"), int(a.h, 1, MAX_SIDE, "h"))));
     }
 
+    /* The world spawn point as [x, z]. The game then looks for grass nearby, which is not modelled:
+       the real spot can be some blocks off. */
+    function spawn(a) {
+      world(a);
+      return pairs(check(x.sm_spawn()));
+    }
+
+    /* The twenty gateways around the End's main island, in the order dragon kills make them, each
+       with where it leads: [x, z, exitX, exitZ, ...]. */
+    function endGateways(a) {
+      world(a);
+      return new Int32Array(memory.buffer, outAt, check(x.sm_end_gateways()) * 4).slice();
+    }
+
+    /* The nearest structure of one kind to a point: [x, z], or an empty array when there is none
+       within reach (about 100,000 blocks; 12,000 for the chunk-by-chunk kinds). kind may also be
+       "stronghold". Rings of land around the point are searched until nothing nearer can exist. */
+    function nearestStructure(a) {
+      world(a);
+      const px = int(a.x, -MAX_COORD, MAX_COORD, "x"), pz = int(a.z, -MAX_COORD, MAX_COORD, "z");
+      let best = null, bd = Infinity;
+      function take(list) {
+        for (let i = 0; i < list.length; i += 2) {
+          const d = Math.hypot(list[i] - px, list[i + 1] - pz);
+          if (d < bd) { bd = d; best = [list[i], list[i + 1]]; }
+        }
+      }
+      if (a.kind === "stronghold") { take(strongholds({ seed: a.seed, version: a.version, count: MAX_STRONGHOLDS })); return Int32Array.from(best || []); }
+      if (!Object.prototype.hasOwnProperty.call(KINDS, a.kind)) throw new RangeError("bad kind");
+      const dense = KINDS[a.kind].each === "chunk", B = dense ? 512 : 2048, rings = dense ? 24 : 48;
+      const bx = Math.floor(px / B), bz = Math.floor(pz / B);
+      function strip(cx0, cz0, cx1, cz1) {                 // cells, edges included
+        const x0 = Math.max(cx0 * B, -MAX_COORD), z0 = Math.max(cz0 * B, -MAX_COORD);
+        const x1 = Math.min(cx1 * B + B - 1, MAX_COORD), z1 = Math.min(cz1 * B + B - 1, MAX_COORD);
+        if (x0 <= x1 && z0 <= z1) take(structures({ seed: a.seed, version: a.version, kind: a.kind, x0: x0, z0: z0, x1: x1, z1: z1 }));
+      }
+      for (let r = 0; r <= rings; r++) {
+        if (r === 0) strip(bx, bz, bx, bz);
+        else {
+          strip(bx - r, bz - r, bx + r, bz - r); strip(bx - r, bz + r, bx + r, bz + r);
+          strip(bx - r, bz - r + 1, bx - r, bz + r - 1); strip(bx + r, bz - r + 1, bx + r, bz + r - 1);
+        }
+        if (bd <= r * B) break;                            // everything not yet looked at is at least r cells away
+      }
+      return Int32Array.from(best || []);
+    }
+
+    /* The nearest place a biome is found to a point: [x, z] of a spot inside it, or empty when there
+       is none within about 50,000 blocks. Looked for closely nearby and more coarsely further out,
+       so a patch smaller than 64 blocks, far away, can be missed. biome: an id from biomeTable(). */
+    function nearestBiome(a) {
+      world(a); dimOf(a.dim);
+      const id = int(a.biome, 0, 254, "biome");
+      const px = int(a.x, -MAX_COORD, MAX_COORD, "x"), pz = int(a.z, -MAX_COORD, MAX_COORD, "z");
+      let best = null, bd = Infinity;
+      function tile(scale, tx, tz, side) {                 // cells from (tx, tz), in units of scale
+        const lim = Math.floor(MAX_COORD / scale) - side;
+        if (tx < -lim || tz < -lim || tx > lim || tz > lim) return;
+        const ids = biomes({ seed: a.seed, version: a.version, dim: a.dim, scale: scale, x: tx, z: tz, w: side, h: side });
+        for (let i = 0; i < ids.length; i++) {
+          if (ids[i] !== id) continue;
+          // a cell is judged by the 4 x 4 blocks at its middle: answer with a block inside those
+          const off = scale > 4 ? scale >> 1 : 2, cx = (tx + i % side) * scale + off, cz = (tz + Math.floor(i / side)) * scale + off;
+          const d = Math.hypot(cx - px, cz - pz);
+          if (d < bd) { bd = d; best = [cx, cz]; }
+        }
+      }
+      tile(4, Math.floor(px / 4) - 128, Math.floor(pz / 4) - 128, 256);                    // 512 blocks every way, closely
+      if (bd <= 512) return Int32Array.from(best);
+      tile(16, Math.floor(px / 16) - 128, Math.floor(pz / 16) - 128, 256);                 // 2,048 blocks every way
+      if (bd <= 2048) return settle();
+      const side = 128, B = side * 64, bx = Math.floor(px / B), bz = Math.floor(pz / B);
+      for (let r = 0; r <= 6; r++) {
+        for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) === r) tile(64, (bx + dx) * side, (bz + dz) * side, side);
+        }
+        if (bd <= r * B) break;
+      }
+      if (best && bd > 2048) {                              // sharpen a far find: the nearest edge of that patch
+        const far = best; best = null; bd = Infinity;
+        tile(16, Math.floor(far[0] / 16) - 64, Math.floor(far[1] / 16) - 64, 128);
+        if (!best) best = far;
+      }
+      return settle();
+      /* A coarse look and a close look can disagree at the edge of a patch. The map is drawn from
+         the close one, so finish on a spot the close look agrees with: the one nearest the find. */
+      function settle() {
+        if (!best) return new Int32Array(0);
+        const coarse = best, ids = biomes({ seed: a.seed, version: a.version, dim: a.dim, scale: 4,
+          x: Math.floor(coarse[0] / 4) - 32, z: Math.floor(coarse[1] / 4) - 32, w: 64, h: 64 });
+        let d = Infinity;
+        for (let i = 0; i < ids.length; i++) {
+          if (ids[i] !== id) continue;
+          const cx = (Math.floor(coarse[0] / 4) - 32 + i % 64) * 4 + 2, cz = (Math.floor(coarse[1] / 4) - 32 + (i >> 6)) * 4 + 2;
+          const far = Math.hypot(cx - coarse[0], cz - coarse[1]);
+          if (far < d) { d = far; best = [cx, cz]; }
+        }
+        return Int32Array.from(best);
+      }
+    }
+
     /* Every biome a version has: [{ id, key: "snowy_plains", name: "Snowy plains", color: [r, g, b],
-       cubiomes: 0xRRGGBB (the colour cubiomes itself uses) }]. */
+       cubiomes: 0xRRGGBB (the colour cubiomes itself uses), dim: "over" | "nether" | "end" }]. */
     function biomeTable(version) {
       const code = versionCode(version);
       if (tables[code]) return tables[code];
@@ -213,12 +332,17 @@
         if (!/^[a-z0-9_]{1,63}$/.test(key)) continue;
         const theirs = check(x.sm_biome_color(id));
         const c = Object.prototype.hasOwnProperty.call(PALETTE, key) ? parseInt(PALETTE[key], 16) : theirs;
-        list.push({ id: id, key: key, name: prettyName(key), color: [(c >> 16) & 255, (c >> 8) & 255, c & 255], cubiomes: theirs });
+        list.push({ id: id, key: key, name: prettyName(key), color: [(c >> 16) & 255, (c >> 8) & 255, c & 255], cubiomes: theirs,
+          dim: NETHER_BIOMES[key] ? "nether" : END_BIOMES[key] ? "end" : "over",
+          // surface: a biome this version really puts on the map (the table also names older and cave biomes)
+          surface: Object.prototype.hasOwnProperty.call(PALETTE, key) && !CAVE_BIOMES[key] && key !== "deep_warm_ocean" && key !== "the_void" &&
+            (!BIOME_SINCE[key] || code >= BIOME_SINCE[key]) });
       }
       return (tables[code] = list);
     }
 
-    return { biomes: biomes, structures: structures, strongholds: strongholds, slime: slime, biomeTable: biomeTable };
+    return { biomes: biomes, structures: structures, strongholds: strongholds, slime: slime, biomeTable: biomeTable,
+      spawn: spawn, endGateways: endGateways, nearestStructure: nearestStructure, nearestBiome: nearestBiome };
   }
 
   const api = { ABI: ABI, VERSIONS: VERSIONS, DIMS: Object.keys(DIMS), KINDS: KINDS, SCALES: SCALES, MAX_SIDE: MAX_SIDE,

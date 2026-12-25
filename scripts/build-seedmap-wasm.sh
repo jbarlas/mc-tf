@@ -25,7 +25,7 @@ EMSDK_AMD64="emscripten/emsdk@sha256:90b757eb11fa9a0e3ce4d2d9f76d932a56018e4accc
 EMSDK_ARM64="emscripten/emsdk@sha256:46566098d0e12a11aed071a4aaa20e6a626ab3d011a246846ae2423a21b659d9"   # 4.0.10-arm64
 
 # The whole surface of the module: scripts/seedmap/seedmap.c. Keep in step with engine.js.
-EXPORTS="_sm_abi,_sm_bytes,_sm_out,_sm_setup,_sm_biomes,_sm_structures,_sm_strongholds,_sm_slime,_sm_biome_name,_sm_biome_color"
+EXPORTS="_sm_abi,_sm_bytes,_sm_out,_sm_setup,_sm_biomes,_sm_structures,_sm_strongholds,_sm_spawn,_sm_end_gateways,_sm_slime,_sm_biome_name,_sm_biome_color"
 CUBIOMES_SOURCES="noise.c biomes.c layers.c biomenoise.c generator.c finders.c util.c"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
