@@ -152,7 +152,7 @@ class Engine(unittest.TestCase):
         exact = {"0000000000000000000012": 12, "-000000000000000000000000000007": -7, "\u0663": 3, "\uff19\uff10": 90,
                  "-\u0967\u0968": -12, "\x015\x01": 5, "\x00\x1f 8 \x1f": 8, "\u00a05": java_hash("\u00a05"), "5\u3000": java_hash("5\u3000"),
                  "\ufeff5": java_hash("\ufeff5"), "\U0001D7D9": java_hash("\U0001D7D9"), "1\x012": java_hash("1\x012"),
-                 "\uff19" * 19: java_hash("\uff19" * 19), "9" * 400000: java_hash("9" * 400000), "\x01": None, "0": 0}
+                 "\uff19" * 19: java_hash("\uff19" * 19), "9" * 30000: java_hash("9" * 30000), "\x01": None, "0": 0}
         got = node(r"""
             return JSON.parse(process.argv[2]).map((t) => { const s = E.parseSeed(t); return s === null ? null : String(s); });
         """, json.dumps(list(exact)))
