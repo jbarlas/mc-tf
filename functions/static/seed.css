@@ -1,0 +1,114 @@
+/* The seed viewer (/seed): the map screen's look from design/map-layers, on its own page.
+   Pixel face for labels, the page's monospace for reading; dirt for the layer menu, planks for
+   the sign, stone for buttons. One dark theme, the start page's own.
+
+   Press Start 2P, Copyright 2012 The Press Start 2P Project Authors, SIL Open Font License 1.1
+   (self-hosted, unmodified; licence in /static/OFL-PressStart2P.txt). Planks and dirt are Pixel
+   Perfection (CC BY-SA 4.0, /static/textures/CREDITS.md); the stone is drawn by seed.js. */
+@font-face { font-family: "Press Start 2P"; src: url(/static/ps2p.ttf) format("truetype"); font-display: swap; }
+:root {
+  color-scheme: dark;
+  --pix: "Press Start 2P", ui-monospace, Menlo, Consolas, monospace;
+  --body: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sky: #0d1020; --ink: #2b1a0c; --light: #f2ead8; --light-soft: #c9bea6;
+  --gold: #ffd36b; --sel: #ffffa0; --pred: #6a4a98;
+  --tex-planks: url(/static/textures/oak_planks.png); --tex-dirt: url(/static/textures/dirt.png); --tex-stone: none;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); color: var(--light); }
+[hidden] { display: none !important; }
+.offscreen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
+.nojs { margin: 0; padding: 40px 20px; font: 14px/1.6 var(--body); text-align: center; }
+
+/* ---------- stone buttons, inputs, chips ---------- */
+.btn { display: inline-block; font: 10px/1 var(--pix); padding: 11px 12px; border: 0; border-radius: 0; cursor: pointer; color: #f0f0f0; text-decoration: none;
+  background: #7a7a7a var(--tex-stone) 0 0 / 32px 32px repeat; image-rendering: pixelated;
+  box-shadow: inset 0 0 0 2px #111, inset 4px 4px 0 rgba(255,255,255,.32), inset -4px -4px 0 rgba(0,0,0,.38); text-shadow: 2px 2px 0 #333; touch-action: manipulation; }
+.btn:hover { color: var(--sel); }
+.btn:focus-visible, .mm button:focus-visible, .mm select:focus-visible, .mm canvas:focus-visible, .mm a:focus-visible, .inp:focus-visible { outline: 3px solid #fff3b0; outline-offset: 1px; }
+/* A switched-on button is pressed in: the bevel flips and the label lights up. */
+.btn[aria-pressed="true"], .mm-menubtn[aria-expanded="true"] { color: var(--sel); box-shadow: inset 0 0 0 2px var(--sel), inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
+.btn:active { box-shadow: inset 0 0 0 2px #111, inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }
+.btn:disabled { filter: brightness(.5); cursor: default; color: #cfcfcf; }
+.btn.sm { font-size: 8px; padding: 8px 7px; } .btn.sq { width: 30px; padding: 8px 0; text-align: center; }
+.inp { font: 12px/1.2 var(--body); padding: 6px 8px; color: var(--light); background: #000; border: 0; border-radius: 0; box-shadow: inset 0 0 0 2px #a0a0a0; max-width: 100%; }
+.chip { font: 7px/1 var(--pix); font-style: normal; padding: 3px 4px; color: #fff; background: #3f7a2a; white-space: nowrap; vertical-align: 1px; }
+.chip.pred { background: var(--pred); }
+.dirt { color: var(--light); background: #2e2016 var(--tex-dirt) 0 0 / 48px 48px repeat; image-rendering: pixelated; box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #4b3a2c; }
+
+/* ---------- the screen ---------- */
+.mm { display: flex; flex-direction: column; height: 100%; background: var(--sky); position: relative; overflow: hidden; font: 12px/1.4 var(--body); }
+.mm-bar { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 6px 8px; background: #000;
+  padding-top: max(6px, env(safe-area-inset-top)); padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+.mm-bar .mm-zoom { margin-left: auto; }
+.mm-dims, .mm-zoom { display: flex; gap: 4px; }
+.mm-menubtn { display: flex; align-items: center; gap: 6px; }
+.mm-menubtn i { font-style: normal; color: var(--sel); background: #000; padding: 3px 4px; margin: -3px -2px -3px 0; text-shadow: none; }
+.mm-seedform { display: flex; gap: 6px; align-items: center; font: 7px/1 var(--pix); color: var(--light-soft); }
+.mm-seedform input { width: 190px; } .mm-seedform select { width: 92px; }
+.mm-body { flex: 1; min-height: 0; min-width: 0; display: flex; position: relative; }
+.mm-map { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.mm-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; cursor: crosshair; }
+.mm-float { position: absolute; top: 8px; display: flex; gap: 4px; } .mm-float.tl { left: 8px; }
+.mm-dims .short, .mm-zoom .short { display: none; }
+
+/* text over the map */
+.mm-coords, .mm-stamp { position: absolute; margin: 0; font: 8px/1.5 var(--pix); color: #fff; background: rgba(0,0,0,.72); padding: 5px 7px; pointer-events: none; max-width: calc(100% - 16px); }
+.mm-coords { left: 8px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 2px 12px; } .mm-coords span { color: var(--light-soft); }
+.mm-stamp { left: 8px; bottom: 36px; color: var(--light-soft); }
+.mm-measure { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 16px); display: grid; gap: 2px; text-align: center; pointer-events: none;
+  color: var(--ink); background: #c0905a var(--tex-planks) 0 0 / 48px 48px repeat; image-rendering: pixelated; box-shadow: inset 0 0 0 2px #43280f, 0 4px 0 rgba(0,0,0,.35); padding: 8px 12px; font: 11px/1.4 var(--body); }
+.mm-measure b { font: 10px/1.5 var(--pix); color: #fff4dc; text-shadow: 2px 2px 0 #2b1a0c; }
+/* the lines under the title are carved into the same sign: pixel face, dark ink, no paper strips */
+.mm-measure span { font: 7px/1.8 var(--pix); color: #ffe9c4; text-shadow: 1px 1px 0 #2b1a0c; background: rgba(43,26,12,.58); padding: 1px 6px 0; }
+
+/* the layer menu: a side panel on a wide screen, a sheet on a phone; closed or open on both */
+.mm-panel { width: 236px; flex: none; overflow: auto; display: none; } .menu-open .mm-panel { display: block; }
+.mm-panel-in { padding: 10px; display: flex; flex-direction: column; gap: 4px; background: rgba(0,0,0,.35); min-height: 100%; }
+.mm-ph { display: flex; align-items: center; justify-content: space-between; font: 9px/1 var(--pix); color: #fff; text-shadow: 2px 2px 0 #000; margin: 0 0 4px; }
+.mm-fromrow { display: grid; gap: 4px; } .mm-from span { font: 7px/1.4 var(--pix); color: var(--light-soft); } .mm-fromrow .inp { width: 100%; }
+.mm-groups { display: grid; gap: 4px; }
+.mm-gh { display: grid; grid-template-columns: 8px 1fr auto; gap: 6px; align-items: center; width: 100%; margin: 6px 0 0; padding: 7px 6px; border: 0; cursor: pointer; text-align: left; background: rgba(0,0,0,.62); font: 7px/1.5 var(--pix); color: var(--gold); }
+.mm-gh.pred { color: #cdb4ff; } .mm-gh:hover { box-shadow: inset 0 0 0 2px #9a9a9a; }
+.mm-gn { color: var(--light-soft); } .mm-tw { color: #fff; }
+.mm-note { font: 11px/1.45 var(--body); color: var(--light-soft); margin: 2px; }
+.mm-row { display: grid; grid-template-columns: 10px 22px 1fr auto; gap: 8px; align-items: center; text-align: left; padding: 4px 6px; border: 0; cursor: pointer; color: var(--light); background: rgba(0,0,0,.45); font: 12px/1.3 var(--body); }
+.mm-row:hover { box-shadow: inset 0 0 0 2px #9a9a9a; }
+.mm-box { width: 10px; height: 10px; background: #000; box-shadow: inset 0 0 0 2px #9a9a9a; }
+/* a switched-on layer: its row is pressed in, the box is lit */
+.mm-row[aria-checked="true"] { background: rgba(0,0,0,.66); box-shadow: inset 2px 2px 0 rgba(0,0,0,.7), inset -2px -2px 0 rgba(255,255,255,.1); }
+.mm-row[aria-checked="true"]:hover { box-shadow: inset 0 0 0 2px #9a9a9a; }
+.mm-row[aria-checked="true"] .mm-box { background: var(--sel); box-shadow: inset 0 0 0 2px var(--sel), inset 0 0 0 4px #000; }
+.mm-row[aria-checked="false"] { color: #a69d88; } .mm-row[aria-checked="false"] canvas { opacity: .4; }
+.mm-rn { font: 7px/1 var(--pix); color: var(--light-soft); }
+canvas.ic { width: 22px; height: 22px; flex: none; image-rendering: pixelated; vertical-align: middle; }
+/* The small print, at the foot of the menu: one line, with how accurate it is behind the "i". */
+.mm-foot { margin-top: auto; padding: 14px 2px 0; display: grid; gap: 5px; font: 10px/1.4 var(--body); color: var(--light-soft); }
+.mm-foot p { margin: 0; } .mm-foot b { color: var(--light); font-weight: 400; overflow-wrap: anywhere; } .mm-foot a { color: var(--gold); }
+.mm-about summary { list-style: none; cursor: pointer; color: var(--light); } .mm-about summary::-webkit-details-marker { display: none; }
+.mm-about summary:hover .mm-i, .mm-about[open] .mm-i { color: #000; background: var(--sel); box-shadow: none; }
+.mm-about summary:focus-visible { outline: 3px solid #fff3b0; outline-offset: 2px; }
+.mm-i { display: inline-block; font: 7px/1 var(--pix); font-style: normal; padding: 3px 4px 2px 5px; margin-left: 2px; color: var(--sel); box-shadow: inset 0 0 0 1px var(--sel); vertical-align: 1px; }
+.mm-about p { margin-top: 5px; padding: 6px 7px; background: rgba(0,0,0,.45); box-shadow: inset 0 0 0 1px #4b3a2c; }
+.mm-fine { color: #b9b0a2; }
+
+/* ---------- phone ---------- */
+@media (max-width: 640px) {
+  .mm-seedform { order: 3; width: 100%; } .mm-seedform input { flex: 1; min-width: 0; width: auto; }
+  .mm-dims .long, .mm-zoom .long { display: none; } .mm-dims .short, .mm-zoom .short { display: inline; }
+  .mm-stamp { bottom: 34px; font-size: 7px; } .mm-coords { font-size: 7px; }
+  .mm-coords .wide { display: none; }
+  .mm-measure { top: 42px; left: 8px; transform: none; text-align: left; padding: 6px 8px; } .mm-measure b { font-size: 8px; }
+  .mm-panel { display: block; position: absolute; left: 0; right: 0; bottom: 0; width: auto; max-height: 74%; z-index: 3; transform: translateY(101%); visibility: hidden; transition: transform .18s steps(4), visibility 0s .18s; }
+  .menu-open .mm-panel { transform: none; visibility: visible; transition: transform .18s steps(4); box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #4b3a2c, 0 -6px 0 rgba(0,0,0,.45); }
+  .mm-panel-in { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+}
+/* touch: nothing you tap is under 40 px tall */
+@media (pointer: coarse) {
+  .mm-bar .btn, .mm-float .btn, .mm-bar .inp { min-height: 40px; } .mm-bar .btn.sm, .mm-float .btn.sm { padding-top: 14px; padding-bottom: 14px; }
+  .btn.sq { width: 40px; } .mm-row, .mm-gh { min-height: 40px; } .mm-fromrow .inp { min-height: 40px; }
+  .inp { font-size: 16px; }   /* under 16 px an iPhone zooms the whole page in when the box is tapped, and stays there */
+  .mm-about summary { padding: 6px 0; }
+  .mm-measure { top: 60px; }
+}
+@media (prefers-reduced-motion: reduce) { .mm-panel, .menu-open .mm-panel { transition: none; } }
