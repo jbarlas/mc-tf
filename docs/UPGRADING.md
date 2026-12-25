@@ -2,6 +2,20 @@
 
 Notes for existing deployments moving to a newer version, newest first (the last section is the oldest).
 
+## Upgrading to 24-hour sign-in
+
+With sign-in set up, `./scripts/tf.sh apply` creates an empty secret, `mc-session-key`, and lets the
+page read it. Then store the key once:
+
+```bash
+$(./scripts/tf.sh output -raw session_key_cmd)
+```
+
+Nobody is signed out by the upgrade: until the key is stored, and for the rest of the hour of any
+sign-in made before, signing in works as it did (one hour). Every sign-in after that lasts 24 hours.
+Running the same command again later signs everybody out
+([OPERATIONS.md](./OPERATIONS.md#signing-in-and-out)).
+
 ## Upgrading to the one sign-in cookie
 
 **Run `./scripts/tf.sh init -backend-config=backend.hcl` once before the next plan**, even if you

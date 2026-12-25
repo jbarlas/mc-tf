@@ -41,6 +41,22 @@ resource "google_secret_manager_secret" "duckdns_token" {
   depends_on = [google_project_service.apis]
 }
 
+// Key for the page's own 24-hour sign-in sessions (functions/main.py, make_session).
+// Terraform creates the secret EMPTY and grants the page read access to this one
+// secret: the value (32 random bytes) is made and stored by scripts/session-key.sh,
+// which the owner runs once after apply (output session_key_cmd), so it never
+// passes through tfvars, a plan or state, and nobody ever sees it. Running the
+// script again replaces it, which signs everybody out. Until it has run, sign-in
+// keeps working the old way (Google's own token, one hour). Only with sign-in set up.
+resource "google_secret_manager_secret" "session_key" {
+  count     = var.google_oauth_client_id != "" ? 1 : 0
+  secret_id = "mc-session-key"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
 // ---- Least-privilege identity ----------------------------------------------
 
 resource "google_service_account" "page" {
@@ -100,6 +116,14 @@ resource "google_project_iam_member" "page_operations" {
 
 resource "google_secret_manager_secret_iam_member" "page_start_token" {
   secret_id = google_secret_manager_secret.start_token.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.page.email}"
+}
+
+// Read only: the page can use the key but can never add or replace one.
+resource "google_secret_manager_secret_iam_member" "page_session_key" {
+  count     = var.google_oauth_client_id != "" ? 1 : 0
+  secret_id = google_secret_manager_secret.session_key[0].id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.page.email}"
 }
@@ -281,6 +305,10 @@ resource "google_cloudfunctions2_function" "page" {
       EXPORT_MAX_GB    = tostring(var.export_max_gb)
       PAGE_SA          = google_service_account.page.email
       MODERATOR_EMAILS = join(",", [for e in var.moderator_emails : lower(e)])
+      // The 24-hour session key: read at runtime (latest version, re-read every
+      // few minutes), so a rotation needs no new revision and the page works
+      // before the owner has stored it.
+      SESSION_KEY_SECRET = var.google_oauth_client_id != "" ? google_secret_manager_secret.session_key[0].secret_id : ""
       // The owner's own allowlist entry, which moderators can't remove.
       OWNER_MINECRAFT_NAME = var.owner_minecraft_name
       // Fixed name: read at runtime (not secret_environment_variables), so the
@@ -324,6 +352,7 @@ resource "google_cloudfunctions2_function" "page" {
     google_project_iam_member.build_source,
     google_secret_manager_secret_version.start_token,
     google_secret_manager_secret_iam_member.page_start_token,
+    google_secret_manager_secret_iam_member.page_session_key,
   ]
 }
 

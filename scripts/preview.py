@@ -37,7 +37,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 sys.path.insert(0, os.path.join(ROOT, "design", "v2-character"))
 import helpers  # noqa: E402
-from helpers import FakeCompute, FakeRequest, id_token, load_main  # noqa: E402
+from helpers import FakeCompute, FakeRequest, load_main  # noqa: E402
 import dev_server  # noqa: E402  (made-up skins and a fake Mojang)
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8803
@@ -48,7 +48,7 @@ START_SECONDS, STOP_SECONDS, ZIP_SECONDS = 8, 5, 6
 MOD2 = "mod2@example.com"
 main = load_main(MODERATOR_EMAILS=helpers.MOD_EMAIL + "," + MOD2, OWNER_MINECRAFT_NAME="OwnerName",
                  BACKUP_URL="http://backup.invalid", EXPORT_BUCKET="preview", PAGE_SA="preview@example.iam.gserviceaccount.com",
-                 PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}",
+                 PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}", SESSION_KEY_SECRET="preview",
                  SHOW_POSITIONS_TO_FRIENDS=os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false"))
 main.skin._default_fetch = dev_server.fake_fetch
 main.skin.IP_RATE_PER_MIN = main.skin.IP_LOOKUPS_PER_MIN = 100000
@@ -57,6 +57,7 @@ main.kick_backup = lambda: None
 main.mojang_lookup = lambda name: None if name.lower().startswith("nobody") else name
 main.sign_blob = lambda payload: b"preview"
 main.START_COOLDOWN = 0
+main._fetch_session_key = lambda: b"preview-session-key-not-a-secret-0123456789"   # the 24-hour session, signed as in the cloud
 
 NOW = int(time.time())
 W = {"seed": "", "mode": "survival", "difficulty": "hard", "level_type": "normal", "hardcore": False, "created": 0}
@@ -210,8 +211,7 @@ main.ping_cached = lambda host, port: ({"online": S["online"], "max": 10, "versi
 main.call_backup = lambda action, timeout=30, **args: ({"ok": True, "backups": BACKUPS, "restore": None} if action == "list"
                                                        else {"ok": True, "skipped": False, "name": BACKUPS[0]["name"]})
 
-TOKENS = {"owner": lambda: id_token(), "moderator": lambda: id_token(email=helpers.MOD_EMAIL),
-          "moderator2": lambda: id_token(email=MOD2)}
+ACCOUNTS = {"owner": helpers.OWNER_EMAIL, "moderator": helpers.MOD_EMAIL, "moderator2": MOD2}
 
 
 def switches():
@@ -308,8 +308,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, switches(), [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")])
             tick()
             cookies = {k: v.value for k, v in SimpleCookie(self.headers.get("Cookie", "")).items()}
-            if S["who"] in TOKENS:
-                cookies["__session"] = "s." + TOKENS[S["who"]]()   # stands in for Google sign-in
+            if S["who"] in ACCOUNTS:   # stands in for Google sign-in: the session the page itself would issue
+                cookies["__session"] = main.make_session(main.session_key(), "1", ACCOUNTS[S["who"]])
             else:
                 cookies.pop("__session", None)
             fwd = {"X-Forwarded-For": "127.0.0.1"}

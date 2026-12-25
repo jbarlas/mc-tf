@@ -35,6 +35,11 @@ output "duckdns_token_cmd" {
   value       = length(var.duckdns_domains) == 0 ? "" : "bash -c 'read -rs -p \"DuckDNS token: \" T; echo; printf %s \"$T\" | gcloud secrets versions add mc-duckdns-token --data-file=- --project ${var.gcp_project} --configuration ${var.gcloud_configuration}'"
 }
 
+output "session_key_cmd" {
+  description = "Store a new random key for the page's 24-hour sign-in sessions: once after setting up sign-in, and again to sign everybody out. The key is never printed. Empty if sign-in isn't set up."
+  value       = var.google_oauth_client_id == "" ? "" : "./scripts/session-key.sh --project ${var.gcp_project} --configuration ${var.gcloud_configuration}"
+}
+
 output "start_cmd" {
   value = "gcloud compute instances start ${local.vm_name} ${local.gcloud_vm}"
 }

@@ -829,7 +829,8 @@ class Preview(unittest.TestCase):
         self.assertNotRegex(src, r"https?://(?!localhost|backup\.invalid)")       # nowhere else to go
         self.assertIn("KEY = helpers.PAGE_KEY", src)                              # the tests' made-up key
         self.assertNotRegex(src, r"(?i)requests\.|urllib\.request|subprocess|gcloud")
-        self.assertIn("from helpers import FakeCompute, FakeRequest, id_token, load_main", src)   # the cloud is the tests' fake
+        self.assertIn("from helpers import FakeCompute, FakeRequest, load_main", src)   # the cloud is the tests' fake
+        self.assertIn("main._fetch_session_key = lambda: b\"preview-", src)              # a made-up session key, never Secret Manager
 
 
 if __name__ == "__main__":
