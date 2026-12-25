@@ -323,9 +323,9 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
     server again at once: the map never makes anyone wait. A budget stop and a Spot preemption
     stop the VM directly and draw nothing; the next pass catches up.
 
-  A new world's first map appears about 5 to 10 minutes after the first player joins: the game
-  writes its first chunks to disk at its own autosave (every 5 minutes), and until there is a
-  map the VM looks every 2 minutes. The regions around the spawn point and the players are
+  A new world's first map appears about 2 to 4 minutes after the first player joins: the game
+  writes chunks to disk within seconds (see below), and until there is a map the VM looks every
+  2 minutes. The regions around the spawn point and the players are
   drawn first. The stamp on the map says how old the terrain is.
 - **Stop server with the map on.** The page asks the VM's agent to stop the game server
   (metadata `mc-stop`) instead of stopping the VM: the server saves and exits, the map is
@@ -344,8 +344,15 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   place in the file counts as one), and then the region keeps the tile it has
   (and a dimension its markers) and is read again next pass. If the file has not changed by
   then and reads the same way, the chunk is damaged rather than half written, and the region
-  is drawn without it. A pass that finds nothing new writes and uploads nothing. The price is that the map is as
-  old as the game's last save, a few minutes, plus the wait for the next pass.
+  is drawn without it. A pass that finds nothing new writes and uploads nothing. The map is
+  then as old as the wait for the next pass and little more, because the game does not keep
+  changes back for its 5-minute autosave: it writes changed and newly generated chunks to
+  their region files continuously. Measured on Forge 47.4.32 for Minecraft 1.20.1 in the
+  pinned server image (a local container with no players; a block changed through the console
+  and the chunk read back from the region file, 8 times): on disk after 1 to 7 seconds, and a
+  newly generated chunk after 1 second. Sending a plain `save-all` as well made no difference
+  (1 to 7 seconds, 4 times), so there is no setting for a faster autosave: it would cost ticks
+  and gain nothing. With `map_live_minutes = 2` the map shows terrain about 2 to 3 minutes old.
 - **So that it is never felt in the game.** One pass at a time, never beside the full pass, an
   export or a world switch. The renderer's container gets half a processor at the lowest
   weight, the idle scheduling class, 384 MB and no swap, 45 seconds (ended from outside 30

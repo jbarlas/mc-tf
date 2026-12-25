@@ -147,7 +147,7 @@ function mapMarkers(map, dim, on, players, waypoints) {
 function mapEmptyText(why, job, dim, hasDim, live) {
   if (why === "off") return "The map isn't set up on this server.";
   if (why === "none") return job === "drawing" || job === "uploading" ? "The first map is being drawn now. Give it a few minutes."
-    : live > 0 ? "No map yet. The first one appears about 5 to 10 minutes after someone joins the server, then it updates every "
+    : live > 0 ? "No map yet. The first one appears about 2 to 4 minutes after someone joins the server, then it updates every "
       + (live === 1 ? "minute" : live + " minutes") + " while the server is on."
     : "No map yet. It is drawn each time the server stops, by itself or with Stop server.";
   if (why === "error") return "The map couldn't be loaded. Try again in a minute.";
