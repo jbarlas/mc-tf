@@ -1088,11 +1088,11 @@ class TimeLimit(World):
 LIVE = {"settle": 0, "regions": 24, "bytes": 64_000_000}
 
 
-@NEEDS_NUMPY
 def sand(x, z):
     return 70, "minecraft:sand"
 
 
+@NEEDS_NUMPY
 class Live(World):
     """A pass beside the running game (render(..., live={...})): the game is writing these files."""
 
