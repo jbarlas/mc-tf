@@ -25,7 +25,7 @@ jobs:
       - name: Check scripts and function source
         run: |
           bash -n scripts/autooff.sh scripts/shutdown.sh scripts/tf.sh
-          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py functions/maps.py functions/waypoints.py scripts/mc-agent.py scripts/mc-map/mc-map.py scripts/preview.py scripts/make-favicon.py scripts/make-character.py design/v2-character/build.py design/v2-character/dev_server.py design/v2-character/live_server.py design/v2-character/hosting_server.py
+          python3 -m py_compile functions/main.py functions/skin.py functions/backups.py functions/maps.py functions/state.py functions/waypoints.py scripts/mc-agent.py scripts/mc-map/mc-map.py scripts/preview.py scripts/make-favicon.py scripts/make-character.py design/v2-character/build.py design/v2-character/dev_server.py design/v2-character/live_server.py design/v2-character/hosting_server.py
           node --check functions/static/title.js
           node --check functions/static/hearts.js
           node --check functions/static/character.js

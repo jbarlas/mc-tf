@@ -2757,6 +2757,49 @@ def load_cfg(attrs):
     return effective_config(attrs.get("mc-config"), defaults)
 
 
+# Set by Terraform (vm.tf) once the start page keeps its settings record in Cloud Storage: the
+# page always puts mc-config here before it starts the VM, so a boot without one is a VM that
+# something else started (a replaced VM Terraform booted, a start in the console). The seeds in
+# mc-defaults may then be out of date (players the owner removed), so the server waits for the
+# page's settings instead, and the VM switches itself off if they don't come.
+RECORD_KEY = "mc-settings-record"
+SETTINGS_WAIT = 1200   # seconds: then power off (nobody started this boot from the page)
+
+
+def record_required(attrs):
+    return attrs.get(RECORD_KEY) == "required"
+
+
+def has_config(attrs):
+    """Is there an mc-config document (whatever is in it gets validated by effective_config)?"""
+    try:
+        c = json.loads(attrs.get("mc-config") or "")
+    except ValueError:
+        return False
+    return isinstance(c, dict) and c.get("v") == 1
+
+
+def wait_for_config(attrs, etag, wait=None):
+    """With the record required and no mc-config: long-poll metadata until the page pushes it
+    (opening the page, or pressing Start, does). Returns the attributes. Powers off if it never comes."""
+    log("no settings from the start page yet (mc-config); waiting for them instead of using the defaults")
+    deadline = time.monotonic() + (SETTINGS_WAIT if wait is None else wait)
+    while not has_config(attrs):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            log("no settings from the start page: not starting the server; powering off")
+            run(["systemctl", "poweroff"], 60)
+            raise SystemExit("mc-agent: no settings from the start page")
+        try:
+            attrs, etag = get_attributes(etag, wait=int(min(55, max(1, left))))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log(f"metadata unavailable ({exc}); retrying")
+            etag = None
+            time.sleep(5)
+    log("settings from the start page arrived")
+    return attrs
+
+
 def load_applied():
     try:
         with open(APPLIED) as f:
@@ -2811,10 +2854,10 @@ def do_render(tries=10):
     the real settings as soon as metadata answers (rev -1 never matches).
     """
     os.makedirs(RUN_DIR, exist_ok=True)
-    attrs = None
+    attrs = etag = None
     for i in range(tries):
         try:
-            attrs, _ = get_attributes()
+            attrs, etag = get_attributes()
             break
         except (urllib.error.URLError, OSError, ValueError) as exc:
             log(f"metadata unavailable ({exc}); retrying")
@@ -2828,6 +2871,8 @@ def do_render(tries=10):
         save_applied({"rev": -1, "world": world, "players": players})
         log(f"keeping the previous world.env ({world})")
         return
+    if record_required(attrs) and not has_config(attrs):
+        attrs = wait_for_config(attrs, etag)
     cfg = load_cfg(attrs)
     world = choose_world(cfg, None) or parse_defaults(attrs.get("mc-defaults"))["world"]
     # The requested world's folder isn't a world (e.g. a mod's folder): boot
@@ -2972,7 +3017,9 @@ def do_run():
                 report(applied, "error" if error else "idle", error=error, rescan=False)
         except Exception as exc:  # noqa: BLE001 - the map must never get in the way of settings
             log(f"map: {exc}")
-        if cfg["rev"] != applied["rev"]:
+        # With the record required, a missing mc-config is never "go back to the defaults": keep what runs.
+        held = record_required(attrs) and not has_config(attrs)
+        if cfg["rev"] != applied["rev"] and not held:
             try:
                 applied, error = apply(cfg, applied)
             except Exception as exc:  # noqa: BLE001 - report, keep running
@@ -2986,7 +3033,8 @@ def do_run():
             report(applied, "error" if error else "idle", error=error)
             last = time.time()
         try:
-            WAYPOINTS.sync(attrs, cfg, applied)
+            if not held:
+                WAYPOINTS.sync(attrs, cfg, applied)
         except Exception as exc:  # noqa: BLE001 - the map's waypoints never stop the settings loop
             log(f"waypoints: {exc}")
         exp = parse_export(attrs.get("mc-export"))

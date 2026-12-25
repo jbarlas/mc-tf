@@ -87,9 +87,12 @@ cp backend.hcl.example backend.hcl             # your state bucket name (gitigno
 ./scripts/tf.sh output -raw start_link   # the one link: for you and your friends
 ```
 
-`apply` creates the VM running, so the first boot (Docker and Forge install, world generation)
-starts right away. It powers off by itself 30 minutes after the server is up if nobody joins. To
-watch it, run `$(./scripts/tf.sh output -raw logs_cmd)`.
+`apply` creates the VM running, so the first boot (Docker and Forge install) starts right away.
+Then **open the start link**: the page saves its settings (from `whitelist`, `ops` and
+`mc_difficulty` the first time) and hands them to the VM, which waits for them before it starts the
+server (and switches itself off after 20 minutes if nobody opens the page; press Start then). It
+powers off by itself 30 minutes after the server is up if nobody joins. To watch it, run
+`$(./scripts/tf.sh output -raw logs_cmd)`.
 
 Nothing in this repo contains your project ID, billing account, usernames, e-mail addresses,
 tokens or IPs. They live only in `terraform.tfvars`, `backend.hcl` (both gitignored), state and

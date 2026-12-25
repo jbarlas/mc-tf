@@ -29,8 +29,9 @@ Two Cloud Functions (2nd gen, i.e. Cloud Run services) share this source:
   under budget it undoes both. Each step is attempted even if an earlier one
   fails.
 
-World and player settings live in the VM's ``mc-config`` metadata key (JSON).
-This function validates every change before writing it. The VM agent
+World and player settings are recorded in the state bucket (``settings.json``, see
+functions/state.py and state.tf); the VM's ``mc-config`` metadata key carries an exact copy
+to the VM. This function validates every change before writing it. The VM agent
 (scripts/mc-agent.py) validates it again, then applies it: it switches worlds
 (with an in-game chat countdown when players are online), updates the
 allowlist and ops live through a fixed set of rcon-cli commands, and deletes
@@ -78,6 +79,7 @@ from google.auth.transport.requests import AuthorizedSession
 import skin
 import backups
 import maps
+import state
 import waypoints
 
 PROJECT = os.environ["PROJECT"]
@@ -444,30 +446,253 @@ def metadata_items(inst):
 
 
 def load_config(inst):
+    """The settings: the record (settings.json) when there is a state bucket. If the record
+    can't be read, the copy in metadata, to show; nothing is written from that (save_config
+    and sync_config read the record again)."""
     items = metadata_items(inst)
     defaults = parse_defaults(items.get(DEFAULTS_KEY))
+    if STATE_BUCKET:
+        try:
+            return settings_record(items, defaults)[0], defaults
+        except SettingsUnavailable as exc:
+            _note_unavailable(exc)
     return effective_config(items.get(CONFIG_KEY), defaults), defaults
 
 
 def save_config(inst, cfg):
-    """Write mc-config (rev+1). Keeps every other metadata item as it is.
+    """Save cfg (rev+1): to the record, then a copy to mc-config for the VM agent.
 
-    The metadata fingerprint makes this fail (rather than overwrite) if
-    anything else changed the metadata since `inst` was read.
+    The record's generation makes this fail (SettingsConflict, nothing written) if the
+    settings changed since they were read. Once the record is written the change is made:
+    if the copy to the VM can't be written now, the next status check writes it (sync_config).
+    With no state bucket, mc-config is the record and its metadata fingerprint does that job.
     """
     cfg = dict(cfg, rev=cfg["rev"] + 1)
-    set_metadata_key(inst, CONFIG_KEY, json.dumps(cfg, separators=(",", ":"), sort_keys=True))
+    if STATE_BUCKET:
+        items = metadata_items(inst)
+        _, gen = _settings_for_write(items, cfg["rev"] - 1)
+        push_config(inst, cfg, _put_settings(cfg, gen))
+        return cfg
+    set_metadata_key(inst, CONFIG_KEY, config_json(cfg))
     return cfg
 
 
 def set_metadata_key(inst, key, value):
-    """Write one of the page's own metadata keys; every other item stays as it is."""
+    """Write one of the page's own metadata keys (value None: remove it); every other item stays as it is."""
     assert key in (CONFIG_KEY, EXPORT_KEY, ROLES_KEY, MAP_KEY, WAKE_KEY, STOP_KEY, waypoints.SYNC_KEY)
     meta = inst.get("metadata") or {}
     items = [i for i in meta.get("items") or [] if i.get("key") != key]
-    items.append({"key": key, "value": value})
+    if value is not None:
+        items.append({"key": key, "value": value})
     raise_on_error(run_op("POST", "setMetadata", {"fingerprint": meta.get("fingerprint"), "items": items}),
                    "setMetadata")
+
+
+# ---- The record of the settings (state bucket) -------------------------------------
+# settings.json is the system of record; mc-config in metadata is a copy for the VM agent,
+# which has no credentials and reads metadata as before. Precedence, whatever happened to the
+# VM: the record wins. The metadata (or the tfvars defaults behind it) is read only to make
+# the record the first time, when there is none (migration), and never written over it.
+STATE_BUCKET = os.environ.get("STATE_BUCKET", "")   # empty: mc-config is the record (the tests' default)
+SETTINGS_OBJECT = "settings.json"
+ROLES_OBJECT = "roles.json"
+STATE_CACHE_SECONDS = 10      # how stale the settings a status poll shows can be (writes check the generation)
+PUSH_TRIES = 3
+UNAVAILABLE_LOG_SECONDS = 300
+_unavailable_logged = [0.0]
+
+
+class SettingsConflict(ComputeError):
+    """The saved settings (or moderators) changed since they were read: nothing was written."""
+
+
+class SettingsUnavailable(ComputeError):
+    """The saved settings (or moderators) couldn't be read or written."""
+
+
+def _gcs_request(method, url, **kw):
+    return _authed().request(method, url, timeout=15, **kw)
+
+
+_store = state.Store(STATE_BUCKET, lambda *a, **k: _gcs_request(*a, **k))
+_settings = state.Record(_store, SETTINGS_OBJECT, STATE_CACHE_SECONDS)
+
+
+def config_json(cfg):
+    return json.dumps(cfg, separators=(",", ":"), sort_keys=True)
+
+
+def _note_unavailable(exc):
+    if time.time() - _unavailable_logged[0] > UNAVAILABLE_LOG_SECONDS:
+        _unavailable_logged[0] = time.time()
+        log_event("error", f"settings: couldn't read the saved settings ({exc}); showing the VM's copy, changes wait")
+
+
+def parse_record(text, defaults):
+    """settings.json, validated like mc-config. None if it isn't a settings document: it is then
+    never replaced by defaults (that would let removed players back in)."""
+    try:
+        c = json.loads(text)
+    except ValueError:
+        return None
+    if (not isinstance(c, dict) or c.get("v") != 1 or not isinstance(c.get("players"), list)
+            or not isinstance(c.get("worlds"), dict) or not c["worlds"]):
+        return None
+    return effective_config(text, defaults)
+
+
+def settings_record(items, defaults, fresh=False):
+    """(cfg, generation) of settings.json. Made on the first read, when there is none: from
+    mc-config (the page wrote it, so it is trusted), or from the defaults if that is missing
+    too. `items`: the instance's metadata. Raises SettingsUnavailable."""
+    try:
+        text, gen = _settings.get(fresh)
+        if text is None:
+            cfg = effective_config(items.get(CONFIG_KEY), defaults)
+            try:
+                gen = _settings.put(cfg, 0)
+            except state.Conflict:   # made meanwhile: use that one
+                text, gen = _settings.get(fresh=True)
+            else:
+                log_event("info", "settings: saved them in the state bucket for the first time")
+                return cfg, gen
+    except state.Unavailable as exc:
+        raise SettingsUnavailable(f"settings.json: {exc}") from None
+    cfg = parse_record(text, defaults) if text is not None else None
+    if cfg is None:
+        raise SettingsUnavailable("settings.json: not a settings document")
+    return cfg, gen
+
+
+def _settings_for_write(items, rev):
+    """(cfg, generation) of the record, which must be at `rev` (what the change was made from)."""
+    cfg, gen = settings_record(items, parse_defaults(items.get(DEFAULTS_KEY)))
+    if cfg["rev"] != rev:
+        _settings.forget()
+        raise SettingsConflict(f"settings.json is at rev {cfg['rev']}, the change was made from rev {rev}")
+    return cfg, gen
+
+
+def _put_settings(cfg, gen):
+    try:
+        return _settings.put(cfg, gen)
+    except state.Conflict:
+        raise SettingsConflict("settings.json changed since it was read") from None
+    except state.Unavailable as exc:
+        raise SettingsUnavailable(f"settings.json: {exc}") from None
+
+
+def push_config(inst, cfg, gen, must=False):
+    """Copy cfg into mc-config for the VM agent, stamped with the generation of the record it
+    came from ("gen": both validators drop keys they don't know, and only the page reads it, to
+    tell its own copies from ones older page code wrote). A failed write (usually the
+    fingerprint: some other metadata changed meanwhile) is tried again on a fresh read; it is
+    only a copy, so writing it again is always safe. Returns the instance as it now is.
+    must=False: never raises (the next status check copies it); must=True: raises if it
+    couldn't be written."""
+    last = None
+    for _ in range(PUSH_TRIES):
+        try:
+            if last is not None:
+                inst = get_instance()
+                # Another copy of the page may have saved (and pushed) a newer version meanwhile
+                # (a deploy overlap): never put an older one back over it; push the newest.
+                items = metadata_items(inst)
+                cfg, gen = settings_record(items, parse_defaults(items.get(DEFAULTS_KEY)), fresh=True)
+            if same_copy(metadata_items(inst).get(CONFIG_KEY), cfg):
+                return inst
+            set_metadata_key(inst, CONFIG_KEY, config_json(dict(cfg, gen=gen)))
+            return get_instance()
+        except ComputeError as exc:
+            last = exc
+    if must:
+        raise last
+    log_event("error", f"settings: saved, but couldn't copy them to the VM yet ({last}); the next status check tries again")
+    return inst
+
+
+def _meta_doc(raw):
+    """mc-config as the VM has it, if it is a settings document at all (v 1, a whole rev)."""
+    try:
+        c = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(c, dict) or c.get("v") != 1:
+        return None
+    rev = c.get("rev")
+    return c if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0 else None
+
+
+def same_copy(raw, cfg):
+    """Does `raw` (mc-config as the VM has it) hold the same settings as cfg (the stamp aside)?"""
+    c = _meta_doc(raw)
+    return c is not None and {k: v for k, v in c.items() if k != "gen"} == cfg
+
+
+def config_drift(inst, cfg):
+    """Does the VM's metadata need sync_config: mc-config isn't a copy of the record, or the
+    moderators are still there from before the record."""
+    items = metadata_items(inst)
+    return bool(STATE_BUCKET) and (not same_copy(items.get(CONFIG_KEY), cfg) or ROLES_KEY in items)
+
+
+def sync_config(inst, must=False):
+    """Make mc-config a copy of the record again: after the VM was replaced or its metadata
+    reset (it then holds no mc-config, or the defaults), after a copy that failed, or after
+    settings.json was rolled back to an earlier version. The record wins, with one exception:
+    a copy older page code wrote after the record's version (no stamp, a rev at least the
+    record's: a downgrade, or the old revision for a moment during a deploy) is newer than
+    the record, so the record takes it. Also takes the moderators out of metadata once
+    roles.json holds them. Caller holds _action_lock.
+    must=True (just before a start): raises if the VM would otherwise boot on anything but
+    the record; if the record can't be read but the VM holds a copy, it boots on that copy.
+    Returns the instance as it now is."""
+    if not STATE_BUCKET:
+        return inst
+    items = metadata_items(inst)
+    raw = items.get(CONFIG_KEY)
+    defaults = parse_defaults(items.get(DEFAULTS_KEY))
+    try:
+        cfg, gen = settings_record(items, defaults, fresh=True)
+    except SettingsUnavailable as exc:
+        if must and _meta_doc(raw) is None:
+            raise
+        if must:
+            log_event("warn", f"settings: couldn't read the saved settings ({exc}); starting on the VM's copy")
+        return inst
+    if ROLES_KEY in items:
+        try:
+            roles_text(inst)   # roles.json exists from here on (made from mc-roles first if need be)
+            inst = _drop_metadata_roles(get_instance())
+        except ComputeError as exc:
+            log_event("warn", f"moderators: couldn't move the old list yet ({type(exc).__name__})")
+    if same_copy(metadata_items(inst).get(CONFIG_KEY), cfg):
+        return inst
+    meta = _meta_doc(raw)
+    if meta is not None and meta["rev"] >= cfg["rev"]:
+        if "gen" not in meta:
+            older = effective_config(raw, defaults)
+            if older == cfg:     # the same settings, only written differently (by older code)
+                return inst
+            # Older page code changed the settings after the record's version: keep that change.
+            new, why = dict(older, rev=meta["rev"]), "kept changes an older version of the page made"
+        else:
+            # The record went back (a rollback): a rev the agent hasn't seen yet, or it would keep what it has.
+            # Its delete queue is dropped, as a disk restore drops it: an old version may still list a
+            # world that has since come back (restored), and the agent deletes what is listed at start.
+            new, why = (dict(cfg, rev=meta["rev"] + 1, delete=[]),
+                        "the saved settings went back to an earlier version (pending deletions dropped); the VM gets that version")
+        try:
+            gen = _put_settings(new, gen)
+        except ComputeError:
+            if must:
+                raise
+            return inst
+        cfg = new
+        log_event("warn", "settings: " + why)
+    elif raw is None:
+        log_event("warn", "settings: the VM had no copy of the settings (replaced or reset); restored from the saved ones")
+    return push_config(inst, cfg, gen, must=must)
 
 
 # --------------------------------------------------------------------------
@@ -1618,8 +1843,11 @@ def caller_role(request):
 
 
 # ---- Moderators the owner adds on the page -----------------------------------------
-# Stored in the instance's own metadata, next to mc-config (terraform ignores the key), as
+# Stored in roles.json in the state bucket (before that, the mc-roles metadata key, which is
+# read once to make it and then removed: the VM never needs these addresses), as
 # {"v": 1, "moderators": [addresses], "history": [{"at", "op": "add"|"remove", "email"}]}.
+# Its own object, not part of settings.json: rolling the settings back never brings back a
+# removed moderator. Without a state bucket (the tests' default) it is still mc-roles.
 # Merged with moderator_emails from terraform.tfvars: those stay until they are taken out there.
 ROLES_KEY = "mc-roles"
 MAX_MODERATORS = 20          # tfvars and page together
@@ -1633,6 +1861,7 @@ EMPTY_ROLES = {"moderators": [], "history": []}
 # removed moderator back).
 _roles_cache = [0.0, None]
 _roles_lock = threading.Lock()
+_roles_record = state.Record(_store, ROLES_OBJECT, ROLES_CACHE_SECONDS)
 
 
 def clean_email(value):
@@ -1665,6 +1894,56 @@ def parse_roles(raw):
     return {"moderators": mods, "history": history[:ROLE_HISTORY]}
 
 
+def roles_text(inst=None, fresh=False):
+    """(raw roles document, generation). roles.json, made on the first read from mc-roles (or
+    empty); sync_config then takes mc-roles out of the metadata. No state bucket: mc-roles itself
+    (generation None). A roles.json that isn't valid stays as it is and counts as nobody
+    (parse_roles): it is never made again from mc-roles. Raises ComputeError."""
+    if not STATE_BUCKET:
+        return metadata_items(inst or get_instance()).get(ROLES_KEY), None
+    try:
+        text, gen = _roles_record.get(fresh)
+        if text is not None:
+            return text, gen
+        inst = inst or get_instance()
+        doc = dict(parse_roles(metadata_items(inst).get(ROLES_KEY)), v=1)
+        try:
+            gen = _roles_record.put(doc, 0)
+        except state.Conflict:   # made meanwhile
+            text, gen = _roles_record.get(fresh=True)
+            return text, gen
+        # mc-roles itself comes off the VM in sync_config (the next status check), under _action_lock.
+        print("roles: moved the moderator list into the state bucket")  # Cloud Logging; no address
+        return config_json(doc), gen
+    except state.Unavailable as exc:
+        raise SettingsUnavailable(f"roles.json: {exc}") from None
+
+
+def _drop_metadata_roles(inst):
+    """Take mc-roles out of the VM's metadata (roles.json has them). Best effort: the page never
+    reads it again, and sync_config tries again. Returns the instance as it now is."""
+    if ROLES_KEY not in metadata_items(inst):
+        return inst
+    try:
+        set_metadata_key(inst, ROLES_KEY, None)
+        return get_instance()
+    except ComputeError as exc:
+        log_event("warn", f"moderators: couldn't take the old list out of the VM's metadata yet ({type(exc).__name__})")
+        return inst
+
+
+def save_roles(inst, doc, gen):
+    if not STATE_BUCKET:
+        set_metadata_key(inst, ROLES_KEY, config_json(doc))
+        return
+    try:
+        _roles_record.put(doc, gen)
+    except state.Conflict:
+        raise SettingsConflict("roles.json changed since it was read") from None
+    except state.Unavailable as exc:
+        raise SettingsUnavailable(f"roles.json: {exc}") from None
+
+
 def page_roles(inst=None):
     """The moderators added on the page.
 
@@ -1672,17 +1951,21 @@ def page_roles(inst=None):
     left alone. Without: the list the role check uses, read at most every ROLES_CACHE_SECONDS.
     If it can't be read, nobody added on the page is a moderator (fails closed)."""
     if inst is not None:
-        return parse_roles(metadata_items(inst).get(ROLES_KEY))
+        try:
+            return parse_roles(roles_text(inst)[0])
+        except ComputeError as exc:
+            log_event("error", f"moderator list: couldn't read it ({type(exc).__name__})")
+            return EMPTY_ROLES
     with _roles_lock:
         if _roles_cache[1] is not None and time.time() - _roles_cache[0] < ROLES_CACHE_SECONDS:
             return _roles_cache[1]
     started = time.time()
     try:
-        inst = get_instance()
+        raw = roles_text(fresh=True)[0]
     except Exception as exc:  # noqa: BLE001 - a role check must never crash the request
         log_event("error", f"moderator list: couldn't read it ({type(exc).__name__}); page-added moderators are friends until it can be read")
         return EMPTY_ROLES
-    roles = parse_roles(metadata_items(inst).get(ROLES_KEY))
+    roles = parse_roles(raw)
     with _roles_lock:
         if _roles_cache[1] is not None and _roles_cache[0] > started:
             return _roles_cache[1]   # the owner changed the list while this read was out: theirs is newer
@@ -1723,7 +2006,8 @@ def roles_change(role, body):
                     "This moderator is set in terraform.tfvars: take them out of moderator_emails there and apply.", 409)
     with _action_lock:
         inst = get_instance()
-        roles = parse_roles(metadata_items(inst).get(ROLES_KEY))
+        raw, gen = roles_text(inst, fresh=True)
+        roles = parse_roles(raw)
         mods = roles["moderators"]
         listed = [m for m in mods if email_key(m) == key]
         if action == "add":
@@ -1739,7 +2023,7 @@ def roles_change(role, body):
             mods = [m for m in mods if email_key(m) != key]
         history = ([{"at": int(time.time()), "op": action, "email": email}] + roles["history"])[:ROLE_HISTORY]
         new = {"v": 1, "moderators": mods, "history": history}
-        set_metadata_key(inst, ROLES_KEY, json.dumps(new, separators=(",", ":"), sort_keys=True))
+        save_roles(inst, new, gen)
         remember_roles(parse_roles(json.dumps(new)))
         print(f"roles: the owner {'added' if action == 'add' else 'removed'} a moderator")  # Cloud Logging; no address
         done = f"{email} is now a moderator." if action == "add" else f"{email} is no longer a moderator."
@@ -2336,6 +2620,7 @@ def start_checks(inst, role):
 
 def do_start(inst, role):
     """Start the stopped VM (checks already passed). Caller holds _action_lock."""
+    inst = sync_config(inst, must=True)   # never boots on anything but the saved settings (VM replaced, reset)
     if (inst.get("labels") or {}).get(LOCK_LABEL) == "true":  # owner override
         labels = dict(inst.get("labels") or {})
         labels.pop(LOCK_LABEL, None)
@@ -2738,6 +3023,10 @@ def settle_queue(inst):
     status check must answer."""
     try:
         cfg, _ = load_config(inst)
+        if config_drift(inst, cfg):   # the VM's copy isn't the record (VM replaced, a failed copy, a rollback)
+            with _action_lock:
+                inst = sync_config(get_instance())
+            cfg, _ = load_config(inst)
         queued_zip = parse_export(metadata_items(inst).get(EXPORT_KEY))
         if not any(w.get("new") for w in cfg["worlds"].values()) and not (queued_zip and queued_zip["by"]):
             return inst
@@ -3953,6 +4242,14 @@ def _dispatch(request, path, role):
     except OpTimeout as exc:
         log_event("error", f"operation timeout: {exc}")
         return 504, {"error": "Google Cloud is still working on it. Refresh in a minute." if may(role, "errors.detail") else FRIEND_ERROR}
+    except SettingsConflict as exc:
+        log_event("warn", f"settings: {exc}")
+        return 409, {"error": "The settings changed somewhere else at the same moment, so nothing was changed. "
+                              "Check them and try again."}
+    except SettingsUnavailable as exc:
+        log_event("error", f"settings: {exc}")
+        return 503, {"error": "The saved settings can't be read right now, so nothing was changed. Try again in a minute."
+                     if may(role, "errors.detail") else FRIEND_ERROR}
     except ComputeError as exc:
         log_event("error", f"compute error: {exc}")
         return 502, {"error": "Google Cloud refused the request; check the function logs." if may(role, "errors.detail") else FRIEND_ERROR}

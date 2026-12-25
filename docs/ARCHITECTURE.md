@@ -20,14 +20,15 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
   runs [`itzg/minecraft-server`](https://github.com/itzg/docker-minecraft-server) (Forge by default),
   with its data on a separate persistent **world disk** mounted at `/mnt/world`.
 - **mc-agent** (`scripts/mc-agent.py`), the VM's settings agent. It reads world and player settings
-  from the `mc-config` metadata key, applies them with fixed commands, and reports back through
+  from the `mc-config` metadata key (a copy the page pushes; the record is in the state bucket, see
+  [Where the settings live](#where-the-settings-live)), applies them with fixed commands, and reports back through
   guest attributes: `mc/state` (progress, worlds), `mc/stats` (usage), `mc/boot` (start-up
   progress), `mc/backup` (the backup change marker) and `mclog/tail` (the log viewer).
 - **mc-autooff** (`scripts/autooff.sh`): powers the VM off once the server has stopped. See
   [Auto-off in detail](#auto-off-in-detail).
 - **The start page** (`page.tf`, `functions/main.py`, `functions/static/`): a 2nd-gen Cloud Function
-  (a Cloud Run service). It serves the title-screen page and its API, starts and stops the VM, and
-  writes settings to the VM's metadata.
+  (a Cloud Run service). It serves the title-screen page and its API, starts and stops the VM,
+  keeps the record of the settings in the state bucket and pushes a copy to the VM's metadata.
 - **Firebase Hosting** (`hosting.tf`, optional): a shorter `https://<name>.web.app` address that
   passes every request to the same Cloud Run service. See
   [A shorter address](./CONFIGURATION.md#a-shorter-address-optional-firebase-hosting).
@@ -55,6 +56,7 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
 | | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
 | | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
 | `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
+| `state.tf` | `google_storage_bucket.state` + custom role | **The settings record.** Versioned, `prevent_destroy`; only the page's account can read or write it |
 | `hosting.tf` | `google_firebase_hosting_site.page` + version + release | Off by default (`hosting_site_id`): the page at `https://<name>.web.app`. Holds no files; every request goes to the page's Cloud Run service |
 | `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
 | `main.tf` | providers, GCS backend, API enablement | |
@@ -103,9 +105,11 @@ every power-off, including Spot preemption.
   attributes the agent writes (`mc/state`, `mc/stats`, `mc/boot`, and `mclog/tail` while the log
   viewer is open), read at most every 10 s in one call. READY! means the server itself answered a
   status ping. The VM never calls anything: it has no service account.
-- **Settings:** world, player and role changes go from the page to the VM as JSON in metadata
-  (`mc-config`, `mc-roles`, `mc-export`). `mc-agent` validates them again and runs fixed commands
-  (`docker compose`, `rcon-cli`).
+- **Settings:** the page saves world and player changes to `settings.json` in the state bucket
+  (the record), then pushes an exact copy to the VM as JSON in metadata (`mc-config`; requests such
+  as `mc-export` go the same way). `mc-agent` validates it again and runs fixed commands
+  (`docker compose`, `rcon-cli`). Moderators are saved in `roles.json` and never reach the VM. See
+  [Where the settings live](#where-the-settings-live).
 - **Backups:** Cloud Scheduler calls the backup function every 5 minutes; it reads the VM's change
   marker and takes, prunes or restores snapshots. The page asks the same function for list, back up
   now, restore and download, and for the saved session logs.
@@ -493,9 +497,13 @@ see [Moderators](./OPERATIONS.md#moderators).
   `mc-duckdns-token` (optional, its value added by hand, never in Terraform);
   `mc-session-key` (with sign-in set up; its value stored by `scripts/session-key.sh`, never in
   Terraform).
-- **VM metadata:** `mc-config` (world and player settings from the page; Terraform ignores it),
-  `mc-defaults` (the first allowlist and ops from tfvars), `mc-roles` (moderators added on the
-  page), `mc-export` (a pending .zip upload URL), `startup-script`.
+- **State bucket** `mc-state-<random>` (private, versioned, `prevent_destroy`): `settings.json`
+  (the record of the world and player settings) and `roles.json` (moderators added on the page),
+  with up to 50 earlier versions of each. See [Where the settings live](#where-the-settings-live).
+- **VM metadata:** `mc-config` (a copy of `settings.json` the page pushes for the agent; Terraform
+  ignores it), `mc-defaults` (the first allowlist and ops from tfvars: used only to make the record
+  the first time), `mc-export` (a pending .zip upload URL), `startup-script`. `mc-roles` (moderators,
+  before the state bucket) is read once to move it into `roles.json`, then removed.
 - **VM labels:** `mc-budget-lock`, `mc-restore`.
 - **Guest attributes** (gone when the VM stops): `mc/state`, `mc/stats`, `mc/boot`, `mc/backup`,
   `mclog/tail`.
@@ -508,7 +516,51 @@ see [Moderators](./OPERATIONS.md#moderators).
   holds the key during a Google sign-in and the skins fetched in that tab. The sign-in itself is the
   `__session` cookie (24 hours).
 - **The start page** holds no data of its own beyond memory: the in-memory start cap, the last 50
-  warnings and errors, cached Google certificates, the cached session key.
+  warnings and errors, cached Google certificates, the cached session key, and the settings and
+  moderators read from the state bucket (at most 10 and 5 seconds old).
+
+### Where the settings live
+
+The VM is the most disposable thing here: replacing it (`terraform apply -replace`, a change to a
+boot-disk field, a zone move, a delete in the console) wipes its metadata. So the settings the owner
+makes on the page are recorded off the VM, in the state bucket (`state.tf`, `functions/state.py`),
+and metadata only carries a copy to the agent, which has no credentials and reads it as before.
+
+- **The record:** `settings.json` holds exactly what `mc-config` holds (worlds and their settings,
+  the current world, players and ops, the delete queue, `rev`). `roles.json` holds the moderators
+  added on the page and their history. They are separate objects so that rolling the settings back
+  can never bring back a moderator the owner removed, and the VM never needs the addresses (anything
+  in metadata can be read from inside the VM).
+- **Writes:** read the object and its generation, change it, write it with `ifGenerationMatch`
+  (the commit point), then push `mc-config` with the metadata fingerprint, retried on a fresh read
+  if the fingerprint moved. A change made from an older copy is refused with "changed somewhere
+  else" (409) and nothing is written. If the push fails after the commit, nothing is lost.
+- **Precedence and recovery:** the record wins. On every status check the page compares
+  `mc-config` with the record and pushes the record again if they differ (the VM was replaced or
+  its metadata reset, a push failed, the record was rolled back). Start does the same before it
+  boots the VM. If the record can't be read, Start goes ahead on the VM's own copy, and is refused
+  only when the VM has none. A rolled-back record gets a `rev` above the one the agent last saw, so
+  the agent applies it, and an empty delete queue (an old version may list a world restored since).
+  A push that has to be retried reads the record again first, so it never puts an older version
+  back over a newer one another copy of the page pushed.
+- **A VM nobody started from the page** (Terraform boots a replaced VM itself, or a start from the
+  console): `vm.tf` sets `mc-settings-record = "required"`, and with it the agent never falls back to
+  `mc-defaults`. A boot without `mc-config` waits for the page to push it (opening the page does)
+  and powers the VM off after 20 minutes if it doesn't come; the running agent ignores an
+  `mc-config` that disappears instead of applying the seeds. Removed players and moderators
+  therefore stay removed whatever happens to the VM, even before anyone opens the page.
+- **The stamp:** the copy carries the generation of the record it came from (`gen`; both
+  validators drop keys they don't know). A copy without it and with a `rev` at least the record's
+  was written by older page code after the record (a downgrade, or the old revision for a moment
+  during a deploy), so the record takes it instead of overwriting the change.
+- **Migration:** on the first read with no `settings.json`, the page creates it (only if still
+  absent: generation 0) from the VM's `mc-config`, or from `mc-defaults` if there is none. Likewise
+  `roles.json` from `mc-roles`, after which `mc-roles` is removed from metadata. An object that
+  exists but isn't valid is never replaced or re-seeded: the page shows the VM's copy and refuses
+  changes until it is fixed (fails closed).
+- **Not covered by snapshots:** a disk restore brings back worlds, not the settings that describe
+  them. Settings versions are kept by time, so the version from the moment of a backup can be put
+  back by hand ([OPERATIONS.md](./OPERATIONS.md#settings-where-they-live-recovery-and-rollback)).
 
 ## Waypoints
 
@@ -813,11 +865,13 @@ anything made before the world's `created` time, including the old world's entry
   - The agent's new commands are fixed too: `save-off`, `save-all flush`, `save-on`.
 - **Least privilege.**
   - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
-    setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (world and player
-    settings) and getGuestAttributes (the VM's progress report).
+    setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (the copy of the world and
+    player settings) and getGuestAttributes (the VM's progress report). On the state bucket only, it
+    has objects get, create, delete (replacing an object needs delete; versioning keeps the
+    replaced one) and list (so a missing object is a 404, not a 403): nothing on any other bucket. The VM gets nothing new.
   - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
     whoever controls the start page's service account can effectively run code as root on the VM.
-    The page only ever rewrites its own `mc-config` key (with the metadata fingerprint, so it never
+    The page only ever rewrites its own keys such as `mc-config` (with the metadata fingerprint, so it never
     overwrites a concurrent change), the VM has no service account to escalate further, and the
     budget is the backstop. Treat the page's identity, its source and Terraform state as VM-admin.
   - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
@@ -834,7 +888,7 @@ anything made before the world's `created` time, including the old world's entry
     `enable-status=false` the server would never auto-stop.
   - RCON runs only inside the container. Its port is never published by Docker or opened in the firewall.
   - **World and player settings** go from the page to the VM as JSON in the `mc-config` metadata
-    key. On the VM, `mc-agent` ([scripts/mc-agent.py](../scripts/mc-agent.py)) validates everything again with the same rules
+    key (a copy of the record in the state bucket). On the VM, `mc-agent` ([scripts/mc-agent.py](../scripts/mc-agent.py)) validates everything again with the same rules
     (a test checks they match) and only ever runs fixed commands without a shell: `docker compose
     stop/up` and `rcon-cli` with `say`, `whitelist add/remove`, `op` or `deop`. It deletes only a
     real world folder (with `level.dat`, not a symlink, not a server folder like `config` or `mods`)

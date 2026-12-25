@@ -109,12 +109,23 @@ outside it.
 boundary that a compromised server or mod can't cross
 ([Backups](./ARCHITECTURE.md#backups), [Security model](./ARCHITECTURE.md#security-model)).
 
-## 8. The page talks to the VM through instance metadata
+## 8. The page talks to the VM through instance metadata; the settings are recorded in Cloud Storage
 
 **Decision.**
-- World and player settings go to the VM as JSON in the `mc-config` metadata key.
+- Metadata is the transport, not the record. The record of the owner's settings is
+  `settings.json` in a versioned state bucket, written with a generation check; moderators are in
+  `roles.json` there and never reach the VM.
+- World and player settings go to the VM as a copy of the record, as JSON in the `mc-config`
+  metadata key. The page pushes it after every change, on status checks when it differs, and
+  before every start.
 - `mc-agent` on the VM validates that JSON again and runs only fixed commands, without a shell.
 - The agent reports back through guest attributes.
+
+**Why the record is off the VM.** Replacing the VM wipes its metadata. With metadata as the only
+copy, a replacement lost the world list and fell back to the tfvars allowlist, letting removed
+players back in. A bucket survives the VM, a zone move and a disk restore, keeps versions for
+rollback, and costs nothing at this size. Firestore was rejected: a new dependency and no need for
+its transactions with one writer and one small document.
 
 **Trade-offs.** `setMetadata` can change `startup-script`, so the page's service account is in
 effect root on the VM. Treat the page's identity, its source and Terraform state as VM admin. The
@@ -123,7 +134,8 @@ VM has no service account to escalate further, and the budget is the backstop.
 ## 9. The start page owns the allowlist and operators after the first apply
 
 **Decision.** `whitelist` and `ops` in tfvars only seed the server. After that the page manages
-the allowlist and operators, and Terraform ignores `mc-config`.
+the allowlist and operators (in the settings record, decision 8), and Terraform ignores `mc-config`.
+The seeds are read only to make the record when there is none, never again after a VM replacement.
 
 **Why.** Changes apply live, with no apply needed.
 
