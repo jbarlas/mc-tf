@@ -23,8 +23,11 @@ function fmtAgo(ts, known, now) {
 // The small line under a world's name. `detail`: this visitor sees seeds and sizes (the owner).
 function worldMeta(w, detail, known, now) {
   const parts = detail
-    ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played, known, now), fmtSize(w.mb), w.seed ? "seed " + w.seed : "", "folder " + w.name]
-    : [fmtAgo(w.played, known, now), "folder " + w.name];
+    ? [w.mode + (w.hardcore ? ", hardcore" : ""), w.difficulty, fmtAgo(w.played, known, now), fmtSize(w.mb), w.seed ? "seed " + w.seed : "",
+       // A world's name is its display name; folders are the server's business. The one exception:
+       // a folder found on the disk has no other name yet, so the owner sees which one it is.
+       w.found_on_disk ? "folder " + w.name : ""]
+    : [fmtAgo(w.played, known, now)];
   return parts.filter(Boolean).join(" \u00b7 ");
 }
 
@@ -41,8 +44,9 @@ function diskText(disk) {
 
 // The Worlds pane's main button: one verb whatever the state. The world that is running
 // can't be played "again", so the button says so instead of offering it.
-function playButton(title, isCurrent, isRunning) {
+function playButton(title, isCurrent, isRunning, isQueued) {
   const name = String(title).toUpperCase();   // the button is all capitals, the world's name included
+  if (isQueued && isRunning) return { text: name + " IS BEING MADE", off: true };   // asked for while the server was off
   return isCurrent && isRunning ? { text: name + " IS RUNNING", off: true } : { text: "PLAY " + name, off: false };
 }
 
@@ -57,24 +61,78 @@ function removeWarning(name) { return "Remove " + name + "? They won't be able t
 function opWarning(name) { return "Make " + name + " an operator? Operators can do anything in the game, including stopping the server."; }
 
 // ---- Backups > Download the current world
-function zipLine(title) { return "A .zip of " + (title || "the world") + " as it is right now (not a backup). The server must be running."; }
-// Why the download can't be asked for right now ("" when it can): the world is zipped on the server itself.
+function zipLine(title) { return "A .zip of " + (title || "the world") + " as it is right now (not a backup). It is made on the server."; }
+// Why the download can't be asked for right now ("" when it can). With the server off it CAN:
+// the request is queued and the server is started for it (zipOff says when that is the case).
 function zipWhy(st) {
-  if (!st || st.status !== "RUNNING") return "Start the server first: the world is zipped on the server.";
-  return st.agent && st.running_world ? "" : "The server is still starting. Try again when it says READY.";
+  if (!st) return "Waiting for the server's status.";
+  if (st.restoring) return "A backup is being restored. Try again when that is done.";
+  if (["STOPPING", "SUSPENDING", "SUSPENDED"].includes(st.status)) return "The server is stopping. Try again in a minute.";
+  return "";
+}
+function zipOff(st) { return !!st && st.status === "TERMINATED"; }
+
+// ---- Asked for while the server is off: it is started, and the request runs when it is up
+const OFF_ASK = {
+  create: "The server is off. Start it and create the world when it's ready?",
+  zip: "The server is off. Start it and zip the world when it's ready?",
+};
+const STOPPING_ASK = "The server is stopping. Create the world as soon as it has stopped? (Keep this page open until then.)";
+// One line for each thing that is waiting: [text, can it still be cancelled, the cancel button's word].
+// q: {title, state} from the status ("waiting" | "running" | "failed"), or state "stopping" for
+// the one the page itself holds until the server has stopped.
+function queuedLine(kind, q) {
+  const name = "\u201c" + q.title + "\u201d";
+  if (kind === "create") {
+    if (q.state === "stopping") return ["Queued: create world " + name + " \u2014 sent as soon as the server has stopped. Keep this page open.", true, "CANCEL"];
+    if (q.state === "failed") return ["Couldn't create " + name + ": the server already has a folder under its name that this page didn't make. Remove it here and make it again under a different name.", true, "REMOVE"];
+    if (q.state === "running") return ["Creating world " + name + " now.", false, ""];
+    return ["Queued: create world " + name + " \u2014 runs when the server is up.", true, "CANCEL"];
+  }
+  if (q.state === "running") return ["The download of " + name + " is about to start.", false, ""];
+  return ["Queued: download of " + name + " \u2014 runs when the server is up.", true, "CANCEL"];
+}
+
+// ---- Names: a world's display name is what people know it by, so each world needs its own
+const sameName = (a, b) => String(a).trim().replace(/\s+/g, " ").toLowerCase() === String(b).trim().replace(/\s+/g, " ").toLowerCase();
+// Is `title` the name of a world in `worlds` (each {name, title}), other than the one in folder `but`?
+function nameTaken(worlds, title, but) { return (worlds || []).some((w) => w.name !== but && sameName(w.title || "", title)); }
+const NAME_TAKEN = "Another world is already called that. Pick a different name.";
+// Typed to confirm a delete or a restore: the world's name, capitals aside.
+function typedName(typed, title) { return !!title && String(typed).trim().toLowerCase() === String(title).toLowerCase(); }
+
+// ---- Drafts: what was being typed in a Server settings form, kept in this browser until it is saved
+// Under a key per form and per person (`who`: the server's opaque id for the signed-in account).
+// Only what the form holds: names and settings, nothing secret.
+const DRAFT_DAYS = 30;
+const DRAFT_FIELDS = {
+  create: { title: 64, seed: 32, mode: 16, difficulty: 16, level_type: 16, hardcore: true },
+  rename: { name: 32, title: 64 },
+  player: { name: 16 },
+};
+function draftKey(who, form) { return "mc-draft:" + who + ":" + form; }
+// What was stored, checked like anything else read from storage: the known fields, of the
+// right kind and length, and not older than DRAFT_DAYS. null if there is nothing worth restoring.
+function cleanDraft(form, v, now) {
+  const fields = DRAFT_FIELDS[form];
+  if (!fields || !v || typeof v !== "object" || typeof v.at !== "number" || !(now - v.at < DRAFT_DAYS * 86400000) || v.at > now + 60000) return null;
+  const out = {};
+  for (const k of Object.keys(fields)) {
+    if (fields[k] === true) { if (v[k] === true) out[k] = true; }
+    else if (typeof v[k] === "string" && v[k] && v[k].length <= fields[k]) out[k] = v[k];
+  }
+  return Object.keys(out).length ? out : null;
+}
+// Is there anything in a new-world draft beyond the form's own defaults?
+function draftWorthKeeping(form, d) {
+  if (form === "create") return !!(d.title || d.seed || d.hardcore || (d.mode && d.mode !== "survival") || (d.difficulty && d.difficulty !== "normal") || (d.level_type && d.level_type !== "normal"));
+  if (form === "rename") return !!(d.name && d.title);
+  return !!d.name;
 }
 
 // ---- New world
 // `profile` is the server's own type and version, e.g. "Forge 1.20.1" (every world uses it).
 function newWorldLine(profile) { return "New worlds use this server's Minecraft" + (profile ? ": " + profile + "." : "."); }
-// Why a folder name is refused, said for what was typed ("My World" is what most people try first).
-function nameProblem(name) {
-  if (!name) return "Type a folder name.";
-  if (/[A-Z]/.test(name)) return "Lowercase letters only (the display name below can have capitals).";
-  if (/\s/.test(name)) return "No spaces: use dashes, e.g. " + name.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "").slice(0, 32) + ".";
-  if (name.length < 2) return "At least 2 characters.";
-  return "Lowercase letters, digits and dashes only, starting with a letter or digit (2-32 characters).";
-}
 
 // ---- Players
 const NO_PLAYERS = "Nobody is on the list yet, so nobody can join. Add a Minecraft username below.";

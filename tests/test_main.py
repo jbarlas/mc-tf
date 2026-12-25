@@ -286,7 +286,7 @@ class Fixes(Base):
                                                                "difficulty": "normal", "level_type": "normal"})
         self._running(rev=self.api.config()["rev"], world="world", phase="error", error="world_refused")
         st = call(self.main, "GET", "/api/status", OWNER)[1]
-        self.assertTrue(st["agent_error"].startswith("World two wasn't started"))
+        self.assertTrue(st["agent_error"].startswith("Two wasn't started"))   # by its display name, never the folder
         self.assertEqual((st["running_world"], st["world"], st["pending"]), ("world", "two", False))
         # Free text from the VM is never passed on, only the fixed messages.
         self._running(rev=9, phase="error", error="click http://evil.example to fix")

@@ -189,8 +189,12 @@ function themeControls(root) {
 //     on the page in words), and a tap on something that isn't a control (a day in a chart, a
 //     badge) shows its tooltip until the next tap.
 // It goes away when the pointer or the focus leaves, on Escape, on a press, when the page
-// scrolls, and when the thing itself goes away. While it shows, the thing is linked to it with
-// aria-describedby (unless its aria-label already says the same words). placeTip (tools.js)
+// scrolls, and when the thing itself goes away; never by itself after a time. The pointer may
+// move onto the tooltip (to read or select it): it stays while the pointer is on either, and
+// a moment longer, so crossing the gap between them doesn't close it. If the thing's help
+// text changes while it shows, the tooltip follows. While it shows, however it was
+// opened, the thing is linked to it with aria-describedby, added to any description it already
+// has (unless its aria-label already says the same words). placeTip (tools.js)
 // keeps it on the screen; data-tip-side="below" asks for the space under the thing. The text
 // is set with textContent.
 function themeTooltips() {
@@ -206,37 +210,57 @@ function themeTooltips() {
   const gone = new IntersectionObserver((seen) => {   // the thing was hidden or removed (a screen changed, a list was redrawn)
     if (anchor && seen.some((s) => s.target === anchor && !s.isIntersecting)) { hoverEl = focusEl = tapEl = null; hide(); }
   });
+  const reworded = new MutationObserver(() => { if (anchor) show(anchor); });   // its help text changed while showing (watched only then)
+  // The link for screen readers: "tip" is added to whatever the thing is already described by, and taken out again.
+  const ids = (el) => (el.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+  function link(el, words) {
+    const want = el.getAttribute("aria-label") !== words, has = ids(el);
+    if (want && !has.includes("tip")) el.setAttribute("aria-describedby", has.concat("tip").join(" "));
+    if (!want && linked) unlink(el);
+    linked = want;
+  }
+  function unlink(el) {
+    const rest = ids(el).filter((id) => id !== "tip");
+    if (rest.length) el.setAttribute("aria-describedby", rest.join(" ")); else el.removeAttribute("aria-describedby");
+    linked = false;
+  }
   function hide() {
     clearTimeout(timer);
     if (!anchor) return;
-    if (linked) anchor.removeAttribute("aria-describedby");
-    gone.unobserve(anchor); anchor = null; linked = false; tip.hidden = true;
+    if (linked) unlink(anchor);
+    gone.unobserve(anchor); reworded.disconnect(); anchor = null; tip.hidden = true;
   }
   function show(el) {
     const words = el.getAttribute("data-tip") || "";
-    if (!words || !el.isConnected) { hide(); return; }
-    if (anchor === el && tip.textContent === words) return;
-    hide();
-    anchor = el; tip.textContent = words; tip.hidden = false;
-    linked = !el.hasAttribute("aria-describedby") && el.getAttribute("aria-label") !== words;
-    if (linked) el.setAttribute("aria-describedby", "tip");
+    if (!words || !el.isConnected) { if (anchor === el) hide(); return; }
+    if (anchor !== el) {
+      hide(); anchor = el; gone.observe(el);
+      reworded.observe(el, { attributes: true, attributeFilter: ["data-tip", "data-tip-side"] });
+    }
+    if (tip.textContent !== words) tip.textContent = words;
+    tip.hidden = false; link(el, words);
     const root = document.documentElement;
     const at = placeTip(el.getBoundingClientRect(), tip.offsetWidth, tip.offsetHeight, root.clientWidth, root.clientHeight, el.getAttribute("data-tip-side"));
-    tip.style.left = at.left + "px"; tip.style.top = at.top + "px";   // set through the style object: allowed by the page's CSP
-    gone.observe(el);
+    const left = at.left + "px", top = at.top + "px";   // set through the style object: allowed by the page's CSP
+    if (tip.style.left !== left) tip.style.left = left;
+    if (tip.style.top !== top) tip.style.top = top;
   }
   // Decide again what shows. Focus wins over hover: it doesn't move when the mouse is nudged.
+  // `wait` (the pointer moved): a moment before showing, and a moment before hiding, in which
+  // the pointer can reach the tooltip or come back.
   function update(wait) {
     clearTimeout(timer);
     const want = [focusEl, hoverEl, tapEl].find((el) => el && el !== quiet) || null;
-    if (!want) hide();
-    else if (wait && want !== anchor) timer = setTimeout(() => show(want), 150);
-    else show(want);
+    if (want === anchor) { if (want) show(want); return; }
+    if (wait && (want || anchor)) timer = setTimeout(() => (want ? show(want) : hide()), want ? 150 : 120);
+    else if (want) show(want);
+    else hide();
   }
   const unquiet = () => { if (quiet && quiet !== hoverEl && quiet !== focusEl) quiet = null; };
   document.addEventListener("pointerover", (e) => {
     if (e.pointerType === "touch") return;   // a finger doesn't hover
-    hoverEl = find(e.target); unquiet(); update(true);
+    hoverEl = anchor && tip.contains(e.target) ? anchor : find(e.target);   // on the tooltip: still on its thing
+    unquiet(); update(true);
   });
   document.addEventListener("pointerout", (e) => { if (e.pointerType !== "touch" && !e.relatedTarget) { hoverEl = null; unquiet(); update(); } });   // left the window
   document.addEventListener("focusin", (e) => {
@@ -255,6 +279,9 @@ function themeTooltips() {
     byKey = e.key === "Tab" || /^Arrow|^Home$|^End$/.test(e.key);
     if (e.key === "Escape" && anchor) { quiet = anchor; tapEl = null; update(); }
   }, true);   // capture: before the key moves the focus, whatever else handles it
-  addEventListener("scroll", () => { if (anchor) { quiet = anchor; tapEl = null; update(); } }, { capture: true, passive: true });
+  addEventListener("scroll", (e) => {
+    if (e && e.target === tip) return;   // a long tooltip scrolled in itself
+    if (anchor) { quiet = anchor; tapEl = null; update(); }
+  }, { capture: true, passive: true });
   addEventListener("resize", () => { tapEl = null; hide(); });
 }

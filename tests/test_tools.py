@@ -58,7 +58,8 @@ class LastWorldReport(unittest.TestCase):
     def test_no_report_says_nothing_false(self):
         got = js("[worldMeta(%s, true, false, NOW), worldMeta(%s, false, false, NOW), worldsNote(null, NOW), diskText(null)]"
                  % (json.dumps(self.W), json.dumps(self.W)))
-        self.assertEqual(got, ["survival \u00b7 hard \u00b7 folder world", "folder world",
+        # (no folder name: a world is known by its display name)
+        self.assertEqual(got, ["survival \u00b7 hard", "",
                                "Last played and sizes show while the server is running.", "shows while the server is running"])
         for text in got:
             self.assertNotIn("never played", text)
@@ -68,7 +69,10 @@ class LastWorldReport(unittest.TestCase):
         w = dict(self.W, mb=1800, played=NOW - 3600)
         meta, note, disk = js("[worldMeta(%s, true, true, NOW), worldsNote({at: %d, live: false}, NOW), diskText({used_mb: 6100, total_mb: 20000})]"
                               % (json.dumps(w), NOW - 2700))
-        self.assertEqual(meta, "survival \u00b7 hard \u00b7 played today \u00b7 1.8 GB \u00b7 folder world")
+        self.assertEqual(meta, "survival \u00b7 hard \u00b7 played today \u00b7 1.8 GB")
+        # the one place a folder shows: a folder found on the disk has no other name yet (owner only)
+        self.assertEqual(js("worldMeta(%s, true, true, NOW)" % json.dumps(dict(w, found_on_disk=True))),
+                         "survival \u00b7 hard \u00b7 played today \u00b7 1.8 GB \u00b7 folder world")
         self.assertRegex(note, r"^Last played and sizes as of yesterday 11:15( |\u202f)?PM \(the server is off\)\.$")
         self.assertEqual(disk, "6.1 GB of 20 GB")
 
@@ -101,7 +105,7 @@ class WorldsStatusLine(unittest.TestCase):
         self.assertNotRegex(worlds, r"\btoast\(")                      # the Players pane's line is never used here
         self.assertIn('wSay(st.message || "Deleted.")', worlds)
         self.assertIn('wSay(st.message || "Renamed.")', worlds)
-        self.assertIn("catch (e) { wSay(e.message, true); $(\"delConfirm\").disabled = $(\"delInput\").value !== selected; }", worlds)
+        self.assertIn("catch (e) { wSay(e.message, true); $(\"delConfirm\").disabled = !delTyped(); }", worlds)
         say = section(worlds, "function wSay(", "\n}\n")
         self.assertIn("if (msg && !isErr) wSayTimer = setTimeout(", say)   # only a success times out
         self.assertGreaterEqual(worlds.count('wSay("")'), 4)              # cleared by the next action: pick, play, rename, delete
@@ -184,8 +188,10 @@ class Confirmations(unittest.TestCase):
     def test_create_over_a_running_server_asks(self):
         app, html = read("app.js"), read("index.html")
         fn = section(app, "function submitCreate(confirmed) {", "\n}\n")
-        self.assertIn("if (onlineNow() > 0 && !confirmed) {", fn)
-        self.assertLess(fn.index("if (onlineNow() > 0 && !confirmed) {"), fn.index('act("create"'))
+        ask = "if (!confirmed && (off || stopping || onlineNow() > 0)) {"
+        self.assertIn(ask, fn)
+        self.assertLess(fn.index(ask), fn.index("sendCreate(body, title);"))
+        self.assertIn('"CREATE ANYWAY"', fn)
         self.assertIn('$("createConfirm").onclick = () => submitCreate(true);', app)
         self.assertIn('$("createForm").onsubmit = (e) => { e.preventDefault(); submitCreate(false); };', app)
         self.assertIn(">CREATE ANYWAY</button>", section(html, 'id="createWarn"', 'id="createBtn"'))
@@ -216,12 +222,13 @@ class DownloadWorld(unittest.TestCase):
         run = {"status": "RUNNING", "agent": True, "running_world": "world"}
         got = js("[zipLine('World'), zipWhy(null), zipWhy({status: 'TERMINATED'}), zipWhy({status: 'RUNNING', agent: false}), zipWhy(%s)]"
                  % json.dumps(run))
-        self.assertEqual(got, ["A .zip of World as it is right now (not a backup). The server must be running.",
-                               "Start the server first: the world is zipped on the server.",
-                               "Start the server first: the world is zipped on the server.",
-                               "The server is still starting. Try again when it says READY.", ""])
+        # Off, or still starting: it can be asked for (it is queued and the server started). See Queued below.
+        self.assertEqual(got, ["A .zip of World as it is right now (not a backup). It is made on the server.",
+                               "Waiting for the server's status.", "", "", ""])
+        self.assertEqual(js("[zipWhy({status: 'STOPPING'}), zipWhy({status: 'TERMINATED', restoring: true})]"),
+                         ["The server is stopping. Try again in a minute.", "A backup is being restored. Try again when that is done."])
         app = read("app.js")
-        self.assertIn('setDis($("bZip"), zipBusy || !!zipId || !!why);', app)
+        self.assertIn('setDis($("bZip"), zipBusy || !!zipId || !!why || !can("backup.export"));', app)
         self.assertNotIn('$("bZip").disabled', app)                         # one place decides
 
 
@@ -240,17 +247,17 @@ class NewWorld(unittest.TestCase):
                          ["New worlds use this server's Minecraft: Forge 1.20.1.", "New worlds use this server's Minecraft."])
         self.assertIn('setText($("profileNote"), newWorldLine(st && st.profile));', read("app.js"))
 
-    def test_the_name_rule_is_shown_before_a_failed_submit(self):
+    def test_the_form_asks_for_a_name_and_never_a_folder(self):
         pane = section(read("index.html"), 'id="pane-create"', 'id="pane-players"')
-        self.assertIn("Lowercase letters, digits and dashes, e.g. spring-2027.", pane)
-        self.assertLess(pane.index('id="wName"'), pane.index('id="wNameHint"'))
-        self.assertLess(pane.index('id="wNameHint"'), pane.index('id="wTitle"'))
-        self.assertIn('aria-describedby="wNameHint wNameErr"', pane)
-        got = js('[nameProblem("My World"), nameProblem("my world"), nameProblem("x"), nameProblem("-abc"), nameProblem("")]')
-        self.assertEqual(got, ["Lowercase letters only (the display name below can have capitals).",
-                               "No spaces: use dashes, e.g. my-world.", "At least 2 characters.",
-                               "Lowercase letters, digits and dashes only, starting with a letter or digit (2-32 characters).",
-                               "Type a folder name."])
+        self.assertNotIn("wName", pane)
+        self.assertNotRegex(pane, r"(?i)folder")
+        self.assertIn('<span>WORLD NAME</span><input class="inp" id="wTitle"', pane)
+        self.assertIn('aria-describedby="wTitleHint wTitleErr"', pane)
+        self.assertLess(pane.index('id="wTitle"'), pane.index('id="wTitleHint"'))   # the rule is shown before a failed submit
+        self.assertNotIn("nameProblem", read("tools.js") + read("app.js"))
+        fn = section(read("app.js"), "function submitCreate(confirmed) {", "\n}\n")
+        self.assertIn('!title ? "Give the world a name."', fn)
+        self.assertNotIn("name:", section(read("app.js"), "function createFields() {", "\n}\n"))   # no folder is sent
 
 
 class PlayersPane(unittest.TestCase):
@@ -704,3 +711,145 @@ class PastedLink(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Names(unittest.TestCase):
+    """A world is known by its display name: unique, and what is typed to confirm."""
+    WORLDS = [{"name": "world", "title": "World"}, {"name": "2026-12-24-ice-run", "title": "Ice Run"}]
+
+    def test_taken_whatever_the_capitals_and_spaces(self):
+        got = js("[%s].map((t) => nameTaken(%s, t))" % (", ".join(json.dumps(t) for t in ("Ice Run", " ice  RUN ", "Ice", "World", "")),
+                                                        json.dumps(self.WORLDS)))
+        self.assertEqual(got, [True, True, False, True, False])
+        self.assertEqual(js("nameTaken(%s, 'ice run', '2026-12-24-ice-run')" % json.dumps(self.WORLDS)), False)   # its own name
+        self.assertEqual(js("NAME_TAKEN"), "Another world is already called that. Pick a different name.")
+        self.assertEqual(js("NAME_TAKEN"), load_main().TITLE_TAKEN)
+
+    def test_typed_to_confirm(self):
+        got = js("[typedName('Ice Run', 'Ice Run'), typedName(' ice run ', 'Ice Run'), typedName('2026-12-24-ice-run', 'Ice Run'), "
+                 "typedName('Ice', 'Ice Run'), typedName('', ''), typedName('', 'Ice Run')]")
+        self.assertEqual(got, [True, True, False, False, False, False])
+
+    def test_the_page_never_shows_a_folder_for_a_world_in_the_settings(self):
+        html, app = read("index.html"), read("app.js")
+        for pane in ("pane-worlds", "pane-create", "pane-backups"):
+            text = re.sub(r"<[^>]+>", " ", section(html, 'id="%s"' % pane, '<div class="pane"' if pane != "pane-backups" else 'id="pane-budget"'))
+            self.assertNotRegex(text, r"(?i)folder", pane)
+        for gone in ("renFolder", "delFolder", "wNameHint"):
+            self.assertNotIn(gone, html + app)
+        self.assertIn("Type its name to confirm.", html)
+        self.assertIn("Type the current world's name (", html)
+        self.assertIn('$("bWorldName").textContent = worldTitle(st, st.world);', app)
+        self.assertIn("const delTyped = () => typedName($(\"delInput\").value, worldTitle(st, selected));", app)
+        ren = section(app, '$("renBox").onsubmit', "\n};\n")
+        self.assertIn('!title.trim() ? "Give the world a name."', ren)
+        self.assertIn("nameTaken(st && st.worlds, title, selected) ? NAME_TAKEN", ren)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Queued(unittest.TestCase):
+    """Asked for while the server is off: one question, then a line that says what is waiting."""
+
+    def test_the_questions(self):
+        self.assertEqual(js("[OFF_ASK.create, OFF_ASK.zip]"),
+                         ["The server is off. Start it and create the world when it's ready?",
+                          "The server is off. Start it and zip the world when it's ready?"])
+        self.assertEqual(js("[zipOff({status: 'TERMINATED'}), zipOff({status: 'RUNNING'}), zipOff({status: 'STAGING'}), zipOff(null)]"),
+                         [True, False, False, False])
+
+    def test_the_lines(self):
+        got = js("[['create', 'waiting'], ['create', 'running'], ['create', 'failed'], ['create', 'stopping'], ['export', 'waiting'], ['export', 'running']]"
+                 ".map(([k, s]) => queuedLine(k, {title: 'Spring Build', state: s}))")
+        self.assertEqual(got[0], ["Queued: create world \u201cSpring Build\u201d \u2014 runs when the server is up.", True, "CANCEL"])
+        self.assertEqual(got[1], ["Creating world \u201cSpring Build\u201d now.", False, ""])
+        self.assertTrue(got[2][0].startswith("Couldn't create \u201cSpring Build\u201d: "))
+        self.assertEqual(got[2][1:], [True, "REMOVE"])
+        self.assertEqual(got[3][1:], [True, "CANCEL"])
+        self.assertIn("Keep this page open", got[3][0])
+        self.assertEqual(got[4], ["Queued: download of \u201cSpring Build\u201d \u2014 runs when the server is up.", True, "CANCEL"])
+        self.assertEqual(got[5][1], False)
+
+    def test_the_list_shows_it_as_queued_not_running(self):
+        got = js("[playButton('Spring Build', true, true, true), playButton('Spring Build', true, true, false), playButton('Spring Build', true, false, true)]")
+        self.assertEqual(got, [{"text": "SPRING BUILD IS BEING MADE", "off": True}, {"text": "SPRING BUILD IS RUNNING", "off": True},
+                               {"text": "PLAY SPRING BUILD", "off": False}])
+        self.assertIn('b.className = "badge queued"; b.textContent = "QUEUED";', read("app.js"))
+
+    def test_the_page_asks_once_and_keeps_the_form_until_the_server_says_yes(self):
+        app = read("app.js")
+        send = section(app, "async function sendCreate(body, title) {", "\n}\n")
+        self.assertIn('catch (e) { $("createErr").textContent = errText(e); }', send)
+        # the draft and the form go only after the answer; a refusal leaves both
+        self.assertLess(send.index("if (!answer) { refresh(); return; }"), send.index('draftPut("create", null); resetCreate();'))
+        self.assertLess(send.index('await call("POST", "/api/world/create", body)'), send.index('beginSeq("create", answer.created, true, title)'))
+        self.assertIn("if (creating || !st) return;", section(app, "function submitCreate(confirmed) {", "\n}\n"))   # no double send
+        html = read("index.html")
+        self.assertIn('<ul class="queue hide" id="queueList" aria-label="Waiting for the server"></ul>', html)
+        self.assertLess(html.index('id="queueList"'), html.index('role="tablist"'))   # above the tabs: seen from every tab
+        q = section(app, "function renderQueue() {", "\n}\n")
+        self.assertIn('if (!changed("queue", rows)) return;', q)   # an idle page changes nothing
+        self.assertNotIn("innerHTML", q)
+        cancel = section(app, "async function cancelQueued(kind, item, btn) {", "\n}\n")
+        self.assertIn('call("POST", "/api/world/create/cancel", { name: item.name })', cancel)
+        self.assertIn('call("POST", "/api/backups/export/cancel", { id: item.id })', cancel)
+
+    def test_download_asks_when_off_and_is_remembered_by_its_id_only(self):
+        app = read("app.js")
+        self.assertIn('if (!zipOff(st)) { askZip(); return; }', app)
+        self.assertIn('setText($("zipWarnText"), OFF_ASK.zip);', app)
+        keep = section(app, "function zipKeep(id) {", "\n}\n")
+        self.assertIn('localStorage.setItem("mc-zip", JSON.stringify({ id, at: zipAt }))', keep)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Drafts(unittest.TestCase):
+    """What was being typed is kept in the browser, per form and per person, until saved or discarded."""
+    AT = NOW * 1000
+
+    def clean(self, form, v):
+        return js("cleanDraft(%s, %s, NOW)" % (json.dumps(form), json.dumps(v)))
+
+    def test_keys_are_per_person_and_per_form(self):
+        self.assertEqual(js("[draftKey('0123abcd0123abcd', 'create'), draftKey('fedcba9876543210', 'rename')]"),
+                         ["mc-draft:0123abcd0123abcd:create", "mc-draft:fedcba9876543210:rename"])
+        sync = section(read("app.js"), "function syncDrafts() {", "\n}\n")
+        # the answer to an action carries no id: the forms are not emptied for that
+        self.assertIn("const who = !st || !st.role ? draftWho : staff() ? id || draftWho : null;", sync)
+
+    def test_only_known_fields_of_the_right_kind_come_back(self):
+        d = {"at": self.AT - 5000, "title": "Spring Build", "seed": "glacier", "mode": "creative", "hardcore": True,
+             "difficulty": 3, "extra": "x", "level_type": "y" * 99}
+        self.assertEqual(self.clean("create", d), {"title": "Spring Build", "seed": "glacier", "mode": "creative", "hardcore": True})
+        self.assertEqual(self.clean("rename", {"at": self.AT, "name": "world", "title": "Home"}), {"name": "world", "title": "Home"})
+        self.assertEqual(self.clean("player", {"at": self.AT, "name": "Steve_01"}), {"name": "Steve_01"})
+
+    def test_old_odd_or_empty_is_nothing(self):
+        month = 31 * 86400000
+        for form, v in (("create", {"at": self.AT - month, "title": "Old"}), ("create", {"title": "no time"}),
+                        ("create", {"at": self.AT + 10 * 60000, "title": "from the future"}), ("create", {"at": self.AT}),
+                        ("create", None), ("create", "text"), ("create", [1]), ("email", {"at": self.AT, "email": "a@b.c"}),
+                        ("player", {"at": self.AT, "name": "x" * 17})):
+            self.assertIsNone(self.clean(form, v), (form, v))
+
+    def test_a_form_at_its_defaults_is_not_a_draft(self):
+        got = js("[draftWorthKeeping('create', {title: '', seed: '', mode: 'survival', difficulty: 'normal', level_type: 'normal', hardcore: false}),"
+                 " draftWorthKeeping('create', {title: 'S'}), draftWorthKeeping('create', {title: '', mode: 'creative'}),"
+                 " draftWorthKeeping('rename', {name: 'world', title: ''}), draftWorthKeeping('player', {name: ''}), draftWorthKeeping('player', {name: 'St'})]")
+        self.assertEqual(got, [False, True, True, False, False, True])
+
+    def test_the_page_keeps_them_in_local_storage_and_never_an_email(self):
+        app = read("app.js")
+        put = section(app, "function draftPut(form, d) {", "\n}\n")
+        self.assertIn("localStorage.setItem(draftKey(draftWho, form)", put)
+        self.assertIn("localStorage.removeItem(draftKey(draftWho, form))", put)
+        self.assertEqual(sorted(set(re.findall(r'draft(?:Put|Get)\("(\w+)"', app))), ["create", "player", "rename"])
+        self.assertNotRegex(js("JSON.stringify(DRAFT_FIELDS)"), r"(?i)e-?mail|key|token")
+        sync = section(app, "function syncDrafts() {", "\n}\n")
+        self.assertIn("if (who === draftWho) return;", sync)             # only when the person changes: an idle page changes nothing
+        self.assertIn("if (draftWho) { resetCreate();", sync)            # the last person's text leaves the forms
+        # cleared after a successful save, and by an explicit discard
+        self.assertIn('draftPut("rename", null); $("renDraft").classList.add("hide"); $("renBox").classList.remove("on"); render(); wSay(st.message || "Renamed.");', app)
+        self.assertIn('$("createDiscard").onclick = () => { draftPut("create", null); resetCreate();', app)
+        self.assertIn('$("renCancel").onclick = () => { draftPut("rename", null);', app)
+        self.assertIn('{ $("pName").value = ""; draftPut("player", null); }', app)

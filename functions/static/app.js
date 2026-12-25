@@ -92,7 +92,7 @@ const hourNow = () => Math.floor(Date.now() / 3600000);   // for "played today",
 // budget, no roles, nothing of the key: only what a friend sees too, plus
 // which tools to show. Used only when this very page is reloaded.
 const SNAP_KEYS = ["status", "ready", "world", "world_title", "running_world", "running_world_title", "budget_locked", "address", "version", "profile", "mc",
-  "autostop_minutes", "online", "role", "can", "friends_can_switch", "phase", "pending", "backups", "fixed_name", "ip_address"];
+  "autostop_minutes", "online", "role", "can", "friends_can_switch", "phase", "pending", "backups", "fixed_name", "ip_address", "me"];
 function reloaded() { try { return performance.getEntriesByType("navigation")[0].type === "reload"; } catch (e) { return false; } }
 function saveSnap() {
   try {
@@ -292,7 +292,7 @@ function render() {
   // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
   const tabs = Array.from(document.querySelectorAll(".tabs .btn")).filter((t) => (!t.dataset.can || can(t.dataset.can)) && !t.classList.contains("hide"));
   setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
-  renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
+  syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
   layoutScene();
 }
 // Roles (owner): the moderators, from terraform.tfvars (TFVARS, removed only there) or added
@@ -811,7 +811,8 @@ function renderWorlds() {
   const list = (st && st.worlds) || [];
   if (!selected || !list.some((w) => w.name === selected)) selected = st ? st.world : null;
   const report = (st && st.worlds_report) || null, known = !!report;
-  const fresh = changed("worlds", [list, selected, st && (st.running_world || st.world), can("worlds.detail"), hourNow(), known]);
+  const queuedName = st && st.queued && st.queued.create ? st.queued.create.name : null;   // asked for, not made yet
+  const fresh = changed("worlds", [list, selected, st && (st.running_world || st.world), can("worlds.detail"), hourNow(), known, queuedName]);
   if (fresh) ul.textContent = "";
   if (fresh) list.forEach((w) => {
     const li = document.createElement("li");
@@ -819,7 +820,8 @@ function renderWorlds() {
     li.setAttribute("aria-selected", w.name === selected ? "true" : "false");
     const n = document.createElement("span"); n.className = "wn"; n.textContent = worldTitle(st, w.name);
     const b = document.createElement("span");
-    if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
+    if (w.name === queuedName) { b.className = "badge queued"; b.textContent = "QUEUED"; }
+    else if (w.name === (st.running_world || st.world)) { b.className = "badge"; b.textContent = "CURRENT"; }
     else if (w.found_on_disk) { b.className = "badge legacy"; b.textContent = "FOUND ON DISK"; }   // a folder on the disk that isn't in the settings yet
     const m = document.createElement("span"); m.className = "wm";
     m.textContent = worldMeta(w, can("worlds.detail"), known);
@@ -830,7 +832,7 @@ function renderWorlds() {
   });
   const isCur = st && selected === st.world;
   // One verb whatever the state: PLAY <world>. (It starts the server, or switches worlds, as needed.)
-  const play = playButton(st && selected ? worldTitle(st, selected) : "", isCur, running());
+  const play = playButton(st && selected ? worldTitle(st, selected) : "", isCur, running(), selected === queuedName);
   setText($("switchBtn"), st && selected ? play.text : "PLAY THIS WORLD");
   setDis($("switchBtn"), !st || play.off || !!seq);
   setDis($("delBtn"), !st || isCur);
@@ -856,71 +858,205 @@ $("switchBtn").onclick = () => {
 };
 $("switchConfirm").onclick = doSwitch;
 $("switchCancel").onclick = () => $("switchWarn").classList.remove("on");
-$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delFolder").textContent = selected; $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
-$("delInput").oninput = () => { $("delConfirm").disabled = $("delInput").value !== selected; };
+// A world is known by its name (what the title shows): that is what is typed to confirm a delete.
+const delTyped = () => typedName($("delInput").value, worldTitle(st, selected));
+$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
+$("delInput").oninput = () => { $("delConfirm").disabled = !delTyped(); };
 $("delCancel").onclick = () => $("delBox").classList.remove("on");
-// Rename: the display name only (the folder never changes). Empty = back to the default.
-$("renBtn").onclick = () => {
+// Rename: the world's name. What is typed is kept (a draft, per world) until it is saved or cancelled.
+function openRename(draft) {
   wSay("");
   $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on");
-  const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w) return;
-  $("renFolder").textContent = selected; $("renInput").value = worldTitle(st, selected);
-  $("renInput").placeholder = defaultTitle(selected); $("renErr").textContent = "";
-  $("renBox").classList.add("on"); $("renInput").focus(); $("renInput").select();
+  const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w) return false;
+  $("renInput").value = draft || worldTitle(st, selected); $("renErr").textContent = "";
+  setCls($("renDraft"), "hide", !draft);
+  $("renBox").classList.add("on");
+  return true;
+}
+$("renBtn").onclick = () => {
+  const d = draftGet("rename");
+  if (openRename(d && d.name === selected ? d.title : "")) { $("renInput").focus(); $("renInput").select(); }
 };
-$("renCancel").onclick = () => $("renBox").classList.remove("on");
+$("renInput").addEventListener("input", () => {
+  const title = $("renInput").value; $("renErr").textContent = "";
+  draftPut("rename", title.trim() && !sameName(title, worldTitle(st, selected)) ? { name: selected, title } : null);
+});
+$("renCancel").onclick = () => { draftPut("rename", null); $("renDraft").classList.add("hide"); $("renBox").classList.remove("on"); };
 $("renBox").onsubmit = async (e) => {
   e.preventDefault();
-  const title = $("renInput").value, err = titleProblem(title);
+  const title = $("renInput").value;
+  const err = !title.trim() ? "Give the world a name." : titleProblem(title) || (nameTaken(st && st.worlds, title, selected) ? NAME_TAKEN : "");
   $("renErr").textContent = err; if (err) return;
   $("renSave").disabled = true;
-  try { st = await call("POST", "/api/world/rename", { name: selected, title }); $("renBox").classList.remove("on"); render(); wSay(st.message || "Renamed."); }
-  catch (ex) { $("renErr").textContent = ex.message; }
+  try {
+    st = await call("POST", "/api/world/rename", { name: selected, title });
+    draftPut("rename", null); $("renDraft").classList.add("hide"); $("renBox").classList.remove("on"); render(); wSay(st.message || "Renamed.");
+  } catch (ex) { $("renErr").textContent = ex.message; }   // the box and what was typed stay
   $("renSave").disabled = false;
 };
 $("delConfirm").onclick = async () => {
   $("delConfirm").disabled = true;
-  try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value }); $("delBox").classList.remove("on"); selected = st.world; render(); wSay(st.message || "Deleted."); }
-  catch (e) { wSay(e.message, true); $("delConfirm").disabled = $("delInput").value !== selected; }   // said here, and the box stays open to try again
+  try { st = await call("POST", "/api/world/delete", { name: selected, confirm: $("delInput").value.trim() }); $("delBox").classList.remove("on"); selected = st.world; render(); wSay(st.message || "Deleted."); }
+  catch (e) { wSay(e.message, true); $("delConfirm").disabled = !delTyped(); }   // said here, and the box stays open to try again
 };
 
 // ---------------------------------------------------------------- create (same rules the server enforces)
 // Display names: the server is the judge (clean_title in main.py); this only catches the obvious.
 function titleProblem(t) {
   const s = String(t).trim();
-  if (!s) return "";   // empty: the default (the folder name, capitalised)
+  if (!s) return "";   // empty: the forms say so themselves ("Give the world a name.")
   if (/[\u0000-\u001f\u007f-\u009f\u00a7\u2028\u2029]/.test(s)) return "No line breaks, control characters or \u00a7.";
   if (Array.from(s.replace(/\s+/g, " ")).length > 32) return "At most 32 characters.";
   return "";
 }
-$("wName").addEventListener("input", () => { $("wTitle").placeholder = defaultTitle($("wName").value.trim()) || "e.g. Spring 2027"; });
 $("wHard").onchange = () => { $("wDiff").disabled = $("wHard").checked; if ($("wHard").checked) $("wDiff").value = "hard"; };
 // CREATE & START restarts a running server, so with people online it asks first, like a switch.
 const hideCreateWarn = () => $("createWarn").classList.remove("on");
-$("createForm").addEventListener("input", hideCreateWarn);
+$("createForm").addEventListener("input", () => { hideCreateWarn(); $("createErr").textContent = ""; draftPut("create", createFields()); });
+$("createForm").addEventListener("change", () => draftPut("create", createFields()));
+// What the form holds, as it is stored for a draft and sent to the server.
+function createFields() {
+  return { title: $("wTitle").value, seed: $("wSeed").value.trim(), mode: $("wMode").value, difficulty: $("wHard").checked ? "hard" : $("wDiff").value,
+    level_type: $("wType").value, hardcore: $("wHard").checked };
+}
+function resetCreate() {
+  $("createForm").reset(); $("wDiff").disabled = false; hideCreateWarn();
+  ["wTitleErr", "wSeedErr", "createErr"].forEach((id) => { $(id).textContent = ""; });
+  $("createDraft").classList.add("hide");
+}
+$("createDiscard").onclick = () => { draftPut("create", null); resetCreate(); $("wTitle").focus({ preventScroll: true }); };
 $("createCancel").onclick = () => { hideCreateWarn(); $("createBtn").focus({ preventScroll: true }); };
 $("createConfirm").onclick = () => submitCreate(true);
 $("createForm").onsubmit = (e) => { e.preventDefault(); submitCreate(false); };
+// The form asks for the world's name only; the server picks the folder (nobody types or sees it).
+// It asks once before disconnecting players, and once before starting a server that is off. With
+// the server off, the settings are saved and the server started: it makes the world when it is up
+// (see world_create in main.py). The form keeps what was typed until the server has said yes.
+let creating = false, waitCreate = null;   // waitCreate: {body, title}, held while the server is stopping
+const STOPPING = ["STOPPING", "SUSPENDING", "SUSPENDED"];
 function submitCreate(confirmed) {
-  const name = $("wName").value.trim(), seed = $("wSeed").value.trim();
-  let ok = true;
-  const title = $("wTitle").value, titleErr = titleProblem(title);
-  $("wNameErr").textContent = ""; $("wSeedErr").textContent = ""; $("wTitleErr").textContent = titleErr;
-  if (titleErr) ok = false;
-  if (!NAME_RE.test(name)) { $("wNameErr").textContent = nameProblem(name); ok = false; }
-  else if (st && st.worlds && st.worlds.some((w) => w.name === name)) { $("wNameErr").textContent = "A world with that name already exists."; ok = false; }
-  if (seed && !SEED_RE.test(seed)) { $("wSeedErr").textContent = "A number, or up to 32 letters, digits, - and _."; ok = false; }
-  if (!ok) { hideCreateWarn(); return; }
-  if (onlineNow() > 0 && !confirmed) {
-    setText($("createWarnText"), switchWarning(onlineNow(), worldTitle(st, st.running_world || st.world)));
-    $("createWarn").classList.add("on"); $("createCancel").focus();
+  if (creating || !st) return;
+  const f = createFields(), title = f.title.trim().replace(/\s+/g, " ");
+  const titleErr = !title ? "Give the world a name." : titleProblem(f.title) || (nameTaken(st.worlds, title) ? NAME_TAKEN : "");
+  const seedErr = f.seed && !SEED_RE.test(f.seed) ? "A number, or up to 32 letters, digits, - and _." : "";
+  $("wTitleErr").textContent = titleErr; $("wSeedErr").textContent = seedErr; $("createErr").textContent = "";
+  if (titleErr || seedErr) { hideCreateWarn(); $(titleErr ? "wTitle" : "wSeed").focus({ preventScroll: true }); return; }
+  const off = st.status === "TERMINATED", stopping = STOPPING.includes(st.status);
+  if (!confirmed && (off || stopping || onlineNow() > 0)) {
+    setText($("createWarnText"), off ? OFF_ASK.create : stopping ? STOPPING_ASK : switchWarning(onlineNow(), worldTitle(st, st.running_world || st.world)));
+    setText($("createConfirm"), off ? "START & CREATE" : stopping ? "CREATE WHEN STOPPED" : "CREATE ANYWAY");
+    setCls($("createWarn"), "calm", off || stopping);
+    $("createWarn").classList.add("on"); $(off || stopping ? "createConfirm" : "createCancel").focus();
     return;
   }
   hideCreateWarn();
-  const body = { name, title: title.trim(), seed, mode: $("wMode").value, difficulty: $("wHard").checked ? "hard" : $("wDiff").value, level_type: $("wType").value, hardcore: $("wHard").checked };
-  $("createForm").reset(); $("wDiff").disabled = false; $("wTitle").placeholder = "e.g. Spring 2027";
+  const body = Object.assign({}, f, { title });
+  // Stopping: a server on its way down can't be started. Nothing is sent yet; the page sends it
+  // when the server has stopped (this one needs the page open: see renderQueue).
+  if (stopping) { waitCreate = { body, title }; renderQueue(); qSay("Waiting for the server to stop."); return; }
+  sendCreate(body, title);
+}
+async function sendCreate(body, title) {
+  creating = true; setDis($("createBtn"), true); setText($("createBtn"), "CREATING...");
+  let answer = null;
+  try { answer = await call("POST", "/api/world/create", body); }
+  catch (e) { $("createErr").textContent = errText(e); }   // refused: the form, and the draft, stay as they are
+  creating = false; setDis($("createBtn"), false); setText($("createBtn"), "CREATE & START");
+  if (!answer) { refresh(); return; }
+  draftPut("create", null); resetCreate();
   document.querySelector('.tabs .btn[data-tab="worlds"]').click();
-  closeScreen(); act("create", name, true, "/api/world/create", body, title.trim().replace(/\s+/g, " ") || defaultTitle(name));
+  closeScreen(); beginSeq("create", answer.created, true, title);
+  st = answer; stAt = Date.now(); selected = answer.created; render(); followSeq(); refresh();
+}
+
+// ---------------------------------------------------------------- drafts: what was being typed is kept
+// Per form and per person, in this browser (localStorage): the new-world form, the rename box and
+// the add-player name. Restored after a reload, a sign-in round trip or a wait for the server;
+// gone once saved, or discarded (DISCARD, CANCEL, or emptying the field). The moderator e-mail
+// field is left out on purpose: an e-mail address is somebody's personal data.
+let draftWho = null;   // whose drafts are in the forms: the server's opaque id for the signed-in account, or null
+function draftGet(form) {
+  if (!draftWho) return null;
+  try { return cleanDraft(form, JSON.parse(localStorage.getItem(draftKey(draftWho, form)) || "null"), Date.now()); } catch (e) { return null; }
+}
+function draftPut(form, d) {
+  if (!draftWho) return;
+  try {
+    if (d && draftWorthKeeping(form, d)) localStorage.setItem(draftKey(draftWho, form), JSON.stringify(Object.assign({}, d, { at: Date.now() })));
+    else localStorage.removeItem(draftKey(draftWho, form));
+  } catch (e) { /* private mode: nothing is kept */ }
+}
+// Called with every status. Does something only when the person changes (first status, sign-in,
+// sign-out): the forms are emptied of the last person's text and filled with this person's drafts.
+function syncDrafts() {
+  // The id comes with the status only; the answer to an action carries none, and the person is the same.
+  const id = st && typeof st.me === "string" && /^[0-9a-f]{8,32}$/.test(st.me) ? st.me : null;
+  const who = !st || !st.role ? draftWho : staff() ? id || draftWho : null;
+  if (who === draftWho) return;
+  if (draftWho) { resetCreate(); $("pName").value = ""; $("renBox").classList.remove("on"); }
+  draftWho = who;
+  if (!who) return;
+  const c = draftGet("create");
+  if (c) {
+    $("wTitle").value = c.title || ""; $("wSeed").value = c.seed || "";
+    [["wMode", c.mode], ["wDiff", c.difficulty], ["wType", c.level_type]].forEach(([id, v]) => {
+      if (v && Array.from($(id).options).some((o) => o.value === v)) $(id).value = v;
+    });
+    $("wHard").checked = !!c.hardcore; $("wDiff").disabled = !!c.hardcore;
+    $("createDraft").classList.remove("hide");
+  }
+  const p = draftGet("player"); if (p) $("pName").value = p.name;
+  const r = draftGet("rename");
+  if (r && (st.worlds || []).some((w) => w.name === r.name && !w.found_on_disk)) { selected = r.name; openRename(r.title); }
+}
+
+// ---------------------------------------------------------------- queued: asked for while the server was off
+// The server reports what is waiting (st.queued: a new world, a download); each line says what
+// it is and has its CANCEL. The one thing the page itself holds is a new world asked for while
+// the server was stopping: it is sent when the server has stopped.
+function qSay(msg, isErr) { const t = $("queueSay"); setText(t, msg || ""); setCls(t, "err", !!msg && !!isErr); }
+function renderQueue() {
+  if (waitCreate && st && !STOPPING.includes(st.status) && !creating) {
+    const w = waitCreate; waitCreate = null; qSay("");
+    if (st.status === "TERMINATED" && can("world.create")) sendCreate(w.body, w.title);
+    else qSay("The server didn't stop, so the world wasn't created. What you typed is still under NEW WORLD.", true);
+  }
+  const q = (st && st.queued) || {}, rows = [];
+  if (waitCreate) rows.push(["create", { title: waitCreate.title, state: "stopping" }]);
+  if (q.create && !(seq && seq.kind === "create" && !seq.error && q.create.state === "running")) rows.push(["create", q.create]);
+  if (q.export) rows.push(["export", q.export]);
+  const ul = $("queueList");
+  setCls(ul, "hide", !rows.length);
+  if (!changed("queue", rows)) return;
+  ul.textContent = "";
+  rows.forEach(([kind, item]) => {
+    const [text, cancelable, word] = queuedLine(kind, item);
+    const li = document.createElement("li"), t = document.createElement("span");
+    t.textContent = text; li.appendChild(t); setCls(li, "failed", item.state === "failed");
+    if (cancelable) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = word;
+      b.setAttribute("aria-label", word.charAt(0) + word.slice(1).toLowerCase() + ": " + text);
+      b.onclick = () => cancelQueued(kind, item, b);
+      li.appendChild(b);
+    }
+    ul.appendChild(li);
+  });
+}
+async function cancelQueued(kind, item, btn) {
+  if (item.state === "stopping") { waitCreate = null; qSay("Cancelled. What you typed is still under NEW WORLD."); renderQueue(); return; }
+  btn.disabled = true;
+  try {
+    if (kind === "create") {
+      st = await call("POST", "/api/world/create/cancel", { name: item.name }); stAt = Date.now();
+      if (seq && seq.kind === "create" && seq.world === item.name) { seq = null; if ($("loadingScreen").classList.contains("on")) showScreen("titleScreen"); }
+      selected = st.world; qSay(st.message || "Cancelled."); render();
+    } else {
+      const r = await call("POST", "/api/backups/export/cancel", { id: item.id });
+      if (zipId === item.id) zipKeep(null);
+      qSay(r.message || "Cancelled.");
+    }
+  } catch (e) { qSay(e.message, true); btn.disabled = false; }
+  refresh();
 }
 
 // ---------------------------------------------------------------- players (owner)
@@ -1098,12 +1234,13 @@ function renderPlayers() {
     li.append(headFor(p.name), n, op, x); ul.appendChild(li);
   });
 }
+$("pName").addEventListener("input", () => draftPut("player", { name: $("pName").value.trim() }));
 $("addForm").onsubmit = async (e) => {
   e.preventDefault();
   const name = $("pName").value.trim();
   $("pErr").textContent = "";
   if (!USER_RE.test(name)) { $("pErr").textContent = "Usernames are 3-16 letters, digits or _."; return; }
-  if (await playerAction("add", name, { verify: $("pVerify").checked })) $("pName").value = "";
+  if (await playerAction("add", name, { verify: $("pVerify").checked })) { $("pName").value = ""; draftPut("player", null); }
 };
 
 // ---------------------------------------------------------------- backups (owner)
@@ -1167,39 +1304,66 @@ $("bNow").onclick = async () => {
 $("bRestoreBtn").onclick = () => {
   const sel = bk && bk.backups.find((b) => b.name === bkSel); if (!sel) return;
   $("bRestoreName").textContent = new Date(sel.at * 1000).toLocaleString();
-  $("bWorldName").textContent = st.world; $("bRestoreInput").value = ""; $("bRestoreConfirm").disabled = true;
+  $("bWorldName").textContent = worldTitle(st, st.world); $("bRestoreInput").value = ""; $("bRestoreConfirm").disabled = true;
   $("bRestoreBox").classList.add("on"); $("bRestoreInput").focus();
 };
-$("bRestoreInput").oninput = () => { $("bRestoreConfirm").disabled = $("bRestoreInput").value !== st.world; };
+$("bRestoreInput").oninput = () => { $("bRestoreConfirm").disabled = !typedName($("bRestoreInput").value, worldTitle(st, st.world)); };
 $("bRestoreCancel").onclick = () => $("bRestoreBox").classList.remove("on");
 $("bRestoreConfirm").onclick = async () => {
   $("bRestoreConfirm").disabled = true;
   try {
-    const r = await call("POST", "/api/backups/restore", { name: bkSel, confirm: $("bRestoreInput").value });
+    const r = await call("POST", "/api/backups/restore", { name: bkSel, confirm: $("bRestoreInput").value.trim() });
     $("bRestoreBox").classList.remove("on"); bToast(r.message || "Restoring.");
   } catch (e) { bToast(e.message, true); }
   loadBackups(); refresh();
 };
 // Download the current world: its own block, because it has nothing to do with the backup
-// picked in the list. It needs the running server, so the button is off (with the reason) otherwise.
-let zipBusy = false;
+// picked in the list. The world is zipped on the server. With the server off, the page asks
+// once, then the request is queued and the server started: it is zipped when the server is up.
+// Which request this browser is waiting for is remembered (its id only), so the download still
+// arrives after a reload or with the tab closed in between.
+let zipBusy = false, zipAt = 0;
+const ZIP_WAIT = 45 * 60000;   // a queued request is dropped by the server after 30 minutes
+function zipKeep(id) {
+  zipId = id; zipAt = Date.now();
+  try { if (id) localStorage.setItem("mc-zip", JSON.stringify({ id, at: zipAt })); else localStorage.removeItem("mc-zip"); } catch (e) { /* private mode */ }
+}
+try {
+  const z = JSON.parse(localStorage.getItem("mc-zip") || "null");
+  if (z && typeof z.id === "string" && /^[0-9a-f]{16}$/.test(z.id) && typeof z.at === "number" && Date.now() - z.at < ZIP_WAIT) { zipId = z.id; zipAt = z.at; }
+} catch (e) { /* private mode */ }
 function paintZip() {
   const why = zipWhy(st);
   setText($("bZipLine"), zipLine(shownTitle(st)));
-  setText($("bZipWhy"), why);
-  setDis($("bZip"), zipBusy || !!zipId || !!why);
+  setText($("bZipWhy"), why || (zipId ? "A download is on its way: it starts by itself when the .zip is ready." : ""));
+  setDis($("bZip"), zipBusy || !!zipId || !!why || !can("backup.export"));
 }
-$("bZip").onclick = async () => {
-  zipBusy = true; paintZip();
-  try { const r = await call("POST", "/api/backups/export", {}); zipId = r.export.id; bToast(r.message || "Zipping the world..."); refresh(); }
+const hideZipWarn = () => $("zipWarn").classList.remove("on");
+async function askZip() {
+  hideZipWarn(); zipBusy = true; paintZip();
+  try { const r = await call("POST", "/api/backups/export", {}); zipKeep(r.export.id); bToast(r.message || "Zipping the world..."); refresh(); }
   catch (e) { bToast(e.message, true); }
   zipBusy = false; paintZip();
+}
+$("bZip").onclick = () => {
+  if (!zipOff(st)) { askZip(); return; }
+  setText($("zipWarnText"), OFF_ASK.zip); $("zipWarn").classList.add("on"); $("zipConfirm").focus();
 };
+$("zipConfirm").onclick = askZip;
+$("zipCancel").onclick = () => { hideZipWarn(); $("bZip").focus({ preventScroll: true }); };
 // The VM reports the .zip's progress in the status; when it's uploaded, fetch a short-lived link.
 async function followZip() {
-  const ex = st && st.export;
-  if (!zipId || !ex || ex.id !== zipId || ex.state === "zipping" || ex.state === "uploading") return;
-  const id = zipId; zipId = null; paintZip();
+  const ex = st && st.export, q = st && st.queued && st.queued.export;
+  if (!zipId || !st || !can("backup.export")) return;
+  if (!(ex && ex.id === zipId)) {
+    // Not picked up yet (queued), or gone: cancelled elsewhere, or the server didn't come up in time.
+    if (!(q && q.id === zipId) && Date.now() - zipAt > 20000 && stAt > zipAt + 20000) {
+      zipKeep(null); paintZip(); bToast("The queued download didn't run (it was cancelled, or the server wasn't up within 30 minutes). Ask again.", true);
+    }
+    return;
+  }
+  if (ex.state === "zipping" || ex.state === "uploading") return;
+  const id = zipId; zipKeep(null); paintZip();
   if (ex.state !== "done") { bToast(ZIP_TEXT[ex.state] || ZIP_TEXT.failed, true); return; }
   try {
     const r = await call("POST", "/api/backups/download", { id });

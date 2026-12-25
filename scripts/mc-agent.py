@@ -194,6 +194,8 @@ def clean_world(w):
     title = clean_title(w.get("title"))
     if title:
         out["title"] = title
+    if w.get("new") is True:   # made on the page without the VM's word that the folder name is free
+        out["new"] = True
     return out
 
 
@@ -303,23 +305,32 @@ def world_dir_state(name, data=None):
     return "world" if os.path.isfile(os.path.join(path, "level.dat")) else "other"
 
 
-def usable_target(name, data=None):
+def usable_target(name, data=None, new=False):
     """May the server run on this world? New (missing) or an existing world.
 
     A folder without level.dat is only used if the agent created it for a new
     world (MARKER inside: its first start was interrupted). Anything else, such
     as a mod's data folder, is never turned into a world, so a later delete
     can't remove someone else's files.
+
+    new: the page made this world under a name it chose itself, without this VM's
+    word that the name was free (the server was off). Then an existing folder is
+    only used if the agent made it (MARKER): a world someone copied in by hand
+    under the same name is never taken over. The page is told (world_refused).
     """
     data = data or DATA
     if not valid_world_name(name):
         return False
     state = world_dir_state(name, data)
-    if state in ("missing", "world"):
+    if state == "missing" or (state == "world" and not new):
         return True
     path = os.path.join(data, name)
     return (not os.path.islink(path) and os.path.isdir(path)
             and os.path.isfile(os.path.join(path, MARKER)))
+
+
+def is_new(cfg, name):
+    return bool((cfg["worlds"].get(name) or {}).get("new"))
 
 
 def prepare_world_dir(name, data=None):
@@ -398,7 +409,8 @@ def scan_worlds(data=None):
             out.append({"name": n, "mb": dir_mb(p) + sum(dir_mb(os.path.join(data, n + s))
                                                           for s in ("_nether", "_the_end")
                                                           if os.path.isdir(os.path.join(data, n + s))),
-                        "played": played})
+                        "played": played,
+                        "made": os.path.isfile(os.path.join(p, MARKER))})   # the agent made this folder
             if len(out) >= 50:
                 break
     return out
@@ -1851,9 +1863,9 @@ def save_applied(applied):
 
 
 def choose_world(cfg, fallback):
-    if usable_target(cfg["world"]):
+    if usable_target(cfg["world"], new=is_new(cfg, cfg["world"])):
         return cfg["world"]
-    log(f"refusing world {cfg['world']!r}: its folder isn't a world")
+    log(f"refusing world {cfg['world']!r}: its folder isn't a world, or isn't one the agent made")
     return fallback if fallback and usable_target(fallback) else None
 
 
@@ -2058,7 +2070,8 @@ def do_run():
         except Exception as exc:  # noqa: BLE001 - the map's waypoints never stop the settings loop
             log(f"waypoints: {exc}")
         exp = parse_export(attrs.get("mc-export"))
-        if exp and exp["id"] != last_export and not (exporting and exporting.is_alive()):
+        # Not while Minecraft is still starting: a request made with the server off waits for it.
+        if exp and exp["id"] != last_export and not starting and not (exporting and exporting.is_alive()):
             last_export = exp["id"]  # one at a time; never the same one twice
             write_atomic(EXPORT_LAST, exp["id"] + "\n", 0o600)
             exporting = threading.Thread(target=run_export, args=(exp, dict(applied)), name="export", daemon=True)
