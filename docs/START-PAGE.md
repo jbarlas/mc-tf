@@ -66,9 +66,9 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
 - **Focus rings:** for the keyboard only, on every page. The browser's `:focus-visible` still
   draws one after a click in places (the scene, which takes the focus from a script so its keys
   work; a text box), so `controls.js` marks `<html>` with `.ptr` on a press of a mouse, pen or
-  finger and takes it off when the keyboard is used to move or act (Tab always; arrows, Enter,
-  Space, Escape, Home, End, Page Up/Down anywhere but on a canvas or while typing in a text
-  box, where those keys walk, pan or edit), and `controls.css` hides every ring while it is on. A
+  finger and takes it off when the keyboard is used to move or act (Tab and Escape always; arrows,
+  Enter, Space, Home, End, Page Up/Down anywhere but on a canvas or while typing in a text
+  box, where those keys walk, pan or edit; Enter does count in a one-line box), and `controls.css` hides every ring while it is on. A
   clicked text box keeps its white frame. A ring drawn as a shadow instead of an outline must
   say `:root:not(.ptr)` itself.
 - **Help text on hover:** one tooltip in the page's style, never the browser's grey box. Anything

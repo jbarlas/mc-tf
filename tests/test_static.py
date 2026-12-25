@@ -899,13 +899,16 @@ const f = vm.runInContext("keyboardInUse", ctx);
 console.log(JSON.stringify(JSON.parse(process.argv[2]).map(([k, on]) => f(k, on))));
 """
         button, div, canvas, text = {"tagName": "BUTTON"}, {"tagName": "DIV"}, {"tagName": "CANVAS"}, {"tagName": "INPUT", "type": "text"}
-        cases = [(("Tab", t), True) for t in (button, div, canvas, text, None)]
+        area = {"tagName": "TEXTAREA"}
+        cases = [((k, t), True) for k in ("Tab", "Escape") for t in (button, div, canvas, text, area, None)]   # these two everywhere
+        cases += [(("Enter", t), True) for t in (text, {"tagName": "INPUT", "type": "search"}, {"tagName": "INPUT"})]   # sends a one-line box
+        cases += [(("Enter", area), False)]                                                                       # a new line
         cases += [((k, t), True) for k in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Escape", "Home", "End", "PageUp", "PageDown")
                   for t in (button, div, {"tagName": "INPUT", "type": "checkbox"}, {"tagName": "SUMMARY"}, None)]
         cases += [((k, t), False) for k in ("Shift", "Control", "Alt", "Meta", "CapsLock", "a", "d", "w", "1", "F5") for t in (button, div, canvas, text)]
         # keys being used, not moving the focus: the scene and the maps (walk, jump, pan), and typing
-        cases += [((k, canvas), False) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", " ", "Enter", "Escape", "Home")]
-        cases += [((k, t), False) for k in ("ArrowLeft", "Home", " ", "Enter", "Escape")
+        cases += [((k, canvas), False) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", " ", "Enter", "Home")]
+        cases += [((k, t), False) for k in ("ArrowLeft", "Home", " ")
                   for t in (text, {"tagName": "INPUT", "type": "search"}, {"tagName": "INPUT"}, {"tagName": "TEXTAREA"}, {"tagName": "DIV", "isContentEditable": True})]
         out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "controls.js"), json.dumps([c for c, _ in cases])],
                              capture_output=True, text=True, check=True, timeout=30).stdout

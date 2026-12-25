@@ -54,7 +54,16 @@ for (const [tag, opts] of [["d", { width: 1280, height: 800 }], ["m", { width: 3
       await p.tapKey("Escape"); await sleep(200);
       await press(bx, by); await p.tapKey("Enter"); await sleep(200); a = await at();
       ok(tag + " click, then Enter: the ring is back", !a.ptr && a.visible === a.outline, JSON.stringify(a));
-      await p.eval("document.querySelector('.screen.on [data-done]') && document.querySelector('.screen.on [data-done]').click()"); await sleep(200);
+      await p.eval("document.querySelector('.screen.on [data-done]') && document.querySelector('.screen.on [data-done]').click()"); await sleep(200);      // the reported case: a text box inside a screen, clicked, then Escape closes the screen
+      await press(bx, by); await p.eval("document.getElementById('meName').scrollIntoView({ block: 'center' })"); await sleep(150);
+      const visible = await p.eval("(() => { const b = document.getElementById('meName').getBoundingClientRect(); return b.width > 0 && b.height > 0; })()");
+      if (visible) {
+        const [tx, ty] = await mid("#meName"); await press(tx, ty); a = await at();
+        await p.tapKey("Escape"); await sleep(250); const back = await at();
+        ok(tag + " a clicked text box in a screen, then Escape: the screen closes and the button it returns to has the ring",
+          a.id === "meName" && !a.outline && back.id === "sceneBtn" && back.outline && !back.ptr && !(await p.eval("document.getElementById('sceneScreen').classList.contains('on')")), JSON.stringify([a, back]));
+        await shot("start-textbox-then-escape-ring");
+      } else { ok(tag + " (the name box is on this screen)", false); }
     }
     ok(tag + " the log box's and the scene layer's shadow rings are for the keyboard too", await p.eval(`(() => { const l = document.getElementById("logBox"); l.focus(); const s = getComputedStyle(l).boxShadow; return !s.includes("255, 243, 176"); })()`));
 
@@ -69,6 +78,11 @@ for (const [tag, opts] of [["d", { width: 1280, height: 800 }], ["m", { width: 3
     if (!opts.touch) {
       await p.tapKey("ArrowLeft"); await p.tapKey("Home"); await p.tapKey("x"); a = await at();
       ok(tag + " typing and moving the caret in it are not finding your way: still no ring", a.id === "seedIn" && !a.outline && a.ptr, JSON.stringify(a));
+      await p.tapKey("Enter"); await sleep(150); a = await at();
+      ok(tag + " Enter in a one-line box sends it: that is the keyboard, the ring is back", a.id === "seedIn" && !a.ptr && a.outline, JSON.stringify(a));
+      await press(ix, iy); a = await at();
+      await p.tapKey("Escape"); await sleep(150); const e = await at();
+      ok(tag + " click, then Escape in a text box: the ring is back", a.ptr && !a.outline && !e.ptr && e.visible === e.outline, JSON.stringify(e));
       const [vx, vy] = await mid("#verSel + .tsel .tsel-box"); await press(vx, vy); a = await at();
       ok(tag + " a clicked dropdown opens with no ring", a.ptr && !a.outline, JSON.stringify(a));
       await p.tapKey("ArrowDown"); await sleep(120); a = await at();
