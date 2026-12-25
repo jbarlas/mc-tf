@@ -119,8 +119,11 @@ class Rules(unittest.TestCase):
         good = {"v": 1, "worlds": {"world": {"gone": ["g0000000a", "p0000000a", "x", 7, "g0000000b"], "pins": 3},
                                    "../etc": {"gone": [], "pins": 1}, "second": {"gone": "x", "pins": -4},
                                    "third": "x", "fourth": {"pins": True}}}
-        want = {"world": {"gone": ["g0000000a", "g0000000b"], "pins": 3}, "second": {"gone": [], "pins": 0},
-                "fourth": {"gone": [], "pins": 0}}
+        want = {"world": {"gone": ["g0000000a", "g0000000b"], "pins": 3, "since": 0},
+                "second": {"gone": [], "pins": 0, "since": 0}, "fourth": {"gone": [], "pins": 0, "since": 0}}
+        since = json.dumps({"v": 1, "worlds": {"world": {"since": 1700000000}, "second": {"since": -5}, "third": {"since": "x"}}})
+        self.assertEqual([e["since"] for e in waypoints.parse_sync(since).values()], [1700000000, 0, 0])
+        self.assertEqual(self.a.parse_waypoint_sync(since), waypoints.parse_sync(since))
         for raw in (json.dumps(good), "", None, "not json", "[1]", '{"v":2,"worlds":{}}', "x" * 300000, 7,
                     json.dumps({"v": 1, "worlds": [1]}), "[" * 5000):
             self.assertEqual(self.a.parse_waypoint_sync(raw), waypoints.parse_sync(raw), str(raw)[:30])
@@ -406,6 +409,20 @@ class Game(unittest.TestCase):
         self.assertEqual(self.say("mossy_fox", "!save b")[0][1], "[Map] Not saved. This world has 6 waypoints, the most it can have.")
         self.sync({"mc-waypoints": "garbage"})
         self.assertEqual((self.names(), self.book.pins, self.book.per_player), (["a", "c"], 0, 100))
+
+    def test_an_entry_written_for_an_earlier_world_of_the_same_name_is_ignored(self):
+        self.say("mossy_fox", "!save a")
+        wid = self.book.rows[0][0]
+        old = waypoints.sync_wire({"world": {"gone": [wid], "pins": 900, "since": 0}})
+        self.sync({"mc-waypoints": old}, created=0)
+        self.assertEqual((self.book.rows, self.book.pins), ([], 900))
+        # "world" was deleted and made again; the page hasn't written the key since.
+        created = int(time.time()) - 10
+        self.sync({"mc-waypoints": old}, created=created)
+        self.assertEqual(self.book.pins, 0)
+        self.assertIn("Saved", self.say("mossy_fox", "!save a")[0][1])
+        self.sync({"mc-waypoints": waypoints.sync_wire({"world": {"gone": [], "pins": 2, "since": created}})}, created=created)
+        self.assertEqual((self.names(), self.book.pins), (["a"], 2))
 
     def test_sync_follows_the_world_and_republishes_every_minute(self):
         self.sync(world="second")
@@ -740,7 +757,7 @@ class Changing(PageBase):
         self.assertEqual(self.names(out), ["peaking mountain", "swamp hut"])
         self.assertEqual(self.page_file(), {"v": 1, "world": "world", "gone": {}, "pins": [
             [pin["id"], "swamp hut", "moderator", "overworld", -420, None, 330, pin["at"]]]})
-        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": [], "pins": 1}}})   # counts toward the world limit
+        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": [], "pins": 1, "since": 0}}})   # counts toward the world limit
         code, out = self.add("owner", "the gateway", dim="the_end", x=0, z=0, y=65)
         self.assertEqual((out["waypoint"]["by"], out["waypoint"]["role"], out["waypoint"]["y"]), ("the owner", "owner", 65))
         self.assertEqual(self.names(self.list("friend")), ["peaking mountain", "swamp hut", "the gateway"])
@@ -811,19 +828,19 @@ class Changing(PageBase):
         code, out = self.remove("moderator", "g0000000a")
         self.assertEqual((code, self.names(out)), (200, ["blaze farm"]))
         self.assertEqual(list(self.page_file()["gone"]), ["g0000000a"])
-        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": ["g0000000a"], "pins": 0}}})
+        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": ["g0000000a"], "pins": 0, "since": 0}}})
         self.assertEqual(self.names(self.list("friend")), ["blaze farm"])     # hidden at once, whatever the VM still says
         self.assertEqual(self.remove("owner", "g0000000a")[0], 404)
         # The agent reads the key the same way and drops it.
         a = load_agent()
         items = {i["key"]: i["value"] for i in self.cloud.compute.inst["metadata"]["items"]}
-        self.assertEqual(a.parse_waypoint_sync(items["mc-waypoints"]), {"world": {"gone": ["g0000000a"], "pins": 0}})
+        self.assertEqual(a.parse_waypoint_sync(items["mc-waypoints"]), {"world": {"gone": ["g0000000a"], "pins": 0, "since": 0}})
         # Once its list no longer has it, the next change here forgets the removal.
         self.cloud.game = game_doc(ROW2, at=time.time() + 60)
         self.list()
         self.assertEqual(self.add("owner", "one")[0], 200)
         self.assertEqual(self.page_file()["gone"], {})
-        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": [], "pins": 1}}})
+        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": [], "pins": 1, "since": 0}}})
 
     def test_a_removal_is_kept_while_the_vm_still_lists_it(self):
         self.cloud.game = game_doc(ROW1, ROW2)
@@ -833,6 +850,28 @@ class Changing(PageBase):
         self.add("owner", "one")
         self.assertEqual(list(self.page_file()["gone"]), ["g0000000a"])
         self.assertEqual(self.names(self.list()), ["blaze farm", "one"])
+
+    def test_a_list_dated_in_the_future_is_not_believed(self):
+        self.cloud.game = game_doc(ROW1, ROW2)
+        self.remove("owner", "g0000000a")
+        for at in (time.time() + 3600, 2**39):
+            self.cloud.game = game_doc(at=at)             # "everything is gone, and this is newer than any removal"
+            out = self.list()
+            self.assertEqual((out["live"], [w for w in out["waypoints"] if w["via"] == "game"]), (False, []))
+            self.add("owner", f"pin {int(at) % 7}")
+            self.assertEqual(list(self.page_file()["gone"]), ["g0000000a"])       # the removal is not forgotten
+            self.assertEqual(self.cloud.meta()["worlds"]["world"]["gone"], ["g0000000a"])
+        self.assertEqual(waypoints.Page._tidy(self.wp, {"pins": [], "gone": {"g0000000a": 5}},
+                                              {"at": 2**39, "list": []})["gone"], {"g0000000a": 5})
+
+    def test_the_agent_is_told_which_world_an_entry_was_written_for(self):
+        cfg = json.loads(json.dumps(CONFIG))
+        cfg["worlds"]["world"]["created"] = 1700000500
+        for i in self.cloud.compute.inst["metadata"]["items"]:
+            if i["key"] == "mc-config":
+                i["value"] = json.dumps(cfg)
+        self.add("owner", "one")
+        self.assertEqual(self.cloud.meta()["worlds"]["world"], {"gone": [], "pins": 1, "since": 1700000500})
 
     def test_a_removal_made_while_the_vm_is_off(self):
         self.start(status="TERMINATED")
@@ -884,7 +923,7 @@ class Changing(PageBase):
         self.assertEqual(self.names(self.list()), [])
         self.cloud.fail = None
         self.assertEqual(self.add("owner", "one")[1]["message"], "Saved.")
-        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": ["g0000000a"], "pins": 1}}})
+        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": ["g0000000a"], "pins": 1, "since": 0}}})
 
     def test_telling_the_agent_keeps_every_other_metadata_item_and_other_worlds(self):
         items = self.cloud.compute.inst["metadata"]["items"]
@@ -894,8 +933,8 @@ class Changing(PageBase):
         self.add("owner", "one")
         after = {i["key"]: i["value"] for i in self.cloud.compute.inst["metadata"]["items"]}
         self.assertEqual({k: v for k, v in after.items() if k != "mc-waypoints"}, before)
-        self.assertEqual(self.cloud.meta()["worlds"], {"second": {"gone": ["g0000000c"], "pins": 2},
-                                                       "world": {"gone": [], "pins": 1}})
+        self.assertEqual(self.cloud.meta()["worlds"], {"second": {"gone": ["g0000000c"], "pins": 2, "since": 0},
+                                                       "world": {"gone": [], "pins": 1, "since": 0}})
         calls = len([c for c in self.cloud.compute.calls if c[1] == "/setMetadata"])
         self.remove("owner", "p0000000f")                                     # refused: nothing written
         self.assertEqual(len([c for c in self.cloud.compute.calls if c[1] == "/setMetadata"]), calls)
@@ -954,9 +993,7 @@ class Copy(unittest.TestCase):
         self.assertFalse(self.save())
         self.cloud.game = game_doc(ROW1, ROW2)
         self.assertTrue(self.save())
-        self.cloud.game = game_doc(world="second")                             # the world was switched: its own object
-        self.assertTrue(self.save())
-        self.assertEqual(self.cloud.writes, ["maps/world/waypoints-game.json"] * 2 + ["maps/second/waypoints-game.json"])
+        self.assertEqual(self.cloud.writes, ["maps/world/waypoints-game.json"] * 2)
         self.assertEqual(len(self.cloud.objects["maps/world/waypoints-game.json"]["list"]), 2)
 
     def test_not_while_off_not_from_before_this_boot_not_garbage(self):
@@ -972,6 +1009,23 @@ class Copy(unittest.TestCase):
         self.assertEqual(self.cloud.writes, [])
         self.inst["status"] = "STOPPING"                                       # the end of a session counts
         self.assertTrue(self.save())
+
+    def test_the_vm_speaks_only_for_the_current_world_and_the_present(self):
+        self.cloud.objects["maps/second/waypoints-game.json"] = before = game_doc(ROW2, world="second")
+        for world in ("second", "brand-new", "world-2"):                       # the VM can't write another world's copy,
+            self.cloud.game = game_doc(ROW1, world=world)                      # or make objects under names of its choosing
+            self.assertFalse(self.save(), world)
+        self.cloud.game = game_doc(ROW1, at=time.time() + 3600)                # a time from the future
+        self.assertFalse(self.save())
+        self.cloud.game = game_doc(ROW1, at=2**39)
+        self.assertFalse(self.save())
+        self.assertEqual((self.cloud.writes, self.cloud.objects), ([], {"maps/second/waypoints-game.json": before}))
+        cfg = json.loads(json.dumps(CONFIG))
+        cfg["world"] = "second"                                                # after a switch, that world is the current one
+        self.inst["metadata"] = {"items": [{"key": "mc-config", "value": json.dumps(cfg)}]}
+        self.cloud.game = game_doc(ROW1, world="second")
+        self.assertTrue(self.save())
+        self.assertEqual(self.cloud.writes, ["maps/second/waypoints-game.json"])
 
     def test_it_rides_with_the_log_save_and_never_fails_it(self):
         self.cloud.game = game_doc(ROW1)

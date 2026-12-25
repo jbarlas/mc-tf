@@ -1446,7 +1446,8 @@ def clean_waypoints(v, most=WP_HARD_PER_WORLD):
 
 
 def parse_waypoint_sync(raw):
-    """Metadata mc-waypoints from the page: {world: {"gone": [ids], "pins": n}}. Never raises."""
+    """Metadata mc-waypoints from the page: {world: {"gone": [ids], "pins": n, "since": t}}, where
+    `since` is the `created` time of the world the entry was written for. Never raises."""
     try:
         v = json.loads(raw) if isinstance(raw, str) and len(raw) <= WP_MAX_DOC else None
     except (ValueError, RecursionError):
@@ -1458,7 +1459,8 @@ def parse_waypoint_sync(raw):
             continue
         gone = [g for g in (e.get("gone") if isinstance(e.get("gone"), list) else [])[:WP_MAX_GONE]
                 if isinstance(g, str) and WP_ID_RE.fullmatch(g) and g[0] == "g"]
-        out[world] = {"gone": gone, "pins": _wp_int(e.get("pins"), 0, WP_HARD_PER_WORLD) or 0}
+        out[world] = {"gone": gone, "pins": _wp_int(e.get("pins"), 0, WP_HARD_PER_WORLD) or 0,
+                      "since": _wp_int(e.get("since"), 0, 2**40) or 0}
     return out
 
 
@@ -1561,8 +1563,8 @@ class WaypointBook:
                 self.dirty, self.published = False, now
                 return
             self.dirty, self.published = False, now
-        if not put_guest("waypoints", doc):
-            self.dirty = True
+            if not put_guest("waypoints", doc):   # under the lock: the two threads can't publish out of order
+                self.dirty = True
 
     def sync(self, attrs, cfg, applied):
         """From the main loop: the limits, the current world, and what the page removed."""
@@ -1571,8 +1573,11 @@ class WaypointBook:
             return
         with self.lock:
             self.per_player, self.per_world = parse_waypoint_limits(attrs.get("mc-waypoint-limits"))
-            self.open_world(world, world_settings(cfg, world)["created"])
-            page = parse_waypoint_sync(attrs.get("mc-waypoints")).get(world) or {"gone": [], "pins": 0}
+            created = world_settings(cfg, world)["created"]
+            self.open_world(world, created)
+            page = parse_waypoint_sync(attrs.get("mc-waypoints")).get(world)
+            if not page or page["since"] != created:   # none, or written for an earlier world of this name
+                page = {"gone": [], "pins": 0}
             self.pins = page["pins"]
             gone = set(page["gone"])
             if any(r[0] in gone for r in self.rows):

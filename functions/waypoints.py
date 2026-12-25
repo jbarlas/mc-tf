@@ -81,6 +81,7 @@ HARD_PER_PLAYER, HARD_PER_WORLD = 1000, 2000   # what the settings may be raised
 MAX_GONE = 200                    # removals handed to the agent per world at a time
 MAX_DOC = 262144                  # bytes: the most a guest attribute value can hold
 SYNC_KEY = "mc-waypoints"         # the VM metadata key (page -> agent)
+CLOCK_SKEW = 120                  # seconds a time from the VM may be ahead of ours
 STAFF_NAMES = {"owner": "the owner", "moderator": "a moderator"}
 NAME_RULES = "A name is 1 to 24 letters, numbers, spaces, - _ or '."
 
@@ -193,7 +194,9 @@ def page_wire(world, doc):
 
 
 def parse_sync(raw):
-    """The metadata key the page hands the agent: {world: {"gone": [ids], "pins": n}}. Never raises."""
+    """The metadata key the page hands the agent: {world: {"gone": [ids], "pins": n, "since": t}}.
+    `since` is the world's `created` time: the agent ignores an entry written for an earlier
+    world of the same name. Never raises."""
     try:
         v = json.loads(raw) if isinstance(raw, str) and len(raw) <= MAX_DOC else None
     except (ValueError, RecursionError):
@@ -205,7 +208,8 @@ def parse_sync(raw):
             continue
         gone = [g for g in (e.get("gone") if isinstance(e.get("gone"), list) else [])[:MAX_GONE]
                 if isinstance(g, str) and ID_RE.fullmatch(g) and g[0] == "g"]
-        out[world] = {"gone": gone, "pins": _int(e.get("pins"), 0, HARD_PER_WORLD) or 0}
+        out[world] = {"gone": gone, "pins": _int(e.get("pins"), 0, HARD_PER_WORLD) or 0,
+                      "since": _int(e.get("since"), 0, 2**40) or 0}
     return out
 
 
@@ -279,6 +283,8 @@ class Page:
                 doc = clean_game(json.loads(raw), self.per_world)
             except (ValueError, RecursionError):
                 doc = None
+        if doc and doc["at"] > time.time() + CLOCK_SKEW:
+            doc = None   # a time from the future would look fresh for ever, and newer than every removal
         self.live = doc
 
     def _get(self, name):
@@ -424,7 +430,7 @@ class Page:
             pin = {"id": wid, "name": name, "role": role, "dim": dim, "x": x, "y": y, "z": z, "at": int(time.time())}
             page = self._tidy({"pins": pins + [pin], "gone": page["gone"]}, game)
             self._save(world, page)
-            synced = self._tell_agent(world, page)
+            synced = self._tell_agent(world, page, created)
         out = self._view(role, world, created, game, live, page)
         return 200, {"message": "Saved." + ("" if synced else self.LATER),
                      "waypoint": next(w for w in out["waypoints"] if w["id"] == wid), **out}
@@ -463,14 +469,14 @@ class Page:
                 gone[wid] = int(time.time())
             page = self._tidy({"pins": pins, "gone": gone}, game, keep=wid)
             self._save(world, page)
-            synced = self._tell_agent(world, page)
+            synced = self._tell_agent(world, page, created)
         return 200, {"message": "Removed." + ("" if synced else self.LATER),
                      **self._view(role, world, created, game, live, page)}
 
     def _tidy(self, page, game, keep=None):
         """Forget removals the agent has carried out: its list is newer and no longer has them."""
         gone = page["gone"]
-        if game:
+        if game and game["at"] <= time.time() + CLOCK_SKEW:
             have = {w["id"] for w in game["list"]}
             gone = {g: t for g, t in gone.items() if g == keep or g in have or game["at"] <= t + 5}
         if len(gone) > self.per_world:   # can't happen while the game list is capped; bounded anyway
@@ -481,7 +487,7 @@ class Page:
         self._put(page_object(world), page_wire(world, page))
         self._remember(self._page, world, page)
 
-    def _tell_agent(self, world, page):
+    def _tell_agent(self, world, page, created):
         """Bring the metadata key up to date for `world`. False if that failed: the page file is
         saved and the map is right either way, and the next change here tries again."""
         m = self.m
@@ -493,10 +499,11 @@ class Page:
                 items = [i for i in meta.get("items") or [] if i.get("key") != SYNC_KEY]
                 now = parse_sync(m.metadata_items(inst).get(SYNC_KEY))
                 want = {w: e for w, e in now.items() if w in cfg["worlds"] or w == cfg["world"]}
-                newest = sorted(page["gone"], key=lambda g: (page["gone"][g], g))[:MAX_GONE]
-                want[world] = {"gone": sorted(newest), "pins": len(page["pins"])}
+                # The oldest removals first; past MAX_GONE the rest follow with later changes here.
+                oldest = sorted(page["gone"], key=lambda g: (page["gone"][g], g))[:MAX_GONE]
+                want[world] = {"gone": sorted(oldest), "pins": len(page["pins"]), "since": created}
                 want = {w: e for w, e in want.items() if e["gone"] or e["pins"]}
-                if want == {w: {"gone": sorted(e["gone"]), "pins": e["pins"]} for w, e in now.items()}:
+                if want == {w: dict(e, gone=sorted(e["gone"])) for w, e in now.items()}:
                     return True
                 items.append({"key": SYNC_KEY, "value": sync_wire(want)})
                 m.raise_on_error(m.run_op("POST", "setMetadata", {"fingerprint": meta.get("fingerprint"),
@@ -523,8 +530,10 @@ def save_copy(names, state, inst):
         doc = clean_game(json.loads(raw)) if isinstance(raw, str) and len(raw) <= MAX_DOC else None
     except (m.NotFound, ValueError, RecursionError):
         return False
-    if not doc or doc["at"] < start:   # nothing yet, or left over from before this boot
-        return False
+    if not doc or doc["at"] < start or doc["at"] > time.time() + CLOCK_SKEW:
+        return False   # nothing yet, left over from before this boot, or a time that can't be right
+    if doc["world"] != m.load_config(inst)[0]["world"]:
+        return False   # the VM only ever speaks for the current world: no other world's copy is touched
     wire = game_wire(doc)
     digest = hashlib.sha256(json.dumps(wire["list"]).encode()).hexdigest()
     if state.get(doc["world"]) == digest:
