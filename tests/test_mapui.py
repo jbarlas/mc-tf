@@ -244,7 +244,7 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("mapEmptyText('', null, 'over', true)"), "")
 
     def test_no_map_yet_says_when_the_first_one_appears(self):
-        live = lambda n: ("No map yet. The first one appears about 5 to 10 minutes after someone joins the server, "
+        live = lambda n: ("No map yet. The first one appears about 2 to 4 minutes after someone joins the server, "
                           "then it updates every %s while the server is on." % n)
         stops = "No map yet. It is drawn each time the server stops, by itself or with Stop server."
         self.assertEqual(run("mapEmptyText('none', null, 'over', false, 5)"), live("5 minutes"))
@@ -266,7 +266,7 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("mapEmptyText('', null, 'over', true, 5)"), "")
         self.assertNotIn("goes back to sleep", read("maptools.js"))   # a manual Stop draws the map too now
         # Nothing but a number of minutes from the status reaches the words.
-        self.assertEqual(run("mapEmptyText('none', null, 'over', false, 5)").count("5"), 2)
+        self.assertEqual(run("mapEmptyText('none', null, 'over', false, 5)").count("5"), 1)   # ("2 to 4 minutes" is fixed text)
 
 
 # The answer of GET /api/map/waypoints (the contract at the top of functions/waypoints.py); invented.

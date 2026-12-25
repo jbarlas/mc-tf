@@ -244,12 +244,17 @@ def _inflate(data, kind):
         out = d.decompress(data, MAX_CHUNK_BYTES)
         if d.unconsumed_tail:
             raise NbtError("chunk too large")
+        if not d.eof:
+            raise NbtError("chunk cut short")   # the stream does not end: its checksum was never reached
         return out
     if kind == 3:
         if len(data) > MAX_CHUNK_BYTES:
             raise NbtError("chunk too large")
         return bytes(data)
     raise NbtError("unsupported compression")   # 4 (LZ4, 1.20.5+) and external .mcc chunks
+
+
+LIVE_FRESH_SECONDS = 2      # a live pass: a region file written this lately is read again next pass (see render)
 
 
 def read_file(path, limit=MAX_REGION_BYTES):
@@ -270,8 +275,13 @@ def read_file(path, limit=MAX_REGION_BYTES):
         os.close(fd)
 
 
-def region_chunks(buf, stats=None):
+def region_chunks(buf, stats=None, failed=None):
     """Yield (x, z, nbt bytes) for every chunk stored in a region file (x, z are 0..31).
+
+    failed: a list that is given the place (x + 32 * z) of every chunk the header names and this
+    does not hand over, whatever the reason. A live pass goes by it: a file read while the game
+    rewrites it can show a place whose sectors have just been given to another chunk, and what
+    is found there is then a length or a kind that makes no sense as often as a bad stream.
 
     A sector belongs to one chunk: an entry that points into sectors another entry already has is
     left out (a file made to hold one huge chunk a thousand times over). The clock (check_time)
@@ -286,26 +296,37 @@ def region_chunks(buf, stats=None):
         first, sectors = loc >> 8, loc & 255
         off = first * 4096
         if off < 8192 or off + 5 > len(buf) or not sectors:
+            if failed is not None:
+                failed.append(i)
             continue
         if any(taken[first:first + sectors]):
             if stats is not None:
                 stats["bad"] = stats.get("bad", 0) + 1
+            if failed is not None:
+                failed.append(i)
             continue
         taken[first:first + sectors] = b"\x01" * len(taken[first:first + sectors])
         length = struct.unpack_from(">I", buf, off)[0]
         kind = buf[off + 4]
         if length < 2 or length - 1 > sectors * 4096 or off + 4 + length > len(buf):
+            if failed is not None:
+                failed.append(i)
             continue
         if kind not in (1, 2, 3):          # 4: LZ4 (a server option since 1.20.5); 128+: kept in a file of its own
             if stats is not None:
                 stats["unread"] = stats.get("unread", 0) + 1
+            if failed is not None:
+                failed.append(i)
             continue
         try:
-            yield i & 31, i >> 5, _inflate(buf[off + 5:off + 4 + length], kind)
+            raw = _inflate(buf[off + 5:off + 4 + length], kind)
         except NBT_ERRORS:
             if stats is not None:
                 stats["bad"] = stats.get("bad", 0) + 1
+            if failed is not None:
+                failed.append(i)
             continue
+        yield i & 31, i >> 5, raw
 
 
 # ---- colours ------------------------------------------------------------------------
@@ -571,19 +592,20 @@ def height_image(ids, heights, pal):
     return out
 
 
-def draw_region(buf, dim, pal, stats=None):
-    """The 512x512 RGBA tile of one region file, or None if it holds no finished chunk."""
-    got = region_arrays(buf, dim, pal, stats)
+def draw_region(buf, dim, pal, stats=None, failed=None):
+    """The 512x512 RGBA tile of one region file, or None if it holds no finished chunk.
+    failed: see region_chunks; a chunk that cannot be drawn is added to it too."""
+    got = region_arrays(buf, dim, pal, stats, failed)
     return shade(*got, pal) if got else None
 
 
-def region_arrays(buf, dim, pal, stats=None):
+def region_arrays(buf, dim, pal, stats=None, failed=None):
     """(ids, heights, depth) of one region file, 512x512 each, or None if it holds no finished chunk."""
     ids = np.zeros((TILE, TILE), np.uint16)
     heights = np.zeros((TILE, TILE), np.int32)
     depth = np.zeros((TILE, TILE), np.int32)
     done = 0
-    for cx, cz, raw in region_chunks(buf, stats):
+    for cx, cz, raw in region_chunks(buf, stats, failed):
         try:
             chunk = nbt_load(raw, CHUNK_SPEC)
             if chunk.get("Status") not in ("minecraft:full", "full"):
@@ -597,6 +619,8 @@ def region_arrays(buf, dim, pal, stats=None):
         except NBT_ERRORS:
             if stats is not None:
                 stats["bad"] = stats.get("bad", 0) + 1
+            if failed is not None:
+                failed.append(cx + 32 * cz)
             continue
         z, x = cz * 16, cx * 16
         ids[z:z + 16, x:x + 16], heights[z:z + 16, x:x + 16], depth[z:z + 16, x:x + 16] = a, h, d
@@ -820,8 +844,11 @@ def render(data, world, out, seconds=600, log=print, live=None):
 
     live: None for the full pass after the server has stopped, or, for a pass while the game is
     running and writing these files, {"settle": seconds, "regions": n, "bytes": n}:
-      - a region file changed in the last `settle` seconds is left for the next pass (the game
-        may still be writing it);
+      - a region file is read whenever it has changed, however lately: the game writes the files
+        of the places people are in every few seconds, so waiting for a quiet moment would leave
+        exactly those out for good. What makes that safe is below, not waiting. (`settle`, seconds
+        a file must have been left alone, is still honoured if given; the agent gives 0.) A file
+        that changed while it was being read is read once more;
       - at most `regions` region files are read, none larger than `bytes`;
       - a region where a chunk could not be read (caught half written) keeps the tile it has and
         is tried again next pass, and a dimension where that happened in a marker file keeps the
@@ -903,18 +930,40 @@ def render(data, world, out, seconds=600, log=print, live=None):
                 summary["left"] += 1
                 continue
             if live:
+                fresh = time.time() - st.st_mtime < live.get("fresh", 0)
                 if (time.time() - st.st_mtime < live["settle"] or summary["read"] >= live["regions"]
                         or st.st_size > live["bytes"] or read_bytes + st.st_size > live.get("total", 1 << 62)):
                     summary["left"] += 1               # still being written, or enough for one pass, or one for the full pass
                     continue
                 summary["read"] += 1
                 read_bytes += st.st_size
-            bad_before = summary["bad"]
-            buf = read_file(path)
+            failed = [] if live else None
+            buf = read_file(path, live["bytes"]) if live else read_file(path)
+            if live:
+                # Written while it was read? Then once more, for a copy from one moment if there
+                # is one to be had, inside the same limits as the first read (the file's size
+                # now, and what this pass may read in all; the copy before is let go first).
+                # Either way the mark is from before the read that is used, so a write since
+                # then makes the next pass read the file again.
+                for _ in range(2):
+                    try:
+                        st2 = os.stat(path)
+                    except OSError:
+                        break
+                    if [st2.st_mtime_ns, st2.st_size] == mark:
+                        break
+                    if st2.st_size > live["bytes"] or read_bytes + st2.st_size > live.get("total", 1 << 62):
+                        break
+                    mark = [st2.st_mtime_ns, st2.st_size]
+                    fresh = fresh or live.get("fresh", 0) > 0
+                    summary["again"] = summary.get("again", 0) + 1
+                    read_bytes += st2.st_size
+                    buf = None
+                    buf = read_file(path, live["bytes"])
             # The clock: this region's own limit, and never past the run's.
             _until[0] = min(deadline, time.monotonic() + REGION_SECONDS)
             try:
-                got = region_arrays(buf, dim, pal, summary) if buf else None
+                got = region_arrays(buf, dim, pal, summary, failed) if buf else None
                 img = shade(*got, pal) if got else None
             except OutOfTime:
                 if time.monotonic() > deadline:        # the run is out of time: this one is for next time
@@ -927,15 +976,24 @@ def render(data, world, out, seconds=600, log=print, live=None):
                 continue
             finally:
                 _until[0] = None
-            # Not a clean read, in a live pass: the game may have been writing. Once. If the file is
-            # the same next pass and reads the same way, the chunk is damaged, not half written,
-            # and the region is drawn without it like in the full pass.
-            doubt = bool(live) and (buf is None or summary["bad"] > bad_before) and torn.get(key) != mark
-            if doubt:
-                torn[key] = mark
-                summary["torn"] += 1
+            # Not a clean read, in a live pass: the game may have been writing. A chunk the header
+            # names and that was not there to draw (cut short, of a size or kind that cannot be,
+            # another chunk's bytes, a stream that fails) is doubted the first time. If the very
+            # same chunks are missing again at the next read, whether or not the file has changed
+            # since, they are damaged or too much for this reader, not half written, and the
+            # region is drawn without them like in the full pass. (A chunk caught mid-write is a
+            # different one each time; one that is too large is the same one every time, and
+            # must not keep the place people play in from ever being drawn.)
+            fails = ([-1] if buf is None else sorted(set(failed))[:1024]) if live else []
+            before = torn.get(key)
+            before = before.get("f", []) if isinstance(before, dict) and isinstance(before.get("f"), list) else []
+            doubt = bool(set(fails) - set(before))
+            if fails:
+                torn[key] = {"f": fails}
             else:
                 torn.pop(key, None)
+            if doubt:
+                summary["torn"] += 1
             if doubt and key in tiles["0"]:
                 continue                               # the tile it has stays, and it is tried again
             if img is None:
@@ -950,8 +1008,13 @@ def render(data, world, out, seconds=600, log=print, live=None):
                 tiles["0"][key] = zlib.crc32(png)
                 summary["drawn"] += 1
             # (A file that could not be read is not "nothing to draw": it is tried again next run.)
-            if doubt:
-                seen.pop(key, None)                    # a first tile from a doubtful read: drawn, and read again next pass
+            if doubt or (live and fresh):
+                # A first tile from a doubtful read: drawn, and read again next pass. And a file
+                # written in the last moments before it was read: the game writes a chunk and
+                # then the header, and where file times move in steps of milliseconds both can
+                # carry the time already seen, so this read may be between the two and nothing
+                # would ever say so. It is read once more next pass, by which time it is settled.
+                seen.pop(key, None)
             else:
                 seen[key] = mark + [0] if buf is not None and img is None else mark
             dirty.add((rx, rz))
@@ -1106,9 +1169,9 @@ def main(argv):
         if "--live" in argv:
             # The game is running beside this: take the lowest place for the processor there is.
             # (Neither needs a privilege; both only ever give way.)
-            live = {"settle": int(opt("--settle", "15")), "regions": int(opt("--regions", "24")),
+            live = {"settle": int(opt("--settle", "0")), "regions": int(opt("--regions", "24")),
                     "bytes": int(opt("--max-bytes", "64000000")), "near": parse_near(opt("--near", "")),
-                    "total": int(opt("--pass-bytes", "256000000"))}
+                    "total": int(opt("--pass-bytes", "256000000")), "fresh": LIVE_FRESH_SECONDS}
             try:
                 os.nice(19)
             except OSError:
