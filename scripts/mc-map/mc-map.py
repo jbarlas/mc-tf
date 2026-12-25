@@ -809,6 +809,8 @@ def render(data, world, out, seconds=600, log=print, live=None):
         idx = dict(new_index, dims=dict({d: v for d, v in old_dims.items() if d in DIMS and isinstance(v, dict)}, **new_index["dims"]))
         if last:
             idx["dims"] = new_index["dims"]
+        else:
+            idx["left"] = index.get("left", 0) if isinstance(index.get("left"), int) else 0   # as it was, until this run knows
         write_atomic(os.path.join(out, "state.json"), json.dumps(state, separators=(",", ":")).encode())
 
         def put(name, doc):
