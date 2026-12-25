@@ -2,7 +2,8 @@
  * would make of it. Layout and behaviour follow design/map-layers (the "s" variant of the map).
  *
  * Everything drawn here is computed in this browser by the engine in /static/seedmap (client.js
- * talks to it). This screen calls no API, stores nothing and puts nothing in the address: the
+ * talks to it): biomes, structures, the spawn point, go to, find nearest and biome highlight.
+ * This screen calls no API, stores nothing and puts nothing in the address: the
  * server's own seed never comes near it, and a seed typed here never leaves the tab.
  * All text is set with textContent; no markup is ever built from a string.
  */
@@ -12,6 +13,7 @@
   const $ = function (id) { return document.getElementById(id); };
   const E = window.SeedEngine, root = $("seedView"), cv = $("map"), g = cv.getContext("2d");
   const PHONE = window.matchMedia("(max-width: 640px)");
+  const CALM = window.matchMedia("(prefers-reduced-motion: reduce)");
   const CLICK = window.matchMedia("(pointer: coarse)").matches ? "Tap" : "Click";
 
   // ---------- what can be shown ----------
@@ -20,21 +22,33 @@
   // kinds: the engine's structure kinds behind a layer, for the dimension being looked at.
   const LAYERS = [
     { id: "biomes", group: "pred", label: "Biomes", col: "#7da35a", dims: DIMS },
+    { id: "spawn", group: "pred", label: "World spawn", col: "#ffffff", dims: ["over"] },
     { id: "village", group: "pred", label: "Villages", col: "#f2c14e", dims: ["over"], kinds: { over: ["village"] } },
     { id: "stronghold", group: "pred", label: "Strongholds", col: "#7fe0c3", dims: ["over"] },
     { id: "temple", group: "pred", label: "Temples", col: "#e8d28a", dims: ["over"], kinds: { over: ["desert_pyramid", "jungle_temple", "swamp_hut", "igloo"] } },
     { id: "monument", group: "pred", label: "Monuments", col: "#6fd3e8", dims: ["over"], kinds: { over: ["monument"] } },
     { id: "mansion", group: "pred", label: "Mansions", col: "#c79a6b", dims: ["over"], kinds: { over: ["mansion"] } },
     { id: "rportal", group: "pred", label: "Ruined portals", col: "#d58bd9", dims: ["over", "nether"], kinds: { over: ["ruined_portal"], nether: ["ruined_portal_nether"] } },
-    { id: "city", group: "pred", label: "Ancient cities", col: "#59c7d9", dims: ["over"], kinds: { over: ["ancient_city"] } },
-    { id: "slime", group: "pred", label: "Slime chunks", col: "#8be05a", dims: ["over"] },
+    { id: "outpost", group: "pred", label: "Pillager outposts", col: "#c9b79a", dims: ["over"], kinds: { over: ["outpost"] } },
+    { id: "trail", group: "pred", label: "Trail ruins", col: "#d9a066", dims: ["over"], kinds: { over: ["trail_ruins"] } },
+    { id: "well", group: "pred", label: "Desert wells", col: "#f0e0a0", dims: ["over"], kinds: { over: ["desert_well"] }, minS: 0.25 },
+    { id: "slime", group: "pred", label: "Slime chunks", col: "#8be05a", dims: ["over"], minS: 1 },
+    { id: "shipwreck", group: "ocean", label: "Shipwrecks", col: "#b98a5a", dims: ["over"], kinds: { over: ["shipwreck"] } },
+    { id: "oceanruin", group: "ocean", label: "Ocean ruins", col: "#8fd0c0", dims: ["over"], kinds: { over: ["ocean_ruin"] } },
+    { id: "treasure", group: "ocean", label: "Buried treasure", col: "#ffd24a", dims: ["over"], kinds: { over: ["treasure"] }, minS: 0.25 },
+    { id: "city", group: "under", label: "Ancient cities", col: "#59c7d9", dims: ["over"], kinds: { over: ["ancient_city"] } },
+    { id: "trial", group: "under", label: "Trial chambers", col: "#e0915a", dims: ["over"], kinds: { over: ["trial_chambers"] } },
+    { id: "mineshaft", group: "under", label: "Mineshafts", col: "#b7a58a", dims: ["over"], kinds: { over: ["mineshaft"] }, minS: 0.25 },
+    { id: "geode", group: "under", label: "Amethyst geodes", col: "#b78cff", dims: ["over"], kinds: { over: ["geode"] }, minS: 1 },
     { id: "fortress", group: "pred", label: "Fortresses", col: "#ff8a5c", dims: ["nether"], kinds: { nether: ["fortress"] } },
     { id: "bastion", group: "pred", label: "Bastions", col: "#d9d2c0", dims: ["nether"], kinds: { nether: ["bastion"] } },
     { id: "endcity", group: "pred", label: "End cities", col: "#e3a6ff", dims: ["end"], kinds: { end: ["end_city"] } },
+    { id: "ship", group: "pred", label: "End ships (elytra)", col: "#ffe08a", dims: ["end"], kinds: { end: ["end_ship"] } },
+    { id: "gateway", group: "pred", label: "End gateways", col: "#7fe0c3", dims: ["end"], kinds: { end: ["end_gateway"] }, minS: 0.25 },
     { id: "grid", group: "tool", label: "Chunk grid", col: "#cfcfcf", dims: DIMS }
   ];
   const LAYER = {}; LAYERS.forEach(function (l) { LAYER[l.id] = l; });
-  const GROUPS = [["pred", "Predicted from this seed"], ["tool", "Tools"]];
+  const GROUPS = [["pred", "Predicted from this seed"], ["ocean", "Ocean"], ["under", "Underground"], ["tool", "Tools"]];
   // Our own 7x7 icons, the map design's.
   const ICON = {
     village: ["...#...", "..###..", ".#####.", "#######", ".#...#.", ".#.#.#.", ".#.#.#."],
@@ -48,6 +62,18 @@
     bastion: ["#######", "#.....#", "#.###.#", "#.#.#.#", "#.###.#", "#.....#", "#######"],
     endcity: ["..#....", "..##...", "..#.#..", "..#....", ".###...", ".###.#.", "#######"],
     slime: [".......", ".#####.", ".#.#.#.", ".#####.", ".##.##.", ".#####.", "......."],
+    spawn: [".#####.", "#.....#", "#..#..#", "#.###.#", "#..#..#", "#.....#", ".#####."],
+    outpost: ["..#####", "..#.###", "..#....", ".#####.", ".#.#.#.", ".#####.", ".#...#."],
+    trail: ["#......", "#.#....", "#.#.#..", "#.#.#.#", "#######", ".......", "#.#.#.#"],
+    well: [".#####.", "#######", ".#...#.", ".#...#.", "#######", "#.###.#", "#######"],
+    shipwreck: ["...#...", "...##..", "...###.", "...#...", "#######", ".#####.", "..###.."],
+    oceanruin: ["#......", "#..#...", "##.#..#", "##.##.#", "#####.#", "#######", "......."],
+    treasure: [".......", ".#####.", "#######", "#..#..#", "#######", "#.....#", "#######"],
+    trial: ["#######", "#.#.#.#", "###.###", "#..#..#", "###.###", "#.#.#.#", "#######"],
+    mineshaft: [".####..", "....##.", "...#.#.", "..#..#.", ".#...#.", "#......", "......."],
+    geode: ["...#...", "..###..", ".##.##.", "##...##", ".##.##.", "..###..", "...#..."],
+    ship: ["#.....#", "##...##", "###.###", ".#####.", "..###..", "...#...", "......."],
+    gateway: ["...#...", "...#...", ".#####.", ".#...#.", ".#####.", "...#...", "...#..."],
     biomes: ["###....", "###.###", "###.###", "....###", "###....", "###.###", "###.###"],
     grid: ["..#..#.", "#######", "..#..#.", "..#..#.", "#######", "..#..#.", "..#..#."]
   };
@@ -58,6 +84,7 @@
   const SCALES = { over: [1, 4, 16, 64, 256], nether: [1, 4, 16, 64], end: [1, 4, 16, 64] };   // blocks per cell
   const PREVIEW = 64;                // a rough map at this scale is drawn first, the sharp one over it
   const STRUCT = 4096;               // structures are asked for in squares this many blocks wide
+  const DENSE = 1024;                // and the kinds decided chunk by chunk in smaller ones: there are many
   const SLIME = 64;                  // slime chunks, in squares this many chunks wide
   const MIN_S = 1 / 16, MAX_S = 4;   // screen pixels per block
   const EDGE = 29990000;             // how far the view may go: just inside the world border
@@ -69,18 +96,21 @@
   const S = {
     text: "friendly-llama", seed: null, version: "1.20.1", dim: "over",
     cx: 0, cz: 0, s: PHONE.matches ? 0.25 : 0.5, W: 0, H: 0,
-    on: new Set(["biomes", "village", "stronghold", "temple", "monument", "rportal", "fortress", "bastion", "endcity"]),
-    open: { pred: true, tool: true }, menu: !PHONE.matches,
+    on: new Set(["biomes", "spawn", "village", "stronghold", "temple", "monument", "outpost", "rportal", "fortress", "bastion", "endcity", "ship"]),
+    open: { pred: true, ocean: false, under: false, tool: true }, menu: !PHONE.matches,
     origin: "zero", point: null, target: null, hover: null,
+    hi: null,                      // a biome id to pick out: the rest of the map is dimmed
     engine: "loading"              // loading, ready, failed
   };
   let map = null, world = 0;         // world: goes up whenever the seed or version changes
   let palette = null;                // biome id -> [r, g, b] for this version
   let names = null;                  // biome id -> name
+  let table = [];                    // the version's biomes, as the engine lists them
+  let once = { spawn: null, gates: null };   // asked once per world: an answer, a ticket, or nothing yet
   // What has been asked for and not answered yet is a ticket, { wait: true }, standing where the
   // answer will go. The engine's client marks a ticket cancelled when it drops the question.
   const tiles = new Map();           // "dim|scale|tx|tz" -> { ids, canvas, used } or a ticket
-  const areas = new Map();           // "dim|tx|tz" -> { kind: Int32Array or a ticket }
+  const areas = new Map();           // "dim|size|tx|tz" -> { kind: Int32Array or a ticket }
   const slimes = new Map();          // "tx|tz" -> Uint8Array or a ticket
   let holds = { xz: new Int32Array(0), asked: 0, ticket: null };
   let tick = 0, frame = 0, planning = 0, shownMarks = [];
@@ -94,6 +124,9 @@
     return LAYERS.filter(function (l) { return l.dims.indexOf(S.dim) >= 0 && (!l.kinds || kindsOf(l).length > 0); });
   }
   function shown(id) { return S.on.has(id) && layersHere().some(function (l) { return l.id === id; }); }
+  function dense(k) { return E.KINDS[k].each === "chunk"; }
+  function near(l) { return !l.minS || S.s >= l.minS; }          // zoomed in far enough for this layer
+  function biomesHere() { const code = versionCode(); return table.filter(function (b) { return b.surface && b.dim === S.dim && code > 0; }); }
   function toScreen(x, z) { return [S.W / 2 + (x - S.cx) * S.s, S.H / 2 + (z - S.cz) * S.s]; }
   function toWorld(px, py) { return [S.cx + (px - S.W / 2) / S.s, S.cz + (py - S.H / 2) / S.s]; }
   function scaleFor() { const list = SCALES[S.dim]; let best = list[0]; list.forEach(function (sc) { if (sc * S.s <= 2) best = sc; }); return best; }
@@ -147,6 +180,14 @@
     areas.forEach(function (have) { Object.keys(have).forEach(function (k) { if (have[k] && have[k].wait && have[k].cancelled) delete have[k]; }); });
     slimes.forEach(function (t, key) { if (t.wait && t.cancelled) slimes.delete(key); });
     if (holds.ticket && holds.ticket.cancelled) { holds.ticket = null; holds.asked = holds.xz.length / 2; }
+    ["spawn", "gates"].forEach(function (k) { if (once[k] && once[k].wait && once[k].cancelled) once[k] = null; });
+  }
+  function wantOnce(what, op) {
+    if (once[what]) return;
+    const ticket = { wait: true }, mine = once;
+    once[what] = ticket;
+    ask(op, {}, 1, ticket).then(function (xz) { if (once === mine) once[what] = xz; invalidate(); },
+      function (err) { if (once === mine && once[what] === ticket) once[what] = null; quiet(err); });
   }
   function quiet(err) { if (!(err && err.cancelled)) { S.engine = "failed"; invalidate(); } }
 
@@ -157,7 +198,8 @@
     for (let j = 0; j < TILE; j++) for (let i = 0; i < TILE; i++) {
       const n = (j + 1) * N + i + 1, id = ids[n], col = palette[id], o = (j * TILE + i) * 4;
       if (!col) { d[o + 3] = 0; continue; }
-      const q = (ids[n - 1] !== id || ids[n - N] !== id) ? 0.74 : 1;     // a darker line where two biomes meet
+      let q = (ids[n - 1] !== id || ids[n - N] !== id) ? 0.74 : 1;       // a darker line where two biomes meet
+      if (S.hi !== null && id !== S.hi) q *= 0.3;                        // one biome picked out: the rest dimmed
       d[o] = col[0] * q; d[o + 1] = col[1] * q; d[o + 2] = col[2] * q; d[o + 3] = 255;
     }
     x2.putImageData(img, 0, 0);
@@ -183,8 +225,8 @@
       invalidate();
     }, function (err) { if (tiles.get(key) === ticket) tiles.delete(key); quiet(err); });
   }
-  function wantArea(tx, tz, kinds) {
-    const key = S.dim + "|" + tx + "|" + tz;
+  function wantArea(tx, tz, kinds, STRUCT) {
+    const key = S.dim + "|" + STRUCT + "|" + tx + "|" + tz;
     let have = areas.get(key);
     if (!have) { have = { used: tick }; areas.set(key, have); }
     have.used = tick;
@@ -243,11 +285,14 @@
         list.forEach(function (t, i) { wantTile(scale, t[1], t[2], n + i / 100000); });
       });
     }
-    const kinds = [];
-    layersHere().forEach(function (l) { if (S.on.has(l.id)) kindsOf(l).forEach(function (k) { kinds.push(k); }); });
-    if (kinds.length) {
-      for (let tz = Math.floor(a[1] / STRUCT); tz <= Math.floor(b[1] / STRUCT); tz++) for (let tx = Math.floor(a[0] / STRUCT); tx <= Math.floor(b[0] / STRUCT); tx++) wantArea(tx, tz, kinds);
-    }
+    const kinds = [], small = [];
+    layersHere().forEach(function (l) { if (S.on.has(l.id) && near(l)) kindsOf(l).forEach(function (k) { (dense(k) ? small : kinds).push(k); }); });
+    [[kinds, STRUCT], [small, DENSE]].forEach(function (p) {
+      if (!p[0].length) return;
+      for (let tz = Math.floor(a[1] / p[1]); tz <= Math.floor(b[1] / p[1]); tz++) for (let tx = Math.floor(a[0] / p[1]); tx <= Math.floor(b[0] / p[1]); tx++) wantArea(tx, tz, p[0], p[1]);
+    });
+    if (shown("spawn")) wantOnce("spawn", "spawn");
+    if (shown("gateway")) wantOnce("gates", "endGateways");
     if (shown("stronghold")) wantStrongholds(Math.max(Math.hypot(a[0], a[1]), Math.hypot(b[0], b[1]), Math.hypot(a[0], b[1]), Math.hypot(b[0], a[1])));
     if (shown("slime") && S.s >= 1) {
       const sz = SLIME * 16;
@@ -262,19 +307,20 @@
     world++;
     if (map) map.cancel();
     tiles.clear(); areas.clear(); slimes.clear(); holds = { xz: new Int32Array(0), asked: 0, ticket: null };
-    S.target = null;
+    once = { spawn: null, gates: null };
+    S.target = null; finding = 0;
     S.seed = E.parseSeed(S.text);
     const asNumber = S.seed !== null && String(S.seed) !== S.text.trim();
     $("seedNumber").hidden = !asNumber; $("seedNumberText").textContent = asNumber ? String(S.seed) : "";
-    palette = null; names = null;
-    buildGroups();
+    palette = null; names = null; table = [];
+    buildGroups(); buildFinders();
     if (S.engine !== "ready") { invalidate(); return; }
     const w = world;
-    map.biomeTable({ version: S.version }).then(function (table) {
+    map.biomeTable({ version: S.version }).then(function (list) {
       if (w !== world) return;
-      palette = []; names = [];
-      table.forEach(function (bm) { palette[bm.id] = bm.color; names[bm.id] = bm.name; });
-      replan();
+      palette = []; names = []; table = list;
+      list.forEach(function (bm) { palette[bm.id] = bm.color; names[bm.id] = bm.name; });
+      buildFinders(); replan();
     }, quiet);
     invalidate();
   }
@@ -283,10 +329,11 @@
   function markers() {
     const out = [], a = toWorld(-24, -24), b = toWorld(S.W + 24, S.H + 24);
     layersHere().forEach(function (l) {
-      if (!S.on.has(l.id)) return;
+      if (!S.on.has(l.id) || !near(l)) return;
       kindsOf(l).forEach(function (k) {
+        const STRUCT = dense(k) ? DENSE : 4096;
         for (let tz = Math.floor(a[1] / STRUCT); tz <= Math.floor(b[1] / STRUCT); tz++) for (let tx = Math.floor(a[0] / STRUCT); tx <= Math.floor(b[0] / STRUCT); tx++) {
-          const have = areas.get(S.dim + "|" + tx + "|" + tz), xz = have && have[k];
+          const have = areas.get(S.dim + "|" + STRUCT + "|" + tx + "|" + tz), xz = have && have[k];
           if (!xz || xz.wait) continue;
           for (let i = 0; i < xz.length; i += 2) {
             if (xz[i] < a[0] || xz[i] > b[0] || xz[i + 1] < a[1] || xz[i + 1] > b[1]) continue;
@@ -301,10 +348,18 @@
         if (x >= a[0] && x <= b[0] && z >= a[1] && z <= b[1]) out.push({ layer: "stronghold", x: x, z: z, name: "Stronghold", id: "sh" + x + "_" + z });
       }
     }
-    return out;
+    if (shown("spawn") && once.spawn && !once.spawn.wait) out.push({ layer: "spawn", x: once.spawn[0], z: once.spawn[1], name: "World spawn", id: "spawn" });
+    if (shown("gateway") && once.gates && !once.gates.wait) {
+      // the twenty the dragon fights make, and where each one sends you
+      for (let i = 0; i < once.gates.length; i += 4) {
+        out.push({ layer: "gateway", x: once.gates[i], z: once.gates[i + 1], name: "Gateway " + (i / 4 + 1) + " of 20", id: "gw" + i });
+        out.push({ layer: "gateway", x: once.gates[i + 2], z: once.gates[i + 3], name: "Exit of gateway " + (i / 4 + 1), id: "gx" + i });
+      }
+    }
+    return out.filter(function (m) { return m.x >= a[0] && m.x <= b[0] && m.z >= a[1] && m.z <= b[1]; });
   }
   function originPos() {
-    if (S.origin === "point") return S.point ? { x: S.point.x, z: S.point.z, name: "Clicked point" } : null;
+    if (S.origin === "point") return S.point ? { x: S.point.x, z: S.point.z, name: S.point.name || "Clicked point" } : null;
     return { x: 0, z: 0, name: "X 0, Z 0" };
   }
   function biomeAt(x, z) {
@@ -365,8 +420,8 @@
     const o = originPos(), marks = live ? markers() : [], t = S.target;
     shownMarks = marks;
     let tp = null;
-    if (t && marks.some(function (m) { return m.id === t.id; })) tp = t;
-    else if (S.origin !== "point" && S.point) tp = { x: S.point.x, z: S.point.z, name: "Clicked point" };
+    if (t && (t.found || marks.some(function (m) { return m.id === t.id; }))) tp = t;
+    else if (S.origin !== "point" && S.point) tp = { x: S.point.x, z: S.point.z, name: S.point.name || "Clicked point" };
     if (o && tp) {
       const a = toScreen(o.x, o.z), b = toScreen(tp.x, tp.z), far = Math.hypot(b[0] - a[0], b[1] - a[1]);
       // only the dots that are on the screen: the other end can be a long way off
@@ -390,6 +445,11 @@
       if (tp && tp.id === m.id) { g.strokeStyle = "#ffffa0"; g.lineWidth = 2; const q = px * 7 / 2 + px * 2 + 3; g.strokeRect(p[0] - q, p[1] - q, q * 2, q * 2); }
     });
 
+    if (tp && tp.found && !marks.some(function (m) { return m.id === tp.id; })) {     // what Find found, when no marker stands there
+      const p = toScreen(tp.x, tp.z);
+      g.strokeStyle = "#000"; g.lineWidth = 4; g.strokeRect(p[0] - 9, p[1] - 9, 18, 18);
+      g.strokeStyle = "#ffffa0"; g.lineWidth = 2; g.strokeRect(p[0] - 9, p[1] - 9, 18, 18);
+    }
     if (S.keys) {     // moved by keyboard: mark the middle, which is what Enter measures to
       g.fillStyle = "#000"; g.fillRect(W / 2 - 8, H / 2 - 2, 16, 4); g.fillRect(W / 2 - 2, H / 2 - 8, 4, 16);
       g.fillStyle = "#ffffa0"; g.fillRect(W / 2 - 7, H / 2 - 1, 14, 2); g.fillRect(W / 2 - 1, H / 2 - 7, 2, 14);
@@ -406,6 +466,7 @@
     coords.appendChild(el("span", "wide", "chunk " + Math.floor(at.x / 16) + ", " + Math.floor(at.z / 16)));
 
     const ms = $("measure"), lines = [];
+    const far = layersHere().filter(function (l) { return S.on.has(l.id) && !near(l); })[0];
     if (S.engine === "failed") lines.push(["span", "The map engine could not start in this browser."]);
     else if (S.engine === "loading") lines.push(["span", "Loading the map engine..."]);
     else if (S.flash) lines.push(["span", S.flash]);
@@ -417,7 +478,7 @@
       if (S.dim === "over") lines.push(["span", fmt(d / 8) + " blocks through the Nether"]);
       else if (S.dim === "nether") lines.push(["span", fmt(d * 8) + " blocks in the Overworld"]);
     }
-    else if (shown("slime") && s < 1) lines.push(["span", "Zoom in to see slime chunks."]);
+    else if (far) lines.push(["span", "Zoom in to see " + far.label.toLowerCase() + "."]);
     else lines.push(["span", o ? CLICK + " a marker or the map to measure." : CLICK + " the map to pick a starting point."]);
     const sig = JSON.stringify(lines);
     if (ms.dataset.sig !== sig) {           // only when the words change, so a screen reader is not told the same thing twice
@@ -446,7 +507,7 @@
     GROUPS.forEach(function (grp) {
       const items = ls.filter(function (l) { return l.group === grp[0]; }); if (!items.length) return;
       const open = S.open[grp[0]], nOn = items.filter(function (l) { return S.on.has(l.id); }).length;
-      const gh = el("button", "mm-gh " + grp[0]); gh.type = "button"; gh.dataset.group = grp[0]; gh.setAttribute("aria-expanded", open ? "true" : "false");
+      const gh = el("button", "mm-gh " + (grp[0] === "tool" ? "tool" : "pred")); gh.type = "button"; gh.dataset.group = grp[0]; gh.setAttribute("aria-expanded", open ? "true" : "false");
       gh.appendChild(el("span", "mm-tw", open ? "v" : ">")).setAttribute("aria-hidden", "true"); gh.appendChild(el("span", "", grp[1])); gh.appendChild(el("span", "mm-gn", open ? "" : nOn + " on"));
       box.appendChild(gh);
       if (!open) return;
@@ -483,6 +544,7 @@
     const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
     // a trackpad pinch arrives as a wheel with Ctrl held and small numbers; a wheel notch is about 100
     const ask = clamp(-e.deltaY * unit * (e.ctrlKey ? 0.008 : 0.0016), -0.2, 0.2);
+    if (CALM.matches) { glide.left = 0; zoomTo(S.s * Math.exp(ask), px, py); return; }  // asked for less motion: no glide, the step at once
     glide.left = clamp(glide.left + ask, -0.7, 0.7); glide.px = px; glide.py = py;      // 0.7 is one level (ln 2)
     if (!glide.frame) glide.frame = requestAnimationFrame(glideOn);
   }
@@ -496,13 +558,89 @@
   }
   function setDim(dim) {
     if (dim === S.dim || DIMS.indexOf(dim) < 0) return;
+    glide.left = 0; finding = 0;                                 // a zoom still gliding belongs to the old map
     // the same place on the other side of a portal; the End starts at its middle
     if (S.dim === "over" && dim === "nether") moveTo(S.cx / 8, S.cz / 8);
     else if (S.dim === "nether" && dim === "over") moveTo(S.cx * 8, S.cz * 8);
     else moveTo(0, 0);
     S.dim = dim; S.s = dim === "nether" ? (PHONE.matches ? 0.5 : 1) : (PHONE.matches ? 0.25 : 0.5);
     S.point = null; S.target = null; S.hover = null;
-    buildGroups(); syncChrome(); replan();
+    if (S.hi !== null) { S.hi = null; repaint(); }
+    buildGroups(); buildFinders(); syncChrome(); replan();
+  }
+
+  // ---------- go to, find nearest, pick out a biome ----------
+  let finding = 0;                   // goes up with every search: only the latest one's answer is used
+  function repaint() { tiles.forEach(function (t) { if (t.ids) t.canvas = paint(t.ids); }); invalidate(); }
+  function option(sel, value, text) { const o = el("option", "", text); o.value = value; sel.appendChild(o); return o; }
+  /* The two lists follow the dimension and version: only what can be found there is offered. */
+  function buildFinders() {
+    const find = $("findSel"), hi = $("hiSel"), was = find.value, bs = biomesHere().slice().sort(function (p, q) { return p.name < q.name ? -1 : 1; });
+    find.textContent = ""; hi.textContent = "";
+    const sg = el("optgroup"); sg.label = "Structures";
+    Object.keys(E.KINDS).forEach(function (k) {
+      const since = E.KINDS[k].since;
+      if (E.KINDS[k].dim === S.dim && (!since || versionCode() >= since)) option(sg, "s:" + k, E.KINDS[k].name);
+    });
+    if (S.dim === "over") option(sg, "s:stronghold", "Stronghold");
+    find.appendChild(sg);
+    const bg = el("optgroup"); bg.label = "Biomes";
+    option(hi, "", "None");
+    bs.forEach(function (b) { option(bg, "b:" + b.id, b.name); option(hi, String(b.id), b.name); });
+    if (bs.length) find.appendChild(bg);
+    if (Array.from(find.options).some(function (o) { return o.value === was; })) find.value = was;
+    if (S.hi !== null && !bs.some(function (b) { return b.id === S.hi; })) { S.hi = null; repaint(); }
+    hi.value = S.hi === null ? "" : String(S.hi);
+  }
+  /* X and Z as typed, or null: whole numbers inside the world, nothing else. */
+  function typedPoint() {
+    const x = $("goX").value.trim(), z = $("goZ").value.trim();
+    if (!/^[+-]?\d{1,8}$/.test(x) || !/^[+-]?\d{1,8}$/.test(z)) return null;
+    return { x: clamp(parseInt(x, 10), -EDGE, EDGE), z: clamp(parseInt(z, 10), -EDGE, EDGE) };
+  }
+  function goTo() {
+    const p = typedPoint();
+    if (!p) { flash("Type whole numbers for X and Z."); return; }
+    glide.left = 0; moveTo(p.x, p.z);
+    S.point = { x: p.x, z: p.z, name: "X " + p.x + ", Z " + p.z }; if (S.origin !== "point") S.target = null;
+    replan();
+  }
+  /* The layer a structure kind is drawn on, in this dimension. */
+  function layerOf(kind) {
+    if (kind === "stronghold") return LAYER.stronghold;
+    return LAYERS.filter(function (l) { return l.kinds && (l.kinds[S.dim] || []).indexOf(kind) >= 0; })[0] || null;
+  }
+  function findNearest() {
+    const pick = $("findSel").value, typed = typedPoint();
+    if (S.engine !== "ready" || S.seed === null || !pick) return;
+    if (!typed && ($("goX").value.trim() || $("goZ").value.trim())) { flash("Type whole numbers for X and Z."); return; }
+    const from = typed || { x: Math.round(S.cx), z: Math.round(S.cz) }, me = ++finding, w = world;
+    const kind = pick.slice(0, 2) === "s:" ? pick.slice(2) : null, biome = kind ? null : parseInt(pick.slice(2), 10);
+    const what = kind ? (kind === "stronghold" ? "Stronghold" : E.KINDS[kind].name) : (names && names[biome]) || "Biome";
+    root.dataset.finding = "1"; flash("Looking for the nearest " + what.toLowerCase() + "...", true);
+    (function go() {
+      const q = kind ? ask("nearestStructure", { kind: kind, x: from.x, z: from.z }, -1) : ask("nearestBiome", { dim: S.dim, biome: biome, x: from.x, z: from.z }, -1);
+      q.then(function (xz) {
+        if (me !== finding || w !== world) return;
+        root.dataset.finding = "0";
+        if (!xz.length) { flash("No " + what.toLowerCase() + " within reach of there."); return; }
+        const l = kind ? layerOf(kind) : LAYER.biomes;
+        if (l && !S.on.has(l.id)) { S.on.add(l.id); buildGroups(); }
+        S.origin = "point"; $("fromSel").value = "point";
+        S.point = { x: from.x, z: from.z, name: "X " + from.x + ", Z " + from.z };
+        S.target = { found: true, layer: l ? l.id : "biomes", x: xz[0], z: xz[1], name: what, id: kind === "stronghold" ? "sh" + xz[0] + "_" + xz[1] : kind ? kind + xz[0] + "_" + xz[1] : "biome" };
+        S.flash = ""; glide.left = 0;
+        if (l && l.minS && S.s < l.minS) S.s = l.minS;
+        // both ends on screen when they fit, else the find in the middle
+        const dx = Math.abs(xz[0] - from.x), dz = Math.abs(xz[1] - from.z);
+        if (dx * S.s < S.W - 120 && dz * S.s < S.H - 160) moveTo((xz[0] + from.x) / 2, (xz[1] + from.z) / 2); else moveTo(xz[0], xz[1]);
+        syncChrome(); replan();
+      }, function (err) {
+        if (me !== finding || w !== world) return;
+        if (err && err.cancelled) { setTimeout(go, 30); return; }       // pushed out of the queue by a move of the map: ask again
+        root.dataset.finding = "0"; flash("That search did not work."); 
+      });
+    })();
   }
 
   // ---------- measuring: a click, a tap, or the keyboard ----------
@@ -525,7 +663,7 @@
     invalidate();
   }
   let flashTimer = 0;
-  function flash(words) { clearTimeout(flashTimer); S.flash = words; flashTimer = setTimeout(function () { S.flash = ""; invalidate(); }, 2600); invalidate(); }
+  function flash(words, stay) { clearTimeout(flashTimer); S.flash = words; if (!stay) flashTimer = setTimeout(function () { S.flash = ""; invalidate(); }, 2600); invalidate(); }
 
   /* A seed can arrive in the address, after the "#" (browsers never send that part to a server):
      /seed#seed=<seed>&v=<version>. It is read once, put in the box, and taken out of the address
@@ -565,6 +703,15 @@
       const v = $("verSel").value;
       if (E.VERSIONS.some(function (x) { return x.id === v; }) && v !== S.version) { S.version = v; newWorld(); }
     });
+    $("goBtn").addEventListener("click", goTo);
+    $("findBtn").addEventListener("click", findNearest);
+    [$("goX"), $("goZ")].forEach(function (box) { box.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); goTo(); } }); });
+    $("hiSel").addEventListener("change", function () {
+      const v = $("hiSel").value, id = v === "" ? null : parseInt(v, 10);
+      S.hi = id !== null && biomesHere().some(function (b) { return b.id === id; }) ? id : null;
+      if (S.hi !== null && !S.on.has("biomes")) { S.on.add("biomes"); buildGroups(); replan(); }
+      repaint();
+    });
     $("fromSel").addEventListener("change", function () { S.origin = $("fromSel").value === "point" ? "point" : "zero"; invalidate(); });
     $("menuBtn").addEventListener("click", function () { S.menu = !S.menu; syncChrome(); invalidate(); });
     $("zoomIn").addEventListener("click", function () { zoomStep(1); });
@@ -586,7 +733,7 @@
     const down = new Map(); let drag = null, pinch = null;
     function pos(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
     cv.addEventListener("pointerdown", function (e) {
-      const p = pos(e); down.set(e.pointerId, p); S.keys = false;
+      const p = pos(e); down.set(e.pointerId, p); S.keys = false; glide.left = 0;      // a press stops a zoom still gliding
       try { cv.setPointerCapture(e.pointerId); } catch (_) { /* a pointer that is already gone */ }
       if (down.size === 1) drag = { x: p[0], y: p[1], cx: S.cx, cz: S.cz, moved: false };
       else if (down.size === 2) { const q = Array.from(down.values()); pinch = { d: Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) || 1, s: S.s }; if (drag) drag.moved = true; }

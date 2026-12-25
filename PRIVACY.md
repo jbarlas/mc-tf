@@ -13,6 +13,10 @@ Signing in with Google is optional and only used to check whether you are the se
 - **Server records:** the Minecraft server keeps its usual game data (your Minecraft name, world data and server logs). The page shows the owner and moderators per-player activity (online now, last seen, play time) and recent server logs, with IP addresses hidden.
 - **Hosting logs:** Google Cloud and Firebase keep standard request logs (such as IP addresses and times) for security and troubleshooting, under Google's own retention rules.
 
+## The seed viewer
+
+The seed viewer (`/seed`) works out its maps in your browser. A seed you type there is not sent to the server, not stored and not kept in the address. A link made with its "Copy link" button carries the seed after the `#`, a part of the address browsers never send. Only if you type a seed into the path yourself (`/seed/your-seed`) does that one request, and the hosting log of it, contain what you typed.
+
 ## Questions or removal
 
 Ask the server owner directly to have your name or any record removed.

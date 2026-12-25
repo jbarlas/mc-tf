@@ -91,8 +91,14 @@ class Engine(unittest.TestCase):
                 if (got.length !== b.w * b.h || fnv(got) !== b.fnv || !same([got[0], got[1], got[got.length >> 1], got[got.length - 1]], b.first)) bad.push(at + "biomes " + b.dim + " 1:" + b.scale);
               }
               if (c.structures) {
-                for (const kind in c.structures) { n++; if (!same(e.structures({ seed, version, kind, x0: -6000, z0: -5000, x1: 5000, z1: 6000 }), c.structures[kind])) bad.push(at + kind); }
+                for (const kind in c.structures) {
+                  // the same rectangles as scripts/seedmap/golden.c: smaller for the kinds decided chunk by chunk
+                  const r = kind === "end_gateway" ? [-2000, -1900, 1900, 2000] : E.KINDS[kind].each === "chunk" ? [-1500, -900, 800, 1400] : [-6000, -5000, 5000, 6000];
+                  n++; if (!same(e.structures({ seed, version, kind, x0: r[0], z0: r[1], x1: r[2], z1: r[3] }), c.structures[kind])) bad.push(at + kind);
+                }
                 n++; if (!same(e.strongholds({ seed, version, count: c.strongholds.length / 2 }), c.strongholds)) bad.push(at + "strongholds");
+                n++; if (!same(e.spawn({ seed, version }), c.spawn)) bad.push(at + "spawn");
+                n++; if (!same(e.endGateways({ seed, version }), c.gateways)) bad.push(at + "gateways");
               }
               const s = c.slime; n++; if (fnv(e.slime({ seed, version, cx: s.cx, cz: s.cz, w: s.w, h: s.h })) !== s.fnv) bad.push(at + "slime");
             }
@@ -100,7 +106,7 @@ class Engine(unittest.TestCase):
             return { n, bad };
         """, os.path.join(ROOT, "tests", "seedmap_golden.json"))
         self.assertEqual(bad["bad"], [])
-        self.assertGreater(bad["n"], 400)
+        self.assertGreater(bad["n"], 600)
 
     def test_the_reference_covers_every_version_dimension_and_kind(self):
         with open(os.path.join(ROOT, "tests", "seedmap_golden.json"), encoding="utf-8") as f:
@@ -202,15 +208,81 @@ class Engine(unittest.TestCase):
         got = node(r"""
             const box = { x0: -8000, z0: -8000, x1: 8000, z1: 8000 }, n = (version, kind) => e.structures({ seed: 3n, version, kind, ...box }).length / 2;
             return { city118: n("1.18.2", "ancient_city"), city119: n("1.19.4", "ancient_city"), kinds: Object.keys(E.KINDS).length,
-              every: Object.keys(E.KINDS).every((k) => n("1.20.1", k) > 0),
+              every: Object.keys(E.KINDS).filter((k) => E.KINDS[k].each !== "chunk").every((k) => n("1.21.4", k) > 0),
+              small: Object.keys(E.KINDS).filter((k) => E.KINDS[k].each === "chunk").map((k) => [k, e.structures({ seed: 3n, version: "1.21.4", kind: k, x0: -1500, z0: -1500, x1: 1500, z1: 1500 }).length / 2]),
+              trail119: n("1.19.4", "trail_ruins"), trail120: n("1.20.1", "trail_ruins"), trial120: n("1.20.1", "trial_chambers"), trial121: n("1.21.4", "trial_chambers"),
               inside: Array.from(e.structures({ seed: 3n, version: "1.20.1", kind: "village", x0: -500, z0: 100, x1: 900, z1: 1500 })) };
         """)
         self.assertEqual(got["city118"], 0)
         self.assertGreater(got["city119"], 0)
-        self.assertEqual((got["kinds"], got["every"]), (13, True))
+        self.assertEqual((got["kinds"], got["every"]), (24, True))
+        self.assertEqual([k for k, _ in got["small"]], ["treasure", "mineshaft", "desert_well", "geode", "end_gateway"])
+        counts = dict(got["small"])
+        self.assertGreater(counts["mineshaft"], 20)
+        self.assertGreater(counts["geode"], 500)
+        self.assertEqual((got["trail119"], got["trial120"]), (0, 0))               # each only from the version that added it
+        self.assertGreater(got["trail120"], 0)
+        self.assertGreater(got["trial121"], 0)
         self.assertTrue(got["inside"])
         for x, z in zip(got["inside"][0::2], got["inside"][1::2]):
             self.assertTrue(-500 <= x <= 900 and 100 <= z <= 1500, (x, z))
+
+    def test_nearest_structure_is_really_the_nearest(self):
+        got = node(r"""
+            const out = [], seed = 601361555n;
+            for (const [version, kind, x, z, reach] of [["1.20.1", "village", 100, -200, 6000], ["1.21.4", "trial_chambers", -3000, 4100, 4000],
+                ["1.20.1", "mansion", 0, 0, 12000], ["1.20.1", "geode", 777, -333, 700], ["1.20.1", "mineshaft", -50, 60, 1400],
+                ["1.20.1", "end_ship", 2000, 2000, 6000], ["1.20.1", "fortress", 10, 10, 3000], ["1.18.2", "outpost", 5000, -5000, 9000]]) {
+              const got = Array.from(e.nearestStructure({ seed, version, kind, x, z }));
+              const all = e.structures({ seed, version, kind, x0: x - reach, z0: z - reach, x1: x + reach, z1: z + reach });
+              let best = Infinity; for (let i = 0; i < all.length; i += 2) best = Math.min(best, Math.hypot(all[i] - x, all[i + 1] - z));
+              out.push([kind, got.length === 2 ? Math.hypot(got[0] - x, got[1] - z) : -1, best, reach]);
+            }
+            const sh = Array.from(e.nearestStructure({ seed, version: "1.20.1", kind: "stronghold", x: 0, z: 0 })), first = Array.from(e.strongholds({ seed, version: "1.20.1", count: 3 }));
+            return { out, sh, first, none: Array.from(e.nearestStructure({ seed, version: "1.18.2", kind: "ancient_city", x: 0, z: 0 })),
+                     spawn: Array.from(e.spawn({ seed, version: "1.20.1" })), gates: Array.from(e.endGateways({ seed, version: "1.20.1" })) };
+        """)
+        for kind, found, best, reach in got["out"]:
+            self.assertLess(best, reach, kind)                    # the check itself saw one
+            self.assertAlmostEqual(found, best, places=6, msg=kind)
+        self.assertIn(tuple(got["sh"]), list(zip(got["first"][0::2], got["first"][1::2])))
+        self.assertEqual(got["none"], [])                         # a version without it: nothing, and no error
+        self.assertEqual(len(got["spawn"]), 2)
+        self.assertLess(math.hypot(*got["spawn"]), 3000)
+        gates = got["gates"]
+        self.assertEqual(len(gates), 80)
+        self.assertEqual(len({(gates[i], gates[i + 1]) for i in range(0, 80, 4)}), 20)
+        for i in range(0, 80, 4):
+            self.assertTrue(90 <= math.hypot(gates[i], gates[i + 1]) <= 100, gates[i:i + 2])        # the ring round the main island
+            self.assertTrue(700 <= math.hypot(gates[i + 2], gates[i + 3]) <= 1400, gates[i + 2:i + 4])  # out among the outer islands
+
+    def test_nearest_biome_is_that_biome_and_near(self):
+        got = node(r"""
+            const seed = 601361555n, version = "1.21.4", t = e.biomeTable(version), out = [];
+            const at = (dim, x, z) => e.biomes({ seed, version, dim, scale: 4, x: Math.floor(x / 4), z: Math.floor(z / 4), w: 1, h: 1 })[0];
+            for (const [dim, key, x, z] of [["over", "desert", 100, -200], ["over", "mushroom_fields", 0, 0], ["over", "cherry_grove", -4000, 900],
+                ["over", "pale_garden", 0, 0], ["nether", "warped_forest", 30, 30], ["end", "end_highlands", 0, 0], ["over", "mangrove_swamp", 99, -201]]) {
+              const b = t.find((q) => q.key === key), got = Array.from(e.nearestBiome({ seed, version, dim, biome: b.id, x, z }));
+              // nothing of that biome nearer than what was found, looking closely (every 4 blocks) out to 512 blocks
+              let nearer = Infinity; const d = got.length ? Math.hypot(got[0] - x, got[1] - z) : Infinity;
+              const ids = e.biomes({ seed, version, dim, scale: 4, x: Math.floor(x / 4) - 128, z: Math.floor(z / 4) - 128, w: 256, h: 256 });
+              for (let i = 0; i < ids.length; i++) if (ids[i] === b.id) nearer = Math.min(nearer, Math.hypot((Math.floor(x / 4) - 128 + i % 256) * 4 + 2 - x, (Math.floor(z / 4) - 128 + Math.floor(i / 256)) * 4 + 2 - z));
+              out.push([key, got, got.length ? at(dim, got[0], got[1]) === b.id : null, d, nearer]);
+            }
+            const old = e.biomeTable("1.20.1"), flags = (v, key) => { const b = e.biomeTable(v).find((q) => q.key === key); return b && [b.dim, b.surface]; };
+            return { out, pale120: flags("1.20.1", "pale_garden"), pale121: flags("1.21.4", "pale_garden"), dark: flags("1.21.4", "deep_dark"),
+                     warped: flags("1.20.1", "warped_forest"), islands: flags("1.20.1", "small_end_islands"), cherry119: flags("1.19.4", "cherry_grove"),
+                     surface: old.filter((b) => b.surface).length, all: old.length,
+                     none: Array.from(e.nearestBiome({ seed, version, dim: "nether", biome: t.find((q) => q.key === "desert").id, x: 0, z: 0 })) };
+        """)
+        for key, where, right, d, nearer in got["out"]:
+            self.assertEqual(len(where), 2, key)
+            self.assertTrue(right, key)                            # the spot found really is in that biome
+            self.assertLessEqual(d, (nearer if nearer is not None else float("inf")) + 6, key)
+        self.assertEqual((got["pale120"], got["pale121"]), (["over", False], ["over", True]))
+        self.assertEqual((got["dark"], got["warped"], got["islands"], got["cherry119"]), (["over", False], ["nether", True], ["end", True], ["over", False]))
+        self.assertTrue(50 < got["surface"] < got["all"])
+        self.assertEqual(got["none"], [])                         # not in that dimension: nothing, after a bounded search
 
     def test_bad_arguments_are_refused_before_anything_runs(self):
         got = node(r"""
@@ -257,7 +329,7 @@ class Engine(unittest.TestCase):
         got = node(r"""return { versions: E.VERSIONS, dims: E.DIMS, kinds: E.KINDS, abi: E.ABI };""")
         self.assertEqual([v["id"] for v in got["versions"]], ["1.21.4", "1.20.1", "1.19.4", "1.18.2"])
         self.assertEqual(got["dims"], ["over", "nether", "end"])
-        self.assertEqual(sorted(k["n"] for k in got["kinds"].values()), list(range(1, 14)))
+        self.assertEqual(sorted(k["n"] for k in got["kinds"].values()), list(range(1, 25)))
         with open(os.path.join(ROOT, "scripts", "seedmap", "seedmap.c"), encoding="utf-8") as f:
             c = f.read()
         self.assertIn(f"#define SM_ABI {got['abi']}\n", c)
@@ -457,15 +529,40 @@ class Page(unittest.TestCase):
                       "        return SEED_HTML, 200, dict(SEED_HEADERS)\n", main_py)
         self.assertNotIn("seed", json.dumps(sorted(p for _, p in self.main.ROUTES)))     # no seed endpoint exists
 
+    def test_what_is_not_built_is_written_down(self):
+        with open(os.path.join(ROOT, "docs", "ROADMAP.md"), encoding="utf-8") as f:
+            roadmap = f.read()
+        for missing in ("Fossils", "height shading", "Bedrock Edition", "before 1.18", "Cave biomes", "Structure details"):
+            self.assertIn(missing, roadmap)
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            self.assertIn("docs/ROADMAP.md", f.read())
+        with open(os.path.join(ROOT, "PRIVACY.md"), encoding="utf-8") as f:
+            note = f.read()
+        self.assertIn("## The seed viewer", note)
+        self.assertIn("works out its maps in your browser", note)
+        with open(os.path.join(ROOT, "functions", "privacy.html"), encoding="utf-8") as f:
+            self.assertIn(">The seed viewer</h", f.read())
+
     def test_layers_and_toggles_match_the_design(self):
         js, css = read("seed.js"), read("seed.css")
-        ids = re.findall(r'\{ id: "([a-z]+)", group: "(pred|tool)", label: "([^"]+)"', js)
-        self.assertEqual([i[0] for i in ids], ["biomes", "village", "stronghold", "temple", "monument", "mansion", "rportal", "city", "slime",
-                                               "fortress", "bastion", "endcity", "grid"])
+        ids = re.findall(r'\{ id: "([a-z]+)", group: "(pred|ocean|under|tool)", label: "([^"]+)"', js)
+        self.assertEqual([i[0] for i in ids], ["biomes", "spawn", "village", "stronghold", "temple", "monument", "mansion", "rportal", "outpost", "trail",
+                                               "well", "slime", "shipwreck", "oceanruin", "treasure", "city", "trial", "mineshaft", "geode",
+                                               "fortress", "bastion", "endcity", "ship", "gateway", "grid"])
         self.assertEqual(ids[-1], ("grid", "tool", "Chunk grid"))
-        self.assertIn('on: new Set(["biomes", "village", "stronghold", "temple", "monument", "rportal", "fortress", "bastion", "endcity"])', js)
+        self.assertEqual(len(ids), js.count("{ id: \""))
+        # the map is not flooded: the many small things start switched off, in their own folded groups
+        on = set(re.search(r"on: new Set\(\[([^\]]*)\]\)", js).group(1).replace('"', "").split(", "))
+        self.assertEqual(on, {"biomes", "spawn", "village", "stronghold", "temple", "monument", "outpost", "rportal", "fortress", "bastion", "endcity", "ship"})
+        self.assertIn("open: { pred: true, ocean: false, under: false, tool: true }", js)
+        for layer, group, _ in ids:                                                   # every layer has its own icon
+            self.assertRegex(js, r'\n    %s: \["[.#]{7}"(, "[.#]{7}"){6}\]' % layer)
+        # every structure kind the engine has is on some layer, and no layer names a kind it lacks
+        kinds = set(re.findall(r'^    ([a-z_]+): \{ n: \d+', read("seedmap", "engine.js"), re.M))
+        used = set(re.findall(r'"([a-z_]+)"', " ".join(re.findall(r"kinds: \{([^}]*)\}", js))))
+        self.assertEqual(used, kinds)
         self.assertIn('text: "friendly-llama", seed: null, version: "1.20.1", dim: "over"', js)
-        self.assertIn('const GROUPS = [["pred", "Predicted from this seed"], ["tool", "Tools"]];', js)
+        self.assertIn('const GROUPS = [["pred", "Predicted from this seed"], ["ocean", "Ocean"], ["under", "Underground"], ["tool", "Tools"]];', js)
         # a switched-on toggle reads as pressed: the bevel flips, the label lights
         self.assertIn('.btn[aria-pressed="true"], .mm-menubtn[aria-expanded="true"] { color: var(--sel); box-shadow: inset 0 0 0 2px var(--sel), '
                       "inset -4px -4px 0 rgba(255,255,255,.2), inset 4px 4px 0 rgba(0,0,0,.4); }", css)

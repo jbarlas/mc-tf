@@ -68,6 +68,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); 
 .mm-ph { display: flex; align-items: center; justify-content: space-between; font: 9px/1 var(--pix); color: #fff; text-shadow: 2px 2px 0 #000; margin: 0 0 4px; }
 .mm-fromrow { display: grid; gap: 4px; } .mm-from span { font: 7px/1.4 var(--pix); color: var(--light-soft); } .mm-fromrow .inp { width: 100%; }
 .mm-groups { display: grid; gap: 4px; }
+/* go to, find nearest, highlight: a label over each row of boxes */
+.mm-find { display: grid; gap: 4px; margin-top: 6px; }
+.mm-findrow { display: grid; grid-template-columns: 1fr auto; gap: 4px; align-items: stretch; }
+.mm-findrow.xz { grid-template-columns: 1fr 1fr auto; } .mm-findrow.one { grid-template-columns: 1fr; }
+.mm-findrow label { grid-column: 1 / -1; font: 7px/1.4 var(--pix); color: var(--light-soft); margin-top: 2px; }
+.mm-findrow .inp { width: 100%; min-width: 0; } .mm-findrow .btn { align-self: stretch; }
+.mm-hint { margin: 0 2px; font: 10px/1.35 var(--body); color: #b9b0a2; }
 .mm-gh { display: grid; grid-template-columns: 8px 1fr auto; gap: 6px; align-items: center; width: 100%; margin: 6px 0 0; padding: 7px 6px; border: 0; cursor: pointer; text-align: left; background: rgba(0,0,0,.62); font: 7px/1.5 var(--pix); color: var(--gold); }
 .mm-gh.pred { color: #cdb4ff; } .mm-gh:hover { box-shadow: inset 0 0 0 2px #9a9a9a; }
 .mm-gn { color: var(--light-soft); } .mm-tw { color: #fff; }
@@ -106,7 +113,7 @@ canvas.ic { width: 22px; height: 22px; flex: none; image-rendering: pixelated; v
 /* touch: nothing you tap is under 40 px tall */
 @media (pointer: coarse) {
   .mm-bar .btn, .mm-float .btn, .mm-bar .inp { min-height: 40px; } .mm-bar .btn.sm, .mm-float .btn.sm { padding-top: 14px; padding-bottom: 14px; }
-  .btn.sq { width: 40px; } .mm-row, .mm-gh { min-height: 40px; } .mm-fromrow .inp { min-height: 40px; }
+  .btn.sq { width: 40px; } .mm-row, .mm-gh { min-height: 40px; } .mm-fromrow .inp, .mm-findrow .inp, .mm-findrow .btn { min-height: 40px; }
   .inp { font-size: 16px; }   /* under 16 px an iPhone zooms the whole page in when the box is tapped, and stays there */
   .mm-about summary { padding: 6px 0; }
   .mm-measure { top: 60px; }

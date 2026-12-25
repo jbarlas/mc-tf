@@ -12,6 +12,8 @@ int sm_setup(int version, uint64_t seed);
 int sm_biomes(int dim, int scale, int x, int z, int w, int h);
 int sm_structures(int kind, int x0, int z0, int x1, int z1);
 int sm_strongholds(int count);
+int sm_spawn(void);
+int sm_end_gateways(void);
 int sm_slime(int cx, int cz, int w, int h);
 int sm_biome_name(int version, int id);
 int sm_biome_color(int id);
@@ -24,7 +26,10 @@ static const int VERSIONS[] = { 118, 119, 120, 121 };
 static const char *VERSION_ID[] = { "1.18.2", "1.19.4", "1.20.1", "1.21.4" };
 static const char *DIM_ID[] = { "nether", "over", "end" };
 static const char *KIND_ID[] = { "", "village", "desert_pyramid", "jungle_temple", "swamp_hut", "igloo", "monument", "mansion",
-                                 "ruined_portal", "ancient_city", "ruined_portal_nether", "fortress", "bastion", "end_city" };
+                                 "ruined_portal", "ancient_city", "ruined_portal_nether", "fortress", "bastion", "end_city",
+                                 "outpost", "shipwreck", "ocean_ruin", "treasure", "mineshaft", "trail_ruins", "trial_chambers",
+                                 "desert_well", "geode", "end_gateway", "end_ship" };
+#define KINDS 24
 
 static uint32_t fnv(const uint8_t *p, int n)
 {
@@ -75,8 +80,12 @@ int main(void)
             printf("]");
             if (full) {
                 printf(",\"structures\":{");
-                for (kind = 1; kind <= 13; kind++) {
-                    n = sm_structures(kind, -6000, -5000, 5000, 6000);
+                for (kind = 1; kind <= KINDS; kind++) {
+                    /* the kinds decided chunk by chunk are many: a smaller rectangle for those */
+                    int dense = kind == 17 || kind == 18 || kind == 21 || kind == 22;
+                    n = dense ? sm_structures(kind, -1500, -900, 800, 1400)
+                      : kind == 23 ? sm_structures(kind, -2000, -1900, 1900, 2000)
+                      : sm_structures(kind, -6000, -5000, 5000, 6000);
                     if (n < 0) return 3;
                     printf("%s\"%s\":", kind > 1 ? "," : "", KIND_ID[kind]);
                     pairs(n);
@@ -86,6 +95,12 @@ int main(void)
                 if (n < 0) return 4;
                 printf(",\"strongholds\":");
                 pairs(n);
+                if (sm_spawn() != 1) return 5;
+                printf(",\"spawn\":");
+                pairs(1);
+                if (sm_end_gateways() != 20) return 6;
+                printf(",\"gateways\":");
+                pairs(40);
             }
             n = sm_slime(-40, 25, 64, 48);
             printf(",\"slime\":{\"cx\":-40,\"cz\":25,\"w\":64,\"h\":48,\"fnv\":%u}", fnv(sm_bytes(), n));
