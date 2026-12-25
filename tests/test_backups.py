@@ -477,11 +477,12 @@ class PageExport(PageBase):
         self.api.inst.update(status="RUNNING", lastStartTimestamp=iso(time.time() - 600))
         self.api.guest = {"v": 1, "at": int(time.time()), "rev": 0, "world": "world", "phase": "idle"}
 
-    def test_needs_a_running_server(self):
+    def test_server_off_starts_it_and_queues_the_request(self):
+        # see tests/test_queue.py for the rest (cancel, the budget stop, a restore, not twice)
         self.api.inst["status"] = "TERMINATED"
         code, out = call(self.main, "POST", "/api/backups/export", OWNER, {})
-        self.assertEqual(code, 409)
-        self.assertIn("Start the server first", out["error"])
+        self.assertEqual((code, out["queued"], out["export"]["state"]), (200, True, "queued"))
+        self.assertIn("starts when the server is up", out["message"])
 
     def test_request_goes_to_the_agent_with_a_signed_upload_url(self):
         code, out = call(self.main, "POST", "/api/backups/export", OWNER, {})

@@ -132,6 +132,7 @@ select.inp { background-image: linear-gradient(45deg, transparent 50%, #f2ead8 5
 .world .wm { grid-column: 1 / -1; font: 12px/1.4 var(--body); color: var(--light-soft); }
 .badge { font: 7px/1 var(--pix); padding: 4px 5px; background: #3f7a2a; color: #fff; }
 .badge.legacy { background: #6a4a98; }
+.badge.queued { background: #8a6a12; }
 .disk { margin: 2px 0 14px; }
 .small.asof { margin: -6px 0 12px; } .small.asof:empty { display: none; }
 .warnbox { display: none; padding: 10px; margin: 0 0 10px; background: rgba(120,30,20,.55); box-shadow: inset 0 0 0 2px #d9453b; }
@@ -228,7 +229,7 @@ body.owner .owner-only { display: grid; }
 .menu-panel.narrow { width: min(96vw, 420px); }
 .menu-screen > .done { width: min(92vw, 400px); flex: none; }
 .menu-panel h3 { font: 10px/1.5 var(--pix); margin: 14px 0 8px; color: #ffd36b; } .menu-panel h3:first-child { margin-top: 0; }
-.menu-panel ol, .menu-panel ul:not(.cmds):not(.worlds):not(.players):not(.heads):not(.tsel-list) { margin: 0 0 8px; padding-left: 22px; font: 13px/1.6 var(--body); }
+.menu-panel ol, .menu-panel ul:not(.cmds):not(.worlds):not(.players):not(.heads):not(.tsel-list):not(.queue) { margin: 0 0 8px; padding-left: 22px; font: 13px/1.6 var(--body); }
 .menu-panel p { font: 13px/1.6 var(--body); margin: 0 0 8px; }
 .menu-panel kbd { font: 10px/1 var(--pix); padding: 3px 5px; background: #000; color: #fff; box-shadow: inset 0 0 0 1px #888; }
 .menu-panel .grp { margin: 0 0 12px; }
@@ -266,6 +267,15 @@ body.owner .owner-only { display: grid; }
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .toast.err { color: #ffb4a8; }
 .toast.pane-say { margin: 6px 0 10px; }
+/* Asked for while the server was off (Server settings, above the tabs): one line each, with its CANCEL. */
+.queue { list-style: none; margin: 0 0 10px; padding: 0; }
+.queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; margin: 0 0 6px;
+  background: rgba(0,0,0,.55); box-shadow: inset 0 0 0 2px #e0b84a; font: 12px/1.4 var(--body); color: #fff; }
+.queue li.failed { box-shadow: inset 0 0 0 2px #d9453b; }
+.queue li span { flex: 1 1 220px; overflow-wrap: anywhere; }
+.queue li .btn { flex: 0 0 auto; }
+.toast.queue-say { margin: 0 0 10px; min-height: 0; } .toast.queue-say:empty { display: none; }
+.draft-note { color: #ffe9a8; margin: 0 0 8px; } .draft-note .linkbtn { color: #fff; }
 body.can-switch .owner-only, body.staff .owner-only { display: grid; }
 /* Anything marked with a permission stays hidden until the server's status says this visitor has it
    (render() adds .can). Hiding is for tidiness only: the server checks every action itself. */
@@ -461,7 +471,8 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
    body font. Nothing on the page uses the title attribute: the browser's grey box can't be styled. */
 .tip { position: fixed; left: 0; top: 0; z-index: 60; box-sizing: border-box; width: max-content; max-width: min(280px, calc(100vw - 12px));
   padding: 6px 9px; font: 12px/1.4 var(--body); color: #fff4dc; background: #1b120a; box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);
-  white-space: normal; text-align: center; text-shadow: none; letter-spacing: 0; pointer-events: none; }
+  white-space: normal; overflow-wrap: anywhere; text-align: center; text-shadow: none; letter-spacing: 0;
+  max-height: calc(100vh - 12px); overflow: auto; cursor: default; }   /* takes the pointer: it stays open while the pointer is on it */
 .tip[hidden] { display: none; }
 /* Touch screens have no tooltips on buttons: what BACK's tooltip says is a line under it instead. */
 .touch-note { display: none; margin: 8px 0 0; font: 12px/1.4 var(--body); color: #c9c2b3; text-align: center; }

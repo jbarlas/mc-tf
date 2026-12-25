@@ -46,6 +46,26 @@ async function open(opts) {
     ok("the sign-in button's help", !!t && t.text === "Owner or moderator? Sign in with Google" && inside(t), JSON.stringify(t));
     ok("linked with aria-describedby while it shows", (await p.eval("document.getElementById('gSignBtn').getAttribute('aria-describedby')")) === "tip" && (await p.eval("document.getElementById('tip').getAttribute('role')")) === "tooltip");
     await shot("d-sign-in");
+    // WCAG 1.4.13: the pointer can go onto the tooltip, across the gap between them, and it stays
+    { const g = await p.eval(`(() => { const b = document.getElementById("gSignBtn").getBoundingClientRect(), t = document.getElementById("tip").getBoundingClientRect();
+        return { gap: [b.left + b.width / 2, (b.bottom + t.top) / 2], on: [t.left + t.width / 2, t.top + t.height / 2] }; })()`);
+      await p.mouse("mouseMoved", g.gap[0], g.gap[1]); await sleep(40); await hover(g.on[0], g.on[1]);
+      ok("the pointer can cross the gap onto the tooltip: it stays open", (await p.eval("document.elementFromPoint(" + g.on[0] + "," + g.on[1] + ").id")) === "tip" && (await tip()) !== null);
+      await sleep(1500);
+      ok("...for as long as the pointer is on it, still linked", (await tip()) !== null && (await p.eval("document.getElementById('gSignBtn').getAttribute('aria-describedby')")) === "tip");
+      await hover(640, 600);
+      ok("...and goes when the pointer leaves both", (await tip()) === null);
+      await over("#gSignBtn"); }
+    // its words change while it shows: the tooltip follows
+    await p.eval("document.getElementById('gSignBtn').setAttribute('data-tip', 'Changed while showing'), 0"); await sleep(150); t = await tip();
+    ok("the text follows a change while it shows", !!t && t.text === "Changed while showing" && inside(t), JSON.stringify(t));
+    await p.eval("document.getElementById('gSignBtn').setAttribute('data-tip', 'Owner or moderator? Sign in with Google'), 0"); await sleep(150);
+    // a description the button already has is kept, with the tooltip added while it shows
+    await hover(640, 600); await p.eval("document.getElementById('gSignBtn').setAttribute('aria-describedby', 'signinNote'), 0"); await over("#gSignBtn");
+    ok("added to an existing aria-describedby", (await p.eval("document.getElementById('gSignBtn').getAttribute('aria-describedby')")) === "signinNote tip");
+    await hover(640, 600);
+    ok("...which is put back as it was", (await p.eval("document.getElementById('gSignBtn').getAttribute('aria-describedby')")) === "signinNote");
+    await p.eval("document.getElementById('gSignBtn').removeAttribute('aria-describedby'), 0"); await over("#gSignBtn");
     await p.tapKey("Escape");
     ok("Escape hides it", (await tip()) === null);
     await hover((await over("#gSignBtn")).x + 3, 30);
@@ -98,6 +118,18 @@ async function open(opts) {
     await over("#sceneBtn"); t = await tip();
     ok("390 px wide: the sun's tooltip fits the window", inside(t), JSON.stringify(t));
     await shot("m-right-edge-sun");
+    // very long text, with a word too long for any line: wrapped, inside the window, nothing sticking out sideways
+    await p.mouse("mouseMoved", 195, 600); await sleep(350);
+    await p.eval(`document.getElementById("sceneBtn").setAttribute("data-tip", "Scene settings " + "x".repeat(90) + " " + "and a great many more words ".repeat(12)), 0`);
+    await over("#sceneBtn"); t = await tip();
+    const fits = await p.eval(`(() => { const e = document.getElementById("tip"); return e.scrollWidth <= e.clientWidth + 1; })()`);
+    ok("390 px wide: a very long tooltip wraps and stays inside the window", inside(t) && fits && t.right - t.left <= 280 && t.text.length > 400, JSON.stringify({ ...t, text: t && t.text.length }));
+    await shot("m-very-long");
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 180, deviceScaleFactor: 1, mobile: false }); await sleep(400);
+    await p.mouse("mouseMoved", 195, 170); await sleep(350); await over("#sceneBtn"); t = await tip();
+    const scrolls = await p.eval(`(() => { const e = document.getElementById("tip"); return e.scrollHeight > e.clientHeight; })()`);
+    ok("...and in a window too short for it, it is clamped to the window and scrolls", inside(t) && scrolls, JSON.stringify({ ...t, text: t && t.text.length }));
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false }); await sleep(300);
     ok("no script errors", p.errors.length === 0, p.errors.join(" | "));
   } finally { await p.close(); }
 }

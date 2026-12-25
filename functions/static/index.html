@@ -176,6 +176,9 @@
       <button class="btn go" id="expiredSignin" type="button">SIGN IN AGAIN</button>
       <p class="err" id="expiredErr" role="status"></p>
     </div>
+    <!-- Asked for while the server was off: each runs once, when the server is up. -->
+    <ul class="queue hide" id="queueList" aria-label="Waiting for the server"></ul>
+    <p class="toast queue-say" id="queueSay" role="status"></p>
     <div class="tabs" role="tablist" aria-label="Tools">
       <button class="btn" role="tab" aria-selected="true" data-tab="worlds">WORLDS</button>
       <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="create" data-can="world.create">NEW WORLD</button>
@@ -203,14 +206,15 @@
       <p class="small hide" id="delNote" data-can="world.delete">Switch to another world before deleting this one.</p>
       <p class="toast pane-say" id="wToast" role="status"></p>
       <form class="warnbox calm" id="renBox" novalidate>
-        <label class="field"><span>DISPLAY NAME</span><input class="inp" id="renInput" maxlength="64" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>WORLD NAME</span><input class="inp" id="renInput" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="renHint renErr"></label>
         <p class="err" id="renErr" role="status"></p>
-        <p class="small">Shown on the title, the tab and in chat. Up to 32 characters; emoji are fine. Leave it empty for the default. The folder (<b id="renFolder"></b>) stays the same.</p>
+        <p class="small draft-note hide" id="renDraft">Restored what you were typing. CANCEL discards it.</p>
+        <p class="small" id="renHint">Shown on the title, the tab and in chat. Up to 32 characters; emoji are fine. Each world needs its own name.</p>
         <div class="row-actions gap-above"><button class="btn go" id="renSave" type="submit">SAVE NAME</button><button class="btn" id="renCancel" type="button">CANCEL</button></div>
       </form>
       <div class="warnbox" id="delBox">
-        <p>Delete <b id="delName"></b> for good? Type its folder name, <b id="delFolder"></b>, to confirm. (All worlds are backed up first; see Backups.)</p>
-        <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world's folder name to confirm">
+        <p>Delete <b id="delName"></b> for good? Type its name to confirm. (All worlds are backed up first; see Backups.)</p>
+        <input class="inp" id="delInput" autocomplete="off" spellcheck="false" aria-label="Type the world's name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="delConfirm" type="button" disabled>DELETE WORLD</button><button class="btn" id="delCancel" type="button">CANCEL</button></div>
       </div>
       <div class="disk" data-can="worlds.detail">
@@ -224,11 +228,10 @@
 
     <div class="pane" id="pane-create">
       <form id="createForm" novalidate>
-        <label class="field"><span>FOLDER NAME</span><input class="inp" id="wName" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. spring-2027" aria-describedby="wNameHint wNameErr"></label>
-        <p class="small hint" id="wNameHint">Lowercase letters, digits and dashes, e.g. spring-2027. This is the folder on the server; it can't be changed later.</p>
-        <p class="err" id="wNameErr" role="status"></p>
-        <label class="field"><span>DISPLAY NAME (OPTIONAL)</span><input class="inp" id="wTitle" maxlength="64" autocomplete="off" spellcheck="false" placeholder="e.g. Spring 2027"></label>
-        <p class="err" id="wTitleErr"></p>
+        <p class="small draft-note hide" id="createDraft"><span>Restored what you were typing.</span> <button class="linkbtn" id="createDiscard" type="button">DISCARD</button></p>
+        <label class="field"><span>WORLD NAME</span><input class="inp" id="wTitle" maxlength="64" autocomplete="off" spellcheck="false" placeholder="e.g. Spring Build" aria-describedby="wTitleHint wTitleErr"></label>
+        <p class="small hint" id="wTitleHint">Shown on the title, the tab and in chat. Up to 32 characters; emoji are fine. You can change it later.</p>
+        <p class="err" id="wTitleErr" role="status"></p>
         <label class="field"><span>SEED (OPTIONAL)</span><input class="inp" id="wSeed" maxlength="32" autocomplete="off" spellcheck="false" placeholder="random"></label>
         <p class="err" id="wSeedErr"></p>
         <div class="grid2">
@@ -242,8 +245,9 @@
           <p id="createWarnText"></p>
           <div class="row-actions"><button class="btn warn" id="createConfirm" type="button">CREATE ANYWAY</button><button class="btn" id="createCancel" type="button">CANCEL</button></div>
         </div>
+        <p class="err" id="createErr" role="alert"></p>
         <button class="btn wide go" id="createBtn" type="submit">CREATE &amp; START</button>
-        <p class="small">One tap: saves the settings, starts the server (or restarts it), generates the world, then lands on READY with the address.</p>
+        <p class="small">One tap: saves the settings, starts the server (or restarts it), generates the world, then lands on READY with the address. It works with the server off too. What you type here is kept on this device until the world is made.</p>
       </form>
     </div>
 
@@ -270,7 +274,7 @@
         <button class="btn warn" id="bRestoreBtn" type="button" data-can="backup.restore" disabled>RESTORE...</button>
       </div>
       <div class="warnbox" id="bRestoreBox">
-        <p>Replace <b>every world</b> with the backup from <b id="bRestoreName"></b>? The server is stopped, and the worlds as they are now are backed up first. Type the current world's folder name (<b id="bWorldName"></b>) to confirm.</p>
+        <p>Replace <b>every world</b> with the backup from <b id="bRestoreName"></b>? The server is stopped, and the worlds as they are now are backed up first. Type the current world's name (<b id="bWorldName"></b>) to confirm.</p>
         <input class="inp" id="bRestoreInput" autocomplete="off" spellcheck="false" aria-label="Type the current world's name to confirm">
         <div class="row-actions gap-above"><button class="btn stop" id="bRestoreConfirm" type="button" disabled>RESTORE</button><button class="btn" id="bRestoreCancel" type="button">CANCEL</button></div>
       </div>
@@ -281,6 +285,10 @@
         <p id="bZipLine"></p>
         <button class="btn" id="bZip" type="button" disabled>DOWNLOAD WORLD (.ZIP)</button>
         <p class="small" id="bZipWhy" role="status"></p>
+        <div class="warnbox calm" id="zipWarn">
+          <p id="zipWarnText"></p>
+          <div class="row-actions"><button class="btn go" id="zipConfirm" type="button">START &amp; ZIP</button><button class="btn" id="zipCancel" type="button">CANCEL</button></div>
+        </div>
         <p class="small">The download link lasts 10 minutes and the file is deleted after a day or two.</p>
       </div>
     </div>
@@ -368,6 +376,7 @@
             <li>make or remove operators, or remove an operator or your own player</li>
             <li>delete worlds, or see their seeds and sizes</li>
             <li>restore a backup</li>
+            <li>cancel what someone else queued</li>
             <li>see the budget, or start past the budget limit</li>
             <li>see or change this list</li>
           </ul>

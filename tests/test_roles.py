@@ -411,7 +411,7 @@ class Matrix(Base):
         self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 200)
 
     def test_a_refused_download_doesnt_count(self):
-        self.fresh()   # server off: refused before anything is zipped
+        self.fresh(status="STOPPING")   # refused before anything is zipped (off, it would be queued: test_queue.py)
         for _ in range(self.main.EXPORTS_PER_HOUR + 1):
             self.assertEqual(self.as_role("moderator", "POST", "/api/backups/export", {})[0], 409)
         self.running_with_report()
@@ -422,6 +422,7 @@ class Matrix(Base):
                    "/api/world/delete", "/api/world/rename", "/api/players", "/api/logs", "/api/backups", "/api/backups/now",
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
                    "/api/map/waypoints", "/api/map/waypoints/add", "/api/map/waypoints/remove",
+                   "/api/world/create/cancel", "/api/backups/export/cancel",   # see tests/test_queue.py
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout"}  # any valid key; see test_signin.Redirect
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
