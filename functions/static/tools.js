@@ -186,3 +186,19 @@ function keyKeeper(env) {
     forget() { env.device.del("mc-key"); env.tab.set("mc-forget", "1"); },
   };
 }
+
+// ---- Themed tooltip (controls.js): where it goes on the screen
+// `a` is the box of the thing it describes, w/h the tooltip's size, vw/vh the window's, all in
+// px. Above the thing and centred on it (or below, when `prefer` is "below": for a button with
+// something worth reading just above it); the other side when there is no room; and never off
+// an edge: pushed back inside sideways, so a button in a corner keeps its whole tooltip.
+function placeTip(a, w, h, vw, vh, prefer) {
+  const GAP = 10, EDGE = 6;   // EDGE leaves room for the tooltip's outline and hard shadow
+  const above = a.top - GAP - h, below = a.bottom + GAP;
+  const fitsAbove = above >= EDGE, fitsBelow = below + h <= vh - EDGE;
+  const side = prefer === "below" && fitsBelow ? "below" : fitsAbove ? "above" : fitsBelow ? "below" : a.top >= vh - a.bottom ? "above" : "below";
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));   // too big to fit: starts at the near edge
+  return { side,
+    left: Math.round(clamp((a.left + a.right) / 2 - w / 2, EDGE, vw - EDGE - w)),
+    top: Math.round(clamp(side === "above" ? above : below, EDGE, vh - EDGE - h)) };
+}

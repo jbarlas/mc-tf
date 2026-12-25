@@ -452,6 +452,17 @@ body.has-name .plaque .addrline code { display: block; }   /* name or IP: same t
 .ipfb-tip { position: absolute; left: 50%; top: calc(100% + 6px); z-index: 30; transform: translateX(-50%); width: max-content; max-width: min(260px, 80vw);
   padding: 6px 9px; font: 12px/1.4 var(--body); color: #fff4dc; background: #1b120a; box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);
   white-space: normal; text-align: center; visibility: hidden; pointer-events: none; }
+/* The one themed tooltip for everything with data-tip (controls.js themeTooltips puts it where it fits).
+   The same look as the backup-address tooltip above: dark wood, a parchment outline, a hard shadow, the
+   body font. Nothing on the page uses the title attribute: the browser's grey box can't be styled. */
+.tip { position: fixed; left: 0; top: 0; z-index: 60; box-sizing: border-box; width: max-content; max-width: min(280px, calc(100vw - 12px));
+  padding: 6px 9px; font: 12px/1.4 var(--body); color: #fff4dc; background: #1b120a; box-shadow: 0 0 0 2px #e6d3b0, 0 4px 0 rgba(0,0,0,.35);
+  white-space: normal; text-align: center; text-shadow: none; letter-spacing: 0; pointer-events: none; }
+.tip[hidden] { display: none; }
+/* Touch screens have no tooltips on buttons: what BACK's tooltip says is a line under it instead. */
+.touch-note { display: none; margin: 8px 0 0; font: 12px/1.4 var(--body); color: #c9c2b3; text-align: center; }
+@media (hover: none) { .touch-note:not(:empty) { display: block; } }
+.spark i[data-tip], .badge[data-tip] { cursor: help; }
 .ipfb:not(.empty):not(.tip-off) .ipfb-ip:hover ~ .ipfb-tip, .ipfb:not(.empty):not(.tip-off) .ipfb-ip:focus-within ~ .ipfb-tip, .ipfb.tip-open:not(.empty) .ipfb-tip { visibility: visible; }
 /* On the sign: the same parchment panel as "Join at" (AA contrast: tests/test_static.py checks it).
    Fixed height, so it doesn't jump when the IP fills in. */

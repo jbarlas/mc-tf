@@ -241,7 +241,8 @@ function render() {
       const code = document.createElement("code"); code.textContent = st.address; al.append(code);
       // Click or tap the address itself to copy it (same feedback as COPY ADDRESS).
       // Click or tap the address itself to copy it (there is no copy button).
-      Object.assign(code, { className: "copyable", tabIndex: 0, title: "Click to copy" });
+      Object.assign(code, { className: "copyable", tabIndex: 0 });
+      code.setAttribute("data-tip", "Click to copy"); code.setAttribute("data-tip-side", "below");   // under it: "COPIED!" flashes above
       code.setAttribute("role", "button");
       code.setAttribute("aria-label", "Copy address " + st.address);
     } else al.textContent = line || "";
@@ -317,11 +318,12 @@ function renderRoles() {
   }
   if (!changed("roles", [mods, can("roles.manage"), st && st.max_moderators])) return;
   const ul = $("modList"); ul.textContent = ""; askBox = null;
+  setCls($("tfvarsNote"), "hide", !mods.some((m) => m.tfvars));
   mods.forEach((m) => {
     const li = document.createElement("li"); li.className = "player mod";
     const n = document.createElement("span"); n.className = "pn"; n.textContent = m.email;
     li.append(n);
-    if (m.tfvars) { const b = document.createElement("span"); b.className = "badge legacy"; b.textContent = "TFVARS"; b.title = "Set in terraform.tfvars: remove it there"; li.append(b); }
+    if (m.tfvars) { const b = document.createElement("span"); b.className = "badge legacy"; b.textContent = "TFVARS"; b.setAttribute("data-tip", TFVARS_TIP); li.append(b); }
     else if (can("roles.manage")) {
       const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
       x.setAttribute("aria-label", "Remove moderator " + m.email);
@@ -571,11 +573,14 @@ function failSeq(msg) {
   ["pbar", "loadStep", "loadDetail", "chatLine"].forEach((id) => $(id).classList.add("hide"));
   backButton("Back to the title screen");
 }
+const TFVARS_TIP = "Set in terraform.tfvars: remove it there";
 // The button just says BACK; leaving doesn't cancel anything, and its tooltip and label say so.
+// (A touch screen has no tooltips: there the part after "Back to the title screen." is a line under the button.)
 const HIDE_WHY = { start: "Back to the title screen. The server keeps starting." };
 function backButton(why) {
   const b = $("loadBack");
-  setText(b, "BACK"); b.title = why; b.setAttribute("aria-label", why);
+  setText(b, "BACK"); b.setAttribute("data-tip", why); b.setAttribute("aria-label", why);
+  setText($("loadBackNote"), why.replace(/^Back to the title screen\.? ?/, ""));
 }
 $("loadBack").onclick = () => { seq = null; showScreen("titleScreen"); refresh(); };
 
@@ -836,7 +841,6 @@ function renderWorlds() {
   setDis($("delBtn"), !st || isCur);
   setCls($("delNote"), "hide", !(st && isCur));
   setDis($("renBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk));
-  setAttr($("delBtn"), "title", isCur ? "Switch to another world before deleting this one" : "");
   const disk = st && st.disk;
   setText($("diskText"), diskText(disk));
   setText($("worldsNote"), st ? worldsNote(report) : "");
@@ -1073,21 +1077,29 @@ function renderPlayers() {
   const players = (st && st.players) || [];
   if (!changed("players", [players, can("players.ops")])) return;
   const ul = $("playerList"); ul.textContent = ""; askBox = null;
+  setCls($("pOwnerNote"), "hide", can("players.ops") && !players.some((p) => p.protected));
   if (st && Array.isArray(st.players) && !players.length) { const li = document.createElement("li"); li.className = "small empty"; li.textContent = NO_PLAYERS; ul.appendChild(li); }
   players.forEach((p) => {
     const li = document.createElement("li"); li.className = "player";
     const n = document.createElement("span"); n.className = "pn"; n.textContent = p.name;
     const op = document.createElement("button"); op.className = "btn"; op.type = "button";
-    op.textContent = "OP"; op.setAttribute("aria-pressed", p.op ? "true" : "false"); op.title = "Operator";
+    op.textContent = "OP"; op.setAttribute("aria-pressed", p.op ? "true" : "false"); op.setAttribute("data-tip", "Operator");
     op.setAttribute("aria-label", "Operator: " + p.name);
     // Taking the rights away is harmless and immediate; handing them out asks first.
     op.onclick = () => (p.op ? playerAction("deop", p.name) : askPlayer(li, op, opWarning(p.name), "MAKE OPERATOR", "warn", () => playerAction("op", p.name)));
     // Operators are the owner's to hand out; without that the button only shows who is one.
-    if (!can("players.ops")) { op.disabled = true; op.title = p.op ? "Operator (only the owner can change this)" : "Only the owner can make operators"; }
+    // (A button that is off can't take the focus: the reason is also in its label and in the line under the list.)
+    if (!can("players.ops")) {
+      const why = p.op ? "Operator (only the owner can change this)" : "Only the owner can make operators";
+      op.disabled = true; op.setAttribute("data-tip", why); op.setAttribute("aria-label", "Operator: " + p.name + ". " + why);
+    }
     const x = document.createElement("button"); x.className = "btn stop"; x.type = "button"; x.textContent = "X";
     x.setAttribute("aria-label", "Remove " + p.name);
     x.onclick = () => askPlayer(li, x, removeWarning(p.name), "REMOVE", "stop", () => playerAction("remove", p.name));
-    if (p.protected) { x.disabled = true; x.title = "Only the owner can remove this player"; }
+    if (p.protected) {
+      x.disabled = true; x.setAttribute("data-tip", "Only the owner can remove this player");
+      x.setAttribute("aria-label", "Remove " + p.name + ". Only the owner can remove this player");
+    }
     li.append(headFor(p.name), n, op, x); ul.appendChild(li);
   });
 }
@@ -1278,7 +1290,7 @@ function renderActivity() {
   a.spark.forEach((n, i) => {
     const col = document.createElement("i"), bar = document.createElement("b");
     col.className = (n ? "" : "zero") + (i === a.spark.length - 1 ? " today" : "");
-    col.title = label(i) + ": " + n + (n === 1 ? " session" : " sessions");
+    col.setAttribute("data-tip", label(i) + ": " + n + (n === 1 ? " session" : " sessions"));   // the chart's label lists every day for screen readers
     bar.style.height = n ? Math.max(4, Math.round(n / max * 40)) + "px" : "2px";
     col.appendChild(bar); sp.appendChild(col);
   });
@@ -1459,7 +1471,7 @@ function renderHelp() {
 
 // ---------------------------------------------------------------- boot
 function init() {
-  themeControls(document);
+  themeControls(document); themeTooltips();
   reduceMQ.addEventListener("change", () => { if (!S.motionChosen) { S.motion = !reduceMQ.matches; restartLoop(); syncScene(); } });
   loadScene(); buildTextures(); buildWorld(S.loc, S.weather === "snow"); resizeCanvas();
   applyScene(); renderHelp(); syncScene();

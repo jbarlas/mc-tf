@@ -583,7 +583,7 @@ class PageSource(unittest.TestCase):
         for banned in (b"<script", b"href", b"<style", b"<image", b"onload"):
             self.assertNotIn(banned, svg)
         mark = '<span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span>'
-        self.assertIn(f'<button class="btn iconbtn gsign hide" id="gSignBtn" type="button" aria-label="Sign in with Google" title="Owner or moderator? Sign in with Google">{mark}<span class="ilabel">Sign in</span></button>', self.html)
+        self.assertIn(f'<button class="btn iconbtn gsign hide" id="gSignBtn" type="button" aria-label="Sign in with Google" data-tip="Owner or moderator? Sign in with Google">{mark}<span class="ilabel">Sign in</span></button>', self.html)
         self.assertEqual(self.html.count("google-g.svg"), 1)
         main = load_main()
         body, code, h = main.page(FakeRequest("GET", "/static/google-g.svg"))

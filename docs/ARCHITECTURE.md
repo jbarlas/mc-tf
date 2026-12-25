@@ -1,0 +1,550 @@
+# Architecture
+
+How the on-demand Minecraft server is put together: what runs where, how the pieces talk, what is
+stored, and the security model. Setup is in the [README](../README.md), settings in
+[CONFIGURATION.md](./CONFIGURATION.md), the runbook in [OPERATIONS.md](./OPERATIONS.md) and the
+reasons behind the design in [DECISIONS.md](./DECISIONS.md).
+
+```
+friend ──start link──▶ Cloud Run start page ──start/get──▶ GCE Spot VM (Debian 12, ephemeral IP)
+                       (status + current address)            └─ Docker: itzg/minecraft-server  (autostop)
+players ──TCP 25565──▶ firewall ─────────────────────────────▶   └─ /data ─▶ PD "minecraft-world" (backed up when it changed)
+                                                              mc-autooff: container stopped ─▶ VM powers off
+billing budget ─100%─▶ Pub/Sub ─▶ budget-stop function ─▶ force-stop + lock the VM
+Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if it changed, prune, restore
+```
+
+## Components
+
+- **The VM** (`vm.tf`): an e2-standard-2 Spot VM with an ephemeral IP and no service account. Docker
+  runs [`itzg/minecraft-server`](https://github.com/itzg/docker-minecraft-server) (Forge by default),
+  with its data on a separate persistent **world disk** mounted at `/mnt/world`.
+- **mc-agent** (`scripts/mc-agent.py`), the VM's settings agent. It reads world and player settings
+  from the `mc-config` metadata key, applies them with fixed commands, and reports back through
+  guest attributes: `mc/state` (progress, worlds), `mc/stats` (usage), `mc/boot` (start-up
+  progress), `mc/backup` (the backup change marker) and `mclog/tail` (the log viewer).
+- **mc-autooff** (`scripts/autooff.sh`): powers the VM off once the server has stopped. See
+  [Auto-off in detail](#auto-off-in-detail).
+- **The start page** (`page.tf`, `functions/main.py`, `functions/static/`): a 2nd-gen Cloud Function
+  (a Cloud Run service). It serves the title-screen page and its API, starts and stops the VM, and
+  writes settings to the VM's metadata.
+- **Firebase Hosting** (`hosting.tf`, optional): a shorter `https://<name>.web.app` address that
+  passes every request to the same Cloud Run service. See
+  [A shorter address](./CONFIGURATION.md#a-shorter-address-optional-firebase-hosting).
+- **DuckDNS** (optional): a fixed server name the page points at the VM's current IP. See
+  [Fixed server name](./CONFIGURATION.md#fixed-server-name-optional-duckdns).
+- **The backup function and Cloud Scheduler** (`backup.tf`, `functions/backups.py`): change-only
+  snapshots of the world disk, retention, restore, saved session logs. See [Backups](#backups).
+- **The budget-stop function** (`budget.tf`): at 100% of the monthly budget it stops the VM and
+  closes the page. See [Budget lock](./OPERATIONS.md#budget-lock).
+- **Auth and roles**: one secret start link for everyone; a Google sign-in makes the caller an
+  owner (`owner_emails`) or moderator, anyone else is a friend. One function (`caller_role` in
+  `functions/main.py`) decides the role and one table (`PERMS`) what each role may do. The
+  per-role table is in [Moderators](./OPERATIONS.md#moderators); the details are in the
+  [Security model](#security-model).
+
+## Resources
+
+| File | Resources | Purpose |
+|---|---|---|
+| `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP, no service account |
+| | `google_compute_disk.world` | **The world.** 20 GB pd-balanced, `prevent_destroy` |
+| | `google_compute_resource_policy.world_snapshots` | Off by default (`enable_snapshots`): the old fixed daily snapshot schedule |
+| `backup.tf` | `google_cloudfunctions2_function.backup`, `google_cloud_scheduler_job.backup`, two service accounts, custom roles | Backups of the world disk when it changed, retention, restore |
+| | `google_storage_bucket.world_exports` | Private bucket for world .zip downloads; objects deleted after a day |
+| | `google_compute_network.minecraft` + subnet | Dedicated VPC with no default rules: only the two firewall rules below let traffic in (no open SSH/RDP, no ping) |
+| | `google_compute_firewall.*` | Game port open; SSH only from IAP's range. RCON is never opened |
+| `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
+| `hosting.tf` | `google_firebase_hosting_site.page` + version + release | Off by default (`hosting_site_id`): the page at `https://<name>.web.app`. Holds no files; every request goes to the page's Cloud Run service |
+| `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
+| `main.tf` | providers, GCS backend, API enablement | |
+
+On the VM, the startup script (`scripts/startup.sh.tftpl`) runs on **every boot** and is idempotent:
+
+1. It installs and starts the **mc-autooff** watcher (`scripts/autooff.sh`).
+2. It mounts the world disk, formatting it only if it's blank.
+3. It installs Docker on first boot.
+4. It regenerates `compose.yml` from your Terraform variables.
+5. It runs `docker compose up -d`.
+6. It **arms** auto-off.
+
+The shutdown script (`scripts/shutdown.sh`) stops the container cleanly so the world is saved on
+every power-off, including Spot preemption.
+
+### Auto-off in detail
+
+- The itzg image's `ENABLE_AUTOSTOP` stops the server when nobody is online. Its first timer
+  (`autostop_init_minutes`, 30) starts only once the server is listening, so a long Forge install
+  doesn't count against it.
+- When the container has exited cleanly and stayed down for 2 minutes, mc-autooff runs
+  `systemctl poweroff`, and the VM ends up `TERMINATED` (no compute billing).
+- **No loops and no early power-offs:**
+  - Auto-off is armed through a marker in `/run`, which is empty on every boot. The startup script creates
+    it only after this boot's container is up, so the exited container left over from the previous
+    session can't trigger a power-off.
+  - Nothing restarts the VM after a power-off except the start page.
+- **Safety net:** if the container hasn't run for 30 minutes for any reason (failed startup, crash
+  loop), the VM powers off anyway.
+- **Hung server:** if the container is running but the server hasn't answered a status ping for 60
+  minutes (a stuck Forge install, a frozen server), the VM powers off. Autostop never starts counting
+  in that state, so this rule covers it.
+- The watcher is also enabled at boot, as a backstop in case the startup script never runs.
+- While it switches worlds, the agent holds off the watcher with `/run/mc-agent.busy`, honoured for
+  at most 15 minutes.
+- **Hold it for maintenance:** `sudo touch /mnt/world/data/.skip-stop` (this also pauses autostop).
+  Remove the file when you're done.
+
+## Data flow
+
+- **Start:** a friend opens the start link; the page checks the key, its rate limits and the
+  budget/restore labels, then starts the VM (falling back to a standard VM for that session if Spot
+  capacity is unavailable). The startup script brings the server up and arms auto-off.
+- **Status:** the page polls the VM through Compute: instance state and IP, plus the guest
+  attributes the agent writes (`mc/state`, `mc/stats`, `mc/boot`, and `mclog/tail` while the log
+  viewer is open), read at most every 10 s in one call. READY! means the server itself answered a
+  status ping. The VM never calls anything: it has no service account.
+- **Settings:** world, player and role changes go from the page to the VM as JSON in metadata
+  (`mc-config`, `mc-roles`, `mc-export`). `mc-agent` validates them again and runs fixed commands
+  (`docker compose`, `rcon-cli`).
+- **Backups:** Cloud Scheduler calls the backup function every 5 minutes; it reads the VM's change
+  marker and takes, prunes or restores snapshots. The page asks the same function for list, back up
+  now, restore and download, and for the saved session logs.
+- **Budget:** billing budget notifications go through Pub/Sub to the budget-stop function, which
+  stops and labels the VM and closes the page (and reopens it once spend is back under budget).
+- **Stop:** autostop stops the container when nobody is online; mc-autooff powers the VM off. The
+  page's Stop (owner or moderator) has the backup function look first, then stops the VM.
+
+## Start-up progress
+
+The starting screen's small status line comes from two places on the VM, and reaches the page as one
+guest attribute (`mc/boot`) holding **only fixed milestone codes, a percentage and seconds**:
+
+- The startup script calls `mc-agent mark <code>` as it goes (`script`, `disk`, `install` on a first
+  boot, `docker`, `settings`, `pull`, `pulled`, `up`). The code must be one of that fixed list, and a
+  failed mark can't fail the boot.
+- Once the container is up, the agent looks at the server log every 5 seconds until the server is
+  ready (`java`, `mods`, `server`, `level`, `spawn` with Minecraft's own "Preparing spawn area: N%",
+  `done`). Lines are matched whole from the start, so chat can't fake one, and nothing from the log
+  but the code and the number leaves the VM.
+
+**The estimate.** When a start finishes, the agent notes how long each milestone took in
+`/mnt/world/mc-boots.json` (the last 5 starts per world; a world's first, generating start is kept
+apart from normal loads). The medians ride along in `mc/boot`, and the page shows "about 1 min 20 s
+left" from them. Until a server has finished one start it uses built-in guesses and says "(rough
+guess)"; when a start runs past the usual time it says "taking a little longer than usual". The
+browser also remembers the last medians (numbers only), so the estimate is sensible from the first
+second of the next start. No new service, bucket or IAM.
+
+**Who sees it:** everyone with the start link sees the same thing. The bar looks as it always did;
+its fill now follows the real milestones and never moves backwards. With an older agent on the VM
+(before an apply), the page falls back to the plain steps.
+
+## Backups
+
+Backups are **snapshots of the whole world disk** (every world, the allowlist files, mods' data),
+taken **only when the world changed**. Restoring one and downloading the world as a .zip are in
+[OPERATIONS.md](./OPERATIONS.md#restore-and-download).
+
+**How "changed" is known.** The VM agent keeps a *change marker*: the time it last saw a player
+online (checked every minute), a player join in the server log, or a world it switched, created or
+deleted. It's stored on the world disk (`/mnt/world/.mc-backup-marker`) and reported in the guest
+attribute `mc/backup`. A server that ran with nobody on it hasn't changed. (The server rewrites
+`level.dat` at every autosave whether or not anyone is on, so its timestamp isn't used.)
+
+**When a backup is taken** (each shows its reason in the list):
+
+| Reason | When |
+|---|---|
+| `hourly` | The server is running, the marker moved since the last backup, and the last backup is at least `backup_interval_minutes` (60) old |
+| `shutdown` | The VM is off and the marker moved since the last backup taken while off. Exact: the server saved and stopped first |
+| `pre-switch`, `pre-delete` | Before a world switch or create, and before a world delete, unless nothing changed since the last backup. A delete is refused if this backup can't be taken; a switch goes ahead and says so |
+| `manual` | **Back up now** (at most one a minute) |
+| `chat` | An operator typed exactly `!backup` in game chat: at most one per 10 minutes. The server answers in chat with a fixed message and the snapshot follows within 5 minutes |
+| `pre-restore` | The current disk, just before a restore replaces it |
+
+Backups taken while the server runs are crash-consistent and at most one autosave (5 minutes)
+behind; `!backup` and the .zip flush the world to disk first. `shutdown` and `pre-restore` ones are exact.
+
+**How it runs.** Cloud Scheduler calls the `mc-backup` function every 5 minutes
+(`backup_check_schedule`). That is a *check*, not a backup: it reads the VM's status and marker,
+takes a backup only if one of the rules above says so, and prunes. The check is frequent because
+the VM has no service account and can't call anything itself: the function has to come and look,
+both to catch the last marker before a shutdown wipes the guest attributes (it keeps it as the
+label `mc-seen-chg` on the disk) and to answer `!backup` promptly. The owner's Stop also has it
+look first. One gap remains: if the VM is preempted within 5 minutes of the first change of a
+session, that session's shutdown backup is skipped (the next session's backups cover it).
+
+**Retention** (variables; pruned by the same function, at most 20 deletions a run):
+every backup for `backup_keep_hours` (48), except that of the ones asked for with `!backup` only
+the 12 newest count as recent; the last backup of each UTC day for `backup_keep_days`
+(14); the last of each ISO week for `backup_keep_weeks` (8). The two newest backups are always
+kept, however old, so an idle server never ends up with none. A snapshot that failed or never
+finished doesn't count for any of this and is deleted after a day. Only snapshots named `mc-world-*`,
+labelled `mc-backup=world` and made from this disk are ever listed, restored or deleted.
+
+**Saved session logs.** The VM's log tail lives in guest attributes, which are gone once the VM
+stops, so the backup function copies it (cleaned, IPs already `[ip]`) to `logs/` in the private
+exports bucket once a minute while the VM runs or is stopping. A crash or an unclean stop loses a
+minute at most. It is the same ~600 lines the live view shows, not the whole log; the last 3
+sessions are kept, and a lifecycle rule deletes them after 14 days. The VM is not involved and gets
+no credentials.
+
+**The .zip upload URL.** For a world download the page signs a 30-minute upload URL and puts it in
+the VM's `mc-export` metadata (the full flow is in
+[OPERATIONS.md](./OPERATIONS.md#restore-and-download)). That URL is readable by anything that can
+read the VM's metadata: the server process and its mods (through the metadata server) and anyone
+with `compute.instances.get` on the VM. It is kept narrow for that reason: one object name, create
+only (a second upload to the same name is refused), a signed size limit, 30 minutes, and the page
+removes it from the metadata when the .zip is fetched. The worst it allows is one upload of up to
+`export_max_gb` in place of the real .zip, by something that could already change the world itself.
+
+**What is granted** (`backup.tf`; the VM still has no service account):
+
+| Identity | Permission | Scope |
+|---|---|---|
+| `mc-backup` (the function) | get, getGuestAttributes, stop, detachDisk, attachDisk | the one VM (instance-level IAM) |
+| | disks: get, createSnapshot, setLabels, use, delete | the world disk only, by name (IAM condition; a policy on the disk itself would be lost when a restore recreates it) |
+| | snapshots: get, setLabels, delete, useReadOnly | snapshots named `mc-world-*` only (IAM condition) |
+| | snapshots.list, snapshots.create, disks.create, zoneOperations.get | project. Compute checks listing and creation on the project, so these can't be narrowed; they can't read, change or delete anything that exists |
+| | objects: create, get, delete | the `logs/` prefix of the exports bucket (IAM condition), for the saved session logs; delete is what replacing an object needs. No list |
+| `mc-backup-scheduler` | invoke the backup function | that one Cloud Run service |
+| `mc-start-page` | invoke the backup function | that one Cloud Run service |
+| | objects: create, get | the `exports/` prefix of the exports bucket (IAM condition); no list, delete or overwrite |
+| | objects: create, get, delete | the `maps/` prefix of the same bucket (IAM condition): the world map's tiles. Replacing a redrawn tile needs delete; no list |
+| | signBlob | its own service account only (to sign the two URLs; no key file exists) |
+
+The page itself has no snapshot or disk permission. It can only ask the function, which validates
+every request and always backs the current disk up before replacing it.
+
+## World map
+
+**WORLD MAP** on the title screen shows the current world from above: the terrain people have
+explored, world spawn, the Nether portals people built, and (if you allow it) where the online
+players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
+scroll or `+`/`-` to zoom; click a marker or any point to measure to it. The distance sign also
+says how far that is through the Nether (or, from the Nether, in the Overworld).
+
+- **What is on it.** Only what a player could already know by having been there. Terrain is
+  drawn from the chunks that exist in the save, so unexplored land is simply blank. Portals come
+  from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
+  is worked out from the world's seed, and the seed is never read, stored or sent for the map.
+- **Beds** are a layer only the owner and moderators get (they point at people's bases). The
+  page never sends bed positions to friends.
+- **Player positions** go to the owner and moderators. Friends see them only with
+  `show_positions_to_friends = true` (default `false`), and only while
+  `show_online_names_to_friends` is on too. Positions are whole block coordinates of players on
+  the allowlist who are online right now, about 20 seconds old; nothing is kept.
+- **When it is drawn.** After the server stops by itself (auto-off with nobody online), before
+  the VM switches off: the VM draws the tiles that changed, uploads them and then powers down.
+  This adds a few minutes of VM time to a session (limited to about 13 minutes, usually far
+  less after the first time). Pressing **Start** during that time starts the server again at
+  once: the map never makes anyone wait. A session ended with **Stop server**, or by a Spot
+  preemption, draws no map; the next session that ends by itself catches up. The stamp on the
+  map says how old the terrain is.
+- **How it gets there without giving the VM credentials.** The VM still has no service
+  account. When someone presses Start, the page signs one upload policy (a Cloud Storage signed
+  POST policy, good for six days) and leaves it in the VM's metadata. All it allows is writing
+  objects under `maps/` in the private exports bucket, each at most 2 MB: no reading, listing
+  or deleting, nothing outside `maps/`. Like the export link, anything that can read the VM's
+  metadata (the server and its mods, project viewers) can read it, so the worst a leaked policy
+  can do is overwrite map pictures; the page checks every tile (a PNG of the one expected size)
+  and rebuilds the marker list from plain numbers before anyone is shown it.
+- **Where it runs.** The renderer (`scripts/mc-map/mc-map.py`, our own reader of the save
+  format, Python and numpy) runs on the VM in a container of its own with no network, a
+  read-only file system and the current world mounted read-only. Its image is built on the VM
+  from `scripts/mc-map/Dockerfile` (Python and numpy pinned by digest and hash).
+- **Serving.** The page reads tiles back from the bucket and serves them behind the same key as
+  everything else (`/api/map`, `/api/map/tile`); the bucket stays private.
+
+Map tiles are small (a few MB for a well-travelled world) and are not expired by a lifecycle
+rule; deleting a world leaves its tiles under `maps/<world>/` until you remove them by hand.
+
+Not built yet (stage 2): waypoints, an "Allow spoilers on the map" setting kept with each world,
+and a seed-based viewer.
+
+## Endpoints
+
+All routes are in `functions/main.py` (`_page`, `ROUTES`, `ACTIONS`). Nothing lives under `/__/`,
+which Firebase Hosting keeps for itself.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /` | anyone | The page itself, never cached. It does nothing without the key in the fragment |
+| `GET /privacy` | anyone, no key | The privacy note, built from [PRIVACY.md](../PRIVACY.md) |
+| `GET /<static file>` | anyone | Scripts, styles, textures, font, icons from a fixed list read at deploy time, asked for by content hash (`?v=…`) |
+| `POST /signin` | Google's form POST | Finishes a Google sign-in (see the [Security model](#security-model)) |
+| `GET /api/status` | key | Status, address, and what the caller's role may see |
+| `POST /api/start`, `POST /api/stop` | key; stop needs owner or moderator | Start or stop the VM |
+| `POST /api/skin` | key | One player's skin face (an image) |
+| `POST /api/signin/start`, `POST /api/signout` | key | Begin a Google sign-in; sign out |
+| `GET /api/logs` | key + a role that may read logs | The log viewer |
+| `GET /api/backups`, `POST /api/backups/now`, `/restore`, `/export`, `/download` | key + role | Backups (through the backup function) |
+| `POST /api/world/switch`, `/create`, `/delete`, `/rename` | key + role | Worlds (written to `mc-config`) |
+| `POST /api/players` | key + role | Allowlist and operators |
+| `POST /api/roles` | key + owner | Add or remove moderators (`mc-roles`) |
+
+Every request but the public ones needs the key in a header, and the page's own `Origin`. A missing
+or wrong key, or an unknown route, gets the same 404. What each role may do is the `PERMS` table;
+see [Moderators](./OPERATIONS.md#moderators).
+
+## Storage
+
+- **World disk** `minecraft-world` (pd-balanced, `prevent_destroy`), mounted at `/mnt/world`:
+  - `/mnt/world/data`: the server's `/data` (every world, the allowlist files, mods, `logs/latest.log`).
+  - `/mnt/world/compose.yml`: regenerated from Terraform variables on every boot.
+  - `/mnt/world/mc-stats.json`: the usage ledger (root only, outside the container's `/data`; at
+    most 200 players, 45 days of daily totals). Deleting it resets the stats.
+  - `/mnt/world/mc-boots.json`: start-up milestone timings, last 5 starts per world.
+  - `/mnt/world/.mc-backup-marker`: the backup change marker.
+- **Boot disk** (pd-standard): the OS and Docker images only.
+- **Snapshots** `mc-world-*`, labelled `mc-backup=world`: the backups (see [Backups](#backups)).
+  The label `mc-seen-chg` on the disk keeps the last marker seen before a shutdown.
+- **Exports bucket** (private): `exports/` holds world .zip downloads (deleted by a lifecycle rule
+  after a day); `logs/` holds the last 3 sessions' cleaned logs (deleted after 14 days).
+- **Secret Manager:** the start link's key (generated by Terraform, or `start_token`), and
+  `mc-duckdns-token` (optional, its value added by hand, never in Terraform).
+- **VM metadata:** `mc-config` (world and player settings from the page; Terraform ignores it),
+  `mc-defaults` (the first allowlist and ops from tfvars), `mc-roles` (moderators added on the
+  page), `mc-export` (a pending .zip upload URL), `startup-script`.
+- **VM labels:** `mc-budget-lock`, `mc-restore`.
+- **Guest attributes** (gone when the VM stops): `mc/state`, `mc/stats`, `mc/boot`, `mc/backup`,
+  `mclog/tail`.
+- **Terraform state:** a private, versioned GCS bucket in the project. It contains the generated
+  tokens.
+- **The browser:** `localStorage` keeps the link's key (after the full link worked once), scene
+  settings, the Minecraft name for the character and the last start-up medians; `sessionStorage`
+  holds the key during a Google sign-in and the skins fetched in that tab. The sign-in itself is the
+  `__session` cookie.
+- **The start page** holds no data of its own beyond memory: the in-memory start cap, the last 50
+  warnings and errors, cached Google certificates.
+
+## Security model
+
+- **One secret link, and a Google sign-in for the owner and moderators.** The link's key only opens
+  the page: without it nothing answers (every miss is the same 404). With it, anyone can view
+  status and start the server (and switch worlds only if `friends_can_switch_worlds = true`).
+  Everything else depends on **who is signed in with Google**: an account in `owner_emails` can
+  also stop it, start it despite the budget-lock label, and manage worlds and players; an account
+  in `moderator_emails` can do [part of that](./OPERATIONS.md#moderators). Every such action and every
+  owner-only field (worlds, seeds, disk, players, budget) is checked **on the server**: one
+  function (`caller_role` in [`functions/main.py`](../functions/main.py)) decides who the caller is, and one table
+  (`PERMS`) says what each role may do; a friend's status response never contains them.
+  That only applies while the page is reachable: over budget, the page is closed to everyone
+  (see [Budget lock](./OPERATIONS.md#budget-lock)).
+  - **There is no owner link or owner key.** (There was one until this version; it is gone, and an
+    old owner link gets the same 404 as any wrong key.) The trade-off is deliberate: before, the
+    owner needed a secret link *and* the Google account; now the Google account is enough for
+    anyone who has the link, and every friend has it. What you gain is that there is no owner
+    secret to leak, forward or lose, and that taking a role away is one line in tfvars. What it
+    costs is that **the owner role is exactly as safe as the Google accounts in `owner_emails`**,
+    so protect them with 2-Step Verification (a passkey or security key is best). There is
+    deliberately no break-glass key: it would be a permanent way to be the owner that skips that
+    protection. If you lose the account, change `owner_emails` and apply.
+  - **The key alone is a friend**: so is an expired sign-in, any other Google account, or a page
+    where sign-in isn't configured (`owner_emails` or `google_oauth_client_id` empty). It fails
+    closed: there is no way to be the owner without a valid sign-in.
+  - The server verifies the Google **ID token** on every request: Google's RS256 signature
+    (certificates fetched from Google and cached for an hour), audience = your client ID, issuer =
+    Google, not expired, `email_verified`, and the e-mail in `owner_emails` (or
+    `moderator_emails`). An ID token is never looked at without the valid key.
+    Owner addresses are never sent to the browser or logged; the moderator list is sent only to
+    the signed-in owner (Server settings › Roles). A friend's page only learns that sign-in exists.
+  - **Moderators** are a Google sign-in by an account in `moderator_emails`
+    ([what they can do](./OPERATIONS.md#moderators)). An address in both lists is an owner.
+    Operator changes are owner-only (an operator has full in-game control), and a moderator can't
+    remove an operator or the owner's own player (`owner_minecraft_name`). A
+    permission that isn't in the table is refused for everyone, and the page only *hides* what a
+    role can't do; the server refuses it regardless. A test checks every route against every role.
+  - The token is an identity proof only (no access to your Google account; the only scopes asked
+    for are `openid email`) and is valid for about an hour.
+  - **Signing in is a plain redirect** (OpenID Connect, `response_mode=form_post`): the page asks
+    the server for Google's sign-in address, the browser goes there, and Google sends it back
+    with a form POST to `/signin`. No script, frame or style of Google's is ever on the page, so
+    the CSP is same-origin only, with or without sign-in, and nothing depends on pop-ups or
+    third-party cookies.
+    - The address sent to Google holds the public client ID, the return address and two hashes.
+      Never the key (it stays in the tab's `sessionStorage` while the browser is away), never an
+      e-mail address. The token comes back in a POST body, never in a URL.
+    - **One cookie, named `__session`**, does both jobs below. Firebase Hosting passes no other
+      cookie on to the page, so there is one, on every address (`Secure`, `HttpOnly`, `Path=/`,
+      no `Domain`).
+    - Each attempt puts a random value in it (`SameSite=None` because Google's POST is cross-site,
+      10 minutes, removed on return). `/signin` accepts an answer only if its `state` matches that
+      value **and the address the attempt began on**, and the token's `nonce` matches them too:
+      only the browser that started a sign-in can finish it, only on that address, and only with a
+      token issued for that attempt. Anything else (a made-up request, a sign-in that took longer
+      than ten minutes) just lands on the page, not signed in, and is not written to the owner's
+      log viewer. A request to `/signin` that brings no attempt changes no cookie, so another
+      site can't use it to sign you out.
+    - The accepted token then replaces the attempt in the same cookie (`SameSite=Lax`, one hour).
+      The server holds no session: it checks the token's signature, audience, issuer, expiry and
+      verified e-mail again on every request. A sign-in can't be started while an owner or
+      moderator is signed in (sign out first), so one that is begun and abandoned never costs
+      anybody their session.
+    - **What the one cookie costs.** The two cookies it replaces had the `__Host-` name prefix,
+      with which a browser itself refuses a cookie that isn't `Secure`, host-only and `Path=/`. A
+      cookie called `__session` can't have it. The same three attributes are still set, and what
+      the prefix guarded against is covered otherwise: the addresses Terraform prints
+      (`…a.run.app` and `…web.app`) sit directly under entries of the public suffix list, so no
+      other site under them can set a cookie for this one, and all of
+      `.app` is HTTPS-only in browsers (HSTS preload), so nothing can plant one over plain HTTP.
+      If a cookie were planted all the same, the worst outcome is being signed in as somebody
+      else's Google account, which is a friend unless it is in your lists.
+    - **The page answers only on its own addresses**: its `run.app` address and, if set, the
+      `web.app` one from Terraform. The return address given to Google and the `Origin` check are
+      built from the address the request came in on, and only if it is one of those. Behind
+      Hosting that address arrives in a header (`X-Forwarded-Host`) that anyone could also send
+      to `run.app` directly, which is why it is only believed when it names one of the page's
+      own addresses; Google additionally refuses any return address not registered in the client.
+    - **The cookie alone does nothing.** Every request still needs the key in a header, which
+      another site can't send, and a request whose `Origin` is another site is refused as well.
+      **Sign out** removes the cookie.
+  - If you lose access to the Google account, change `owner_emails` and apply; gcloud
+    (`start_cmd`/`stop_cmd` outputs) never depends on the page.
+  - The key is 32 random characters, generated by Terraform (or supplied by you in tfvars), stored in
+    **Secret Manager**, and read by the function at runtime.
+  - Terraform shows the link only as a sensitive output.
+  - The token sits in the URL **fragment** (`#k=…`), which browsers never send to the server, so it
+    doesn't end up in request logs. The page passes it in a header instead.
+  - **The page remembers the link on each device.** After the full link has worked once, the token
+    is kept in that browser's `localStorage`, so opening the bare address later works too; the page
+    puts the token back into the fragment (never a query string), so the address bar still holds a
+    link you can copy. Anyone using that browser profile can open the page, as they could from its
+    history, so on a shared computer use **Scene › Forget this link on this device**. If the server
+    no longer knows a kept token (you rotated it), the page drops it and says the link isn't valid.
+  - A missing or wrong token gets the same 404 as an unknown path. The page sets `no-referrer`,
+    `no-store` and a strict CSP: scripts, styles, fonts, images and requests only from the page
+    itself (plus `data:` images drawn on its own canvas, and the Google sign-in sources above), no
+    inline script or style, no framing. All text from the server is set with `textContent`. Static files (page, scripts,
+    textures, font) come from a fixed list read at deploy time; nothing else is served. The page itself is never
+    cached; it asks for every other file by a hash of its content (`?v=…`), so browsers keep them for a year and
+    a changed file gets a new address. A request with an outdated hash is never cached.
+  - **Nothing personal can sit in a shared cache.** Behind Firebase Hosting there is a CDN. The only
+    answers marked `public` are static files asked for by their current hash (the same bytes for
+    everyone, never with a cookie). The page, every API answer, every 404 and the sign-in
+    redirects are `private, no-store`; a static file asked for without a hash is `private`.
+    A test goes through one of every kind of answer and checks this.
+  - Request bodies are capped at 4 KB, and every field is checked against a strict pattern (world
+    names `a-z0-9-`, usernames `A-Za-z0-9_` 3–16, seeds digits or `A-Za-z0-9_-`).
+- **Rate limiting.** The start link allows one start per 5 minutes, based on the VM's own
+  `lastStartTimestamp`, so that limit holds even across cold starts. There's also a cap of 4 starts an
+  hour, but it lives in memory (one function instance), so it resets whenever the function scales
+  to zero. Treat it as a soft limit. Starting a running server is a no-op. Worst case, someone
+  with the link keeps the server running until the budget stops it.
+- **Backups.**
+  - The backup function has no public invoker: only Cloud Scheduler's and the page's service
+    accounts can call it, and it accepts six fixed actions with strictly matched arguments.
+  - Saved session logs are cleaned (same rules as the live viewer, IPs redacted) before they are
+    stored, and cleaned again by the page when read back; the page reads them only through the
+    backup function and only for a role that may read logs. The objects are fixed names under
+    `logs/`, private, and deleted after 14 days.
+  - Backup actions on the page (list, back up now, restore, download) are owner-only: the owner
+    key **and** the Google sign-in, through the same check as every other owner action
+    (`caller_role`, then `is_owner` / `owner_only`, in [`functions/main.py`](../functions/main.py)).
+  - What the function returns is re-validated by the page, and errors reach the browser only as
+    fixed text. The agent reports .zip progress as fixed codes.
+  - `!backup` must be the whole chat message, on a line the server itself wrote for that sender
+    (the vanilla, Forge, Fabric, NeoForge and Paper log formats), and the sender must be an
+    operator in the page's list. Replies are two fixed sentences. A plugin that rewrites chat
+    lines (nicknames, prefixes) makes it not match. The log is opened without following
+    symlinks and only if it is a regular file, since the server owns that folder.
+  - The agent uploads only to an `https://storage.googleapis.com/<bucket>/exports/….zip` signed URL
+    that carries the request's ID; anything else in `mc-export` is ignored. The upload link never
+    reaches a browser, and the size is capped by a signed header. It can write that one object
+    once and nothing else; see [Restore and download](./OPERATIONS.md#restore-and-download) for who can read it during its 30 minutes.
+  - The agent's new commands are fixed too: `save-off`, `save-all flush`, `save-on`.
+- **Least privilege.**
+  - The start page's service account has a custom role bound **on that one instance**: get, start, stop,
+    setScheduling (Spot fallback), setLabels (budget lock), **setMetadata** (world and player
+    settings) and getGuestAttributes (the VM's progress report).
+  - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
+    whoever controls the start page's service account can effectively run code as root on the VM.
+    The page only ever rewrites its own `mc-config` key (with the metadata fingerprint, so it never
+    overwrites a concurrent change), the VM has no service account to escalate further, and the
+    budget is the backstop. Treat the page's identity, its source and Terraform state as VM-admin.
+  - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
+    succeeded. Operations can't have their own IAM policy.
+  - The budget function's account gets get, stop and setLabels on the instance, plus read/change of
+    the IAM policy on the start page's service only, so it can close and reopen the page.
+  - The VM itself has no service account.
+- **Minecraft.**
+  - Whitelist is enforced, and `online-mode=true` lets in only authenticated accounts. Both are merged
+    after `extra_env`, so it can't turn them off.
+  - `hide-online-players=true` and query are off. The IP changes every start, and `mc_port` lets you move
+    off 25565, which most scanners probe.
+  - The status ping itself stays on, because autostop counts players through it. With
+    `enable-status=false` the server would never auto-stop.
+  - RCON runs only inside the container. Its port is never published by Docker or opened in the firewall.
+  - **World and player settings** go from the page to the VM as JSON in the `mc-config` metadata
+    key. On the VM, `mc-agent` ([scripts/mc-agent.py](../scripts/mc-agent.py)) validates everything again with the same rules
+    (a test checks they match) and only ever runs fixed commands without a shell: `docker compose
+    stop/up` and `rcon-cli` with `say`, `whitelist add/remove`, `op` or `deop`. It deletes only a
+    real world folder (with `level.dat`, not a symlink, not a server folder like `config` or `mods`)
+    that isn't the current world. It reports progress through the guest attribute `mc/state`; the
+    page reads it at most every 10 s (Compute allows about 10 reads a minute).
+  - **Usage stats** come from the server log (`/mnt/world/data/logs/latest.log`), which the container
+    writes, so the agent treats it as untrusted. Only whole lines that are exactly a server-thread
+    "`<name> joined the game`" or "`<name> left the game`" count (chat can't produce such a line), and
+    only the name (same rule as the allowlist) and the word joined/left are taken from them. Times
+    are the agent's own clock (play time is added every 20 s while someone is online, so a session's
+    length is good to about 10 s at each end). The log folder and file are never followed through
+    a symlink. A session ends on a "left" line or when the server container restarts; the server's
+    midnight log rollover doesn't end it (the agent finishes reading the rolled-over file first). The agent keeps a small ledger in `/mnt/world/mc-stats.json` (root
+    only, outside the container's `/data`; at most 200 players, 45 days of daily totals) and
+    reports a summary of at most 12 kB in the guest attribute `mc/stats`. The page reads `mc/state`
+    and `mc/stats` in the same single call, validates every name and number again, and shows them
+    with `textContent`. Deleting `mc-stats.json` resets the stats.
+  - **Log viewer.** The VM has no service account, so it can't write to a bucket, and giving it one
+    just for this would weaken that. Instead the agent publishes the log tail in one guest attribute
+    (`mclog/tail`; a value may hold up to 256 KiB, the agent keeps it under 200 kB), and the page
+    reads it with the permission it already has (`compute.instances.getGuestAttributes` on this one
+    VM). No new IAM. While the owner has the viewer open, the page's one guest read per 10 s fetches
+    all namespaces (`queryPath=`, checked against the live API) instead of just `mc/`, so the read rate doesn't go up. Lines are cleaned on the VM
+    and again on the page: escape sequences and control characters (including text-direction
+    marks) removed, IP addresses replaced with `[ip]`, 300 characters a line, 700 lines and 200 kB
+    at most; rows with an unknown source or level are dropped. The page shows them with
+    `textContent` only. `/api/logs` is GET-only and owner-only. The log does include players' chat.
+    The "page" lines are the function's own last 50 warnings and errors, kept in memory; reading
+    them back from Cloud Logging would need a project-level logging role, so that was left out.
+  - While it switches worlds, the agent holds off the auto-off watcher with `/run/mc-agent.busy`,
+    honoured for at most 15 minutes.
+  - The VM sits in a dedicated VPC. Its only ingress rules are the game port and SSH from IAP's
+    range (`35.235.240.0/20`), so SSH works only through IAP (with OS Login), and the VM doesn't
+    answer ping.
+  - The start page runs at most one instance but serves 8 requests at a time, so a flood of bad
+    requests or a slow start can't block status checks for everyone.
+- **Supply chain.**
+  - The game server image is pinned to an exact release and digest (`mc_image`); `mc-monitor`
+    ships inside it.
+  - The functions' Python dependencies are exact versions with hashes (`functions/requirements.txt`,
+    generated from `requirements.in`), so pip installs in hash-checking mode.
+  - Builds run as a dedicated `mc-functions-build` account. It can write logs, push to the stack's own
+    repository, and read only the function-source buckets.
+  - The Python runtime base image is Google-managed and auto-patched. It is deliberately not frozen,
+    so it keeps getting security fixes.
+  - CI actions are pinned by commit, and the gitleaks download is checksum-verified.
+- **DuckDNS token (optional).** The owner adds it to Secret Manager by hand. Terraform only creates
+  the empty secret and grants the page's service account access to that one secret, so the token is
+  never in tfvars, state or the repo. The page reads it at runtime and checks that it looks like a
+  DuckDNS token before using it. DuckDNS only accepts it in the URL of its update request, so the
+  page never logs that URL or DuckDNS's reply, and masks the token in any error it prints. The token
+  is never sent to the browser.
+- **State contains the generated tokens** (and all resource details). It lives in a private,
+  versioned GCS bucket in your project and is never committed. Anyone who can read the bucket can
+  read the links.
+- **CI** ([`.github/workflows/terraform.yml`](../.github/workflows/terraform.yml)) has no cloud credentials. It runs `fmt`, `validate`,
+  syntax checks, the unit tests (`python3 -m unittest discover -s tests`, with every Google API
+  stubbed), the sign-in test again with the real pinned `google-auth` (tokens signed with a key
+  made during the test) and a **gitleaks** scan of the full history.
+
+### Applying from CI (optional, not set up)
+
+If you ever want GitHub Actions to apply, use **Workload Identity Federation**, never a JSON key:
+
+1. Create a workload identity pool and an OIDC provider for `token.actions.githubusercontent.com`.
+   Restrict the provider to this repository and the `main` branch with an attribute condition.
+2. Let that principal impersonate a dedicated deployer service account.
+3. In the workflow, use `google-github-actions/auth` with `workload_identity_provider` and
+   `service_account`, and `permissions: id-token: write`.
+
+Keep tfvars values in GitHub environment secrets, and protect the environment with required reviewers.

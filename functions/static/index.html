@@ -62,9 +62,9 @@
   <div class="corner-btns">
     <!-- Google sign-in, for the owner and moderators (everyone uses the same link): see app.js "sign-in".
          Signed in as one of them, the same spot opens their tools. -->
-    <button class="btn iconbtn gsign hide" id="gSignBtn" type="button" aria-label="Sign in with Google" title="Owner or moderator? Sign in with Google"><span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span><span class="ilabel">Sign in</span></button>
+    <button class="btn iconbtn gsign hide" id="gSignBtn" type="button" aria-label="Sign in with Google" data-tip="Owner or moderator? Sign in with Google"><span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span><span class="ilabel">Sign in</span></button>
     <button class="btn iconbtn hide" id="ownerBtn" type="button" aria-label="Server settings"><span class="ilabel long" id="ownerBtnText">SERVER SETTINGS</span><span class="ilabel short">SETTINGS</span></button>
-    <button class="btn iconbtn" id="sceneBtn" type="button" aria-label="Scene settings" title="Scene settings"><svg class="sun" viewBox="0 0 10 10" width="22" height="22" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ffd84a" d="M3 0h1v1H3zM6 0h1v1H6zM1 1h1v1H1zM8 1h1v1H8zM0 3h1v1H0zM9 3h1v1H9zM0 6h1v1H0zM9 6h1v1H9zM1 8h1v1H1zM8 8h1v1H8zM3 9h1v1H3zM6 9h1v1H6z"/><path fill="#e8a317" d="M3 2h4v1H3zM2 3h1v4H2zM7 3h1v4H7zM3 7h4v1H3z"/><path fill="#fff27a" d="M3 3h4v4H3z"/></svg></button>
+    <button class="btn iconbtn" id="sceneBtn" type="button" aria-label="Scene settings" data-tip="Scene settings"><svg class="sun" viewBox="0 0 10 10" width="22" height="22" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ffd84a" d="M3 0h1v1H3zM6 0h1v1H6zM1 1h1v1H1zM8 1h1v1H8zM0 3h1v1H0zM9 3h1v1H9zM0 6h1v1H0zM9 6h1v1H9zM1 8h1v1H1zM8 8h1v1H8zM3 9h1v1H3zM6 9h1v1H6z"/><path fill="#e8a317" d="M3 2h4v1H3zM2 3h1v4H2zM7 3h1v4H7zM3 7h4v1H3z"/><path fill="#fff27a" d="M3 3h4v4H3z"/></svg></button>
   </div>
   <section class="signin hide" id="signinBox" aria-label="Sign in">
     <p class="signin-note" id="signinNote" role="status"></p>
@@ -89,7 +89,8 @@
       <p id="loadNow"></p>
     </div>
     <p class="load-err hide" id="loadErr" role="alert"></p>
-    <div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button" title="Back to the title screen. The server keeps starting." aria-label="Back to the title screen. The server keeps starting.">BACK</button></div>
+    <div class="menu-stack load-actions"><button class="btn wide" id="loadBack" type="button" data-tip="Back to the title screen. The server keeps starting." data-tip-side="below" aria-label="Back to the title screen. The server keeps starting.">BACK</button>
+      <p class="touch-note" id="loadBackNote" aria-hidden="true">The server keeps starting.</p></div>
   </div>
 </section>
 
@@ -154,6 +155,7 @@
     <p class="tipbox name-only"><b>This page says READY and the name still won't connect?</b> Use <b>Direct Connection</b> with the numbers shown under the name on the title screen; the name can take a minute to catch up.</p>
     <p>Only Java Edition can join; console and phone editions (Bedrock) can't. If Minecraft says "You are not white-listed on this server", ask the owner or a moderator to add your Minecraft username.</p>
     <p>There's nothing to switch off: the server stops by itself a while after the last player leaves (the title screen says how long).</p>
+    <p>Owner or moderator? Press the <b>G</b> at the top right of the title screen and sign in with Google.</p>
     <h3>IN-GAME BASICS</h3>
     <ul>
       <li>Press <kbd>T</kbd> to chat, or <kbd>/</kbd> to start a command.</li>
@@ -287,6 +289,7 @@
     <div class="pane" id="pane-players">
       <p class="muted lead">Only these players can join (Minecraft calls this the whitelist). <b>OP</b> makes someone an operator: they can use every command.</p>
       <ul class="players" id="playerList"></ul>
+      <p class="small hide" id="pOwnerNote">Only the owner can make or remove operators, or remove an operator or the owner's own player.</p>
       <form class="addrow" id="addForm" novalidate>
         <input class="inp" id="pName" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Minecraft username" aria-label="Minecraft username">
         <button class="btn go" type="submit">ADD</button>
@@ -378,6 +381,7 @@
       <p class="muted lead">You. Owners are set with <code>owner_emails</code> in <code>terraform.tfvars</code>.</p>
       <h3>MODERATORS</h3>
       <ul class="players mods" id="modList"></ul>
+      <p class="small hide" id="tfvarsNote"><b>TFVARS</b>: set in <code>terraform.tfvars</code>; remove it there.</p>
       <p class="small" id="modNote"></p>
       <form class="addrow gap-above" id="modForm" novalidate data-can="roles.manage">
         <input class="inp" id="modEmail" type="email" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="their-address@gmail.com" aria-label="Google address of the new moderator" aria-describedby="modErr">

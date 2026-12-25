@@ -1,0 +1,241 @@
+# Operations (runbook)
+
+Running the server day to day. Setup is in [the README](../README.md) and [CONFIGURATION.md](./CONFIGURATION.md); how the pieces work is in [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+## Day-to-day
+
+| Task | How |
+|---|---|
+| **Start** | the start link |
+| **Stop now** | signed in as owner or moderator › Stop. Otherwise just leave it: it powers off by itself |
+| Current address | the start page, or `$(./scripts/tf.sh output -raw address_cmd)` |
+| **Add a friend** | Server settings › Players › add their username, then send them the start link. Applies immediately if the server is running, and at every start |
+| **Make someone an operator** | Server settings › Players › **OP** |
+| **New world / switch / delete** | Server settings › Worlds or New world. Deleting needs the name typed again; the disk is backed up first, so a restore can bring a world back |
+| **Back up now / restore / download the world** | Server settings › Backups. In game, an operator can type `!backup` in chat |
+| **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
+| Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
+| Server console (`/say`, `/time`, …) | on the VM: `sudo docker exec -it mc rcon-cli`. Use the start page for the allowlist and ops: it is what the server reloads at each start |
+| Settings agent log | on the VM: `journalctl -u mc-agent` (world switches, player changes, deletions) |
+| Change version, memory or settings | edit `terraform.tfvars`, run `./scripts/tf.sh apply`, then start the VM again (the startup script reruns on boot) |
+| Upgrade the server image | pick a newer dated tag (e.g. `2027.1.0-java17`) and its digest from Docker Hub, set `mc_image = "itzg/minecraft-server:TAG@sha256:DIGEST"`, then apply and start. Snapshot first |
+| Snapshot from the CLI | `gcloud compute disks snapshot minecraft-world --zone us-west1-a --configuration personal` (not listed on the page and never pruned: only `mc-world-*` snapshots labelled `mc-backup=world` are) |
+| Rotate the start link | `./scripts/tf.sh apply -replace=random_password.start_token`, then share the new link. The page rolls out a new revision with the new secret version, and the old link stops working |
+| Always use standard VMs | `spot = false` in tfvars, then apply. The page applies it on the next start |
+| Remove the VM, keep the world | `./scripts/tf.sh destroy -target=google_compute_instance.minecraft_server_instance` |
+| Delete everything | snapshot first, remove `prevent_destroy` from `google_compute_disk.world`, then `./scripts/tf.sh destroy`. Custom IAM role IDs stay reserved for about 7–37 days after deletion |
+
+## Budget lock
+
+**Budget lock:** when spend reaches `budget_amount`, the budget function:
+1. stops the VM;
+2. **closes the start page to everyone, owner included** (it removes the `allUsers` invoker, so
+   the link gets Google's 403 and anonymous traffic stops costing anything);
+3. labels the VM `mc-budget-lock=true`.
+
+Each step is attempted even if an earlier one fails, and failures are logged. Budget notifications
+arrive several times a day, so a failed step is retried by the next one.
+
+**Getting back in:**
+- **Wait for the new month.** The first notification under budget reopens the page and lifts the
+  lock by itself.
+- **Raise the budget:** set a higher `budget_amount` and run `./scripts/tf.sh apply`. The apply
+  restores the page's public access and the budget goes up, so the next notification (now under
+  budget) clears the label too. In the meantime, the label makes the start link refuse to start the
+  VM, but the signed-in owner can start it (and that clears the label).
+- An apply **without** raising the budget also reopens the page, but the next notification (within
+  hours) closes it again.
+- From the CLI, `$(./scripts/tf.sh output -raw start_cmd)` always works for you.
+
+## Moderators
+
+A moderator is a helper who signs in with their own Google account, on the same link as everyone.
+
+| | Friend | Moderator | Owner |
+|---|---|---|---|
+| See status and address, start the server | yes (rate limited) | yes | yes |
+| Stop the server | | yes | yes |
+| Players: add someone to the allowlist, remove an ordinary player | | yes | yes |
+| Operators: make or unmake one; remove an operator or the owner's own player | | | yes |
+| Switch worlds (with the 30-second chat countdown) | only if `friends_can_switch_worlds` | yes | yes |
+| Logs and Activity | | yes | yes |
+| Backups: see the list, **Back up now** | | yes | yes |
+| Create a world (folder, display name, seed, mode, type), rename a world | | yes (create: while the server is running) | yes |
+| Backups: download the current world (.zip), 3 an hour per account | | yes | yes |
+| Delete a world, adopt a folder found on disk; world sizes, seeds and disk use | | | yes |
+| Backups: restore one | | | yes |
+| Budget: see spend, start past the budget lock | | | yes |
+| See who the moderators are, add or remove one | | | yes |
+
+A moderator creates worlds only while the server is running: a folder copied onto the disk by hand
+shows only in the server's report from its current boot, and making a world with that folder's name
+would take it over, which is the owner's call (the owner can create, or switch to a found folder,
+at any time).
+
+Owners are set only in `terraform.tfvars`. Moderators are added and removed by the owner in
+Server settings › **Roles** (no apply needed), or listed in `terraform.tfvars` as a starting point.
+
+**Operators are yours to hand out.** In Minecraft an operator has full control in the game: they
+can make other operators, turn the allowlist off, stop the server and wreck a world. So only the
+owner can make or unmake operators on the page, and a moderator can't remove an operator, or your
+own player, from the allowlist. Set `owner_minecraft_name = "YourName"` in tfvars so your own
+entry is protected even when you are not an operator. A moderator who *is* an operator in the game
+(because you made them one) has those in-game powers whatever the page allows.
+
+**Add a moderator** (you need [Owner sign-in](./CONFIGURATION.md#4-owner-sign-in-google) working first):
+
+1. Ask for the e-mail address of their Google account.
+2. While the sign-in app is still in **Testing** (it is, unless you published it): in the console
+   go to **Google Auth Platform › Audience › Test users › Add users**, add that address and save.
+   Without this, Google refuses their sign-in with "access blocked".
+3. Signed in as the owner, open **Server settings › Roles**, type the address under the list and
+   press **ADD**. It works at once: no `terraform.tfvars` change and no apply.
+4. They open the start link, press **Sign in** (the G in the top-right corner) and pick that account.
+   **Server settings** appears in the same corner.
+
+Addresses are compared the way Gmail delivers mail: capitals never matter, and for a Gmail address
+the dots and any `+tag` don't either (`Some.Body+mc@gmail.com` is `somebody@gmail.com`). There can
+be 20 moderators at most. Owner addresses can't be added or removed there. Every add and remove is
+listed for the owner under **Activity › Moderator changes**.
+
+You can also list moderators in `terraform.tfvars` (never committed), as a starting point merged
+with the ones added on the page:
+
+```hcl
+moderator_emails = ["their-address@gmail.com"]
+```
+
+then `./scripts/tf.sh apply`. Those show as **TFVARS** in Roles and can only be removed there.
+
+**Remove a moderator:**
+
+1. Server settings › **Roles**: press **X** next to them, then **REMOVE**. Their next request is
+   already refused (the role is checked on every request against a list at most a few seconds
+   old), so there is no session to revoke. For one marked **TFVARS**: take the address out of
+   `moderator_emails` and apply instead (it takes effect with the new revision, within a minute).
+2. Open Server settings › **Players** and look through the list: remove anyone they added that you
+   don't want, and if you had made them an operator, press **OP** to take that away (and remove
+   them from the allowlist if they shouldn't play at all). Operator rights are separate from the
+   moderator role and stay until you remove them.
+3. Optional: remove them from the test users in the console.
+
+The moderators added on the page are kept in the VM's own metadata (the `mc-roles` key, next to the
+world settings), which Terraform leaves alone. Like the world settings, a process on the VM could
+read that list (the VM never acts on it).
+
+If an address is in both lists it counts as an owner address. Friends can tell that the server has
+Google sign-in (the start page shows the button), but not who the owner or the moderators are.
+
+### Signing in and out
+
+A sign-in lasts about an hour (that's how long Google's ID token is valid); after that the page
+says so and you sign in again (an open tools screen stays open behind a "sign in again" box, and
+you come back to the same tab). It is kept in a cookie for this site that scripts can't read, so it
+is shared by the tabs of one browser (and belongs to one address: `run.app` and `web.app` each have their own). When you press the button, the page takes the key out of the
+address bar and keeps it for that tab, because the way back from Google lands on the bare page
+address; once you are back, the page puts the key into the address bar again. **Sign out** is at the bottom of Server settings. To give someone else the full owner role, add their
+address to `owner_emails` (and to the test users) and apply; they sign in on the same link. To let
+someone help without that much power, make them a [moderator](#moderators) instead.
+
+## Restore and download
+
+How backups are taken, kept and what each identity is granted: [ARCHITECTURE.md › Backups](./ARCHITECTURE.md#backups).
+
+**Restore** (Server settings › Backups › pick one › Restore…, then type the current world's name).
+It replaces the **whole disk**, so every world goes back to that moment:
+
+1. The request is recorded on the chosen snapshot and the VM is asked to stop (the world is saved).
+2. Once the VM is off, the current disk is snapshotted (`pre-restore`).
+3. Only when that snapshot is READY: the disk is detached, deleted, recreated under the same name
+   from the chosen snapshot, and attached again.
+
+Each step checks what is really there, so a timeout or crash resumes at the next check; a restore
+that hasn't started within 2 hours is dropped with the disk untouched. **Nobody can start the
+server while a restore runs** (not friends, not the owner; world switches and creates are refused
+too): the page labels the VM `mc-restore` before it asks for the restore, every start attempt
+while that label is there checks with the backup function, and the label comes off once the
+restore is over. If the backup function can't be reached, starts stay refused. A detached world
+disk refuses starts as well. It takes a few minutes; then press Start. To undo a
+restore, restore the `pre-restore` backup. Pending world deletions are cancelled by a restore (or
+they'd delete the restored world again); a world that's back on disk but no longer in the list
+shows up under Worlds and can be switched to. Don't run `terraform apply` while a restore is running.
+
+**Download world (.zip).** Works while the server is running: the page signs a 30-minute upload URL
+for one object in the private exports bucket and puts it in the VM's `mc-export` metadata. The
+agent turns autosave off, flushes, zips the current world (and its `_nether`/`_the_end` folders)
+onto the world disk, turns autosave back on, and uploads to that URL. The page then gives the owner
+a download link that works for 10 minutes. Links are given for 24 hours after the request; the
+bucket's lifecycle rule then deletes the .zip, which Cloud Storage does within about a day more
+(so the file exists for 24 to 48 hours). It needs free disk space about the size of the world, and
+is capped at `export_max_gb` (20). Zipping runs beside the agent's other work, so settings changes
+and world switches don't wait for it.
+
+The upload URL is readable by anything that can read the VM's metadata: the server process and
+its mods (through the metadata server) and anyone with `compute.instances.get` on the VM. It is
+kept narrow for that reason: one object name, create only (a second upload to the same name is
+refused), a signed size limit, 30 minutes, and the page removes it from the metadata when the
+.zip is fetched. The worst it allows is one upload of up to `export_max_gb` in place of the real
+.zip, by something that could already change the world itself.
+
+**After the first apply, check once:** press **Back up now** and see the backup appear; then look
+at the `mc-backup` function's logs after a day for a failed prune. The two name-scoped grants are
+IAM conditions that these tests can't exercise; if Google rejects one, the log says which call got
+a 403.
+
+## Cost
+
+Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](https://cloud.google.com/products/calculator).
+
+| | ~40 h of play / month | Stopped all month |
+|---|---|---|
+| e2-standard-2 **Spot** (~$0.02–0.03/h) | ~$1.00 | $0 |
+| Ephemeral IP while running (Spot: $0.0025/h) | ~$0.10 | $0 |
+| 10 GB pd-standard boot disk | ~$0.40 | ~$0.40 |
+| 20 GB pd-balanced world disk | ~$2.00 | ~$2.00 |
+| Backups (incremental snapshots: 48 h + 14 daily + 8 weekly) | ~$0.15–0.40 | ~$0.10–0.30 |
+| Egress (a few players) | ~$0.10–0.50 | $0 |
+| Start page, budget and backup functions, Cloud Scheduler (2 jobs: the backup check and the once-a-minute log save; 3 per billing account are free, then $0.10 each), Secret Manager, Pub/Sub | $0 (free tier) | $0 |
+| World .zip downloads (stored ≤ 1 day; egress ~$0.12/GB) | ~$0.25 per 2 GB download | $0 |
+| **Total** | **~$3–4** | **~$2.50** |
+
+**Worst case for the public page.** Only people with the link know its URL. Still, someone who has it
+could flood it. The page runs at most 1 instance (1 vCPU, 512 MB), and bad requests get a cheap 404 before
+any Google API call. The costs beyond the free tier (2M requests, 180k vCPU-s and 360k GiB-s a month) are:
+- **Instance time:** about $0.08 an hour, or $2.20 a day, while kept 100% busy.
+- **Requests:** $0.40 per million. At a few hundred 404s a second, that's about $10–17 a day.
+
+So a sustained flood costs roughly **$15–20 a day**. The budget (alerts at 50% and 90%) catches it, and at
+100% the page is closed to the public. Budget notifications can lag by up to about a day, so the worst
+month is about `budget_amount` plus one day of flood. The budget counts the whole project, not just the VM.
+
+The budget is measured after credits (free-trial credits included), so while credits cover the
+spend, the kill switch doesn't fire.
+
+A session that falls back to a standard VM costs about $0.07/h instead of ~$0.025/h. Forgetting
+the server is impossible: it powers off by itself, and the budget kill switch backs that up.
+The function images go to the stack's own Artifact Registry repository. A cleanup policy keeps
+the 2 newest builds, so storage stays within or near its free 0.5 GB.
+
+## Troubleshooting
+
+- **Page says "NO KEY" or "LINK NOT VALID":** the link is missing its `#k=…` part (and this device hasn't opened the full link before), or the token was rotated.
+- **Page returns 403 / "Forbidden" from Google:** the monthly budget was reached and the page closed
+  itself (see [Budget lock](#budget-lock)).
+- **Can't connect:**
+  - Check the page says *on* and that a few minutes have passed since it started.
+  - Use the address the page shows **now**, because the IP changes every start. With a fixed name,
+    try the IP shown under it (after "or"): a DNS cache may still hold the old address.
+  - Make sure your username is on the whitelist.
+- **It shut down while we were playing:**
+  - It may have been Spot preemption. The world is saved; press Start again.
+  - The budget may have been reached. The page says so.
+- **Container keeps restarting:** check `sudo docker logs mc`.
+  - A Forge or Java mismatch means `mc_version`, `forge_version` and `mc_image` (the Java tag) need to agree.
+  - OOM means you should lower `mc_memory` or raise `machine_type`.
+  - After 3 failed restarts, the safety net powers the VM off after 30 minutes. Hold it with `.skip-stop` to debug.
+- **First boot check (once):** on the VM, while the server is up, run
+  `sudo timeout 30 docker exec mc mc-monitor status --host localhost --port 25565 --timeout 10s`.
+  It should print the server status. That is the hung-server rule's ping. If it fails on a healthy
+  server, the VM would power off 60 minutes after each start, so check `journalctl -u mc-autooff`.
+- **Startup or auto-off problems:** check `sudo cat /var/log/mc-startup.log` and `journalctl -u mc-autooff` on the VM.
+- **Disk full:** raise `world_disk_gb`, run `./scripts/tf.sh apply`, then restart the VM. The startup script runs `resize2fs`.
