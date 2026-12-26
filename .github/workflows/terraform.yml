@@ -61,6 +61,28 @@ jobs:
           REQUIRE_NUMPY=1 "$RUNNER_TEMP/mapvenv/bin/python" -m unittest discover -s tests -p 'test_map.py' -v
           REQUIRE_NUMPY=1 "$RUNNER_TEMP/mapvenv/bin/python" -m unittest discover -s tests -p 'test_map_hostile.py' -v
 
+  waypoints:
+    # The world map's waypoints in headless Chrome, under the page's real content policy, against
+    # scripts/preview.py (the cloud faked, standard library only); nothing leaves the runner.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: World map waypoints in headless Chrome
+        run: |
+          node --check tests/browser/waypoints.mjs
+          # The runner's Chrome, always headless (the test driver insists). Its sandbox needs
+          # privileges a CI container does not give, hence the wrapper.
+          printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$(command -v google-chrome)" > "$RUNNER_TEMP/chrome"
+          chmod +x "$RUNNER_TEMP/chrome"
+          python3 scripts/preview.py 8807 &
+          SERVER=$!
+          for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8807/ && break; sleep 0.2; done
+          CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/waypoints.mjs 8807
+          kill "$SERVER"
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:

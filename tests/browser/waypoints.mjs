@@ -102,7 +102,13 @@ async function open(size, who, extra) {
     + "iconHead: head('icon'), makerHead: head('maker'), icons: Array.from(g.querySelectorAll('[data-wicon]')).map(row), makers: Array.from(g.querySelectorAll('[data-maker]')).map(row) }; })()");
   // What the server sends this visitor, asked the way the page asks.
   page.sent = () => page.eval("fetch('/api/map/waypoints', { headers: { 'X-Key': " + J(KEY) + " } }).then((r) => r.text())");
-  page.load = async () => { await page.goto(START, "typeof st !== 'undefined' && !!st"); };
+  // The chat panel opens by itself for the owner and moderators (chat.js, chatOpenAtFirst) and
+  // stands over the bottom right of the map, where some of the places looked at here are: it is
+  // closed with its X, as a person does, and the browser remembers that for page.again.
+  page.load = async () => {
+    await page.goto(START, "typeof st !== 'undefined' && !!st");
+    if (await page.shown("#chatPanel")) { await page.press("#chatClose"); ok(!(await page.shown("#chatPanel")), page.size + ": the chat panel closes, out of the map's way"); }
+  };
   page.enter = async () => {
     await page.press("#mapBtn");
     await page.waitFor("document.getElementById('mapScreen').classList.contains('on') && !!document.querySelector('#mmGroups [data-prom]') && +document.querySelector('#mmGroups [data-layer=waypoints] .mm-rn').textContent > 0");   // the waypoints have arrived
@@ -436,7 +442,8 @@ for (const size of SIZES) {
     await page.poke(356, -270);
     plain(await page.card(), "pixel_pal's pin", at + ", friend, names shown: a waypoint saved without a name carries its maker's");
     let m = await page.menu();
-    ok(/By player/.test(m.makerHead) && m.makers.length === 5 && m.icons.some((r) => r.id === "home" && r.n === 5), at + ", friend, names shown: By player and the homes are there", [m.makerHead, m.icons.find((r) => r.id === "home")]);
+    // The owner's pins go by the owner's Minecraft name (OwnerName), as they do for the owner.
+    ok(/By player/.test(m.makerHead) && J(m.makers.map((r) => r.label)) === J(["BlockFan_42", "OwnerName", "pixel_pal", "a moderator"]) && m.icons.some((r) => r.id === "home" && r.n === 5), at + ", friend, names shown: By player and the homes are there", [m.makerHead, m.makers.map((r) => r.label), m.icons.find((r) => r.id === "home")]);
     const can = JSON.parse(await page.sent()).can;
     ok(J(can) === J({ add: false, remove: false, edit: false }), at + ", friend: the server says a friend may change nothing", can);
     await page.done("friend, names shown");

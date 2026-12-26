@@ -209,7 +209,7 @@ def invented_map():
     files["map.json"] = json.dumps({"v": 1, "at": int(time.time()) - 7200, "left": 0, "dims": index}).encode()
     files["markers.json"] = json.dumps({
         "v": 1, "at": int(time.time()) - 7200, "spawn": {"x": 8, "y": 64, "z": -24},
-        "over": {"portals": [[100, 64, 200], [-300, 70, 40]], "beds": [[104, 64, 201, "Alex"], [-60, 66, 90, "Sam"]],
+        "over": {"portals": [[100, 64, 200], [-300, 70, 40]], "beds": [[104, 64, 201, "Alex"], [-230, 66, -160, "Sam"]],
                  "allbeds": [[150, 66, 120], [154, 66, 120], [158, 66, 124], [-20, 63, 260]]},
         "nether": {"portals": [[12, 41, 25]], "beds": []}, "end": {"portals": [], "beds": []}}).encode()
     return files
