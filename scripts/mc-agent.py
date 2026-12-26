@@ -2996,7 +2996,7 @@ MAP_LIVE_UPLOAD_SECONDS = 60
 MAP_LIVE_REGIONS = 24                      # region files read in one pass (the rest: next pass)
 MAP_LIVE_SETTLE = 0                        # seconds a region file must have been left alone: none. The game writes the
                                            # files people are playing in every few seconds (measured: a change is on disk
-                                           # in 1 to 7 s), so any wait would leave those regions undrawn for good. What
+                                           # in 1 to 8 s), so any wait would leave those regions undrawn for good. What
                                            # a half-written chunk meets instead is mc-map's checks (see render, `live`).
 MAP_LIVE_REGION_BYTES = 64_000_000         # a larger region file waits for the full pass
 MAP_LIVE_CPUS = "0.5"

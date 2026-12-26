@@ -93,6 +93,21 @@ def pack(values, bits):
     return LA(longs)
 
 
+NEW = False        # True while make_world(new=True) writes a save the way Minecraft 26.x does
+WITH_PROPERTIES = ("minecraft:grass_block", "minecraft:water", "minecraft:lava")
+
+
+def palette(names):
+    """A section's palette. Up to 1.21: [{Name, Properties}]. 26.x: plain names if no block in it
+    has properties; otherwise compounds, {id, properties} for those that do and {"": name} for
+    the rest (how the game writes a name into a list that also holds compounds)."""
+    if not NEW:
+        return [{"Name": n, "Properties": {"snowy": "false"}} for n in names]
+    if not any(n in WITH_PROPERTIES for n in names):
+        return list(names)
+    return [{"id": n, "properties": {"level": "0"}} if n in WITH_PROPERTIES else {"": n} for n in names]
+
+
 def section(y, blocks):
     """One section from {(x, y, z): name} (local coordinates); everything else is air."""
     names = ["minecraft:air"] + sorted(set(blocks.values()))
@@ -100,8 +115,7 @@ def section(y, blocks):
     for (x, ly, z), name in blocks.items():
         data[(ly * 16 + z) * 16 + x] = names.index(name)
     bits = max(4, (len(names) - 1).bit_length())
-    return {"Y": B(y), "block_states": {"palette": [{"Name": n, "Properties": {"snowy": "false"}} for n in names],
-                                         "data": pack(data, bits)}}
+    return {"Y": B(y), "block_states": {"palette": palette(names), "data": pack(data, bits)}}
 
 
 def chunk(cx, cz, top, floor=None, status="minecraft:full", inhabited=0, ypos=-4, extra=None):
@@ -123,7 +137,8 @@ def chunk(cx, cz, top, floor=None, status="minecraft:full", inhabited=0, ypos=-4
     for (x, y, z), name in blocks.items():
         by_section.setdefault(y >> 4, {})[(x, y & 15, z)] = name
     return nbt({
-        "DataVersion": I(3465), "xPos": I(cx), "zPos": I(cz), "yPos": I(ypos), "Status": status,
+        "DataVersion": I(5141 if NEW else 3465), "xPos": I(cx), "zPos": I(cz), "yPos": I(ypos),
+        ("status" if NEW else "Status"): status,
         "InhabitedTime": L(inhabited),
         "structures": {"References": {"x": LA([1, 2, 3])}, "starts": {}},
         "block_entities": [{"id": "minecraft:chest", "x": I(1), "Items": [{"Slot": B(0), "id": "minecraft:dirt"}]}],
@@ -155,9 +170,10 @@ def poi(records):
 
 
 def level_dat(x, y, z, seed=1234567890123):
-    doc = nbt({"Data": {"LevelName": "w", "SpawnX": I(x), "SpawnY": I(y), "SpawnZ": I(z),
-                        "WorldGenSettings": {"seed": L(seed), "dimensions": {}},
-                        "Player": {"Pos": [{"v": I(1)}]}}})
+    spawn = ({"spawn": {"dimension": "minecraft:overworld", "pos": IA([x, y, z]), "yaw": I(0)}} if NEW
+             else {"SpawnX": I(x), "SpawnY": I(y), "SpawnZ": I(z)})
+    doc = nbt({"Data": dict(spawn, LevelName="w", WorldGenSettings={"seed": L(seed), "dimensions": {}},
+                            Player={"Pos": [{"v": I(1)}]})})
     out = io.BytesIO()
     with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as f:
         f.write(doc)
@@ -174,32 +190,50 @@ def write(path, data):
         f.write(data)
 
 
-def make_world(data, name="world", paper=False):
+def make_world(data, name="world", paper=False, new=False):
     """A small save: two Overworld regions, a Nether, an End, two portals and a bed.
 
     Overworld region 0,0: chunk 0,0 is grass with a step up at z >= 8 and a pond; chunk 1,0 is
     not finished (never drawn). Region -1,-1: one chunk of sand. Returns the world folder.
+    new: the same world as Minecraft 26.x keeps it: every dimension in dimensions/minecraft/<name>
+    (no <world>/region), "status", the new palette entries and the new spawn in level.dat.
     """
+    global NEW
+    NEW = new
+    try:
+        return _make_world(data, name, paper, new)
+    finally:
+        NEW = False
+
+
+def dim_folder(world, dim, new=True):
+    """Where a dimension ("overworld", "the_nether", "the_end") of a world folder is kept."""
+    old = {"overworld": "", "the_nether": "DIM-1", "the_end": "DIM1"}[dim]
+    return os.path.join(world, "dimensions", "minecraft", dim) if new else os.path.join(world, old) if old else world
+
+
+def _make_world(data, name, paper, new):
     w = os.path.join(data, name)
+    over = dim_folder(w, "overworld", new)
 
     def hills(x, z):
         if 2 <= x < 6 and 2 <= z < 6:
             return 62, "minecraft:water"
         return (64 if z >= 8 else 63), "minecraft:grass_block"
     write(os.path.join(w, "level.dat"), level_dat(8, 64, -24))
-    write(os.path.join(w, "region", "r.0.0.mca"), region({
+    write(os.path.join(over, "region", "r.0.0.mca"), region({
         (0, 0): chunk(0, 0, hills, floor=lambda x, z: 58 if 2 <= x < 6 and 2 <= z < 6 else 63, inhabited=40000),
         (1, 0): chunk(1, 0, grass, status="minecraft:features"),
         (2, 0): chunk(2, 0, lambda x, z: (70, "somemod:odd_block")),
     }))
-    write(os.path.join(w, "region", "r.-1.-1.mca"), region({(31, 31): chunk(-1, -1, lambda x, z: (63, "minecraft:sand"))}))
-    write(os.path.join(w, "region", "r.5.5.mca"), bytes(8192))            # a region with no chunks yet
+    write(os.path.join(over, "region", "r.-1.-1.mca"), region({(31, 31): chunk(-1, -1, lambda x, z: (63, "minecraft:sand"))}))
+    write(os.path.join(over, "region", "r.5.5.mca"), bytes(8192))            # a region with no chunks yet
     frame = [("minecraft:nether_portal", 100 + dx, 64 + dy, 200) for dx in (0, 1) for dy in (0, 1, 2)]
     far = [("minecraft:nether_portal", -300, 70 + dy, 40 + dz) for dz in (0, 1) for dy in (0, 1, 2)]
-    write(os.path.join(w, "poi", "r.0.0.mca"), region({
+    write(os.path.join(over, "poi", "r.0.0.mca"), region({
         (6, 12): poi(frame + [("minecraft:home", 104, 64, 201), ("minecraft:armorer", 105, 64, 201)])}))
-    write(os.path.join(w, "poi", "r.-1.0.mca"), region({(13, 2): poi(far)}))
-    nether = os.path.join(data, name + "_nether", "DIM-1") if paper else os.path.join(w, "DIM-1")
+    write(os.path.join(over, "poi", "r.-1.0.mca"), region({(13, 2): poi(far)}))
+    nether = os.path.join(data, name + "_nether", "DIM-1") if paper else dim_folder(w, "the_nether", new)
     roof = {(x, 127, z): "minecraft:bedrock" for x in range(16) for z in range(16)}
     roof.update({(x, 40, z): "minecraft:netherrack" for x in range(16) for z in range(16)})
     roof.update({(x, 31, z): "minecraft:lava" for x in range(4) for z in range(16)})
@@ -210,7 +244,7 @@ def make_world(data, name="world", paper=False):
         (0, 0): chunk(0, 0, lambda x, z: (127, "minecraft:bedrock"), extra=roof, ypos=0)}))
     write(os.path.join(nether, "poi", "r.0.0.mca"), region({
         (0, 0): poi([("minecraft:nether_portal", 12, 41 + dy, 25) for dy in (0, 1, 2)])}))
-    end = os.path.join(data, name + "_the_end", "DIM1") if paper else os.path.join(w, "DIM1")
+    end = os.path.join(data, name + "_the_end", "DIM1") if paper else dim_folder(w, "the_end", new)
     write(os.path.join(end, "region", "r.0.0.mca"), region({
         (0, 0): chunk(0, 0, lambda x, z: (60, "minecraft:end_stone") if x < 8 else None, ypos=0)}))
     return w

@@ -320,6 +320,16 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   fog ("Unexplored" in the menu), never guessed at. Portals come
   from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
   is worked out from the world's seed, and the seed is never read, stored or sent for the map.
+- **Which saves it reads.** Both ways a world is kept on disk, picked for each dimension by
+  itself: Minecraft 26.x keeps every dimension in `<world>/dimensions/minecraft/<name>/`
+  (`overworld`, `the_nether`, `the_end`; there is no `<world>/region`), earlier versions keep
+  the Overworld in the world folder and the others in `DIM-1` and `DIM1`, inside it or (Paper)
+  in `<world>_nether` and `<world>_the_end`. Where both are there the new place wins. The
+  chunk itself is read in both spellings too (26.x: `status` for `Status`, palette entries
+  that are a plain name, `{"": name}` or `{id, properties}`, and the spawn point in
+  `level.dat` as `spawn.pos`); checked against a world made by vanilla 26.4.1 in the server
+  image, all three dimensions. Chunks compressed with LZ4 (`region-file-compression=lz4`, not
+  the game's default) are not read: the pass counts them and says so in the agent's log.
 - **Beds** are a layer only the owner and moderators get (they point at people's bases). The
   page never sends bed positions to friends.
 - **Player positions** go to the owner and moderators. Friends see them only with
@@ -377,12 +387,13 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   The map is
   then as old as the wait for the next pass and little more, because the game does not keep
   changes back for its 5-minute autosave: it writes changed and newly generated chunks to
-  their region files continuously. Measured on Forge 47.4.32 for Minecraft 1.20.1 in the
-  pinned server image (a local container with no players; a block changed through the console
-  and the chunk read back from the region file, 8 times): on disk after 1 to 7 seconds, and a
-  newly generated chunk after 1 second. Sending a plain `save-all` as well made no difference
-  (1 to 7 seconds, 4 times), so no faster-autosave variable is added: it would cost ticks
-  and gain nothing. With `map_live_minutes = 2` the map shows terrain about 2 to 3 minutes old.
+  their region files continuously. Measured on vanilla 26.4.1 and on Forge 47.4.32 for
+  Minecraft 1.20.1, each in the server image (a local container with no players, not paused; a
+  block changed through the console and the chunk read back from the region file, 8 times):
+  on disk after 0.3 to 7.5 seconds on 26.4.1 (1 to 7 on 1.20.1), and a newly generated chunk
+  after about 1 second on both. So no faster-autosave variable is added: it would cost ticks
+  and gain next to nothing. (A plain `save-all` made no difference on 1.20.1; on 26.4.1 it
+  writes at once, but the agent asks nothing of the server.) With `map_live_minutes = 2` the map shows terrain about 2 to 3 minutes old.
 - **So that it is never felt in the game.** One pass at a time, never beside the full pass, an
   export or a world switch. The renderer's container gets half a processor at the lowest
   weight, the idle scheduling class, 384 MB and no swap, 45 seconds (ended from outside 30
