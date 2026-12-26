@@ -347,8 +347,21 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   `level.dat` as `spawn.pos`); checked against a world made by vanilla 26.4.1 in the server
   image, all three dimensions. Chunks compressed with LZ4 (`region-file-compression=lz4`, not
   the game's default) are not read: the pass counts them and says so in the agent's log.
-- **Beds** are a layer only the owner and moderators get (they point at people's bases). The
-  page never sends bed positions to friends.
+- **Beds** are for the owner and moderators only (they point at people's bases); the page never
+  sends a bed, or a name on one, to friends. Two layers:
+  - *Beds* (on by default for them): each player's own bed, labelled "<name>'s bed". It is the
+    bed a player respawns at, from their player file: `<world>/players/data/<uuid>.dat` in 26.x
+    (`respawn: {pos, dimension}`), `<world>/playerdata/<uuid>.dat` before (`SpawnX/Y/Z`,
+    `SpawnDimension`); both checked against worlds made by vanilla 26.4.1 and the older format.
+    Only a respawn point in the Overworld with a bed there counts (the game records the bed's
+    head; the foot is accepted too): a respawn anchor in the Nether, a broken bed or a
+    `/spawnpoint` on open ground is not a bed. The name comes from the server's
+    `usercache.json`, lent to the map's container read-only, and only if it is a valid
+    Minecraft name; otherwise the label is "A player's bed". Only the respawn point is read
+    from a player file (no inventory, no position).
+  - *All beds* (off by default): every other bed in the world, from the game's record of beds
+    (villages, other structures, spare beds), as small unnamed dots. A `markers.json` written
+    before beds had names lists all beds unnamed: the page shows those under *All beds*.
 - **Player positions** go to the owner and moderators. Friends see them only with
   `show_positions_to_friends = true` (default `false`), and only while
   `show_online_names_to_friends` is on too. Positions are whole block coordinates of players on

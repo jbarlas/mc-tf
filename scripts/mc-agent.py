@@ -3406,6 +3406,9 @@ def draw_map(world, out, stop, seconds=MAP_DRAW_SECONDS, live=False):
             "--tmpfs", "/tmp:size=16m", "-v", f"{out}:/out", "-v", f"{MAP_SCRIPT}:/mc-map.py:ro"]
     for d in dirs:
         args += ["-v", f"{d}:/data/{os.path.basename(d)}:ro"]
+    cache = os.path.join(DATA, "usercache.json")     # who is who, for the names on players' beds
+    if os.path.isfile(cache) and not os.path.islink(cache):
+        args += ["-v", f"{cache}:/data/usercache.json:ro"]
     args += [tag, "python", "-I", "/mc-map.py", "render", "--data", "/data", "--world", world, "--out", "/out",
              "--seconds", str(seconds)]
     if live:

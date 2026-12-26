@@ -18,7 +18,7 @@ What is faked, and how it differs from the real thing:
   - a .zip download ends at a storage.googleapis.com link that doesn't exist;
   - backups: a fixed list; BACK UP NOW and RESTORE answer "ok" and change nothing;
   - the web chat: a pretend database, pretend players and a pretend push channel (scripts/preview_chat.py);
-  - the world map: made up (a few flat-colour tiles, a spawn, portals, beds), or a folder that
+  - the world map: made up (a few flat-colour tiles, a spawn, portals, players' beds and other beds), or a folder that
     scripts/mc-map/mc-map.py rendered (--map DIR); with two players online, their places are
     made up too. "resting" is the server stopped by itself while the VM draws the map;
   - waypoints: made up (a world full of them: every icon, prominent and normal ones, two homes
@@ -209,7 +209,8 @@ def invented_map():
     files["map.json"] = json.dumps({"v": 1, "at": int(time.time()) - 7200, "left": 0, "dims": index}).encode()
     files["markers.json"] = json.dumps({
         "v": 1, "at": int(time.time()) - 7200, "spawn": {"x": 8, "y": 64, "z": -24},
-        "over": {"portals": [[100, 64, 200], [-300, 70, 40]], "beds": [[104, 64, 201], [-60, 66, 90]]},
+        "over": {"portals": [[100, 64, 200], [-300, 70, 40]], "beds": [[104, 64, 201, "Alex"], [-60, 66, 90, "Sam"]],
+                 "allbeds": [[150, 66, 120], [154, 66, 120], [158, 66, 124], [-20, 63, 260]]},
         "nether": {"portals": [[12, 41, 25]], "beds": []}, "end": {"portals": [], "beds": []}}).encode()
     return files
 

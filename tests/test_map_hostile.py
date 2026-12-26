@@ -177,7 +177,7 @@ class Hostile(unittest.TestCase):
         self.m.REGION_SECONDS = -1                # every file is out of time at its first chunk
         lines = []
         got = self.m.read_markers(os.path.join(w, "poi"), time.monotonic() + 60, lines.append)
-        self.assertEqual(got, {"portals": [], "beds": []})
+        self.assertEqual(got, {"portals": [], "homes": []})
         self.assertTrue(lines and all("took too long" in line for line in lines))
         self.assertIsNone(self.m._until[0])
 
