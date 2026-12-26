@@ -3089,11 +3089,14 @@ MAP_LIVE_FILES = 20000                     # the most the live passes of one boo
 MAP_LIVE_BYTES = 1_000_000_000
 MAP_LAG_SECONDS = 600                      # "Can't keep up!" in the server's log this recently: no pass
 MAP_LAG_WORDS = "Can't keep up!"
-MAP_LAG_SETTLE = 180                       # ...unless it was said this soon after "Done": every start says it once
-# The server's own "ready" line (1.20: with a logger tag before the colon; 26: without). Never a
-# player's line: theirs has "<name> " after the colon.
-MAP_DONE_RE = re.compile(r"\[(\d\d):(\d\d):(\d\d)\] \[[^\]]*\](?: \[[^\]]*\])?: Done \(")
-MAP_LAG_AT_RE = re.compile(r"\[(\d\d):(\d\d):(\d\d)\] ")
+MAP_LAG_SETTLE = 60                        # ...unless it was said this soon after "Done": every start says it once
+# The server's own "ready" line, in the three shapes the log has:
+#   vanilla  [16:40:52] [Server thread/INFO]: Done (21.508s)! For help, type "help"
+#   Forge    [16:40:52] [Server thread/INFO] [minecraft/DedicatedServer]: Done (21.508s)! ...
+#   Paper    [16:40:52 INFO]: Done (21.508s)! ...
+# Never a player's line: theirs has "<name> " (or "[Not Secure] <name> ") after the colon.
+MAP_DONE_RE = re.compile(r"\[(\d\d):(\d\d):(\d\d)(?: [A-Z]+\]|\] \[[^\]]*\](?: \[[^\]]*\])?): Done \(")
+MAP_LAG_AT_RE = re.compile(r"\[(\d\d):(\d\d):(\d\d)(?: [A-Z]+)?\] ?")
 _live = {"thread": None, "stop": None, "began": 0.0, "last": 0.0, "seen": False, "v": 0, "files": 0, "bytes": 0, "why": "",
          "near": []}
 

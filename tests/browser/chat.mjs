@@ -301,11 +301,9 @@ async function start(who, server = "on") {
   ok(under.every((e) => apart(e, bar)), "nothing else is behind the bar", under.filter((e) => !apart(e, bar)));
   await page.snap("phone-scene-above-bar");
   // no chat on the page: the scene has the whole height again
-  await flip("who=out"); await page.eval("refresh()"); await sleep(900);
-  if (!(await page.eval("document.body.classList.contains('has-chat')"))) {
-    const free = await page.eval(CANVASES);
-    ok(free.length > 0 && free.every((c) => Math.round(c.b) === 844) && await page.eval("document.documentElement.style.getPropertyValue('--scene-end')") === "", "no bar: the scene reaches the bottom edge", free);
-  }
+  // (the preview always has a chat, so the status is given without one, and read back before the next poll can answer)
+  const free = await page.eval("(() => { st.chat = null; chatRender(); return { bar: document.body.classList.contains('has-chat'), end: document.documentElement.style.getPropertyValue('--scene-end'), cvs: " + CANVASES + " }; })()");
+  ok(free.bar === false && free.end === "" && free.cvs.length > 0 && free.cvs.every((c) => Math.round(c.b) === 844 && Math.abs(c.pw / c.ph - c.w / c.h) < 0.02), "no bar: the scene reaches the bottom edge", free);
   ok(real(page.errors).length === 0 && page.outside.length === 0, "clean (scene above the bar)", [page.errors, page.outside]);
   await page.close();
 }
