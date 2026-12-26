@@ -39,9 +39,8 @@ always has (that part follows `show_online_names_to_friends`), with the line
   server marks its own messages in the log (`System chat: …`), and the agent goes by that mark.
   Older versions write command feedback like any other log line, so it can't be told from the
   rest and isn't shown.
-- **Players are told.** Each player sees one line as they join:
-  `Chat here also shows on the server's web page, to the owner and moderators who sign in there.`
-  It is sent once to each player in a server run, and only while the chat is really being relayed.
+- **Players are not told in the game.** The server sends a joining player no line about the page.
+  The [privacy note](../PRIVACY.md#game-chat-on-the-page) says who sees the chat.
 - **Closed while the server rests.** When the game server is stopped but the VM stays on to draw
   the map, there is no chat: the box is off, the live connection is closed, and messages still
   waiting in the browser are marked NOT SENT.

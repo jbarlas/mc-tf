@@ -63,8 +63,8 @@ Security notes
     address for DNS and nothing else, so the game and its mods can't take the
     token. Only whole log lines of five fixed kinds by allowlisted, online
     players leave the VM; a web message is checked again here and sent as
-    plain text parts. RUN_DIR/chat.json notes the session (ids and names of
-    who was told about the page, no chat) so an agent restart carries it on.
+    plain text parts. RUN_DIR/chat.json notes the session (ids only, no
+    chat) so an agent restart carries it on.
   * Deletion only removes a direct child of /mnt/world/data that is a real
     directory (not a symlink) holding level.dat, plus its _nether/_the_end
     siblings, and never the current world or the one being switched to.
@@ -2015,7 +2015,6 @@ CHAT_OUT_OLD, CHAT_OUT_EARLY = 12, 120
 CHAT_SAY_TIMEOUT = 10
 CHAT_DONE_KEEP = 150       # seconds an out id is remembered after it was said or dropped
 CHAT_DONE_MOST = 500       # ... and how many at most
-CHAT_FRESH = 15            # seconds since the database last answered for the session to count as live
 # Web messages sent into the game per rolling minute. The page function allows 30 a minute for
 # the whole page; its minute and this one don't start together, so this is set higher: nothing
 # the page let through honestly is dropped here, and a flood past the page still stops.
@@ -2025,7 +2024,6 @@ CHAT_HTTP = 5              # seconds, every request
 CHAT_TOKEN_BACKOFF = 30
 CHAT_STOP_SECONDS = 8      # what a SIGTERM gets to clean up
 CHAT_LOOK = 0.5            # seconds between the relay's looks at the server log
-CHAT_NOTICE = "Chat here also shows on the server's web page, to the owner and moderators who sign in there."
 _CHAT_NAME = r"([A-Za-z0-9_]{3,16})"
 # Who or what did it, and with what: a mob's or player's name, and an item as the game writes
 # it. Letters, digits, space, - _ and ' only: no dot or colon, so never an address.
@@ -2154,8 +2152,8 @@ def chat_parse(line):
         m = CHAT_SYS_RE.fullmatch(line)
         raw = (m.group(1) if m.group(1) is not None else m.group(2)) if m else ""
         # Not shown: "[Rcon: ...]" is housekeeping (the agent's own save-all, a backup, a stop),
-        # and "[web] ..." or the join notice would be the echo of what the relay itself sent.
-        if raw.startswith(("[Rcon: ", "[web] ")) or raw == CHAT_NOTICE:
+        # and "[web] ..." would be the echo of what the relay itself sent.
+        if raw.startswith(("[Rcon: ", "[web] ")):
             return None
         # Addresses go, as in the log viewer: only a player's own chat may carry one.
         text = IP6_RE.sub("[ip]", IP4_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", chat_clean(raw))))
@@ -2218,18 +2216,6 @@ def chat_say(who, text):
     if r is TIMED_OUT:
         return "unknown"
     return "yes" if r and r.returncode == 0 else "no"
-
-
-def chat_notice(player):
-    """One line to a player who just joined. True if the server took it. Never raises."""
-    try:
-        if USER_RE.fullmatch(player):
-            r = run(["docker", "exec", "mc", "rcon-cli", "tellraw", player,
-                     json.dumps({"text": CHAT_NOTICE, "color": "yellow"})], 15)
-            return bool(r and r.returncode == 0)
-    except Exception as exc:  # noqa: BLE001 - a notice is never worth more than a log line
-        log(f"chat: notice not sent ({type(exc).__name__})")
-    return False
 
 
 def chat_seed(run):
@@ -2385,9 +2371,6 @@ class ChatRelay:
         self.sid, self.n = None, 0         # this run's session and the last line number written
         self.queue = []                    # lines waiting for the writer, oldest first
         self._ending = None                # (store, sid, n) of a session still to be taken out of the database
-        self._notices = []                 # (name, key) of joiners to tell about the page
-        self._told = set()                 # who has been told, this session (lower case)
-        self._ok_at = float("-inf")        # monotonic time the database last answered for this session
         self._done = {}                    # out ids handled (said or dropped) -> when; kept CHAT_DONE_KEEP s
         self._pending = set()              # ... whose line (and delete) is still in the queue
         self._sends = []                   # times of the last sends, for the cap
@@ -2504,7 +2487,7 @@ class ChatRelay:
         with self.lock:
             who = self.allowed.get(name.lower())
             if kind == "sys":
-                # Nobody's line: no allowlist to ask, nobody counted in, nobody told. Capped.
+                # Nobody's line: no allowlist to ask, nobody counted in. Capped.
                 self._sys = [t for t in self._sys if 0 <= now - t < 60]
                 if len(self._sys) >= CHAT_SYS_MOST:
                     why = f"a server announcement was not shown: over the limit of {CHAT_SYS_MOST} a minute"
@@ -2523,16 +2506,13 @@ class ChatRelay:
                     if kind != "join" and key not in self.online:
                         why = "a line from a player the agent has not seen join: shown"
                     self.online.add(key)
-                    # Whoever has a line shown is told, once a session, while there is a page.
-                    if self.sid and key not in self._told and len(self._notices) < 50:
-                        self._notices.append((name, key))   # the name as the server wrote it: that is who to tell
                 shown = self._push({"k": kind, "who": who, "text": text, "t": int(now * 1000)})
                 if not shown:
                     why = "a line was not shown: no chat session with the database yet"
         if why:
             self._note(why)   # never the name or the text
         if who and kind != "leave":
-            self._wake.set()
+            self._wake.set()   # someone is in: ask the page for messages now, not CHAT_POLL_IDLE from now
         return shown
 
     def _push(self, item, sid=None):
@@ -2562,7 +2542,7 @@ class ChatRelay:
             os.makedirs(RUN_DIR, exist_ok=True)
             write_atomic(os.path.join(RUN_DIR, "chat.json"), json.dumps(
                 {"v": 1, "db": list(self.cfg), "run": self.run, "sid": self.sid, "n": self.n,
-                 "told": sorted(self._told), "done": [[k, int(t)] for k, t in self._done.items()]}), 0o600)
+                 "done": [[k, int(t)] for k, t in self._done.items()]}), 0o600)
         except OSError as exc:
             self._note(f"session not noted ({type(exc).__name__})")
 
@@ -2575,16 +2555,15 @@ class ChatRelay:
             return None
         if not isinstance(v, dict) or type(v.get("v")) is not int or v["v"] != 1 or v.get("db") != list(self.cfg or ()):
             return None
-        run, sid, n, told, done = v.get("run"), v.get("sid"), v.get("n"), v.get("told"), v.get("done")
+        run, sid, n, done = v.get("run"), v.get("sid"), v.get("n"), v.get("done")
         if not (isinstance(done, list) and len(done) <= CHAT_DONE_MOST
                 and all(isinstance(d, list) and len(d) == 2 and isinstance(d[0], str) and CHAT_OUT_ID_RE.fullmatch(d[0])
                         and type(d[1]) is int and 0 <= d[1] < 10 ** 11 for d in done)):
             return None
         if not (isinstance(run, str) and RUN_RE.fullmatch(run) and isinstance(sid, str) and CHAT_SID_RE.fullmatch(sid)
-                and type(n) is int and 0 <= n < 10 ** 9 and isinstance(told, list) and len(told) <= MAX_PLAYERS * 2
-                and all(isinstance(k, str) and USER_RE.fullmatch(k) and k == k.lower() for k in told)):
+                and type(n) is int and 0 <= n < 10 ** 9):
             return None
-        return {"run": run, "sid": sid, "n": n, "told": told, "done": {k: t for k, t in done}}
+        return {"run": run, "sid": sid, "n": n, "done": {k: t for k, t in done}}
 
     def _forget(self):
         try:
@@ -2634,7 +2613,6 @@ class ChatRelay:
                 store.commit(writes)
             except ChatDown:
                 return False
-            self._ok_at = time.monotonic()
             with self.lock:
                 self.n = n
                 self.sent += len(batch)
@@ -2684,7 +2662,6 @@ class ChatRelay:
             self.look(container_run())
         if self.sid is not None:
             self.poll(time.time if now is None else now)
-        self.notices()
         self.tally()
         return CHAT_POLL if self.sid is not None and self.online else CHAT_POLL_IDLE
 
@@ -2716,22 +2693,20 @@ class ChatRelay:
                 top = store.run_query(f"sessions/{old}", "lines", order="n", limit=1, names_only=True, desc=True)
                 last = top[0]["name"].rsplit("/", 1)[-1] if top and isinstance(top[0].get("name"), str) else ""
                 n = max(note["n"], int(last) if re.fullmatch(r"[0-9]{10}", last) else 0)
-                sid, told, done, how = old, set(note["told"]), note["done"], "resumed"
+                sid, done, how = old, note["done"], "resumed"
             else:
                 if isinstance(old, str) and CHAT_SID_RE.fullmatch(old):
                     self.wipe(store, old)
-                sid, n, told, done, how = os.urandom(8).hex(), 0, set(), None, "started"
+                sid, n, done, how = os.urandom(8).hex(), 0, None, "started"
                 store.commit([{"update": {"name": store.doc("meta/current"),
                                           "fields": fs_fields({"sid": sid, "at": int(time.time())})}}])
         except ChatDown:
             return False   # tried again at the next look
-        self._ok_at = time.monotonic()
         with self.lock:
-            self.sid, self.n, self.queue, self._told = sid, n, [], told
+            self.sid, self.n, self.queue = sid, n, []
             if done is not None:   # what the agent before this one said or dropped just now
                 self._done = dict(done, **self._done)
             self._pending.clear()
-            self._notices.clear()
             self._save()
         log(f"chat: session {how}")
         return True
@@ -2745,7 +2720,7 @@ class ChatRelay:
                 if self.sid:
                     self._ending = (self.store, self.sid, self.n)
                     self._forget()
-                self.sid, self.queue, self._told = None, [], set()
+                self.sid, self.queue = None, []
                 self._pending.clear()
             return self._finish()
         finally:
@@ -2785,23 +2760,6 @@ class ChatRelay:
                 if len(docs) < CHAT_KEEP:
                     break
 
-    def notices(self):
-        """Tell whoever has a line shown, once a session each, and only when the page really has the
-        chat: a session, and the database answering within the last CHAT_FRESH seconds.
-        Otherwise the notice is dropped (they are told at their next line)."""
-        while True:
-            with self.lock:
-                if not self._notices:
-                    return
-                name, key = self._notices.pop(0)
-                if self.sid is None or key in self._told or time.monotonic() - self._ok_at > CHAT_FRESH:
-                    continue
-            if chat_notice(name):
-                with self.lock:
-                    if self.sid is not None:
-                        self._told.add(key)
-                        self._save()
-
     def poll(self, clock):
         """Fetch the page's waiting messages, oldest first, and deal with each. `clock` is
         time.time (or, in tests, a fixed time): it is read again for every message."""
@@ -2810,7 +2768,6 @@ class ChatRelay:
             docs = store.run_query(f"sessions/{sid}", "out", order="t", limit=CHAT_OUT_BATCH)
         except ChatDown:
             return
-        self._ok_at = time.monotonic()
         for d in docs:
             self.out_one(store, sid, d, clock)
 

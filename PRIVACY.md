@@ -20,7 +20,7 @@ The seed viewer (`/seed`) works out its maps in your browser. A seed you type th
 
 ## Game chat on the page
 
-If the owner has turned the web chat on, what players say in the game chat, and when they join, leave, die or make an advancement, is also shown on this page, only to the owner and moderators who have signed in. So is what the server announces and what commands answer, which can include what an operator typed in a command. Nobody else with the page link sees it. Players are told so in the game when they join. A message the owner or a moderator sends from the page is shown in the game under their Minecraft name.
+If the owner has turned the web chat on, what players say in the game chat, and when they join, leave, die or make an advancement, is also shown on this page, only to the owner and moderators who have signed in. So is what the server announces and what commands answer, which can include what an operator typed in a command. Nobody else with the page link sees it. The game itself does not tell players this. A message the owner or a moderator sends from the page is shown in the game under their Minecraft name.
 
 The chat is held in a Google Firestore database only while the server is running and is deleted when it stops (anything left behind is deleted automatically within about a day). The owner's and moderators' browsers read it directly from Google with a shared sign-in that names no person. No email address reaches the game, other browsers or Firebase. The page's log records that a named moderator sent a message, not what it said.
 
