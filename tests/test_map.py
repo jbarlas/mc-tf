@@ -255,7 +255,8 @@ class Nbt(unittest.TestCase):
         self.assertIn(SEED_BIN, raw)                               # the seed is in the file ...
         got = self.m.nbt_load(raw, self.m.LEVEL_SPEC)
         self.assertEqual(got, {"Data": {"SpawnX": 8, "SpawnY": 64, "SpawnZ": -24}})   # ... and is not read
-        self.assertEqual(self.m.LEVEL_SPEC, {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True}})
+        self.assertEqual(self.m.LEVEL_SPEC, {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True,
+                                                      "spawn": {"pos": True, "dimension": True}}})
 
     def test_no_spec_names_the_seed(self):
         def names(spec):
@@ -527,13 +528,14 @@ class World(unittest.TestCase):
     """A made-up world in a temp folder, and somewhere to draw it."""
 
     paper = False
+    new = False
 
     def setUp(self):
         self.m = load_map()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.data, self.out = os.path.join(self.tmp.name, "data"), os.path.join(self.tmp.name, "out")
-        self.world = mapworld.make_world(self.data, paper=self.paper)
+        self.world = mapworld.make_world(self.data, paper=self.paper, new=self.new)
 
     def render(self, **kw):
         return self.m.render(self.data, "world", self.out, log=quiet, **kw)
@@ -2159,6 +2161,143 @@ class PaperLayout(World):
 
     def test_another_worlds_dimensions_are_not_borrowed(self):
         self.assertEqual(sorted(self.m.dim_dirs(self.data, "other")), ["over"])
+
+
+@NEEDS_NUMPY
+class NewLayout(World):
+    """A save as Minecraft 26.x writes it (seen in a world made by 26.4.1): every dimension in
+    dimensions/minecraft/<name>, no <world>/region; "status"; palette entries that are a name,
+    {"": name} or {id, properties}; the spawn in level.dat as spawn.pos."""
+
+    new = True
+
+    def dim(self, name):
+        return mapworld.dim_folder(self.world, name)
+
+    def test_the_fixture_is_a_new_save(self):
+        self.assertFalse(os.path.exists(os.path.join(self.world, "region")))
+        self.assertFalse(os.path.exists(os.path.join(self.world, "DIM-1")))
+        with open(os.path.join(self.dim("overworld"), "region", "r.0.0.mca"), "rb") as f:
+            raw = [r for _, _, r in self.m.region_chunks(f.read())]
+        full = dict(self.m.nbt_load(raw[0], True))
+        self.assertEqual(full["status"], "minecraft:full")
+        self.assertNotIn("Status", full)
+        pals = [s["block_states"]["palette"] for r in raw for s in self.m.nbt_load(r, True)["sections"] if "block_states" in s]
+        self.assertIn(["minecraft:air", "somemod:odd_block"], pals)                              # plain names
+        self.assertIn([{"": "minecraft:air"}, {"id": "minecraft:grass_block", "properties": {"level": "0"}}], pals)
+        with open(os.path.join(self.world, "level.dat"), "rb") as f:
+            data = self.m.nbt_load(gzip.decompress(f.read()), True)["Data"]
+        self.assertNotIn("SpawnX", data)
+        self.assertEqual(list(data["spawn"]["pos"]), [8, 64, -24])
+
+    def test_every_dimension_is_found(self):
+        self.assertEqual(self.m.dim_dirs(self.data, "world"),
+                         {"over": self.dim("overworld"), "nether": self.dim("the_nether"), "end": self.dim("the_end")})
+
+    def test_it_draws_the_same_map_as_the_old_layout(self):
+        s = self.render()
+        self.assertEqual((s["drawn"], s["chunks"], s["left"], s["bad"], s["unread"]), (4, 5, 0, 0, 0))
+        old = os.path.join(self.tmp.name, "old")
+        mapworld.make_world(old)
+        other = os.path.join(self.tmp.name, "out2")
+        self.m.render(old, "world", other, log=quiet)
+        a, b = all_files(self.out), all_files(other)
+        self.assertEqual(sorted(a), sorted(b))
+        self.assertEqual(len([k for k in a if k.endswith(".png")]), 19)   # tiles of 3 dimensions, heights of 2
+        self.assertEqual({k: v for k, v in a.items() if k.endswith(".png")},
+                         {k: v for k, v in b.items() if k.endswith(".png")})
+        m = self.json("markers.json")
+        self.assertEqual(m["spawn"], {"x": 8, "y": 64, "z": -24})
+        self.assertEqual(m["over"]["beds"], [[104, 64, 201]])
+        self.assertEqual(len(m["over"]["portals"]), 2)
+        self.assertEqual(m["nether"], {"portals": [[12, 41, 25]], "beds": []})
+
+    def test_a_live_pass_draws_it_and_then_only_what_changed(self):
+        live = dict(LIVE)
+        for root, _, names in os.walk(self.data):
+            for n in names:
+                os.utime(os.path.join(root, n), (time.time() - 100,) * 2)
+        s = self.m.render(self.data, "world", self.out, log=quiet, live=live)
+        self.assertEqual((s["drawn"], s["chunks"], s["left"]), (4, 5, 0))
+        self.assertEqual(self.m.render(self.data, "world", self.out, log=quiet, live=live)["drawn"], 0)
+        path = os.path.join(self.dim("the_nether"), "region", "r.0.0.mca")
+        mapworld.NEW = True
+        self.addCleanup(setattr, mapworld, "NEW", False)
+        mapworld.write(path, mapworld.region({(1, 1): mapworld.chunk(1, 1, lambda x, z: (40, "minecraft:netherrack"), ypos=0)}))
+        os.utime(path, (time.time() - 50,) * 2)
+        s = self.m.render(self.data, "world", self.out, log=quiet, live=live)
+        self.assertEqual((s["drawn"], s["chunks"]), (1, 1))
+
+    def test_inhabited_and_bench_read_it(self):
+        lines = []
+        self.m.inhabited(self.data, "world", log=lines.append)
+        self.assertIn("over: 3 chunks, longest 40000 ticks (0.6 h)", lines)
+        self.m.bench(self.data, "world", log=lines.append)
+        self.assertTrue(any(line.startswith("nether: 1 regions, 1 chunks") for line in lines), lines)
+
+    def test_the_new_place_wins_where_a_dimension_is_in_both(self):
+        # Left-overs in the old places (a world from before 26.x that the game moved) are not drawn.
+        for sub in ("region", "DIM-1/region"):
+            mapworld.write(os.path.join(self.world, sub, "r.9.9.mca"), mapworld.region({(0, 0): mapworld.chunk(288, 288, sand)}))
+        mapworld.write(os.path.join(self.world, "DIM1", "region", "r.9.9.mca"), bytes(8192))
+        self.assertEqual(self.m.dim_dirs(self.data, "world")["over"], self.dim("overworld"))
+        self.render()
+        for dim in ("over", "nether", "end"):
+            self.assertNotIn("9_9", self.json("map.json")["dims"][dim]["tiles"]["0"])
+
+    def test_each_dimension_is_looked_for_by_itself(self):
+        # Only the Nether in the new place: the others are read from the old ones.
+        old = os.path.join(self.tmp.name, "mixed")
+        w = mapworld.make_world(old)
+        os.makedirs(os.path.join(w, "dimensions", "minecraft"))
+        os.rename(os.path.join(w, "DIM-1"), os.path.join(w, "dimensions", "minecraft", "the_nether"))
+        os.makedirs(os.path.join(w, "dimensions", "minecraft", "overworld", "data"))     # no region/ in it: not a place
+        self.assertEqual(self.m.dim_dirs(old, "world"), {
+            "over": w, "nether": os.path.join(w, "dimensions", "minecraft", "the_nether"), "end": os.path.join(w, "DIM1")})
+
+    def test_a_link_on_the_way_to_a_dimension_is_not_followed(self):
+        for link in ("dimensions", "dimensions/minecraft", "dimensions/minecraft/the_end", "dimensions/minecraft/the_end/region"):
+            with self.subTest(link=link):
+                data = os.path.join(self.tmp.name, "d" + str(len(link)))
+                w = mapworld.make_world(data, new=True)
+                moved = os.path.join(self.tmp.name, "moved" + str(len(link)))
+                os.rename(os.path.join(w, link), moved)
+                os.symlink(moved, os.path.join(w, link))
+                dirs = self.m.dim_dirs(data, "world")
+                self.assertNotIn("end", dirs)
+                if link.endswith("the_end") or link.endswith("region"):
+                    self.assertEqual(sorted(dirs), ["nether", "over"])
+                else:
+                    self.assertEqual(dirs, {"over": w})            # nothing in it to draw: no <world>/region
+                self.assertEqual(self.m.render(data, "world", os.path.join(data, "out"), log=quiet)["left"], 0)
+
+    def test_a_palette_entry_any_way_it_is_written(self):
+        name = self.m.block_name
+        self.assertEqual([name("minecraft:stone"), name({"Name": "minecraft:dirt"}), name({"": "minecraft:sand"}),
+                          name({"id": "minecraft:water", "properties": {"level": "0"}})],
+                         ["minecraft:stone", "minecraft:dirt", "minecraft:sand", "minecraft:water"])
+        for odd in (None, 5, {}, {"id": 5}, {"Name": ["x"]}, ["minecraft:stone"], {"other": "minecraft:stone"}):
+            self.assertEqual(name(odd), "")
+
+    def test_finished_goes_by_either_spelling_and_only_by_a_string(self):
+        done = self.m.finished
+        self.assertTrue(done({"status": "minecraft:full"}) and done({"Status": "full"}) and done({"Status": "minecraft:full"}))
+        for c in ({}, {"status": "minecraft:features"}, {"Status": ["minecraft:full"]}, {"status": 5},
+                  {"status": "minecraft:noise", "Status": "minecraft:full"}):
+            self.assertFalse(done(c), c)
+
+    def test_a_spawn_in_another_dimension_or_out_of_range_is_not_a_marker(self):
+        def spawn(doc):
+            d = os.path.join(self.tmp.name, "lvl")
+            mapworld.write(os.path.join(d, "level.dat"), gzip.compress(mapworld.nbt({"Data": doc})))
+            return self.m.read_spawn(d)
+        self.assertEqual(spawn({"spawn": {"pos": IA([1, 2, 3])}}), {"x": 1, "y": 2, "z": 3})
+        self.assertIsNone(spawn({"spawn": {"pos": IA([1, 2, 3]), "dimension": "minecraft:the_nether"}}))
+        self.assertIsNone(spawn({"spawn": {"pos": IA([40_000_000, 2, 3])}}))
+        for odd in ({"pos": IA([1, 2])}, {"pos": LA([1, 2, 3])}, {"pos": "1,2,3"}, {"pos": [I(1), I(2), I(3)]}, {}):
+            self.assertIsNone(spawn({"spawn": odd}), odd)
+        self.assertIsNone(spawn({"spawn": I(1)}))
+        self.assertIsNone(spawn({"spawn": {"pos": IA([1, 2, 3]), "dimension": LA([1])}}))
 
 
 @NEEDS_NUMPY

@@ -31,7 +31,7 @@ Security notes
     this file's own colour table (block names are only looked up in it), and markers are
     whole numbers inside the world's limits.
   * Only the tags named in the specs below are read. In particular the seed in level.dat is
-    never read: LEVEL_SPEC asks for the three spawn numbers and nothing else.
+    never read: LEVEL_SPEC asks for the spawn point and nothing else.
   * No Mojang assets: the colours are this project's own table; no texture is read.
 """
 
@@ -226,14 +226,31 @@ def nbt_load(buf, spec):
     return value
 
 
-CHUNK_SPEC = {"Status": True, "xPos": True, "zPos": True, "yPos": True, "InhabitedTime": True,
+# Up to 1.21 "Status" and palette entries {Name}; 26.x "status" and entries name, {"": name} or {id}.
+CHUNK_SPEC = {"Status": True, "status": True, "xPos": True, "zPos": True, "yPos": True, "InhabitedTime": True,
               "Heightmaps": {"WORLD_SURFACE": True, "OCEAN_FLOOR": True},
-              "sections": [{"Y": True, "block_states": {"palette": [{"Name": True}], "data": True}}]}
-INHABITED_SPEC = {"Status": True, "xPos": True, "zPos": True, "InhabitedTime": True}
+              "sections": [{"Y": True, "block_states": {"palette": [{"Name": True, "id": True, "": True}], "data": True}}]}
+INHABITED_SPEC = {"Status": True, "status": True, "xPos": True, "zPos": True, "InhabitedTime": True}
+
+
+def finished(chunk):
+    status = chunk.get("status", chunk.get("Status"))
+    return isinstance(status, str) and status in ("minecraft:full", "full")
+
+
+def block_name(entry):
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        for key in ("Name", "id", ""):
+            if isinstance(entry.get(key), str):
+                return entry[key]
+    return ""
 # Only each record's place and kind: the rest of a POI chunk is skipped, not built in memory.
 POI_SPEC = {"Sections": {"*": {"Records": [{"pos": True, "type": True}]}}}
 # level.dat: the spawn point, and nothing else. The seed (WorldGenSettings) is never read.
-LEVEL_SPEC = {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True}}
+# (26.x: spawn: {pos: [x, y, z], dimension})
+LEVEL_SPEC = {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True, "spawn": {"pos": True, "dimension": True}}}
 
 
 # ---- region files -------------------------------------------------------------------
@@ -481,8 +498,7 @@ def section_ids(sec, pal):
     names = bs.get("palette")
     if not isinstance(names, list) or not names or len(names) > 4096:
         return None
-    ids = np.fromiter((pal.id(p.get("Name", "")) if isinstance(p, dict) and isinstance(p.get("Name"), str) else 0
-                       for p in names), np.uint16, len(names))
+    ids = np.fromiter((pal.id(n) if n else 0 for n in map(block_name, names)), np.uint16, len(names))
     data = bs.get("data")
     if len(names) == 1 or not isinstance(data, np.ndarray):
         return np.full((16, 16, 16), ids[0], np.uint16)
@@ -608,7 +624,7 @@ def region_arrays(buf, dim, pal, stats=None, failed=None):
     for cx, cz, raw in region_chunks(buf, stats, failed):
         try:
             chunk = nbt_load(raw, CHUNK_SPEC)
-            if chunk.get("Status") not in ("minecraft:full", "full"):
+            if not finished(chunk):
                 continue
             # The chunk must be the one this place in the file is for. (A file read while the game
             # rewrites it can hand over another chunk's bytes, whole and valid, in this place.)
@@ -702,6 +718,11 @@ def read_spawn(world_dir):
         d = nbt_load(data, LEVEL_SPEC).get("Data")
         d = d if isinstance(d, dict) else {}      # "Data" that isn't a compound: no spawn, not a crash
         x, y, z = d.get("SpawnX"), d.get("SpawnY"), d.get("SpawnZ")
+        sp = d.get("spawn")
+        pos = sp.get("pos") if isinstance(sp, dict) else None
+        if (isinstance(pos, np.ndarray) and pos.dtype == np.dtype(">i4") and len(pos) == 3
+                and sp.get("dimension", "minecraft:overworld") == "minecraft:overworld"):
+            x, y, z = (int(v) for v in pos)
         if _coord(x) and _coord(y, 4096) and _coord(z):
             return {"x": x, "y": y, "z": z}
     except NBT_ERRORS + (OSError,):
@@ -776,16 +797,23 @@ def read_markers(poi_dir, deadline=None, log=None, stats=None):
 # ---- the folders of a world --------------------------------------------------------------
 
 def dim_dirs(data, world):
-    """{dim: folder holding region/ and poi/} for the dimensions this save has. Vanilla, Forge and
-    Fabric keep the Nether and the End inside the world folder; Paper and Spigot beside it."""
-    w = os.path.join(data, world)
-    found = {"over": w}
-    for dim, sub, suffix in (("nether", "DIM-1", "_nether"), ("end", "DIM1", "_the_end")):
-        for cand in (os.path.join(w, sub), os.path.join(data, world + suffix, sub)):
-            if (os.path.isdir(os.path.join(cand, "region")) and not os.path.islink(cand)
-                    and not os.path.islink(os.path.join(cand, "region"))):
-                found[dim] = cand
+    """{dim: folder holding region/ and poi/} for the dimensions this save has (no link followed).
+    First found wins: 26.x dimensions/minecraft/<name> (the Overworld too); before, the world
+    folder, DIM-1 and DIM1, inside it (Vanilla, Forge) or beside it (Paper: <world>_nether/DIM-1)."""
+    found = {}
+    for dim, name, old, beside in (("over", "overworld", "", ""), ("nether", "the_nether", "DIM-1", "_nether"),
+                                   ("end", "the_end", "DIM1", "_the_end")):
+        new = "dimensions/minecraft/" + name
+        for suffix, sub in (("", new), (beside, new), ("", old), (beside, old)):
+            p = os.path.join(data, world + suffix)
+            ok = True
+            for part in (*sub.split("/"), "region"):
+                p = os.path.join(p, part) if part else p
+                ok = ok and os.path.isdir(p) and not os.path.islink(p)
+            if ok:
+                found[dim] = os.path.dirname(p)
                 break
+    found.setdefault("over", os.path.join(data, world))
     return found
 
 
@@ -1086,9 +1114,8 @@ def inhabited(data, world, log=print):
                     c = nbt_load(raw, INHABITED_SPEC)
                 except NBT_ERRORS:
                     continue
-                t, status = c.get("InhabitedTime"), c.get("Status")
-                # (a Status that is an array can't be compared with `in`: numpy raises)
-                if not isinstance(status, str) or status not in ("minecraft:full", "full") or not isinstance(t, int):
+                t = c.get("InhabitedTime")
+                if not finished(c) or not isinstance(t, int):
                     continue
                 total += 1
                 top = max(top, t)
