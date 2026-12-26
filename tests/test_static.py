@@ -249,11 +249,17 @@ class PhoneSceneAndNames(unittest.TestCase):
         self.assertIn('title.querySelectorAll(".plaque, .menu-stack, #signinBox, #footLinks")', js)
         self.assertIn('document.documentElement.style.setProperty("--scene-top", top + "px");', js)
         self.assertIn('dispatchEvent(new Event("scenebox"));', js)
-        self.assertIn("canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px)); }", css)
+        self.assertIn("canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px) - var(--scene-end, 0px)); }", css)
         self.assertIn("html, body { background: var(--sky-top, #0d1020); }", css)
         # Both scenes size themselves to what is left, and redraw when it changes.
-        self.assertIn("W = Math.max(160, Math.round(H * innerWidth / Math.max(1, innerHeight - sceneTopPx())));", scene)
+        self.assertIn("W = Math.max(160, Math.round(H * innerWidth / Math.max(1, innerHeight - sceneCutPx())));", scene)
         self.assertIn("cssH = Math.max(1, innerHeight - top);", ch)
+        # ...and on phones it ends above the closed chat bar: the title screen's own bottom (chat.css).
+        self.assertIn('end = Math.max(0, Math.round(parseFloat(getComputedStyle(title).bottom) || 0));', js)
+        self.assertIn('document.documentElement.style.setProperty("--scene-end", end + "px");', js)
+        self.assertIn("if (top === sceneTop && end === sceneEnd) return;", js)
+        self.assertIn('const top = typeof sceneCutPx === "function" ? sceneCutPx() : 0;', ch)
+        self.assertIn('if (had !== !!c && typeof layoutScene === "function") layoutScene();', read("chat.js").decode())
         for src in (scene, ch):
             self.assertIn('addEventListener("scenebox", resizeCanvas);', src)
 

@@ -604,7 +604,9 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
       using its whole heap. With `mc_memory = "5G"` there is room and the map follows along.
     - A larger `machine_type` with the same heap always has room.
   - `no pass (lag)` or `(players)`: the server could not keep up in the last 10 minutes, or more
-    than `map_live_max_players` are online. The map catches up afterwards.
+    than `map_live_max_players` are online. The map catches up afterwards. The one
+    "Can't keep up!" every start logs as the world loads (before "Done", or within 3 minutes of
+    it) is not counted; the log says so once: `... from the server's start not counted`.
   - `map_live_minutes = 0` turns live updates off.
 - **First boot check (once):** on the VM, while the server is up, run
   `sudo timeout 30 docker exec mc mc-monitor status --host localhost --port 25565 --timeout 10s`.

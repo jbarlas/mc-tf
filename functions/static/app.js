@@ -215,23 +215,27 @@ function showStart(on) {   // the sign shows START SERVER or its line of text, n
 // (scene.js, character.js and app.css read --scene-top). Measured while the title screen shows;
 // kept as it is while a menu is open. Wider screens: the scene fills the window as before.
 const PHONE = matchMedia("(max-width: 700px)");
-let sceneTop = 0;
+let sceneTop = 0, sceneEnd = 0;
 function layoutScene() {
   const title = $("titleScreen");
-  let top = 0;
+  let top = 0, end = 0;
   if (PHONE.matches) {
     if (!title.classList.contains("on")) return;
     let bottom = 0;
     title.querySelectorAll(".plaque, .menu-stack, #signinBox, #footLinks").forEach((el) => {
       if (el.getClientRects().length) bottom = Math.max(bottom, el.getBoundingClientRect().bottom + title.scrollTop);
     });
-    // the scene keeps at least 200 px, not counting what the chat bar (64 px on phones, chat.css) covers at the bottom
-    top = Math.max(0, Math.min(Math.round(bottom + 12), innerHeight - 200 - (document.body.classList.contains("has-chat") ? 64 : 0)));
+    // The scene ends where the closed chat bar begins (chat.css keeps every screen clear of the bar,
+    // home indicator included: that is the title screen's own bottom), so the ground is not behind it.
+    end = Math.max(0, Math.round(parseFloat(getComputedStyle(title).bottom) || 0));
+    top = Math.max(0, Math.min(Math.round(bottom + 12), innerHeight - 200 - end));   // the scene keeps at least 200 px
   }
-  if (top === sceneTop) return;
-  sceneTop = top;
+  if (top === sceneTop && end === sceneEnd) return;
+  sceneTop = top; sceneEnd = end;
   if (top) document.documentElement.style.setProperty("--scene-top", top + "px");
   else document.documentElement.style.removeProperty("--scene-top");
+  if (end) document.documentElement.style.setProperty("--scene-end", end + "px");
+  else document.documentElement.style.removeProperty("--scene-end");
   dispatchEvent(new Event("scenebox"));
 }
 addEventListener("resize", layoutScene);

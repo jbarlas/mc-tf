@@ -3076,6 +3076,11 @@ MAP_LIVE_FILES = 20000                     # the most the live passes of one boo
 MAP_LIVE_BYTES = 1_000_000_000
 MAP_LAG_SECONDS = 600                      # "Can't keep up!" in the server's log this recently: no pass
 MAP_LAG_WORDS = "Can't keep up!"
+MAP_LAG_SETTLE = 180                       # ...unless it was said this soon after "Done": every start says it once
+# The server's own "ready" line (1.20: with a logger tag before the colon; 26: without). Never a
+# player's line: theirs has "<name> " after the colon.
+MAP_DONE_RE = re.compile(r"\[(\d\d):(\d\d):(\d\d)\] \[[^\]]*\](?: \[[^\]]*\])?: Done \(")
+MAP_LAG_AT_RE = re.compile(r"\[(\d\d):(\d\d):(\d\d)\] ")
 _live = {"thread": None, "stop": None, "began": 0.0, "last": 0.0, "seen": False, "v": 0, "files": 0, "bytes": 0, "why": "",
          "near": []}
 
@@ -3101,13 +3106,45 @@ def has_map(world):
                for live in (False, True) for k in upload_record(world, live)[1])
 
 
+_lag_said = [None]   # the "Done" time whose start-up complaints were last said to be ignored
+
+
 def server_lagging():
     """True if the server said it can't keep up in the last MAP_LAG_SECONDS (or docker gave no
-    answer: then the pass waits too)."""
+    answer: then the pass waits too).
+
+    Not counted: what it said while starting. Every start has the line once, as the world loads
+    (live, 26.4.1: "Running 2185ms or 43 ticks behind" right at "Done"), and counting it kept
+    the map from being drawn for the first ten minutes of every session. So a complaint from
+    before the newest "Done" line, or up to MAP_LAG_SETTLE seconds after it, is left out (said
+    once in the agent's log). One after that counts as before, and so does one whose time can't
+    be read or that has no "Done" line in the same ten minutes."""
     r = run(["docker", "logs", "--since", f"{MAP_LAG_SECONDS}s", "--tail", "400", "mc"], 30)
     if not r or r.returncode != 0:
         return True
-    return MAP_LAG_WORDS in (r.stdout or "") or MAP_LAG_WORDS in (r.stderr or "")
+    lines = ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines()
+    if not any(MAP_LAG_WORDS in line for line in lines):
+        return False
+    clock = lambda m: int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))   # noqa: E731
+    done = None
+    for line in lines:   # the two streams are not in one order: the times say which came first
+        m = MAP_DONE_RE.match(line)
+        if m and (done is None or (clock(m) - done) % 86400 < 43200):
+            done = clock(m)
+    start = 0
+    for line in lines:
+        if MAP_LAG_WORDS not in line:
+            continue
+        m = MAP_LAG_AT_RE.match(line)
+        after = (clock(m) - done) % 86400 if m and done is not None else None
+        if after is None or MAP_LAG_SETTLE < after < 43200:
+            return True
+        start += 1
+    if _lag_said[0] != done:
+        _lag_said[0] = done
+        log(f"live map: {start} \"{MAP_LAG_WORDS}\" from the server's start not counted "
+            f"(before \"Done\" or within {MAP_LAG_SETTLE} s of it)")
+    return False
 
 
 def stop_live():
