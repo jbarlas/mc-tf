@@ -18,6 +18,10 @@ uploads anything; mc-agent does that with the files it finds in the output folde
 Output, under --out:
   <dim>/0/<rx>_<rz>.png     one 512x512 tile per region file, one pixel a block
   <dim>/<L>/<tx>_<tz>.png   L = 1..MAX_LEVEL: each covers 2x2 tiles of the level below
+  <dim>/h/<rx>_<rz>.png     the height of the top block of every column (over and end)
+  <dim>/b/<rx>_<rz>.png     which block is on top of every column, and the one under it where
+                            the top one is water, glass or a small thing (see block_image):
+                            what the page paints textures from when the map is zoomed right in
   markers.json              world spawn, portals people built, beds: each player's own (where
                             they respawn, with their name) and the others, unnamed
   map.json                  which tiles exist and a version (CRC) for each, written last
@@ -28,11 +32,15 @@ Security notes
   * The save is written by the game and its mods, so every byte of it is untrusted. Region
     offsets, lengths and NBT sizes are bounds-checked; a chunk that doesn't parse is skipped;
     decompression is capped per chunk; nesting depth is capped. Nothing from the save is ever
-    executed, used as a path or copied into the output except numbers: tile pixels come from
-    this file's own colour table (block names are only looked up in it), and markers are
-    whole numbers inside the world's limits. The one exception is a player's name on their
+    executed or used as a path. What is copied into the output is numbers: tile pixels come
+    from this file's own colour table (block names are only looked up in it), and markers are
+    whole numbers inside the world's limits. There are two exceptions. A player's name on their
     bed: taken from the server's usercache.json only if it is a valid Minecraft name
-    (1 to 16 of A-Z, a-z, 0-9, _), for a player file named by a proper UUID.
+    (1 to 16 of A-Z, a-z, 0-9, _), for a player file named by a proper UUID. And the list of
+    names in a "which block" tile: the name of a block of the game's own (namespace minecraft),
+    kept only if it is 1 to 48 of a-z, 0-9 and _ (block_tag). It is a key the page looks up in
+    its own table of textures, never shown, and the page's server checks every one again
+    (functions/maps.py, is_block_tile). A block of any other namespace has no name there.
   * Only the tags named in the specs below are read. A player file gives its respawn point and
     nothing else (PLAYER_SPEC): no inventory, no position. In particular the seed in level.dat is
     never read: LEVEL_SPEC asks for the spawn point and nothing else.
@@ -468,12 +476,54 @@ def block_colour(name):
     return LAND, (96 + (h & 63), 96 + ((h >> 8) & 63), 96 + ((h >> 16) & 63))
 
 
+# ---- which block: names, and what the map looks under -----------------------------------
+# For the page's textures (the "which block" tiles). A name leaves this file only as block_tag
+# gives it. `looks_under`: glass and the like, and small things that sit on the block below
+# them (a flower, a torch, a fence): the page draws the block underneath first.
+
+_TAG_RE = re.compile(r"[a-z0-9_]{1,48}\Z")
+_UNDER = frozenset(_PLANTS + (
+    "grass", "short_grass", "fern", "bamboo", "sugar_cane", "cobweb", "ladder", "vine", "lever", "tripwire",
+    "redstone_wire", "repeater", "comparator", "nether_wart", "wheat", "carrots", "potatoes", "beetroots", "melon_stem",
+    "pumpkin_stem", "attached_melon_stem", "attached_pumpkin_stem", "brown_mushroom", "red_mushroom", "lily_pad", "bell",
+    "flower_pot", "sea_pickle", "turtle_egg", "frogspawn", "glow_lichen", "sculk_vein", "pink_petals", "wildflowers",
+    "leaf_litter", "torchflower", "pitcher_plant", "spore_blossom", "hanging_roots", "crimson_roots", "warped_roots",
+    "nether_sprouts", "twisting_vines", "weeping_vines", "cave_vines", "big_dripleaf", "small_dripleaf",
+    "pointed_dripstone", "brewing_stand", "iron_bars", "kelp", "kelp_plant", "seagrass", "tall_seagrass", "bush",
+    "firefly_bush", "cactus_flower", "short_dry_grass", "tall_dry_grass", "mangrove_propagule", "wither_rose", "fire",
+    "soul_fire", "scaffolding", "glass", "tinted_glass", "tripwire_hook", "conduit", "end_rod", "lightning_rod"))
+_UNDER_ENDS = ("torch", "lantern", "_sapling", "_tulip", "_fence", "_fence_gate", "_wall", "_sign", "_banner", "_button",
+               "_pressure_plate", "rail", "_door", "candle", "_head", "_skull", "_fungus", "_bud", "_cluster", "_coral",
+               "_coral_fan", "chain", "_bars", "_glass", "_pane", "_vines_plant")
+
+
+def block_tag(name):
+    """The name a "which block" tile may carry for a block: its own, without "minecraft:", if it
+    is one of the game's and made of a-z, 0-9 and _ only; "" for anything else."""
+    ns, _, n = name.rpartition(":")
+    return n if ns in ("", "minecraft") and _TAG_RE.match(n) else ""
+
+
+def looks_under(tag):
+    """Does the map look under this block (by block_tag) for the one it sits on or shows?"""
+    return bool(tag) and tag not in ("sea_lantern", "jack_o_lantern") and (
+        tag in _UNDER or tag.startswith("potted_") or tag.endswith(_UNDER_ENDS))
+
+
 class Palette:
-    """Block name -> a small number, with that number's colour and kind (grows as names turn up)."""
+    """Block name -> a small number, with that number's colour and kind (grows as names turn up).
+    tag and under: block_tag and looks_under of each."""
 
     def __init__(self):
-        self.ids, self.rgb, self.kind = {}, [], []
+        self.ids, self.rgb, self.kind, self.tag, self.under = {}, [], [], [], []
+        self._arrays = (0, None, None)
         self.id("minecraft:air")
+
+    def arrays(self):
+        """(kind, under) as arrays, one entry a number handed out so far."""
+        if self._arrays[0] != len(self.kind):
+            self._arrays = (len(self.kind), np.asarray(self.kind, np.uint8), np.asarray(self.under, bool))
+        return self._arrays[1], self._arrays[2]
 
     def id(self, name):
         i = self.ids.get(name)
@@ -484,6 +534,8 @@ class Palette:
             i = self.ids[name] = len(self.rgb)
             self.rgb.append(rgb)
             self.kind.append(kind)
+            self.tag.append(block_tag(name) if kind != AIR else "")
+            self.under.append(kind == LAND and looks_under(self.tag[-1]))
         return i
 
 
@@ -533,6 +585,68 @@ def _sections(chunk):
     return out
 
 
+def _blocks(chunk, pal, sy):
+    """The decoded blocks of section `sy` of a chunk (section_ids), or None. Decoded once: kept
+    on the chunk, for the surface and for what is under it."""
+    cache = chunk.setdefault("\0", {})
+    if sy not in cache:
+        if "secs" not in cache:
+            cache["secs"] = _sections(chunk)
+        sec = cache["secs"].get(sy)
+        cache[sy] = section_ids(sec, pal) if sec else None
+    return cache[sy]
+
+
+_ZZ, _XX = np.mgrid[0:16, 0:16]
+
+
+def _blocks_at(chunk, pal, y, m, ypos):
+    """The block ids at height index y (16x16, counted from the chunk's floor) of the columns in mask m."""
+    out = np.zeros((16, 16), np.uint16)
+    for s in np.unique(y[m] >> 4).tolist():
+        blocks = _blocks(chunk, pal, s + ypos)
+        if blocks is None:
+            continue
+        mm = m & ((y >> 4) == s)
+        out[mm] = blocks[(y[mm] & 15), _ZZ[mm], _XX[mm]]
+    return out
+
+
+UNDER_STEPS = 12                # how far down the block under a see-through or small one is looked for
+
+
+def chunk_under(chunk, pal, ids, heights, depth):
+    """For each column whose top block the map looks under: the id of the first block below it
+    that is neither air nor another such block, 0 if there is none within UNDER_STEPS. Water:
+    the sea floor the chunk's own heightmap names. Glass, and small things (looks_under): the
+    block they sit on or show. 16x16, 0 for every other column."""
+    out = np.zeros((16, 16), np.uint16)
+    kind, under = pal.arrays()
+    water = kind[ids] == WATER
+    look = water | under[ids]
+    if not look.any():
+        return out
+    ypos = _ypos(chunk)
+    y = heights - ypos * 16
+    y = np.where(water & (depth > 0), y - depth, y - 1)
+    for _ in range(UNDER_STEPS):
+        m = look & (y >= 0)
+        if not m.any():
+            break
+        got = _blocks_at(chunk, pal, y, m, ypos)
+        kind, under = pal.arrays()              # a block met for the first time has just been numbered
+        k = kind[got]
+        stop = m & (k != AIR) & ~under[got] & ~(water & (k == WATER))
+        out[stop] = got[stop]
+        look = m & ~stop
+        y = y - 1
+    return out
+
+
+def _ypos(chunk):
+    return chunk.get("yPos") if isinstance(chunk.get("yPos"), int) and -64 <= chunk["yPos"] <= 64 else -4
+
+
 def chunk_surface(chunk, pal):
     """(ids, heights, depth) of the top block of each column, from the chunk's own heightmap.
 
@@ -544,34 +658,23 @@ def chunk_surface(chunk, pal):
     if not isinstance(ws, np.ndarray) or ws.dtype != np.dtype(">i8"):
         raise NbtError("no heightmap")
     bits = height_bits(ws)
-    ypos = chunk.get("yPos") if isinstance(chunk.get("yPos"), int) and -64 <= chunk["yPos"] <= 64 else -4
+    ypos = _ypos(chunk)
     h = unpack(ws, bits, 256).astype(np.int32).reshape(16, 16)
     floor = hm.get("OCEAN_FLOOR")
     depth = np.zeros((16, 16), np.int32)
     if isinstance(floor, np.ndarray) and floor.dtype == np.dtype(">i8") and len(floor) == len(ws):
         depth = h - unpack(floor, bits, 256).astype(np.int32).reshape(16, 16)
     top = h - 1                       # index of the top block above the world's floor; -1: nothing there
-    ids = np.zeros((16, 16), np.uint16)
-    secs = _sections(chunk)
-    zz, xx = np.mgrid[0:16, 0:16]
-    for s in np.unique(top[top >= 0] >> 4).tolist():
-        sec = secs.get(s + ypos)
-        blocks = section_ids(sec, pal) if sec else None
-        if blocks is None:
-            continue
-        m = (top >> 4) == s
-        ids[m] = blocks[(top[m] & 15), zz[m], xx[m]]
+    ids = _blocks_at(chunk, pal, top, top >= 0, ypos)
     return ids, top + ypos * 16, depth
 
 
 def chunk_under_roof(chunk, pal, y0=0, y1=128):
     """(ids, heights, depth) for a dimension with a ceiling (the Nether): from under the roof, the
     first open space going down, then the floor below it."""
-    secs = _sections(chunk)
     vol = np.zeros((y1 - y0, 16, 16), np.uint16)
     for s in range(y0 >> 4, y1 >> 4):
-        sec = secs.get(s)
-        blocks = section_ids(sec, pal) if sec else None
+        blocks = _blocks(chunk, pal, s)
         if blocks is not None:
             vol[(s << 4) - y0:(s << 4) - y0 + 16] = blocks
     kind = np.asarray(pal.kind, np.uint8)
@@ -625,6 +728,55 @@ def height_image(ids, heights, pal):
     return out
 
 
+# "Which block" tiles: one beside each level-0 tile, an image of the same size and kind (so the
+# same upload policy covers it) whose four bytes a column are numbers, not a colour:
+#   red, green   the top block: a place in this tile's own list (high byte, low byte); 0: nothing drawn
+#   blue, alpha's low four bits   the block under it (low byte, high bits), 0: none (chunk_under)
+#   alpha's high four bits   80: water, and then 10-70 is how deep (BLOCK_DEPTHS); otherwise
+#                            10: higher than the column north of it, 20: lower (the tile's own
+#                            shading), 40: the column north is 2 or more higher (a wall's shadow)
+# The list is a chunk of the PNG's own (BLOCK_CHUNK, after the pixels): one line for each place,
+# "rrggbb" (the block's colour in this file's table) and, for a block of the game's own, a space
+# and its name (block_tag). The page paints a texture where its own table has one for the name
+# and the colour with a grain where it has none; it reads the file as bytes, never as a picture.
+BLOCK_CHUNK = b"mcBk"
+BLOCK_NAMES = 4096              # places in one tile's list, the first being "nothing"
+BLOCK_DEPTHS = (2, 3, 5, 7, 10, 15, 23)     # water this deep or deeper is the next of eight bands
+
+
+def block_image(ids, heights, depth, under, pal):
+    """(the image, the list) of a "which block" tile, from arrays of one shape: block ids, heights,
+    water depths and the ids under (chunk_under). The list is bytes, ready to be the PNG's chunk."""
+    kind, _ = pal.arrays()
+    k = kind[ids]
+    known = k != AIR
+    place = np.zeros(len(kind), np.uint16)                   # a block's number -> its place in this tile's list
+    lines = ["000000"]
+    for i in np.unique(np.concatenate([ids[known], under[known]])).tolist():
+        if kind[i] == AIR or len(lines) >= BLOCK_NAMES:
+            continue
+        place[i] = len(lines)
+        lines.append("%02x%02x%02x" % tuple(pal.rgb[i]) + (" " + pal.tag[i] if pal.tag[i] else ""))
+    top, below = place[ids], place[under]
+    north = np.empty_like(heights)
+    north[1:] = heights[:-1]
+    north[0] = heights[0]
+    known_n = np.empty_like(known)
+    known_n[1:] = known[:-1]
+    known_n[0] = False
+    diff = np.where(known_n, heights - north, 0)
+    flags = np.where(diff > 0, 1, np.where(diff < 0, 2, 0)) | np.where(diff <= -2, 4, 0)
+    flags = np.where(k == LAVA, 0, flags)
+    flags = np.where(k == WATER, 8 | np.searchsorted(np.asarray(BLOCK_DEPTHS), depth, "right"), flags)
+    out = np.zeros(ids.shape + (4,), np.uint8)
+    out[..., 0] = top >> 8
+    out[..., 1] = top & 255
+    out[..., 2] = below & 255
+    out[..., 3] = (below >> 8) | (flags << 4)
+    out[~known] = 0
+    return out, "\n".join(lines).encode("ascii")
+
+
 def draw_region(buf, dim, pal, stats=None, failed=None):
     """The 512x512 RGBA tile of one region file, or None if it holds no finished chunk.
     failed: see region_chunks; a chunk that cannot be drawn is added to it too."""
@@ -632,8 +784,9 @@ def draw_region(buf, dim, pal, stats=None, failed=None):
     return shade(*got, pal) if got else None
 
 
-def region_arrays(buf, dim, pal, stats=None, failed=None):
-    """(ids, heights, depth) of one region file, 512x512 each, or None if it holds no finished chunk."""
+def region_arrays(buf, dim, pal, stats=None, failed=None, under=None):
+    """(ids, heights, depth) of one region file, 512x512 each, or None if it holds no finished chunk.
+    under: an array of that shape to fill with the ids under the top blocks (chunk_under)."""
     ids = np.zeros((TILE, TILE), np.uint16)
     heights = np.zeros((TILE, TILE), np.int32)
     depth = np.zeros((TILE, TILE), np.int32)
@@ -649,6 +802,7 @@ def region_arrays(buf, dim, pal, stats=None, failed=None):
             if (isinstance(xp, int) and xp & 31 != cx) or (isinstance(zp, int) and zp & 31 != cz):
                 raise ValueError("a chunk in another chunk's place")
             a, h, d = chunk_under_roof(chunk, pal) if dim == "nether" else chunk_surface(chunk, pal)
+            u = chunk_under(chunk, pal, a, h, d) if under is not None else None
         except NBT_ERRORS:
             if stats is not None:
                 stats["bad"] = stats.get("bad", 0) + 1
@@ -657,6 +811,8 @@ def region_arrays(buf, dim, pal, stats=None, failed=None):
             continue
         z, x = cz * 16, cx * 16
         ids[z:z + 16, x:x + 16], heights[z:z + 16, x:x + 16], depth[z:z + 16, x:x + 16] = a, h, d
+        if u is not None:
+            under[z:z + 16, x:x + 16] = u
         done += 1
     if stats is not None:
         stats["chunks"] = stats.get("chunks", 0) + done
@@ -671,8 +827,9 @@ def _png_chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-def png_bytes(img):
-    """A PNG of an (h, w, 4) uint8 array. Filter 2 ("up") on every row: flat terrain packs well."""
+def png_bytes(img, names=None):
+    """A PNG of an (h, w, 4) uint8 array. Filter 2 ("up") on every row: flat terrain packs well.
+    names: the list of a "which block" tile (block_image), kept as a chunk of its own after the pixels."""
     h, w, _ = img.shape
     rows = np.zeros((h, 1 + w * 4), np.uint8)
     flat = img.reshape(h, w * 4)
@@ -680,7 +837,8 @@ def png_bytes(img):
     rows[1:, 0] = 2
     rows[1:, 1:] = flat[1:] - flat[:-1]
     return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-            + _png_chunk(b"IDAT", zlib.compress(rows.tobytes(), 6)) + _png_chunk(b"IEND", b""))
+            + _png_chunk(b"IDAT", zlib.compress(rows.tobytes(), 6))
+            + (_png_chunk(BLOCK_CHUNK, names) if names is not None else b"") + _png_chunk(b"IEND", b""))
 
 
 def png_read(data, size=TILE):
@@ -955,6 +1113,10 @@ def _height_path(out, dim, x, z):
     return os.path.join(out, dim, "h", f"{x}_{z}.png")
 
 
+def _block_path(out, dim, x, z):
+    return os.path.join(out, dim, "b", f"{x}_{z}.png")
+
+
 def _remove(path):
     try:
         os.remove(path)
@@ -1025,6 +1187,7 @@ def render(data, world, out, seconds=600, log=print, live=None):
         old = old_dims.get(dim) if isinstance(old_dims.get(dim), dict) else {}
         tiles = {str(L): dict(old.get("tiles", {}).get(str(L), {})) if isinstance(old.get("tiles"), dict) else {}
                  for L in range(MAX_LEVEL + 1)}
+        blocks = dict(old["blocks"]) if isinstance(old.get("blocks"), dict) else {}     # "which block" tiles: key -> version
         regions = list_regions(os.path.join(dims[dim], "region"))[:MAX_TILES]
         # Where people are comes first: the spawn point and, in a live pass, the players. A pass
         # that runs out of time or regions has then drawn what is looked at.
@@ -1047,9 +1210,10 @@ def render(data, world, out, seconds=600, log=print, live=None):
             was = seen.get(key) if isinstance(seen.get(key), list) else []
             # Unchanged since it was drawn, or since it was found to hold nothing to draw (a region
             # at the world's edge with no finished chunk: marked, so it isn't read again every run).
-            # (A tile drawn before heights were kept is drawn once more, to get its heights.)
+            # (A tile drawn before heights or "which block" were kept is drawn once more, to get them.)
             if was[:2] == mark and (was[2:] == [0] or (key in tiles["0"] and (
-                    dim not in HEIGHT_DIMS or os.path.isfile(_height_path(out, dim, rx, rz))))):
+                    dim not in HEIGHT_DIMS or os.path.isfile(_height_path(out, dim, rx, rz)))
+                    and key in blocks and os.path.isfile(_block_path(out, dim, rx, rz)))):
                 continue
             if time.monotonic() > deadline:
                 summary["left"] += 1
@@ -1088,7 +1252,8 @@ def render(data, world, out, seconds=600, log=print, live=None):
             # The clock: this region's own limit, and never past the run's.
             _until[0] = min(deadline, time.monotonic() + REGION_SECONDS)
             try:
-                got = region_arrays(buf, dim, pal, summary, failed) if buf else None
+                under = np.zeros((TILE, TILE), np.uint16)
+                got = region_arrays(buf, dim, pal, summary, failed, under) if buf else None
                 img = shade(*got, pal) if got else None
             except OutOfTime:
                 if time.monotonic() > deadline:        # the run is out of time: this one is for next time
@@ -1123,12 +1288,17 @@ def render(data, world, out, seconds=600, log=print, live=None):
                 continue                               # the tile it has stays, and it is tried again
             if img is None:
                 tiles["0"].pop(key, None)
+                blocks.pop(key, None)
                 _remove(_tile_path(out, dim, 0, rx, rz))
                 _remove(_height_path(out, dim, rx, rz))
+                _remove(_block_path(out, dim, rx, rz))
             else:
                 png = png_bytes(img)
                 if dim in HEIGHT_DIMS:       # first: a tile in the index always has its heights
                     write_atomic(_height_path(out, dim, rx, rz), png_bytes(height_image(got[0], got[1], pal)))
+                which = png_bytes(*block_image(*got, under, pal))
+                write_atomic(_block_path(out, dim, rx, rz), which)
+                blocks[key] = zlib.crc32(which)
                 write_atomic(_tile_path(out, dim, 0, rx, rz), png)
                 tiles["0"][key] = zlib.crc32(png)
                 summary["drawn"] += 1
@@ -1146,10 +1316,12 @@ def render(data, world, out, seconds=600, log=print, live=None):
         for key in [k for k in tiles["0"] if k not in present]:      # a region file that is gone
             x, z = (int(v) for v in key.split("_"))
             del tiles["0"][key]
+            blocks.pop(key, None)
             seen.pop(key, None)
             dirty.add((x, z))
             _remove(_tile_path(out, dim, 0, x, z))
             _remove(_height_path(out, dim, x, z))
+            _remove(_block_path(out, dim, x, z))
         for L in range(1, MAX_LEVEL + 1):                              # the zoomed-out levels above what changed
             below, here = tiles[str(L - 1)], tiles[str(L)]
             want = {(int(k.split("_")[0]) >> 1, int(k.split("_")[1]) >> 1) for k in below}
@@ -1177,7 +1349,7 @@ def render(data, world, out, seconds=600, log=print, live=None):
                         os.remove(_tile_path(out, dim, L, x, z))
                     except OSError:
                         pass
-        new_index["dims"][dim] = {"at": newest, "tiles": tiles}
+        new_index["dims"][dim] = {"at": newest, "tiles": tiles, "blocks": {k: v for k, v in blocks.items() if k in tiles["0"]}}
         poi_stats = {}
         found = read_markers(os.path.join(dims[dim], "poi"), deadline + 30, log, poi_stats)
         beds, allbeds = split_beds(found["homes"], respawns, names) if dim == "over" else ([], [])
@@ -1228,13 +1400,19 @@ def bench(data, world, limit=8, log=print):
     """Time the surface pass and a decode of every section on the first `limit` regions of each dimension."""
     for dim, folder in dim_dirs(data, world).items():
         regions = list_regions(os.path.join(folder, "region"))[:limit]
-        pal, t_surface, t_png, t_full, chunks, size = Palette(), 0.0, 0.0, 0.0, 0, 0
+        pal, t_surface, t_png, t_full, chunks, size, t_block, size_b = Palette(), 0.0, 0.0, 0.0, 0, 0, 0.0, 0
         for path, _, _ in regions:
             buf = read_file(path) or b""
             stats = {}
             t = time.perf_counter()
             img = draw_region(buf, dim, pal, stats)
             t_surface += time.perf_counter() - t
+            t = time.perf_counter()
+            under = np.zeros((TILE, TILE), np.uint16)
+            got = region_arrays(buf, dim, pal, None, None, under)
+            if got:
+                size_b += len(png_bytes(*block_image(*got, under, pal)))
+            t_block += time.perf_counter() - t
             chunks += stats.get("chunks", 0)
             if img is not None:
                 t = time.perf_counter()
@@ -1250,7 +1428,8 @@ def bench(data, world, limit=8, log=print):
             t_full += time.perf_counter() - t
         n = max(len(regions), 1)
         log(f"{dim}: {len(regions)} regions, {chunks} chunks; a region: surface {t_surface / n:.2f} s, "
-            f"PNG {t_png / n:.2f} s ({size // n // 1000} kB), every section {t_full / n:.2f} s")
+            f"PNG {t_png / n:.2f} s ({size // n // 1000} kB), which block (surface again, under, PNG) "
+            f"{t_block / n:.2f} s ({size_b // n // 1000} kB), every section {t_full / n:.2f} s")
 
 
 def idle_io():

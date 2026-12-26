@@ -3848,7 +3848,9 @@ def map_height(world, dim, x, z):
 
 def map_tile(role, args):
     """GET /api/map/tile?d=&l=&x=&z=&v=: (status, body, headers). Only a tile the cleaned index
-    names is ever fetched, so a caller can't make the page read anything else from the bucket."""
+    names is ever fetched, so a caller can't make the page read anything else from the bucket.
+    l=b is the "which block" tile beside a level-0 one (maps.block_names): the same rules, and
+    it is served only if its list of names is what the renderer may write."""
     if not may(role, "map.view") or not map_ready():
         return _json(404, {"error": "Not found."})
     req = maps.tile_request(args)
@@ -3877,7 +3879,10 @@ def map_tile(role, args):
                 return body, code, {**headers, "Retry-After": "10"}
             _map_fetches.append(now)
     if data is None:
-        data = _gcs_bytes(maps.tile_object(world, dim, level, x, z, from_live), maps.MAX_TILE_BYTES)
+        which = level == maps.BLOCKS
+        obj = (lambda live=False: maps.block_object(world, dim, x, z, live)) if which else (
+            lambda live=False: maps.tile_object(world, dim, level, x, z, live))
+        data = _gcs_bytes(obj(from_live), maps.MAX_TILE_BYTES)
         if from_live and (data is None or zlib.crc32(data) != ver):
             # A live tile is served only if it is the very version the index names (a tile's
             # version is the checksum of its bytes): the live folder is written while people
@@ -3886,10 +3891,10 @@ def map_tile(role, args):
             # finish uploading leaves tiles in the session's folder that its index does not
             # name yet, tiles going up first and the index last, and a live pass does not
             # upload those again.) Otherwise there is no such tile.
-            data = _gcs_bytes(maps.tile_object(world, dim, level, x, z), maps.MAX_TILE_BYTES)
+            data = _gcs_bytes(obj(), maps.MAX_TILE_BYTES)
             if data is not None and zlib.crc32(data) != ver:
                 data = None
-        if not maps.is_tile(data):
+        if not (maps.is_block_tile(data) if which else maps.is_tile(data)):
             return _json(404, {"error": "Not found."})
         with _map_lock:
             if key not in _map_tiles:

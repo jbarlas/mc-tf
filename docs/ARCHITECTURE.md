@@ -507,6 +507,42 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   the tile; the page reads a pin's height from the folder its tile is served from, and from the
   session's if the live one is not there. Heights have no version of their own in the index,
   so beside a live tile they can be one pass apart from it.
+- **Which block.** Beside each most-detailed tile of all three dimensions the renderer also
+  keeps which block is on top of every column: `maptiles/<world>/<dim>/b/<x>_<z>.png`. It is
+  what the page paints textures from when the map is zoomed right in (the page side is a
+  separate change; until it is there nothing asks for these files). Like the heights it is a
+  PNG of the same shape as a tile, so the same upload policy covers it and nothing new is
+  granted, and it is written before its tile and removed with it. Its four bytes a column are
+  numbers, not a colour: the top block (a place in the file's own list), the block under it
+  where the top one is water, glass or something small such as a flower, a torch or a fence
+  (the sea floor, the floor under a glass roof, the block a flower stands on; looked for up to
+  12 blocks down), and four bits of shading: higher or lower than the column to the north, as
+  the colour tile is shaded, whether the column to the north is two or more higher (a wall's
+  shadow), and for water one of eight depths. The list is a chunk of the PNG's own after the
+  pixels (`mcBk`): a line for each block, its map colour as `rrggbb` and, for a block of the
+  game's own, a space and its name. A tile carries its own list, at most 4,096 lines, so a
+  tile never depends on another file or on what an earlier pass numbered.
+  **Names.** This is the one place where text from the save leaves the VM, so it is narrow: a
+  name is carried only for a block in the `minecraft` namespace and only if it is 1 to 48 of
+  `a-z`, `0-9` and `_`; any other block has a colour and no name. The page's server checks
+  every file again before serving it (`maps.block_names`): exactly the header, one chunk of
+  pixels, the list and the end, every line a colour and at most one such name, or it is not
+  served. The browser reads the file as bytes and uses a name only as a key into the page's
+  own table of textures; a name is never shown.
+  **Versions and the two sets.** The index lists these tiles under `blocks` for each
+  dimension, with a version (the checksum of the file), beside `tiles`. The page passes on
+  only entries that sit beside a level-0 tile it also lists, and serves one from
+  `GET /api/map/tile?l=b` by the same rules as a tile: only what the cleaned index names, the
+  live folder's file only if it is the very version named. A map drawn before this existed is
+  redrawn once, region by region, to get them: the pass after a session does all of it if
+  there is time (it adds about 0.06 s to a region's 0.09 s, measured on the made-up world of
+  `tests/sampleworld.py`, 1,360 chunks; not measured on a real world), and the live passes do
+  theirs 24 regions at a time.
+  **Size.** One file is about 1.1 to 1.5 times its colour tile (measured on the same world:
+  36 to 73 kB beside 24 to 64 kB), so the most-detailed level of a world roughly doubles and
+  the whole map (with its zoomed-out levels and heights) grows by nearly half: an estimated
+  12 to 20 MB more for a world of 200 regions, a small fraction of a cent a month of storage. A viewer downloads one only for a region on screen once
+  they zoom to 5 pixels a block or closer, and keeps it until it is redrawn.
 
 Map tiles are small (a few MB for a well-travelled world; the live folder can hold a second
 copy of the tiles that changed) and are not expired by a lifecycle rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.

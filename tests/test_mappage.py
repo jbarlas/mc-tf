@@ -662,6 +662,92 @@ class IsTile(unittest.TestCase):
         self.assertFalse(maps.is_tile(over))
 
 
+def block_png(lines=b"000000\n6fa544 grass_block\n7f7f7f", before=b"", after=b"", parts=1, tail=b"", kind=b"mcBk"):
+    """A "which block" tile as the renderer writes one: a tile whose pixel data is followed by a
+    chunk holding the list. The other arguments damage it."""
+    body = zlib.compress((b"\0" + bytes(512 * 4)) * 512, 9)
+    step = -(-len(body) // parts)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0)) + before
+            + b"".join(chunk(b"IDAT", body[i:i + step]) for i in range(0, len(body), step))
+            + (chunk(kind, lines) if lines is not None else b"") + after + chunk(b"IEND", b"") + tail)
+
+
+BLOCK_TILE = block_png()
+
+
+class BlockNames(unittest.TestCase):
+    """A "which block" tile: served only if it is exactly what the renderer may write."""
+
+    def test_a_good_one(self):
+        self.assertEqual(maps.block_names(BLOCK_TILE), [b"000000", b"6fa544 grass_block", b"7f7f7f"])
+        self.assertTrue(maps.is_block_tile(BLOCK_TILE))
+        self.assertTrue(maps.is_tile(BLOCK_TILE))
+        self.assertTrue(maps.is_block_tile(block_png(b"000000")))
+        self.assertTrue(maps.is_block_tile(block_png(b"ffffff " + b"a" * 48)))
+        self.assertTrue(maps.is_block_tile(block_png(b"\n".join([b"00ff00 x_9"] * maps.BLOCK_NAMES))))
+
+    def test_a_picture_tile_is_not_one(self):
+        for data in (TILE, TILE_2, HEIGHTS, None, b"", b"x" * 100, "text"):
+            self.assertIsNone(maps.block_names(data))
+            self.assertFalse(maps.is_block_tile(data))
+
+    def test_any_other_shape_of_file_is_refused(self):
+        for name, data in (("no list", block_png(None)), ("the list first", block_png(before=chunk(b"mcBk", b"000000"))),
+                           ("a chunk before the pixels", block_png(before=chunk(b"tEXt", b"a\0b"))),
+                           ("two chunks of pixels", block_png(parts=2)),
+                           ("a chunk after the list", block_png(after=chunk(b"tEXt", b"a\0b"))),
+                           ("two lists", block_png(after=chunk(b"mcBk", b"000000"))),
+                           ("bytes after the end", block_png(tail=b"x")), ("another kind of chunk", block_png(kind=b"tEXt")),
+                           ("cut short", BLOCK_TILE[:-20]), ("cut in the list", BLOCK_TILE[:-30] + BLOCK_TILE[-12:])):
+            self.assertIsNone(maps.block_names(data), name)
+
+    def test_every_line_is_a_colour_and_at_most_one_plain_name(self):
+        bad = (b"", b"00000", b"0000000", b"00000g", b"FFFFFF", b"000000 ", b"000000  x", b" 000000", b"000000 X", b"000000 a b",
+               b"000000 a-b", b"000000 a.b", b"000000 a:b", b"000000 a/b", b"000000 <b>", b"000000 a\r", b"000000\r",
+               b"000000 " + b"a" * 49, b"000000 \xc3\xa9", b"000000 a\0", b"000000\tx", b"000000 minecraft:stone", b"#000000",
+               b"000000 a\n", b"\n000000", b"000000\n\n000000")
+        for line in bad:
+            self.assertIsNone(maps.block_names(block_png(b"000000\n" + line)), line)
+            self.assertIsNone(maps.block_names(block_png(line)), line)
+        self.assertIsNone(maps.block_names(block_png(b"\n".join([b"000000"] * (maps.BLOCK_NAMES + 1)))))
+
+    def test_names(self):
+        self.assertEqual(maps.block_object("world", "over", 0, 0), "maptiles/world/over/b/0_0.png")
+        self.assertEqual(maps.block_object("my-world", "nether", -12, 999999, live=True), "maptiles/my-world/live/nether/b/-12_999999.png")
+        a = load_agent()
+        for dim in maps.DIMS:
+            self.assertTrue(a.MAP_FILE_RE.fullmatch(maps.block_object("world", dim, -3, 4)[len("maptiles/world/"):]))
+        for world, dim, x, z in (("../x", "over", 0, 0), ("world", "sky", 0, 0), ("world", "over", 10**6, 0), ("world", "over", "0", 0),
+                                 ("world", "over", 0, 1.5), ("World", "over", 0, 0)):
+            with self.assertRaises(AssertionError):
+                maps.block_object(world, dim, x, z)
+
+    def test_the_request_and_the_index(self):
+        ask = lambda **over: maps.tile_request({"d": "over", "l": "b", "x": "0", "z": "0", "v": "7", **over})   # noqa: E731
+        self.assertEqual(ask(), ("over", "b", 0, 0, 7))
+        self.assertEqual(ask(d="nether", x="-3", z="4", v="x"), ("nether", "b", -3, 4, None))
+        for lv in ("B", "bb", "b ", "b0", "0b", "h", "block", ""):
+            self.assertIsNone(ask(l=lv), lv)
+        dims = {"over": {"at": 5, "tiles": {"0": {"0_0": 7, "-1_2": 9}}, "blocks": {
+            "0_0": 11, "-1_2": 2**32, "9_9": 3, "0_0 ": 4, "x": 5, 1: 6}},
+            "nether": {"at": 5, "tiles": {"0": {"0_0": 4}}, "blocks": {"0_0": "12"}},
+            "end": {"at": 5, "tiles": {"0": {"0_0": 4}}, "blocks": [1, 2]}}
+        got = maps.clean_index(index(dims))
+        self.assertEqual(got["dims"]["over"]["blocks"], {"0_0": 11, "-1_2": 2**32})     # only beside a level-0 tile that is there
+        self.assertNotIn("blocks", got["dims"]["nether"])                                 # a version is a whole number
+        self.assertNotIn("blocks", got["dims"]["end"])
+        for bad in (-1, 2**32 + 1, 1.5, True, None, "7", [7]):
+            self.assertNotIn("blocks", maps.clean_index(index({"over": {"at": 5, "tiles": {"0": {"0_0": 7}}, "blocks": {"0_0": bad}}}))["dims"]["over"])
+        self.assertEqual(maps.tile_version(got, "over", maps.BLOCKS, 0, 0), 11)
+        self.assertEqual(maps.tile_version(got, "over", 0, 0, 0), 7)
+        self.assertIsNone(maps.tile_version(got, "over", maps.BLOCKS, 9, 9))
+        self.assertIsNone(maps.tile_version(got, "nether", maps.BLOCKS, 0, 0))
+        self.assertIsNone(maps.tile_version(None, "over", maps.BLOCKS, 0, 0))
+        view = maps.view(got, None, False)
+        self.assertEqual(view["dims"]["over"]["blocks"], {"0_0": 11, "-1_2": 2**32})
+        self.assertEqual(sorted(view["dims"]["nether"]), ["at", "tiles"])
+
+
 class TileRequest(unittest.TestCase):
     GOOD = {"d": "over", "l": "0", "x": "0", "z": "0", "v": "7"}
 
@@ -857,6 +943,60 @@ class PageBase(unittest.TestCase):
 
     def tile_reads(self):
         return [n for n in self.reads if n.endswith(".png")]
+
+
+class BlockTiles(PageBase):
+    """GET /api/map/tile?l=b: the "which block" tile beside a level-0 tile."""
+
+    def setUp(self):
+        super().setUp()
+        dims = {"over": {"at": 1700000000, "tiles": {"0": {"0_0": 7, "-1_2": 9, "5_5": 1}, "1": {"0_0": 8}},
+                         "blocks": {"0_0": 21, "-1_2": 22, "5_5": 23, "8_8": 24}},
+                "nether": {"at": 1699999999, "tiles": {"0": {"0_0": 4}}}}
+        self.bucket.update({"maptiles/world/map.json": json.dumps(index(dims)).encode(),
+                            "maptiles/world/over/b/0_0.png": BLOCK_TILE,
+                            "maptiles/world/over/b/-1_2.png": TILE,                        # a picture where a list should be
+                            "maptiles/world/over/b/5_5.png": block_png(b"000000 <script>"),
+                            "maptiles/world/over/b/8_8.png": BLOCK_TILE, "maptiles/world/nether/b/0_0.png": BLOCK_TILE})
+
+    def test_a_good_one_is_served_like_a_tile(self):
+        for role in ROLES:
+            out, code, headers = self.tile(role, l="b", v="21")
+            self.assertEqual((code, out), (200, BLOCK_TILE), role)
+            self.assertEqual((headers["Content-Type"], headers["X-Content-Type-Options"]), ("image/png", "nosniff"))
+            self.assertEqual(headers["Cache-Control"], "private, max-age=31536000, immutable")
+        self.assertEqual(self.tile(l="b", v="20")[2]["Cache-Control"], "private, no-store")
+        self.assertEqual(self.tile_reads(), ["maptiles/world/over/b/0_0.png"])              # read once, then kept
+        self.assertEqual(self.tile()[0], TILE)                                              # the picture tile is another thing
+        self.assertEqual(self.tile(l="b", v="21", key=None)[1], 404)
+
+    def test_what_is_not_a_which_block_tile_is_never_served(self):
+        for over in ({"x": "-1", "z": "2", "v": "22"}, {"x": "5", "z": "5", "v": "23"}):
+            out, code, headers = self.tile(l="b", **over)
+            self.assertEqual((code, json.loads(out), headers["Content-Type"]), (404, NOT_FOUND, "application/json"), over)
+
+    def test_one_the_index_does_not_name_is_never_fetched(self):
+        for over in ({"x": "8", "z": "8", "v": "24"},          # in "blocks", but there is no tile 8_8
+                     {"d": "nether"}, {"x": "9", "z": "9"}, {"d": "end"}):
+            out, code, _ = self.tile(l="b", **over)
+            self.assertEqual((code, json.loads(out)), (404, NOT_FOUND), over)
+        self.assertEqual(self.tile_reads(), [])
+
+    def test_a_friend_who_may_not_see_the_map_gets_nothing(self):
+        self.main.PERMS["map.view"] = "moderator"
+        self.assertEqual(self.tile("friend", l="b", v="21")[1], 404)
+        self.assertEqual(self.tile("moderator", l="b", v="21")[1], 200)
+
+    def test_a_live_pass_tile_is_served_only_as_the_version_the_index_names(self):
+        newer = block_png(b"000000\n7d7d7d stone")
+        dims = {"over": {"at": 1700000900, "tiles": {"0": {"0_0": 7}}, "blocks": {"0_0": zlib.crc32(newer)}}}
+        self.bucket["maptiles/world/live/map.json"] = json.dumps(index(dims, at=1700000900)).encode()
+        self.bucket["maptiles/world/live/over/b/0_0.png"] = newer
+        out, code, _ = self.tile(l="b", v=str(zlib.crc32(newer)))
+        self.assertEqual((code, out), (200, newer))
+        self.main._map_tiles.clear()
+        self.bucket["maptiles/world/live/over/b/0_0.png"] = BLOCK_TILE                       # not the version the index names
+        self.assertEqual(self.tile(l="b", v=str(zlib.crc32(newer)))[1], 404)
 
 
 class MapRoutes(PageBase):
