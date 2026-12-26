@@ -1756,6 +1756,7 @@ class LiveCase(MapCase):
         write(os.path.join(self.a.DATA, "world", "level.dat"))
         self.names, self.lag, self.asked, self.passes, self.cmds = ["Steve"], False, [], [], []
         self.release, self.started = threading.Event(), threading.Semaphore(0)
+        self.real_names = self.a.online_names
         self.a.online_names = lambda: list(self.names)
         self.a.server_lagging = lambda: self.asked.append("lag") or self.lag
         self.free, self.image = 4_000_000_000, "mc-map:0123456789abcdef"
@@ -1971,7 +1972,8 @@ class LiveStep(LiveCase):
         self.names = []
         for _ in range(3):
             self.assertEqual(self.due(), "nobody")
-        self.assertEqual((self.passes, self.asked, self.logs), ([], [], []))     # nothing done, asked or said
+        # Nothing done or asked, and said once (not at every look): the journal shows why no map is drawn.
+        self.assertEqual((self.passes, self.asked, self.logs), ([], [], ["live map: no pass (nobody)"]))
         self.assertEqual(self.look(self.now + 119), "wait")          # and the look counted as this interval's
 
     def test_someone_who_came_and_went_between_two_looks_still_gets_a_pass(self):
@@ -2097,6 +2099,135 @@ class LiveStep(LiveCase):
             self.now += 3600
             self.assertIn(self.a.live_step(self.applied, attrs, self.now), ("off", "policy"), attrs)
         self.assertEqual(self.passes, [])
+
+
+class LiveOnMinecraft26(LiveCase):
+    """The lines a real vanilla 26.4.1 server wrote, through the real ledger: the live map used
+    to see nobody (the join carries "System chat: " there) and never drew."""
+
+    JOIN = "[02:25:10] [Server thread/INFO]: System chat: HallowedYves joined the game\n"
+    LEAVE = "[02:40:00] [Server thread/INFO]: System chat: HallowedYves left the game\n"
+
+    def setUp(self):
+        super().setUp()
+        self.a.online_names = self.real_names
+        self.log = os.path.join(self.tmp.name, "latest.log")
+        self.a._stats["led"] = self.led = self.a.new_ledger()
+
+    def tick(self, text):
+        with open(self.log, "a") as f:
+            f.write(text)
+        self.now += 20
+        return self.a.stats_tick(self.led, self.now, 20, self.log, run="2026-12-25T02:23:00Z")
+
+    def ping(self, n, names_seen=False, times=1):
+        """What BackupWatch notes each minute from the status ping."""
+        for _ in range(times):
+            self.a._ping.update(n=n, at=self.now, odd=self.a._ping["odd"] + 1 if n and not self.a.online_names() else 0)
+
+    def test_the_join_is_seen_and_a_pass_runs_and_the_leave_ends_it(self):
+        self.tick("[02:23:30] [Server thread/INFO]: Starting minecraft server version 26.4.1\n")
+        self.assertEqual((self.a.online_names(), self.due()), ([], "nobody"))
+        self.assertEqual(self.tick(self.JOIN), [("HallowedYves", "joined")])
+        self.assertEqual(self.a.online_names(), ["HallowedYves"])
+        self.assertEqual(self.due(), "")                              # the pass the live server never got
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.uploaded()
+        self.assertEqual(self.due(), "")                              # still on: the next interval too
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertEqual(self.tick(self.LEAVE), [("HallowedYves", "left")])
+        self.assertEqual(self.a.online_names(), [])
+        self.assertEqual(self.due(), "")                              # what they built last is drawn once more
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertEqual((self.due(), self.due()), ("nobody", "nobody"))
+        self.assertEqual((len(self.passes), self.logs), (3, ["live map: no pass (nobody)", "live map: no pass (nobody)"]))
+
+    def test_the_ping_decides_when_the_log_shows_nobody(self):
+        # A join worded in a way the agent doesn't know: no names, but the server says one player.
+        self.tick("[02:25:10] [Server thread/INFO]: Some new wording: HallowedYves came in\n")
+        self.assertEqual(self.a.online_names(), [])
+        self.now += 3600
+        self.ping(1, times=2)
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        said = "map: the server reports 1 players but the log shows none joining: drawing anyway"
+        self.assertEqual(self.logs, [said])                           # no names in it
+        self.uploaded()
+        self.now += 300
+        self.ping(1)
+        self.assertEqual(self.look(), "")                             # and again while they stay ...
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertEqual(self.logs, [said])                           # ... said once in ten minutes
+        # More than the setting allows, by the count alone.
+        self.now += 300
+        self.ping(99)
+        self.assertEqual(self.look(), "players")
+        # A ping that is old says nothing; nor does one of nobody.
+        self.assertEqual(self.due(), "")                              # (seen at the look before)
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertEqual(self.due(), "nobody")
+        self.ping(0)
+        self.assertEqual(self.due(), "nobody")
+
+    def test_one_ping_ahead_of_the_log_is_no_disagreement(self):
+        self.now += 3600
+        self.ping(1)                                                  # the ping came before the log was read
+        self.assertEqual(self.look(), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertEqual(self.logs, [])
+        self.tick(self.JOIN)
+        self.ping(1)
+        self.assertEqual(self.a._ping["odd"], 0)
+
+    def test_the_watch_notes_the_ping_each_minute(self):
+        a = self.a
+
+        class Stop(Exception):
+            pass
+
+        def nap(s):
+            raise Stop()
+        real = a.time.sleep
+        a.time.sleep = nap
+        self.addCleanup(setattr, a.time, "sleep", real)
+        a.container_running = lambda: True
+        a.online_players = lambda: 2
+        a.put_guest = lambda *x, **k: True
+        watch = a.BackupWatch(log_path=self.log, chg_file=os.path.join(self.tmp.name, "chg"))
+        with self.assertRaises(Stop):
+            watch.run()
+        self.assertEqual((a._ping["n"], a._ping["odd"]), (2, 1))
+        self.assertLess(abs(a._ping["at"] - time.time()), 5)
+        a.online_players = lambda: None                               # the server didn't answer: nobody, as far as this goes
+        with self.assertRaises(Stop):
+            watch.run()
+        self.assertEqual((a._ping["n"], a._ping["odd"]), (0, 0))
+
+    def test_no_names_means_no_places_not_wrong_ones(self):
+        sent = []
+        self.a.put_guest = lambda key, doc: sent.append((key, doc)) or True
+        self.a.container_running = lambda: True
+
+        class Stop(Exception):
+            pass
+
+        def nap(s):
+            raise Stop()
+        real = self.a.time.sleep
+        self.a.time.sleep = nap
+        self.addCleanup(setattr, self.a.time, "sleep", real)
+        self.ping(1, times=2)
+        with self.assertRaises(Stop):
+            self.a.positions_loop()
+        self.assertEqual([(k, d["players"]) for k, d in sent], [("pos", [])])
+        self.assertEqual(self.cmds, [])                               # nobody was asked where they are
 
 
 class RunLive(MapCase):

@@ -19,7 +19,8 @@ import { join } from "node:path";
 const PORT = +(process.argv[2] || 8805), SHOTS = process.argv[3] || "", BASE = "http://localhost:" + PORT;
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 let failed = 0, passed = 0;
-function ok(cond, what, detail) { if (cond) { passed++; } else { failed++; console.log("FAIL: " + what + (detail !== undefined ? "  -> " + JSON.stringify(detail) : "")); } }
+const TRACE = !!process.env.CHAT_TEST_TRACE;   // every check as it is made, with the time: where a run stood when it stopped
+function ok(cond, what, detail) { if (TRACE) console.log(new Date().toISOString().slice(11, 23) + " " + (cond ? "ok   " : "FAIL ") + what); if (cond) { passed++; } else { failed++; console.log("FAIL: " + what + (detail !== undefined ? "  -> " + JSON.stringify(detail) : "")); } }
 const flip = async (query) => { await fetch(BASE + "/__preview?" + query, { redirect: "manual" }); };
 const KEY = "friend-token";   // the tests' page key (tests/helpers.py): opens nothing real
 const el = (id) => "document.getElementById(" + JSON.stringify(id) + ")";
@@ -89,12 +90,18 @@ async function start(who, server = "on") {
   ok(!/Up \d|uto-off|min/.test(await page.text("chatOn")), "the online section is the heading and the names: no uptime, no auto-off sentence", await page.text("chatOn"));
   // under the message box there is ONE row: the bar itself
   const rows = await page.eval("Array.from(" + el("chatPanel") + ".children).filter((e) => e.offsetHeight > 0).map((e) => e.className)");
-  ok(rows.length === 2 && rows[0] === "chat-main" && rows[1] === "chat-send", "the panel is the feed with who is online, and the message box; no other row", rows);
+  ok(rows.length === 3 && rows[0] === "chat-top" && rows[1] === "chat-main" && rows[2] === "chat-send", "the panel is its top row (the ×), the feed with who is online, and the message box; no other row", rows);
   ok(await page.eval("!document.getElementById('chatNote') && !document.getElementById('chatFail') && !document.getElementById('chatFt') && " + el("chatStatus") + ".parentNode.id === 'chatBar' && " + el("chatLeft") + ".parentNode.id === 'chatBar'"), "the note, warning and name rows are gone: their words live in the bar");
   ok(!(await page.shown("chatWho")), "open: the bar's world line is not shown (the online section says it)");
-  ok((await page.text("chatStatus")) === "as [web] OwnerName" && (await page.text("chatLeft")) === "100 left", "the one row: CHAT, as [web] name, 100 left, CLOSE", [await page.text("chatStatus"), await page.text("chatLeft")]);
-  const rowBoxes = [await page.eval(box("chatTitle")), await page.eval(box("chatStatus")), await page.eval(box("chatLeft")), await page.eval(box("chatToggle"))];
+  ok((await page.text("chatStatus")) === "as [web] OwnerName" && (await page.text("chatLeft")) === "100 left", "the one row: CHAT, as [web] name, 100 left", [await page.text("chatStatus"), await page.text("chatLeft")]);
+  const rowBoxes = [await page.eval(box("chatTitle")), await page.eval(box("chatStatus")), await page.eval(box("chatLeft"))];
   ok(rowBoxes.every((b, i) => b.w > 0 && (!i || b.l >= rowBoxes[i - 1].r)) && rowBoxes[1].h < 20, "in that order, on one line, nothing overlapping", rowBoxes);
+  // the way out is the × in the panel's top right corner, nowhere near SEND; the bar's own button is gone while open
+  const x0 = await page.eval(box("chatClose")), send0 = await page.eval(box("chatSend"));
+  ok(!(await page.shown("chatToggle")) && await page.eval(el("chatClose") + ".getAttribute('aria-label') === 'Close chat'"), "open: no CLOSE in the bottom row; a × named Close chat instead");
+  ok(x0.w >= 44 && x0.t < panel.t + 50 && x0.r > panel.r - 30 && x0.b < send0.t - 250, "the × is at the top right of the panel, far above SEND", [x0, send0, panel]);
+  ok(await page.eval("!/CHAT|ONLINE/.test(document.querySelector('.chat-top').textContent)"), "its row repeats no title");
+  ok(await page.eval(el("chat") + ".style.getPropertyValue('--kb') === '' && !" + el("chat") + ".classList.contains('kb') && getComputedStyle(" + el("chat") + ").bottom === '0px'"), "on a desktop nothing is moved for a keyboard");
   ok(Math.round(panel.h) === 492, "a row less: the panel is shorter than it was (520)", panel.h);
   ok(await page.eval(el("cornerStatus") + ".textContent.length > 0 && getComputedStyle(" + el("cornerStatus") + ").display === 'none'"), "the corner's online text is hidden while the bar is shown");
   const feedBox = await page.eval(box("chatFeed")), emptyBox = await page.eval(box("chatEmpty")), onBox = await page.eval(box("chatOn"));
@@ -186,7 +193,9 @@ async function start(who, server = "on") {
   ok(await page.eval("document.querySelectorAll('script[src*=\"chat-push\"]').length === 1"), "one adapter script, however often it reconnects");
 
   // closed: unread count and the newest line on the bar; remembered after a reload
-  await page.press("chatToggle");
+  await page.eval(el("chatInput") + ".focus()");
+  await page.press("chatClose");
+  ok(await page.eval("document.activeElement === " + el("chatToggle")) && await page.shown("chatToggle"), "closed by the ×: the focus is back on the bar's OPEN");
   ok(await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'false'"), "closed");
   ok(await page.shown("chatWho") && !(await page.shown("chatStatus")) && !(await page.shown("chatLeft")), "closed: the bar's line is back, and the open row's parts are gone");
   const bar = await page.eval(box("chat"));
@@ -256,6 +265,68 @@ async function start(who, server = "on") {
   await page.waitFor("CHAT.push === 'live' && CHAT.lines.length >= 4", 10000).catch(() => {});
   ok((await page.text("chatTitle")) === "CHAT" && await page.eval("document.querySelectorAll('#chatFeed .ln').length >= 4") && await page.shown("chatInput"), "signed in again: CHAT, with its lines", await page.eval(LINES));
   ok(real(page.errors).length === 0 && page.outside.length === 0, "clean (session ended)", [page.errors, page.outside]);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- a phone: the × and SEND, and the on-screen keyboard
+{
+  await start("owner");
+  for (let i = 0; i < 12; i++) await flip("say=1");
+  const page = await open({ width: 390, height: 844, dpr: 2, mobile: true, touch: true });
+  await page.load();
+  await page.waitFor("CHAT.push === 'live' && CHAT.lines.length >= 12", 8000);
+  if (!(await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'true'"))) { await page.press("chatToggle"); await sleep(300); }
+  const x = await page.eval(box("chatClose")), send = await page.eval(box("chatSend")), sheet0 = await page.eval(box("chat"));
+  ok(x.w >= 44 && x.h >= 44, "phone: the × is at least 44 by 44", x);
+  ok(x.b <= send.t && Math.hypot((x.l + x.r) / 2 - (send.l + send.r) / 2, (x.t + x.b) / 2 - (send.t + send.b) / 2) >= 150, "and not in SEND's row: at least 150 px away", [x, send]);
+  ok(x.t >= sheet0.t && x.t < sheet0.t + 20 && x.r > 390 - 20, "it is in the sheet's top row, on the right", [x, sheet0]);
+  ok(!(await page.shown("chatToggle")), "nothing to close with beside SEND or under it");
+  ok(parseFloat(await page.eval("getComputedStyle(" + el("chatInput") + ").fontSize")) >= 16, "the box's text is 16 px: iOS doesn't zoom the page on focus");
+  ok(Math.round(sheet0.b) === 844 && await page.eval(el("chat") + ".style.getPropertyValue('--kb') === ''"), "no keyboard: the sheet is on the bottom edge");
+  // The keyboard comes up as on iOS: the window keeps its height, only the visual viewport shrinks.
+  const KB = (h, top) => "(() => { Object.defineProperty(visualViewport, 'height', { get: () => " + h + ", configurable: true }); Object.defineProperty(visualViewport, 'offsetTop', { get: () => " + top + ", configurable: true }); visualViewport.dispatchEvent(new Event('resize')); })()";
+  const NEWEST = "(() => { const r = document.querySelector('#chatFeed .ln:last-child').getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; })()";
+  await page.eval(el("chatInput") + ".focus()");
+  await page.eval(KB(508, 0)); await sleep(300);
+  let sheet = await page.eval(box("chat")), inp = await page.eval(box("chatInput")), snd = await page.eval(box("chatSend")), last = await page.eval(NEWEST), feed = await page.eval(box("chatFeed"));
+  ok(await page.eval(el("chat") + ".style.getPropertyValue('--kb') === '336px'"), "keyboard up: 844 - 508 = 336 px are covered", await page.eval(el("chat") + ".style.getPropertyValue('--kb')"));
+  ok(Math.round(sheet.b) === 508 && sheet.t >= 0, "the sheet stands on the keyboard and its top is on the screen", sheet);
+  ok(inp.b <= 508 && inp.h >= 44, "the message box is above the keyboard", inp);
+  ok(snd.b <= 508 && snd.t >= 0 && !(await page.eval(el("chatSend") + ".hidden")), "SEND is within reach", snd);
+  ok(last.t >= feed.t && last.b <= feed.b + 1 && last.b <= inp.t && last.t >= 0, "the newest line is in view, above the box", [last, feed, inp]);
+  ok((await page.eval(box("chatClose"))).t >= 0, "and so is the ×");
+  await page.snap("phone-keyboard");
+  await page.say("typed above the keyboard");
+  await page.waitFor(DONE + ".length === 1", 6000);
+  last = await page.eval(NEWEST); feed = await page.eval(box("chatFeed"));
+  ok(/typed above the keyboard/.test(await page.eval("document.querySelector('#chatFeed .ln:last-child').textContent")) && last.b <= feed.b + 1 && last.b <= 508, "what was sent shows above the keyboard", last);
+  // iOS also slides the visual viewport down the page to show the box: what is covered is less by that much.
+  await page.eval(KB(508, 100)); await sleep(300);
+  sheet = await page.eval(box("chat"));
+  ok(await page.eval(el("chat") + ".style.getPropertyValue('--kb') === '236px'") && Math.round(sheet.b) === 608 && sheet.t >= 100, "slid down by 100: the sheet is inside what can be seen (100 to 608)", sheet);
+  // A browser that shrinks the window itself (interactive-widget=resizes-content): nothing is added on top.
+  ok(await page.eval("chatKbInset(508, { height: 508, offsetTop: 0, scale: 1 }) === 0 && chatKbInset(844, { height: 508, offsetTop: 0, scale: 1 }) === 336"), "a window that shrank by itself is not shifted again");
+  // the focus leaves the chat: the bar is not put over whatever else is being typed into
+  await page.eval(KB(508, 0)); await sleep(200);
+  await page.eval(el("chatInput") + ".blur()"); await sleep(300);
+  ok(await page.eval(el("chat") + ".style.getPropertyValue('--kb') === ''") && Math.round((await page.eval(box("chat"))).b) === 844, "focus elsewhere: the sheet is back on the bottom edge");
+  await page.eval(el("chatInput") + ".focus()"); await sleep(300);
+  ok(Math.round((await page.eval(box("chat"))).b) === 508, "back in the box: above the keyboard again");
+  // the keyboard goes away
+  await page.eval(KB(844, 0)); await sleep(300);
+  sheet = await page.eval(box("chat"));
+  ok(await page.eval(el("chat") + ".style.getPropertyValue('--kb') === '' && !" + el("chat") + ".classList.contains('kb')") && Math.round(sheet.b) === 844 && Math.round(sheet.h) === Math.round(sheet0.h), "keyboard gone: the sheet is where and as tall as it was", [sheet, sheet0]);
+  last = await page.eval(NEWEST); feed = await page.eval(box("chatFeed"));
+  ok(last.b <= feed.b + 1, "still at the newest line", [last, feed]);
+  // closing by the ×
+  await page.press("chatClose"); await sleep(200);
+  ok(await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'false' && document.activeElement === " + el("chatToggle")) && !(await page.shown("chatPanel")), "the × closes the sheet and the focus goes back to OPEN");
+  // a browser without visualViewport: nothing moves, nothing breaks
+  await page.press("chatToggle"); await sleep(200);
+  await page.eval("void Object.defineProperty(window, 'visualViewport', { value: undefined, configurable: true })");
+  await page.eval(el("chatInput") + ".blur()"); await page.eval(el("chatInput") + ".focus()"); await page.eval("dispatchEvent(new Event('resize'))"); await sleep(300);
+  ok(await page.eval("window.visualViewport === undefined && " + el("chat") + ".style.getPropertyValue('--kb') === ''") && Math.round((await page.eval(box("chat"))).b) === 844, "no visualViewport: the sheet stays on the bottom edge");
+  ok(real(page.errors).length === 0 && page.outside.length === 0, "clean (phone keyboard)", [page.errors, page.outside]);
   await page.close();
 }
 
@@ -406,10 +477,11 @@ async function start(who, server = "on") {
   ok(!/Up \d|uto-off|min/.test(await page.text("chatOn")), "and only that: no uptime, no auto-off sentence", await page.text("chatOn"));
   ok((await page.text("chatStatus")) === "Chat is for the owner and moderators. Sign in." && await page.shown("chatSignin"), "one line about signing in, with the button", await page.text("chatStatus"));
   ok(!(await page.shown("chatWho")) && !(await page.shown("chatLeft")), "open: no world line on the bar");
-  const say = await page.eval(box("chatStatus")), sign = await page.eval(box("chatSignin")), close = await page.eval(box("chatToggle"));
-  ok(say.h < 40 && apart(say, sign) && apart(sign, close) && close.r <= 390, "the sentence is readable (two lines at most) and the buttons fit", [say, sign, close]);
+  const say = await page.eval(box("chatStatus")), sign = await page.eval(box("chatSignin")), close = await page.eval(box("chatClose"));
+  ok(say.h < 40 && apart(say, sign) && apart(sign, close) && close.r <= 390 && close.w >= 44 && close.h >= 44 && close.b <= sign.t, "the sentence is readable (two lines at most); SIGN IN where it was, the × above it at the top right", [say, sign, close]);
+  ok(!(await page.shown("chatToggle")), "and no CLOSE beside SIGN IN");
   const onBox = await page.eval(box("chatOn")), sheet = await page.eval(box("chat"));
-  ok(onBox.w > 300 && sheet.h < 260 && Math.round(sheet.b) === 844, "a small sheet: only as tall as what it says", [onBox, sheet]);
+  ok(onBox.w > 300 && sheet.h < 300 && Math.round(sheet.b) === 844, "a small sheet: only as tall as what it says", [onBox, sheet]);
   ok(await page.eval("document.documentElement.scrollWidth <= innerWidth && " + el("chatOn") + ".scrollWidth <= " + el("chatOn") + ".clientWidth"), "no sideways scrolling");
   await page.snap("friend-phone-open");
   await sleep(2500);

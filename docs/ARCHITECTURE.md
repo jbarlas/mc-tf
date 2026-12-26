@@ -1048,7 +1048,8 @@ The page's CSP gains two addresses in `connect-src` when the feature is on
     page reads it at most every 10 s (Compute allows about 10 reads a minute).
   - **Usage stats** come from the server log (`/mnt/world/data/logs/latest.log`), which the container
     writes, so the agent treats it as untrusted. Only whole lines that are exactly a server-thread
-    "`<name> joined the game`" or "`<name> left the game`" count (chat can't produce such a line), and
+    "`<name> joined the game`" or "`<name> left the game`" count, with or without the "`System chat: `"
+    that Minecraft 26 puts in front (chat can't produce such a line, with or without it), and
     only the name (same rule as the allowlist) and the word joined/left are taken from them. Times
     are the agent's own clock (play time is added every 20 s while someone is online, so a session's
     length is good to about 10 s at each end). The log folder and file are never followed through

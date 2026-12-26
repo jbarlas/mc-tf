@@ -536,10 +536,11 @@ def put_guest(key, value, timeout=10):
 # One whole log line, as vanilla / Fabric / Forge / NeoForge ("[..] [Server
 # thread/INFO]: " with an optional logger name) or Paper ("[12:34:56 INFO]: ")
 # write it. Chat can't produce this: chat lines put "<name>", "[name]" or "*"
-# right after the colon. Used with fullmatch.
+# right after the colon. Used with fullmatch. Minecraft 26 writes "System chat: " before the
+# server's own announcements; a player's line is still "<name> text", so chat can't make one.
 JOIN_RE = re.compile(
     r"\[(?:[^\]\n]{1,40}\] \[Server thread/INFO\](?: \[[^\]\n]{1,120}\])?|[0-9]{2}:[0-9]{2}:[0-9]{2} INFO\])"
-    r": ([A-Za-z0-9_]{3,16})(?: \(formerly known as [A-Za-z0-9_]{3,16}\))? (joined|left) the game")
+    r": (?:System chat: )?([A-Za-z0-9_]{3,16})(?: \(formerly known as [A-Za-z0-9_]{3,16}\))? (joined|left) the game")
 ROTATED_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{1,4}\.log\.gz\Z")  # what latest.log is rolled over to
 RUN_RE = re.compile(r"^[0-9TZ:.+-]{10,40}\Z")  # docker's .State.StartedAt
 MAX_ROTATED = 64_000_000   # bytes (compressed, and of old log skipped) we are willing to go through
@@ -1228,6 +1229,12 @@ def online_players():
     return int(m.group(1)) if m else None
 
 
+# The status ping's player count, taken each minute by BackupWatch: n, when, and how many in a
+# row said "someone" while the log's ledger said nobody. Names come only from join lines; the
+# count still works if a new Minecraft words those differently.
+_ping = {"n": 0, "at": 0.0, "odd": 0, "said": float("-inf")}
+
+
 def container_run():
     """The server container's start time if it is running, "" if it isn't, None if docker didn't answer."""
     r = run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", "mc"], 30)
@@ -1393,7 +1400,9 @@ class BackupWatch(LogTail):
                     self.handle_line(line, now)
                 if now - sampled >= 60:
                     sampled = now
-                    if container_running() and (online_players() or 0) > 0:
+                    n = (online_players() or 0) if container_running() else 0
+                    _ping.update(n=n, at=now, odd=_ping["odd"] + 1 if n and not online_names() else 0)
+                    if n > 0:
                         self.mark_changed(now)
                 force = now - published >= 60
                 self.publish(force)
@@ -1964,7 +1973,8 @@ WAYPOINTS = None  # the running WaypointBook (None in `render` and in tests)
 # waypoints use (WP_LOG_HEAD: the server thread, the game's own logger or none). Five kinds:
 # chat, join, leave, death, advancement. Everything else in the log (errors, addresses, command
 # output, a mod's lines that look like chat) matches nothing and is dropped. The name must be on
-# the allowlist and, except for a join, online as far as the lines seen say. A death counts only
+# the allowlist; having seen that player's join is not required (a join can be missed, and a
+# line from someone not known to be in counts them in: see ChatRelay.take). A death counts only
 # if its wording is one of the game's own (CHAT_DEATHS). Text is cleaned and capped; a line that
 # isn't chat and has an address in it is dropped whatever else it says.
 #
@@ -2078,11 +2088,14 @@ CHAT_DEATHS = (
 )
 # All used with fullmatch on one log line.
 CHAT_SAID_RE = re.compile(WP_LOG_HEAD + r"(?:\[Not Secure\] )?<" + _CHAT_NAME + r"> (.*)\Z")
-CHAT_CAME_RE = re.compile(WP_LOG_HEAD + _CHAT_NAME + r"(?: \(formerly known as [A-Za-z0-9_]{3,16}\))?"
+# Minecraft 26 puts "System chat: " before the server's own announcements (1.20 doesn't). Never
+# allowed on what a player says: that is always "<name> text", so typing it stays their chat.
+_CHAT_SYS = r"(?:System chat: )?"
+CHAT_CAME_RE = re.compile(WP_LOG_HEAD + _CHAT_SYS + _CHAT_NAME + r"(?: \(formerly known as [A-Za-z0-9_]{3,16}\))?"
                           r" (joined|left) the game\Z")
-CHAT_ADV_RE = re.compile(WP_LOG_HEAD + _CHAT_NAME + r" (has (?:made the advancement|completed the challenge"
+CHAT_ADV_RE = re.compile(WP_LOG_HEAD + _CHAT_SYS + _CHAT_NAME + r" (has (?:made the advancement|completed the challenge"
                          r"|reached the goal) \[[^\[\]]{1,80}\])\Z")
-CHAT_DEATH_RE = re.compile(WP_LOG_HEAD + _CHAT_NAME + " ("
+CHAT_DEATH_RE = re.compile(WP_LOG_HEAD + _CHAT_SYS + _CHAT_NAME + " ("
                            + "|".join(d.replace("{E}", _CHAT_E).replace("{I}", _CHAT_I) for d in CHAT_DEATHS)
                            + r")\Z")
 _CHAT_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"
@@ -2346,7 +2359,7 @@ class ChatRelay:
         self._want = None                  # (project, database) the settings ask for; None = off
         self.cfg, self.store = None, None  # what the relay's thread is working with
         self.allowed = {}                  # the allowlist: lower case -> its own spelling
-        self.online = set()                # lower case, from join and leave lines
+        self.online = set()                # lower case: who has a line since their last leave
         self.run, self._checked = None, None   # the server run last seen (container start time, "" = stopped)
         self.sid, self.n = None, 0         # this run's session and the last line number written
         self.queue = []                    # lines waiting for the writer, oldest first
@@ -2359,6 +2372,7 @@ class ChatRelay:
         self._sends = []                   # times of the last sends, for the cap
         self._noted = {}                   # what was last logged when (one line a minute per kind)
         self._closing = False
+        self.sent, self._said = 0, (0, float("-inf"))   # lines written, and (how many, when) last logged
 
     @property
     def enabled(self):
@@ -2461,24 +2475,33 @@ class ChatRelay:
             log(f"chat: line: {type(exc).__name__}")
 
     def take(self, kind, name, text, now):
+        """Queue one recognised line. The whole-line pattern and the allowlist say it is real,
+        not having seen the join: that can be missed (a late start, a new wording), so a line
+        from someone not known to be in counts them in. What isn't shown is logged."""
+        why, shown = None, False
         with self.lock:
             who = self.allowed.get(name.lower())
             if not who:
-                return False   # not on the allowlist: not shown, not counted as online
-            key = who.lower()
-            if kind == "join":
-                self.online.add(key)
-                # Told once a session, and only while there is a page to speak of.
-                if self.sid and key not in self._told and len(self._notices) < 50:
-                    self._notices.append((name, key))   # the name as the server wrote it: that is who to tell
-            elif key not in self.online:
-                return False   # chat, a death or a goodbye from someone who never came in
-            elif kind == "leave":
-                self.online.discard(key)
-            self._push({"k": kind, "who": who, "text": text, "t": int(now * 1000)})
-        if kind == "join":
+                why = "a line from a player not on the allowlist was not shown"
+            else:
+                key = who.lower()
+                if kind == "leave":
+                    self.online.discard(key)
+                else:
+                    if kind != "join" and key not in self.online:
+                        why = "a line from a player the agent has not seen join: shown"
+                    self.online.add(key)
+                    # Whoever has a line shown is told, once a session, while there is a page.
+                    if self.sid and key not in self._told and len(self._notices) < 50:
+                        self._notices.append((name, key))   # the name as the server wrote it: that is who to tell
+                shown = self._push({"k": kind, "who": who, "text": text, "t": int(now * 1000)})
+                if not shown:
+                    why = "a line was not shown: no chat session with the database yet"
+        if why:
+            self._note(why)   # never the name or the text
+        if who and kind != "leave":
             self._wake.set()
-        return True
+        return shown
 
     def _push(self, item, sid=None):
         """Queue a line for the writer (under the lock). False without a session, or not `sid`'s."""
@@ -2582,11 +2605,22 @@ class ChatRelay:
             self._ok_at = time.monotonic()
             with self.lock:
                 self.n = n
+                self.sent += len(batch)
                 done = {id(it) for it in batch}
                 self.queue = [it for it in self.queue if id(it) not in done]
                 self._pending.difference_update(it.get("id") for it in batch)
                 self._save()
+            self.tally()
             return True
+
+    def tally(self):
+        """For the journal: lines written since this agent started, when changed, once a minute."""
+        with self.lock:
+            now = time.monotonic()
+            if self.sent == self._said[0] or now - self._said[1] < 60:
+                return
+            self._said = (self.sent, now)
+        log(f"chat: {self.sent} lines relayed")
 
     # -- the relay's own thread --
 
@@ -2619,6 +2653,7 @@ class ChatRelay:
         if self.sid is not None:
             self.poll(time.time if now is None else now)
         self.notices()
+        self.tally()
         return CHAT_POLL if self.sid is not None and self.online else CHAT_POLL_IDLE
 
     def look(self, run):
@@ -2719,9 +2754,9 @@ class ChatRelay:
                     break
 
     def notices(self):
-        """Tell who just joined, once a session each, and only when the page really has the
+        """Tell whoever has a line shown, once a session each, and only when the page really has the
         chat: a session, and the database answering within the last CHAT_FRESH seconds.
-        Otherwise the notice is dropped (they are told at a later join)."""
+        Otherwise the notice is dropped (they are told at their next line)."""
         while True:
             with self.lock:
                 if not self._notices:
@@ -3091,7 +3126,8 @@ def live_step(applied, attrs, now, starting=False):
             stop_live()
         return "running"
     names = online_names()
-    if names:
+    count = len(names) or (_ping["n"] if now - _ping["at"] < 180 else 0)   # nobody by the log: the ping decides
+    if count:
         _live["seen"] = True
     if not minutes:
         return "off"
@@ -3110,8 +3146,8 @@ def live_step(applied, attrs, now, starting=False):
         _live["why"] = why
         return why
     if not _live["seen"]:
-        return "nobody"              # nobody has played since the last pass: nothing has changed
-    if len(names) > most:
+        return skip("nobody")        # nobody has played since the last pass: nothing has changed
+    if count > most:
         return skip("players")
     if _live["files"] >= MAP_LIVE_FILES or _live["bytes"] >= MAP_LIVE_BYTES:
         return skip("limit")
@@ -3132,7 +3168,10 @@ def live_step(applied, attrs, now, starting=False):
         return "memory"
     if not map_image(build=False):
         return skip("image")         # built before the server starts, or by the pass after it stops: never beside the game
-    _live.update(seen=bool(names), why="", began=now, stop=threading.Event())
+    if count and not names and _ping["odd"] > 1 and now - _ping["said"] >= 600:
+        _ping["said"] = now
+        log(f"map: the server reports {count} players but the log shows none joining: drawing anyway")
+    _live.update(seen=bool(count), why="", began=now, stop=threading.Event())
     _live["thread"] = threading.Thread(target=run_live, args=(world, policy, _live["stop"]), name="live-map", daemon=True)
     _live["thread"].start()
     return ""
@@ -3478,7 +3517,7 @@ def stop_server(applied):
     open(BUSY, "w").close()
     try:
         report(applied, "stopping", rescan=False)
-        if online_names():
+        if online_names() or _ping["n"]:
             rcon("say", "The server is stopping.")
         compose("stop", "-t", "60", timeout=120)
         _mapjob["off"] = True

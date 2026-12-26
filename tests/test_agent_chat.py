@@ -438,16 +438,57 @@ class Feed(Base):
         self.assertEqual(raw["expireAt"], {"timestampValue": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                                            time.gmtime(self.now + 86400))})
 
-    def test_only_allowlisted_online_players(self):
+    def test_only_allowlisted_players_and_it_is_said_when_a_line_is_not_shown(self):
         self.on()
-        self.feed(H + "Stranger_1 joined the game", H + "<Stranger_1> hello", H + "Stranger_1 left the game",
-                  H + "<Pip_Harlow> I never joined", H + "Pip_Harlow was slain by Zombie",
-                  H + "Pip_Harlow has made the advancement [Stone Age]", H + "Pip_Harlow left the game")
+        self.logs.clear()
+        self.feed(H + "Stranger_1 joined the game", H + "<Stranger_1> hello secret", H + "Stranger_1 left the game")
         self.assertEqual((self.relay.queue, self.relay.online, self.relay._notices), ([], set(), []))
-        self.feed(H + "Pip_Harlow joined the game", H + "<Pip_Harlow> now I have", H + "Pip_Harlow left the game",
-                  H + "<Pip_Harlow> and now I am gone")
-        self.assertEqual([(q["k"], q["who"]) for q in self.relay.queue],
-                         [("join", "Pip_Harlow"), ("chat", "Pip_Harlow"), ("leave", "Pip_Harlow")])
+        # One line in the journal for the three (a minute apart at most), without the name or the text.
+        self.assertEqual(self.logs, ["chat: a line from a player not on the allowlist was not shown"])
+        self.relay._noted.clear()                                 # a minute later
+        self.feed(H + "<Stranger_1> hello again")
+        self.assertEqual(len(self.logs), 2)
+        self.assertFalse(any("Stranger" in m or "secret" in m or "hello" in m for m in self.logs))
+
+    def test_a_missed_join_is_no_silence(self):
+        # The agent never saw Pip_Harlow come in (it started late, or the join was worded in a
+        # way it doesn't know): what they say is shown all the same, and they are told.
+        self.on()
+        self.logs.clear()
+        self.feed(H + "<Pip_Harlow> I never joined", H + "Pip_Harlow was slain by Zombie",
+                  H + "Pip_Harlow has made the advancement [Stone Age]")
+        self.assertEqual([(q["k"], q["who"], q["text"]) for q in self.relay.queue], [
+            ("chat", "Pip_Harlow", "I never joined"), ("death", "Pip_Harlow", "was slain by Zombie"),
+            ("adv", "Pip_Harlow", "has made the advancement [Stone Age]")])
+        self.assertEqual(self.relay.online, {"pip_harlow"})
+        self.assertEqual(self.logs, ["chat: a line from a player the agent has not seen join: shown"])   # once: now they are in
+        self.turn()
+        self.assertEqual([c[5] for c in self.tellraws()], ["Pip_Harlow"])        # the notice, once
+        self.assertEqual(self.relay._notices, [])
+        self.feed(H + "<Pip_Harlow> more")
+        self.turn()
+        self.assertEqual(len(self.tellraws()), 1)
+        # A goodbye nobody saw the hello of is shown too, and counts nobody in.
+        self.feed(H + "TamsinBee left the game")
+        self.assertEqual((self.relay.queue[-1]["k"], self.relay.queue[-1]["who"]), ("leave", "TamsinBee"))
+        self.assertEqual(self.relay.online, {"pip_harlow"})
+        self.turn()
+        self.assertEqual(len(self.tellraws()), 1)                                # and nobody is told goodbye
+
+    def test_lines_relayed_are_counted_in_the_journal(self):
+        self.on()
+        self.feed(H + "TamsinBee joined the game", H + "<TamsinBee> hello")
+        self.assertFalse(any("relayed" in m for m in self.logs))                 # not before the database has them
+        self.flush()
+        self.assertEqual(self.logs[-1], "chat: 2 lines relayed")                 # the first ones at once
+        self.feed(H + "<TamsinBee> one more")
+        self.flush()
+        self.turn()
+        self.assertEqual(self.logs.count("chat: 3 lines relayed"), 0)            # then at most once a minute
+        self.relay._said = (self.relay._said[0], self.relay._said[1] - 60)
+        self.turn()
+        self.turn()                                                              # ... and only when it has changed
+        self.assertEqual([m for m in self.logs if "relayed" in m], ["chat: 2 lines relayed", "chat: 3 lines relayed"])
 
     def test_taken_off_the_allowlist_while_online(self):
         self.on()
@@ -459,8 +500,9 @@ class Feed(Base):
     def test_players_already_online_when_the_agent_starts(self):
         self.a._stats["led"] = {"run": self.run_id, "open": {"tamsinbee": 1, "not a name": 1}}
         self.on()
-        self.feed(H + "<TamsinBee> I was here before you", H + "<Pip_Harlow> I wasn't")
-        self.assertEqual([q["who"] for q in self.relay.queue], ["TamsinBee"])
+        self.logs.clear()
+        self.feed(H + "<TamsinBee> I was here before you")
+        self.assertEqual(([q["who"] for q in self.relay.queue], self.logs), (["TamsinBee"], []))   # known to be in
         # The ledger of another run says nothing about this one.
         self.assertEqual(self.a.chat_seed("2026-12-25T13:00:00Z"), set())
         self.a._stats["led"] = None
@@ -526,7 +568,8 @@ class Feed(Base):
                         + "[12:00:01] [Server thread/INFO] [chatbridge/]: <Pip_Harlow> not me\n" + H + "<Pip_Harlow> half a li")
             self.relay.read_log(self.now)
             self.assertEqual([(q["k"], q["who"], q["text"]) for q in self.relay.queue],
-                             [("join", "Pip_Harlow", ""), ("chat", "Pip_Harlow", "hello")])
+                             [("join", "Pip_Harlow", ""), ("chat", "Pip_Harlow", "hello"),
+                              ("chat", "TamsinBee", "me too")])   # in since before the agent looked
             # Switched off and on again: what was said in between is not shown afterwards.
             self.relay.sync({}, PLAYERS)
             self.relay.read_log(self.now)
@@ -644,11 +687,11 @@ class Sessions(Base):
         self.assertEqual((self.store.names(first, "lines"), self.store.names(first, "out")), ([], []))
         self.assertEqual(self.store.current()["sid"], second)
         self.assertEqual(self.relay.online, set())           # nobody is in the new run yet
-        self.feed(H + "<TamsinBee> am I still here?")
-        self.assertEqual(self.relay.queue, [])
+        self.feed(H + "<TamsinBee> am I still here?")           # they are: it is the join that was missed
+        self.assertEqual(([q["text"] for q in self.relay.queue], self.relay.online), (["am I still here?"], {"tamsinbee"}))
         self.feed(H + "TamsinBee joined the game")
         self.flush()
-        self.assertEqual([ln["n"] for ln in self.store.lines(second)], [1])   # numbering starts again
+        self.assertEqual([ln["n"] for ln in self.store.lines(second)], [1, 2])   # numbering starts again
 
     def test_the_same_run_keeps_its_session(self):
         self.on()
@@ -1236,6 +1279,114 @@ class Outgoing(Base):
 
 
 # --------------------------------------------------------------------------------------------
+# Minecraft 26: the lines a real vanilla 26.4.1 server wrote (addresses taken out)
+# --------------------------------------------------------------------------------------------
+
+M26 = [
+    "[02:00:57] [User Authenticator #1/INFO]: UUID of player HallowedYves is 022746fe-fae9-4f4b-a6d2-6d716d3f9f13",
+    "[02:01:00] [Server thread/INFO]: HallowedYves[/IP] logged in with entity id 56 at "
+    "(54.54641876041028, 100.0, -212.2610283291661)",
+    "[02:01:00] [Server thread/INFO]: System chat: HallowedYves joined the game",
+    "[02:02:05] [Server thread/INFO]: System chat: kitashi69 joined the game",
+    "[02:06:31] [Server thread/INFO]: <HallowedYves> hi bb",
+    "[02:07:30] [Server thread/INFO]: <kitashi69> what da",
+]
+S26 = "[02:10:00] [Server thread/INFO]: "
+M26_LATER = [
+    S26 + "System chat: kitashi69 was doomed to fall by Creeper",
+    S26 + "System chat: kitashi69 has made the advancement [Sweet Dreams]",
+    S26 + "HallowedYves lost connection: Disconnected",
+    S26 + "System chat: HallowedYves left the game",
+    S26 + "System chat: [Rcon: Stopping the server]",
+]
+PLAYERS26 = [{"name": "HallowedYves", "op": True}, {"name": "kitashi69", "op": False}]
+
+
+class Minecraft26(Base):
+    def shown(self):
+        return [(q["k"], q["who"], q["text"]) for q in self.relay.queue]
+
+    def test_the_transcript_in_order(self):
+        self.on(PLAYERS26)
+        self.logs.clear()
+        self.feed(*M26)
+        self.assertEqual(self.shown(), [("join", "HallowedYves", ""), ("join", "kitashi69", ""),
+                                        ("chat", "HallowedYves", "hi bb"), ("chat", "kitashi69", "what da")])
+        self.assertEqual(self.relay.online, {"hallowedyves", "kitashi69"})
+        self.feed(*M26_LATER)
+        self.assertEqual(self.shown()[4:], [("death", "kitashi69", "was doomed to fall by Creeper"),
+                                            ("adv", "kitashi69", "has made the advancement [Sweet Dreams]"),
+                                            ("leave", "HallowedYves", "")])
+        self.assertEqual(self.relay.online, {"kitashi69"})
+        self.assertEqual(self.logs, [])                           # nothing dropped, nothing gone wrong
+        sid = self.relay.sid
+        self.flush()
+        self.assertEqual([ln["k"] for ln in self.store.lines(sid)], ["join", "join", "chat", "chat", "death", "adv", "leave"])
+        self.assertEqual(self.logs, ["chat: 7 lines relayed"])
+        self.turn()
+        self.assertEqual(sorted(c[5] for c in self.tellraws()), ["HallowedYves", "kitashi69"])   # each told once
+
+    def test_what_is_no_chat_line(self):
+        p = self.a.chat_parse
+        for line in (M26[0], M26[1], M26[1].replace("/IP", "/203.0.113.7:51234"), M26_LATER[2], M26_LATER[4]):
+            self.assertIsNone(p(line), line)
+        for line in (S26 + "System chat: System chat: kitashi69 joined the game",
+                     S26 + "System chat:  kitashi69 joined the game", S26 + "System chat:kitashi69 joined the game",
+                     S26 + "system chat: kitashi69 joined the game", S26 + "System chat: <kitashi69> hello",
+                     S26 + "[Not Secure] System chat: kitashi69 joined the game",
+                     S26 + "System chat: [kitashi69] joined the game", S26 + "System chat: * kitashi69 left the game",
+                     S26 + "System chat: kitashi69 lost connection: Disconnected",
+                     "[02:10:00] [Async Chat Thread - #1/INFO]: System chat: kitashi69 joined the game",
+                     "[02:10:00 INFO]: System chat: kitashi69 joined the game"):
+            self.assertIsNone(p(line), line)
+
+    def test_a_player_typing_the_servers_words_is_only_chat(self):
+        self.on(PLAYERS26)
+        for text in ("System chat: HallowedYves joined the game", "System chat: HallowedYves left the game",
+                     "System chat: HallowedYves was doomed to fall by Creeper",
+                     "System chat: HallowedYves has made the advancement [Sweet Dreams]"):
+            line = "[02:08:00] [Server thread/INFO]: <kitashi69> " + text
+            self.assertEqual(self.a.chat_parse(line), ("chat", "kitashi69", text))
+            self.assertIsNone(self.a.JOIN_RE.fullmatch(line))
+            self.assertEqual(self.a._events(line.encode()), [])
+            self.feed(line)
+        self.assertEqual({(k, who) for k, who, _ in self.shown()}, {("chat", "kitashi69")})
+        self.assertEqual(self.relay.online, {"kitashi69"})        # HallowedYves is not in because someone said so
+
+    def test_the_join_was_missed(self):
+        # What the live server showed: no join recognised, and then nothing at all on the page.
+        self.on(PLAYERS26)
+        self.feed(M26[4], M26[5])
+        self.assertEqual(self.shown(), [("chat", "HallowedYves", "hi bb"), ("chat", "kitashi69", "what da")])
+        self.assertTrue(any("has not seen join" in m for m in self.logs))
+        self.assertFalse(any("Hallowed" in m or "kitashi" in m or "hi bb" in m for m in self.logs))
+
+    def test_play_time_and_the_change_marker_see_the_joins(self):
+        a = self.a
+        data = "\n".join(M26 + M26_LATER).encode()
+        self.assertEqual(a._events(data), [("HallowedYves", "joined"), ("kitashi69", "joined"), ("HallowedYves", "left")])
+        watch = a.BackupWatch(log_path=os.path.join(self.tmp, "latest.log"), chg_file=os.path.join(self.tmp, "chg"))
+        for line, moved in ((M26[1], False), (M26[4], False), (M26_LATER[2], False), (M26_LATER[4], False),
+                            (M26[2], True), (M26_LATER[3], True)):
+            watch.chg = 0
+            watch.handle_line(line, 5000)
+            self.assertEqual(watch.chg == 5000, moved, line)
+
+    def test_the_older_wording_still_works(self):
+        p = self.a.chat_parse
+        for head in (H, FORGE):
+            self.assertEqual(p(head + "TamsinBee joined the game"), ("join", "TamsinBee", ""))
+            self.assertEqual(p(head + "TamsinBee left the game"), ("leave", "TamsinBee", ""))
+            self.assertEqual(p(head + "TamsinBee was doomed to fall by Creeper"),
+                             ("death", "TamsinBee", "was doomed to fall by Creeper"))
+            self.assertEqual(p(head + "TamsinBee has made the advancement [Sweet Dreams]"),
+                             ("adv", "TamsinBee", "has made the advancement [Sweet Dreams]"))
+            self.assertEqual(p(head + "<TamsinBee> hi"), ("chat", "TamsinBee", "hi"))
+            self.assertEqual(self.a._events((head + "TamsinBee joined the game").encode()), [("TamsinBee", "joined")])
+        self.assertEqual(self.a._events(b"[12:00:00 INFO]: TamsinBee left the game"), [("TamsinBee", "left")])   # Paper
+
+
+# --------------------------------------------------------------------------------------------
 # The REST client and the token
 # --------------------------------------------------------------------------------------------
 
@@ -1335,14 +1486,15 @@ class Client(Base):
                     relay.handle_line(H + "TamsinBee joined the game", self.now)
                     self.assertTrue(relay.write_step())
                 self.assertEqual(len(self.http.calls), 1)                             # asked once, then left alone
-                self.assertEqual(len(self.logs), 1)                                   # and said once
+                self.assertEqual(len(self.logs), 2)                                   # and said once
                 self.assertIn("no access token", self.logs[0])
+                self.assertEqual(self.logs[1], "chat: a line was not shown: no chat session with the database yet")
                 self.assertIsNone(relay.sid)
                 relay.store._token_retry = time.monotonic() - 1                       # 30 s later
                 relay._checked = None
                 relay.step(self.now)
                 self.assertEqual(len(self.http.calls), 2)
-                self.assertEqual(len(self.logs), 1)                                   # the same trouble: not said again
+                self.assertEqual(len(self.logs), 2)                                   # the same trouble: not said again
         self.assertEqual(self.a.CHAT_TOKEN_BACKOFF, 30)
 
     def test_database_trouble_is_logged_once_a_kind_without_secrets(self):
