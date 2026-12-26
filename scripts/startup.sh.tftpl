@@ -37,10 +37,58 @@ systemctl restart mc-autooff
 # --- 0b. Settings agent (applies the start page's world/player settings) ----
 # See mc-agent.py. Debian 12 images ship python3; install it if missing.
 command -v python3 >/dev/null 2>&1 || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3; }
-cat > /usr/local/sbin/mc-agent <<'MC_AGENT_SCRIPT'
-${agent_script}
-MC_AGENT_SCRIPT
-chmod 0755 /usr/local/sbin/mc-agent
+# The agent and the map renderer are too big to ride in this script: one metadata value holds
+# 256 KB at most. Each is a metadata value of its own (vm.tf: mc-agent-py, mc-map-py), gzipped and
+# base64-encoded, and this script carries the sha256 of the file each must unpack to. Fetched from
+# the metadata server (the host can always reach it; only containers are kept away, 2b), unpacked
+# beside its place, checked, and only then moved in: never half a file, never one from another
+# version of this script.
+# >>> pieces (tests/test_startup_size.py runs these lines as they are)
+MD_ATTRS=http://169.254.169.254/computeMetadata/v1/instance/attributes
+# fetch_piece KEY SHA256 DEST: leaves the checked file at DEST.new, or nothing and returns 1.
+fetch_piece() {
+  local got
+  rm -rf "$3.new"
+  if ! curl -sSf --retry 5 --retry-connrefused --retry-delay 2 -m 30 -H 'Metadata-Flavor: Google' "$MD_ATTRS/$1" \
+      | base64 -d | gunzip > "$3.new"; then
+    echo "ERROR: metadata key $1 could not be fetched or unpacked (missing, cut short or not gzip+base64)"
+    rm -f "$3.new"
+    return 1
+  fi
+  got=$(sha256sum "$3.new" | cut -d' ' -f1)
+  if [ "$got" != "$2" ]; then
+    echo "ERROR: metadata key $1 unpacks to sha256 $got, but this startup script expects $2 (damaged, or from another apply)"
+    rm -f "$3.new"
+    return 1
+  fi
+}
+# The settings agent: the boot depends on it (world.env, settings, roles), so without it the server
+# is not started. Not a stale copy either: the one from the boot before is removed, and the server
+# container Docker may have restarted after the reboot is stopped (it saves the world on the way out).
+# mc-autooff, installed above, then powers the VM off (its 30-minute safety net).
+if fetch_piece mc-agent-py '${agent_sha256}' /usr/local/sbin/mc-agent; then
+  chmod 0755 /usr/local/sbin/mc-agent.new
+  mv -f /usr/local/sbin/mc-agent.new /usr/local/sbin/mc-agent
+else
+  echo "ERROR: the settings agent (metadata key mc-agent-py) is missing or damaged: the server is NOT started this boot and the VM powers itself off within 30 minutes. Fix: ./scripts/tf.sh apply, then start again"
+  rm -f /usr/local/sbin/mc-agent
+  systemctl stop mc-agent 2>/dev/null || true
+  if command -v docker >/dev/null 2>&1; then timeout 90 docker stop -t 60 mc >/dev/null 2>&1 || true; fi
+  exit 1
+fi
+# The world map renderer: the boot can do without it. If it can't be had, the boot carries on with no
+# map script, old or new: the map is then simply not drawn, as when drawing itself fails; the game
+# is not held up for a picture.
+if fetch_piece mc-map-py '${map_sha256}' /usr/local/sbin/mc-map; then
+  chmod 0644 /usr/local/sbin/mc-map.new
+  # (Docker leaves an empty folder where a file it was asked to mount was missing.)
+  if [ -d /usr/local/sbin/mc-map ]; then rmdir /usr/local/sbin/mc-map || true; fi
+  mv -f /usr/local/sbin/mc-map.new /usr/local/sbin/mc-map
+else
+  echo "ERROR: the map renderer could not be unpacked: no world map will be drawn until this is fixed (the boot goes on)"
+  rm -f /usr/local/sbin/mc-map.new /usr/local/sbin/mc-map || true
+fi
+# <<< pieces
 cat > /etc/systemd/system/mc-agent.service <<'EOF'
 [Unit]
 Description=Apply the start page's world and player settings
@@ -55,26 +103,9 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-# The world map renderer (mc-map.py) and the recipe for its image. mc-agent runs it in a
+# The recipe for the map renderer's image (the renderer itself is above). mc-agent runs it in a
 # container of its own after the server has stopped; nothing is built or run here.
 install -d -m 0755 /usr/local/share/mc-map
-# The renderer arrives gzipped and base64-encoded (terraform's base64gzip): this whole script is
-# one metadata value, which GCE limits to 256 KB, and written out plainly the renderer would
-# take a fifth of that. (The agent above stays plain text: the boot depends on it, and it should
-# be readable in the instance's metadata.) It is unpacked beside its place and moved in only if
-# every step worked. If not, the boot carries on without a map script, old or new: the map is
-# then simply not drawn, as when drawing itself fails; the game is not held up for a picture.
-if base64 -d <<'MC_MAP_SCRIPT_GZ' | gunzip > /usr/local/sbin/mc-map.new && [ -s /usr/local/sbin/mc-map.new ]; then
-${map_script_gz}
-MC_MAP_SCRIPT_GZ
-  chmod 0644 /usr/local/sbin/mc-map.new
-  # (Docker leaves an empty folder where a file it was asked to mount was missing.)
-  if [ -d /usr/local/sbin/mc-map ]; then rmdir /usr/local/sbin/mc-map || true; fi
-  mv -f /usr/local/sbin/mc-map.new /usr/local/sbin/mc-map
-else
-  echo "ERROR: the map renderer could not be unpacked: no world map will be drawn until this is fixed (the boot goes on)"
-  rm -f /usr/local/sbin/mc-map.new /usr/local/sbin/mc-map || true
-fi
 cat > /usr/local/share/mc-map/Dockerfile <<'MC_MAP_DOCKERFILE'
 ${map_dockerfile}
 MC_MAP_DOCKERFILE

@@ -563,6 +563,16 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   It should print the server status. That is the hung-server rule's ping. If it fails on a healthy
   server, the VM would power off 60 minutes after each start, so check `journalctl -u mc-autooff`.
 - **Startup or auto-off problems:** check `sudo cat /var/log/mc-startup.log` and `journalctl -u mc-autooff` on the VM.
+- **`ERROR: the settings agent (metadata key mc-agent-py) is missing or damaged`** in the startup
+  log: the server was not started, and the VM powers itself off within 30 minutes. Something
+  changed or removed the VM's `mc-agent-py` or `startup-script` metadata outside Terraform, or an
+  apply stopped part way. Run `./scripts/tf.sh apply`, which writes both again from the same files,
+  then start the server from the page. The line above it says which check failed: the fetch, the
+  unpacking, or the sha256. `ERROR: the map renderer could not be unpacked` is the same for
+  `mc-map-py`, but the server still starts; only the map is not drawn.
+- **Plan fails with `A VM metadata value is over GCE's 262,144-byte limit`** (or the total): a
+  script grew past what one metadata value holds. Make it smaller, or ship it as a key of its own
+  (see [ARCHITECTURE.md](./ARCHITECTURE.md#components), on how the startup script gets the agent). Don't raise the limit.
 - **The chat bar says it is reconnecting, or web messages don't arrive:** see
   [WEB-CHAT.md](./WEB-CHAT.md#troubleshooting).
 - **Disk full:** raise `world_disk_gb`, run `./scripts/tf.sh apply`, then restart the VM. The startup script runs `resize2fs`.

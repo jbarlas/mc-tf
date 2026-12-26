@@ -78,10 +78,27 @@ On the VM, the startup script (`scripts/startup.sh.tftpl`) runs on **every boot*
 The shutdown script (`scripts/shutdown.sh`) stops the container cleanly so the world is saved on
 every power-off, including Spot preemption.
 
-The startup script carries the agent and the map renderer inside it, and one metadata value may
-hold 256 KB at most. The chat's agent code brought the script up to that, so the map renderer is
-now shipped gzip-compressed and base64-encoded inside it and unpacked at boot. A test fails if the
-rendered script passes 242,000 bytes, so the limit is met in a test and not in an apply.
+One metadata value holds at most 256 KiB, so the startup script does not carry the agent and the
+map renderer. Each is a metadata value of its own: `mc-agent-py` and `mc-map-py`, gzipped and
+base64-encoded (`local.vm_pieces` in `vm.tf`). The startup script carries the sha256 of each file.
+At boot it fetches each value from the metadata server and unpacks it beside its place. It checks
+the hash, and moves the file in only if everything worked. The host can always reach the metadata
+server; only containers are kept away from it.
+
+- **Agent missing or damaged:** the server is not started. The old copy is removed, and a server
+  container Docker restarted after the reboot is stopped. The log gets one line, `ERROR: the
+  settings agent (metadata key mc-agent-py) is missing or damaged`, and auto-off's 30-minute safety
+  net powers the VM off.
+- **Map renderer missing or damaged:** the boot goes on with no map script, old or new. The map is
+  simply not drawn.
+
+Sizes, from `terraform console` on this version: `startup-script` is 27,099 bytes (it was 236,409),
+`mc-agent-py` is 75,784 and `mc-map-py` is 25,696. Everything Terraform writes comes to 129,585
+bytes. Two preconditions on the instance stop the **plan** if any value is over GCE's 262,144 bytes,
+or if all of them together are over 393,216. That leaves the rest of the 524,288 for the keys the
+page writes. `tests/test_startup_size.py` warns sooner, at 200,000 per value and 300,000 in all. It
+also runs the template's fetch lines for real against a stand-in metadata server, once for each way
+a piece can be wrong.
 
 ### Auto-off in detail
 
@@ -549,7 +566,8 @@ see [Moderators](./OPERATIONS.md#moderators).
   with up to 50 earlier versions of each. See [Where the settings live](#where-the-settings-live).
 - **VM metadata:** `mc-config` (a copy of `settings.json` the page pushes for the agent; Terraform
   ignores it), `mc-defaults` (the first allowlist and ops from tfvars: used only to make the record
-  the first time), `mc-export` (a pending .zip upload URL), `startup-script`. `mc-roles` (moderators,
+  the first time), `mc-export` (a pending .zip upload URL), `startup-script` with `mc-agent-py` and
+  `mc-map-py` (the agent and the map renderer it fetches at boot; from Terraform). `mc-roles` (moderators,
   before the state bucket) is read once to move it into `roles.json`, then removed.
   With web chat on: `mc-chat` (which database the agent relays to; from Terraform). The linked
   Minecraft names and the off switch are kept with the moderators (`roles.json`).
@@ -997,7 +1015,8 @@ The page's CSP gains two addresses in `connect-src` when the feature is on
     player settings) and getGuestAttributes (the VM's progress report). On the state bucket only, it
     has objects get, create, delete (replacing an object needs delete; versioning keeps the
     replaced one) and list (so a missing object is a 404, not a 403): nothing on any other bucket. The VM gets nothing new.
-  - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
+  - **setMetadata is powerful.** It can change any metadata key, including `startup-script` and
+    `mc-agent-py`, so
     whoever controls the start page's service account can effectively run code as root on the VM.
     The page only ever rewrites its own keys such as `mc-config` (with the metadata fingerprint, so it never
     overwrites a concurrent change), the VM has no service account to escalate further (with web chat: one

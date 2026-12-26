@@ -2291,7 +2291,7 @@ class StartWakesTheServer(PageBase):
         inst = self.api.inst
         for key in ("mc-map", "mc-wake"):
             self.assertIn(key, (self.main.MAP_KEY, self.main.WAKE_KEY))
-        for key in ("startup-script", "mc-defaults", "ssh-keys", "enable-oslogin", "", "mc-wake ", "MC-WAKE"):
+        for key in ("startup-script", "mc-agent-py", "mc-map-py", "mc-defaults", "ssh-keys", "enable-oslogin", "", "mc-wake ", "MC-WAKE"):
             with self.assertRaises(AssertionError):
                 self.main.set_metadata_key(inst, key, "x")
         self.assertEqual(self.api.calls, [])

@@ -71,8 +71,8 @@ resource "google_service_account" "page" {
 // setMetadata: push the copy of the world/player settings (the mc-config key)
 //   that mc-agent reads; the record itself is settings.json in the state bucket
 //   (state.tf).
-//   NOTE: setMetadata can change any metadata key, including startup-script,
-//   so this service account can effectively run code as root on the VM. The VM
+//   NOTE: setMetadata can change any metadata key, including startup-script
+//   and mc-agent-py (the agent it runs), so this service account can effectively run code as root on the VM. The VM
 //   has no service account (no Google API access) unless web_chat is on, and
 //   then only one that reaches the chat database the page can reach anyway
 //   (chat.tf). The page only ever rewrites its own keys, but treat the page

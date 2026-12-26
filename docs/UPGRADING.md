@@ -2,6 +2,18 @@
 
 Notes for existing deployments moving to a newer version, newest first (the last section is the oldest).
 
+## Upgrading to the agent in a metadata value of its own
+
+Nothing to do. The next apply changes the VM's metadata in place: it does not restart a running
+server. `startup-script` shrinks from about 236 KB to 27 KB, and two keys are added, `mc-agent-py`
+and `mc-map-py`, which hold the agent and the map renderer. The new script fetches and checks them
+at the next start. A running server keeps the agent it started with until then.
+
+The plan now stops, before anything changes, if a metadata value would be over GCE's 256 KiB
+limit. It also stops if all of Terraform's values together would be over 384 KiB. Going back to an
+older version is an ordinary apply: it removes the two keys, and the old script carries the agent
+again.
+
 ## Upgrading to web chat
 
 Nothing changes until you set `web_chat = true`: with it off (the default) the plan adds no

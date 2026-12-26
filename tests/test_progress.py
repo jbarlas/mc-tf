@@ -177,7 +177,7 @@ class Agent(unittest.TestCase):
         self.assertIn('mark() { /usr/bin/python3 -I /usr/local/sbin/mc-agent mark "$1" || true; }', sh)
         marks = [line.split()[1] for line in sh.splitlines() if line.strip().startswith("mark ") and len(line.split()) == 2]
         self.assertEqual(marks, list(self.a.MARK_STAGES[:2]) + ["install", "docker", "settings", "pull", "pulled", "up"])
-        self.assertLess(sh.index("MC_AGENT_SCRIPT\nchmod"), sh.index("mark script"))   # the agent is installed first
+        self.assertLess(sh.index("mv -f /usr/local/sbin/mc-agent.new /usr/local/sbin/mc-agent\n"), sh.index("mark script"))   # the agent is installed first
 
 
 class Page(unittest.TestCase):
