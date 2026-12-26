@@ -1340,6 +1340,34 @@ class Minecraft26(Base):
                      "[02:10:00 INFO]: System chat: kitashi69 joined the game"):
             self.assertIsNone(p(line), line)
 
+    def test_what_operators_and_commands_write_is_never_a_players_line(self):
+        # Of these wordings only "System chat: [Rcon: Stopping the server]" is from the live 26.4.1
+        # log. The rest are the game's known formats for /say (console, a player, rcon) and /me,
+        # with the 26 prefix put where that line shows the server puts it, and one 1.20-style
+        # line; they are not evidenced on 26. A chat-shaped line WITH the prefix is not a
+        # player's chat either: a player's own line never has it.
+        self.on(PLAYERS26)
+        self.feed(M26[2])                                         # HallowedYves is in
+        before = self.shown()
+        self.logs.clear()
+        for said in ("System chat: [Rcon: Stopping the server]", "System chat: [Server] hello",
+                     "System chat: [HallowedYves] hello", "System chat: * HallowedYves waves",
+                     "System chat: [Rcon] hi", "[Not Secure] [Server] hi", "[Server] hi", "[HallowedYves] hi",
+                     "* HallowedYves waves", "System chat: <HallowedYves> hi",
+                     "System chat: [Not Secure] <HallowedYves> hi", "[Not Secure] System chat: <HallowedYves> hi",
+                     "System chat: [Server] HallowedYves joined the game",
+                     "System chat: [HallowedYves] kitashi69 was slain by Zombie",
+                     "System chat: * HallowedYves has made the advancement [Sweet Dreams]"):
+            line = S26 + said
+            self.assertIsNone(self.a.chat_parse(line), line)
+            self.assertIsNone(self.a.JOIN_RE.fullmatch(line), line)
+            self.feed(line)
+        self.assertEqual((self.shown(), self.logs), (before, []))
+        # What can be made to look real (docs/WEB-CHAT.md, "What a line can be trusted for"): an
+        # operator's or command block's output that the server logs as a bare announcement.
+        # Never a chat line.
+        self.assertEqual(self.a.chat_parse(S26 + "System chat: kitashi69 joined the game")[0], "join")
+
     def test_a_player_typing_the_servers_words_is_only_chat(self):
         self.on(PLAYERS26)
         for text in ("System chat: HallowedYves joined the game", "System chat: HallowedYves left the game",

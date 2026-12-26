@@ -1230,7 +1230,7 @@ def online_players():
 
 
 # The status ping's player count, taken each minute by BackupWatch: n, when, and how many in a
-# row said "someone" while the log's ledger said nobody. Names come only from join lines; the
+# row counted more players than the log's ledger has names. Names come only from join lines; the
 # count still works if a new Minecraft words those differently.
 _ping = {"n": 0, "at": 0.0, "odd": 0, "said": float("-inf")}
 
@@ -1401,7 +1401,7 @@ class BackupWatch(LogTail):
                 if now - sampled >= 60:
                     sampled = now
                     n = (online_players() or 0) if container_running() else 0
-                    _ping.update(n=n, at=now, odd=_ping["odd"] + 1 if n and not online_names() else 0)
+                    _ping.update(n=n, at=now, odd=_ping["odd"] + 1 if n > len(online_names()) else 0)
                     if n > 0:
                         self.mark_changed(now)
                 force = now - published >= 60
@@ -3126,7 +3126,9 @@ def live_step(applied, attrs, now, starting=False):
             stop_live()
         return "running"
     names = online_names()
-    count = len(names) or (_ping["n"] if now - _ping["at"] < 180 else 0)   # nobody by the log: the ping decides
+    # The larger of the two counts: the log may have missed some joins, or all of them.
+    pinged = _ping["n"] if now - _ping["at"] < 180 else 0
+    count = max(len(names), pinged)
     if count:
         _live["seen"] = True
     if not minutes:
@@ -3168,9 +3170,10 @@ def live_step(applied, attrs, now, starting=False):
         return "memory"
     if not map_image(build=False):
         return skip("image")         # built before the server starts, or by the pass after it stops: never beside the game
-    if count and not names and _ping["odd"] > 1 and now - _ping["said"] >= 600:
+    if pinged > len(names) and _ping["odd"] > 1 and now - _ping["said"] >= 600:
         _ping["said"] = now
-        log(f"map: the server reports {count} players but the log shows none joining: drawing anyway")
+        log(f"map: the server reports {pinged} players but the log shows " +
+            ("fewer" if names else "none joining") + ": drawing anyway")
     _live.update(seen=bool(count), why="", began=now, stop=threading.Event())
     _live["thread"] = threading.Thread(target=run_live, args=(world, policy, _live["stop"]), name="live-map", daemon=True)
     _live["thread"].start()

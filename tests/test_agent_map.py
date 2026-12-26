@@ -2136,7 +2136,7 @@ class LiveOnMinecraft26(LiveCase):
     def ping(self, n, names_seen=False, times=1):
         """What BackupWatch notes each minute from the status ping."""
         for _ in range(times):
-            self.a._ping.update(n=n, at=self.now, odd=self.a._ping["odd"] + 1 if n and not self.a.online_names() else 0)
+            self.a._ping.update(n=n, at=self.now, odd=self.a._ping["odd"] + 1 if n > len(self.a.online_names()) else 0)
 
     def test_the_join_is_seen_and_a_pass_runs_and_the_leave_ends_it(self):
         self.tick("[02:23:30] [Server thread/INFO]: Starting minecraft server version 26.4.1\n")
@@ -2187,6 +2187,37 @@ class LiveOnMinecraft26(LiveCase):
         self.assertEqual(self.due(), "nobody")
         self.ping(0)
         self.assertEqual(self.due(), "nobody")
+
+    def test_the_larger_count_is_the_one_the_limit_goes_by(self):
+        # (review) The log caught one join and missed two: the server's own count is not ignored.
+        two = {"mc-map-live": live_doc(max_players=2)}
+        self.tick(self.JOIN)
+        self.assertEqual(self.a.online_names(), ["HallowedYves"])
+        self.now += 3600
+        self.ping(3, times=2)
+        self.assertEqual(self.look(**two), "players")
+        self.assertEqual(self.logs, ["live map: no pass (players)"])
+        # A ping that is old says nothing: one name, within the limit.
+        self.now += 181
+        self.assertEqual(self.look(**two), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.uploaded()
+        # A ping lower than the names: the names win.
+        self.tick("[02:26:00] [Server thread/INFO]: System chat: kitashi69 joined the game\n"
+                  "[02:26:01] [Server thread/INFO]: System chat: Pip_Harlow joined the game\n")
+        self.now += 3600
+        self.ping(1)
+        self.assertEqual((len(self.a.online_names()), self.a._ping["odd"]), (3, 0))
+        self.assertEqual(self.look(**two), "players")
+        # Within the limit but still more than the log knows of: drawn, and said (no names).
+        self.now += 3600
+        self.ping(5, times=2)
+        self.logs.clear()
+        self.assertEqual(self.look(**{"mc-map-live": live_doc(max_players=8)}), "")
+        self.assertTrue(self.started.acquire(timeout=10))
+        self.finish()
+        self.assertEqual(self.logs, ["map: the server reports 5 players but the log shows fewer: drawing anyway"])
 
     def test_one_ping_ahead_of_the_log_is_no_disagreement(self):
         self.now += 3600
