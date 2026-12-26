@@ -383,6 +383,29 @@ for (const size of SIZES) {
     c = await page.card(); m = await page.menu();
     ok(c && c.name === "Wheat" && c.lines[0] === "Mine icon \u00b7 prominent", at + ": after coming back it is still a mine, prominent (the server kept it)", c && c.lines);
     ok(m.icons.find((r) => r.id === "farm").n === before.farm - 1 && m.icons.find((r) => r.id === "mine").n === before.mine + 1 && m.prom.n === before.prom + 1, at + ": and the counts too");
+    // Rename from the card: the name changes for everyone, the icon and display stay.
+    ok(await page.q("#mmWpName", "value") === "Wheat" && await page.shown("#mmWpRename"), at + ": the card has the name in a box, and Rename");
+    await page.put("#mmWpName", "  Wheat   fields ", "input");
+    await page.press("#mmWpRename");
+    await page.waitFor("document.querySelector('#mmPop > b').textContent === 'Wheat fields'");
+    c = await page.card();
+    ok(c && c.lines[0] === "Mine icon \u00b7 prominent" && await page.q("#mmWpName", "value") === "Wheat fields", at + ": renamed, still a mine, prominent", c && [c.name, c.lines]);
+    ok(await page.q("#mmSaid") === "Renamed." || /^Renamed\./.test(await page.q("#mmSaid")), at + ": the map says it was renamed", await page.q("#mmSaid"));
+    // The word after a change never covers the stamp, the coordinates or Drop pin.
+    const clear = await page.eval("(() => { const s = document.getElementById('mmSaid').getBoundingClientRect(), hit = (e) => { if (!e || !e.offsetHeight) return false; const r = e.getBoundingClientRect(); return !(r.right <= s.left || r.left >= s.right || r.bottom <= s.top || r.top >= s.bottom); }; return ['mmStamp', 'mmCoords', 'mmPinBtn'].filter((id) => hit(document.getElementById(id))); })()");
+    ok(J(clear) === "[]", at + ": the word above the map's bottom lines overlaps none of them", clear);
+    const over = await page.eval("(() => { const c = document.getElementById('mmPop').getBoundingClientRect(), b = document.body.classList.contains('has-chat') && document.getElementById('chatBar'); if (!b || !b.offsetHeight) return 'no bar'; const r = b.getBoundingClientRect(); return (r.right <= c.left || r.left >= c.right || r.top >= c.bottom || r.bottom <= c.top) ? 'clear' : [c.bottom, r.top]; })()");
+    ok(over === "clear" || over === "no bar", at + ": the card, Close included, is never under the chat bar", over);
+    await page.snap("3-moderator-renamed");
+    await page.put("#mmWpName", "Wheat", "input"); await page.press("#mmWpRename");
+    await page.waitFor("document.querySelector('#mmPop > b').textContent === 'Wheat'");
+    // Remove, then its confirm press: in the stop colour, readable, the buttons one even column.
+    await page.press("#mmPopRemove");
+    await page.waitFor("document.getElementById('mmPopRemove').textContent === 'Remove for everyone?'");
+    const btns = await page.eval("[...document.querySelectorAll('#mmPop .mm-poprow .btn')].map((b) => { const r = b.getBoundingClientRect(), cs = getComputedStyle(b); return { w: Math.round(r.width), l: Math.round(r.left), clip: b.scrollWidth > b.clientWidth + 1, color: cs.color, stop: b.classList.contains('stop'), filter: cs.filter }; })");
+    ok(btns.length === 3 && new Set(btns.map((x) => x.w)).size === 1 && new Set(btns.map((x) => x.l)).size === 1, at + ": Remove, Measure from here and Close are one column, all one width", btns);
+    ok(btns[0].stop && btns[0].color === "rgb(255, 156, 143)" && !btns.some((x) => x.clip), at + ": the confirm press is in the stop colour and no button's text is cut off", btns);
+    await page.snap("3-moderator-confirm-remove");
     await page.press("#mmPopClose");
 
     // Drop pin, on land: the y is the surface the map drew

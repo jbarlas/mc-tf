@@ -696,7 +696,7 @@ class ReviewNotes(unittest.TestCase):
 
     def test_an_answer_for_another_world_is_never_shown(self):
         self.assertIn("if (a.world !== world) { busy = false; load(); return; }", self.js)
-        self.assertEqual(self.js.count("if (a.world !== world) { busy = false; load(); return; }"), 2)      # a change and a removal
+        self.assertEqual(self.js.count("if (a.world !== world) { busy = false; load(); return; }"), 3)      # a change, a rename and a removal
         for part in ("async function editWaypoint(", "async function savePin()", "async function removeWaypoint("):
             body = self.js[self.js.index(part):]
             self.assertLess(body.index("if (a.world !== world) {"), body.index("takeWaypoints(a)"))
@@ -742,7 +742,7 @@ class WaypointScreen(unittest.TestCase):
         self.assertNotIn("mmWpIcon", self.screen)
         self.assertNotIn("mmWpDisplay", self.screen)
         self.assertIn('const mayEdit = !!w && w.editable && can("waypoints.edit");', self.js)
-        self.assertIn("if (mayEdit) looksBoxes(box, w.icon, w.display, (sel) => editWaypoint(w, sel));", card)
+        self.assertIn("if (mayEdit) { nameBox(box, w); looksBoxes(box, w.icon, w.display, (sel) => editWaypoint(w, sel)); }", card)
         self.assertEqual(self.js.count("looksBoxes("), 3)             # defined once; used on a card (staff) and in the new pin's form
         self.assertEqual(self.js.count("editWaypoint("), 2)           # defined once; called from that one place
         form = self.js[self.js.index("function buildPinForm("):self.js.index("async function askPinY(")]
@@ -758,7 +758,8 @@ class WaypointScreen(unittest.TestCase):
         # card's place: two whole numbers of pixels worked out here, nothing from the server.
         self.assertIn("if (text != null) e.textContent = text;", self.js)
         styled = re.findall(r"[^\n;]*\.style\b[^;]*;", self.js)
-        self.assertEqual([x.strip() for x in styled], ['box.style.left = p.left + "px";', 'box.style.top = p.top + "px";'])
+        self.assertEqual([x.strip() for x in styled], ['if (area && under) box.style.bottom = Math.round(area.clientHeight - under.offsetTop + 6) + "px";',
+                                                       'box.style.left = p.left + "px";', 'box.style.top = p.top + "px";'])
         self.assertIn("return { left: Math.round(", read("maptools.js"))
         for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "cssText", "setAttribute(\"style\""):
             self.assertNotIn(banned, self.js)
@@ -769,7 +770,9 @@ class WaypointScreen(unittest.TestCase):
         self.assertIn('call("POST", "/api/map/waypoints/add", { name, dim: MAP_WP_SEND[dim], x: pin.x, z: pin.z, icon: pin.icon, display: pin.display, world })', self.js)
         self.assertIn('call("POST", "/api/map/waypoints/remove", { id: w.id, world })', self.js)
         # A change sends the one thing that changed.
-        self.assertIn('call("POST", "/api/map/waypoints/edit", Object.assign({ id: w.id, world }, sel.id === "mmWpIcon" ? { icon: sel.value } : { display: sel.value }))', self.js)
+        self.assertIn('return call("POST", "/api/map/waypoints/edit", Object.assign({ id: w.id, world }, change));', self.js)
+        self.assertIn('sendEdit(w, sel.id === "mmWpIcon" ? { icon: sel.value } : { display: sel.value })', self.js)
+        self.assertIn("sendEdit(w, { name })", self.js)
         self.assertEqual(len(re.findall(r'call\("(?:GET|POST)", "/api/map/waypoints', self.js)), 4)
         # The y a pin would get is asked of the server, with whole numbers the page worked out and the world's name encoded.
         self.assertIn('call("GET", "/api/map/height?dim=" + MAP_WP_SEND[dim] + "&x=" + mine.x + "&z=" + mine.z + "&world=" + encodeURIComponent(world))', self.js)
@@ -894,8 +897,10 @@ class Screen(unittest.TestCase):
             for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "cssText"):
                 self.assertFalse(banned in src, banned)
         self.assertNotIn(".style", self.tools)
-        # map.js sets one thing through .style: where the waypoint card is (WaypointScreen below).
-        self.assertEqual(self.js.count(".style"), 2)
+        # map.js sets two things through .style: where the waypoint card is (WaypointScreen below), and
+        # how high the word after a change stands (above the terrain stamp): whole pixels, nothing from the server.
+        self.assertEqual(self.js.count(".style"), 3)
+        self.assertIn('box.style.bottom = Math.round(area.clientHeight - under.offsetTop + 6) + "px";', self.js)
 
     def test_tiles_fit_the_content_security_policy(self):
         # img-src is 'self' data: only, so no blob: or object URLs and no <img>: a tile is fetched
