@@ -85,6 +85,26 @@ class Fade(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class Kept(unittest.TestCase):
+    def test_a_phone_keeps_less_painted_map_than_a_desktop(self):
+        got = run("return [mapDetailBudget(390, 844), mapDetailBudget(844, 390), mapDetailBudget(1280, 800), mapDetailBudget(2560, 1440)];")
+        self.assertEqual(got, [16e6, 16e6, 40e6, 40e6])
+        js = read("mapdetail.js")
+        self.assertIn("e[1].used > frame) break;", js)           # what is on screen is never thrown away
+        self.assertIn("kept -= e[1].bytes; chunks.delete(e[0]);", js)
+        self.assertIn("clear() { tiles.clear(); chunks.clear(); kept = 0; }", js)
+
+    def test_the_sheet_is_fetched_by_its_contents_address_and_kept_for_good(self):
+        from helpers import load_main
+        main = load_main()
+        body = main.STATIC["/static/mapdetail.js"][0].decode()
+        ver = main.STATIC_VERSIONS["/static/textures/detail.png"]
+        self.assertIn('const SHEET = "/static/textures/detail.png?v=%s"' % ver, body)
+        self.assertRegex(ver, r"^[0-9a-f]{10}$")
+        self.assertEqual(main.STATIC_CACHE_FOREVER, "public, max-age=31536000, immutable")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class Reading(unittest.TestCase):
     def test_a_tile_is_read_as_the_renderer_wrote_it(self):
         t = tile({(0, 0): (1, 0, 0), (5, 7): (2, 1, 9), (511, 511): (300, 3000, 15)}, ["7f7f7f stone", "3366cc water", "aabbcc"])

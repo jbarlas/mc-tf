@@ -264,6 +264,10 @@ function mapDetailChunks(cx, cz, s, w, h) {
   return { x0: Math.floor((cx - w / 2 / s) / 16), x1: Math.floor((cx + w / 2 / s) / 16), z0: Math.floor((cz - h / 2 / s) / 16), z1: Math.floor((cz + h / 2 / s) / 16) };
 }
 
+// How many bytes of painted chunks are kept for a screen of this size (CSS pixels): less on a
+// phone. What is on screen is always kept, whatever this says.
+function mapDetailBudget(w, h) { return w * h < 600000 ? 16e6 : 40e6; }
+
 // ---- the layer map.js draws
 // mapDetailLayer({get(url) -> Promise of an ArrayBuffer (the map's own request, with the key),
 //                 sheet(url) -> the same for a static file, redraw()})
@@ -273,8 +277,10 @@ function mapDetailChunks(cx, cz, s, w, h) {
 // frame, so a first look at a place fills in over a few frames with the colour map under it.
 function mapDetailLayer(o) {
   if (!mapDetailCan()) return null;
+  // The server writes the sheet's content hash into this address when it serves this file
+  // (functions/main.py, _version_assets), so the browser keeps the sheet for good.
   const SHEET = "/static/textures/detail.png", BUDGET = 7;                // ms of painting a frame
-  let sheet = null, sheetState = "", sheetRetry = 0, tick = 0;
+  let sheet = null, sheetState = "", sheetRetry = 0, tick = 0, kept = 0;   // kept: bytes of painted chunks
   const tiles = new Map(), chunks = new Map();                             // base -> {ver, data, want, state, retry}; key -> {c, used}
   function needSheet() {
     if (sheet || sheetState === "load" || (sheetState === "bad" && Date.now() < sheetRetry)) return;
@@ -310,6 +316,7 @@ function mapDetailLayer(o) {
     const count = (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1);
     if (count > 1600) return;
     let more = false;
+    const frame = tick;                                                    // a chunk used after this is on screen now
     g.save(); g.globalAlpha = v.fade; g.imageSmoothingEnabled = false;
     for (let gz = r.z0; gz <= r.z1; gz++) for (let gx = r.x0; gx <= r.x1; gx++) {
       const t = tile(v, gx >> 5, gz >> 5);
@@ -319,7 +326,8 @@ function mapDetailLayer(o) {
       if (!c) {
         if (performance.now() - t0 > BUDGET) { more = true; continue; }
         const data = mapDetailPaint(t.data, sheet, gx & 31, gz & 31, res);
-        c = { c: null, used: 0 };
+        c = { c: null, used: 0, bytes: data ? data.length : 0 };
+        kept += c.bytes;
         if (data) {
           c.c = document.createElement("canvas"); c.c.width = c.c.height = 16 * res;
           c.c.getContext("2d").putImageData(new ImageData(data, 16 * res, 16 * res), 0, 0);
@@ -332,11 +340,15 @@ function mapDetailLayer(o) {
       g.drawImage(c.c, x0, z0, v.sx(gx * 16 + 16) - x0, v.sz(gz * 16 + 16) - z0);
     }
     g.restore();
-    const cap = Math.max(res === 16 ? 160 : 420, count * 2);
-    if (chunks.size > cap + 60) {
-      Array.from(chunks.entries()).sort((a, b) => a[1].used - b[1].used).slice(0, chunks.size - cap).forEach((e) => chunks.delete(e[0]));
+    // Over the budget: the chunks used longest ago go, never one that is on screen.
+    const budget = mapDetailBudget(v.W, v.H);
+    if (kept > budget * 1.25 || chunks.size > 4000) {
+      for (const e of Array.from(chunks.entries()).sort((a, b) => a[1].used - b[1].used)) {
+        if ((kept <= budget && chunks.size <= 3000) || e[1].used > frame) break;
+        kept -= e[1].bytes; chunks.delete(e[0]);
+      }
     }
     if (more) o.redraw();
   }
-  return { paint, clear() { tiles.clear(); chunks.clear(); } };
+  return { paint, clear() { tiles.clear(); chunks.clear(); kept = 0; } };
 }

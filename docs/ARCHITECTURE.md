@@ -566,7 +566,8 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   the map zooms in to 64 pixels a block (it stopped at 16). Everyone who may see the map sees
   this; nothing about who sees what changes. `functions/static/mapdetail.js` does it, for what
   is on screen only: it fetches the which-block tile of each region in view and paints one
-  chunk (16 by 16 blocks) at a time, a few each frame, keeping the most recently used.
+  chunk (16 by 16 blocks) at a time, a few each frame, keeping the most recently used (up to
+  16 MB of painted chunks on a phone-sized screen, 40 MB on a larger one, and always what is on screen).
   **The textures** are the Pixel Perfection pack's (CC BY-SA 4.0, the pack the start page
   already uses; credits in `functions/static/textures/CREDITS.md`): its block pictures that can
   be seen from above, 544 of them, packed into one file, `textures/detail.png` (102 kB,
