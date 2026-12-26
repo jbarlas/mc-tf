@@ -442,7 +442,8 @@ for (const size of SIZES) {
     await page.poke(356, -270);
     plain(await page.card(), "pixel_pal's pin", at + ", friend, names shown: a waypoint saved without a name carries its maker's");
     let m = await page.menu();
-    ok(/By player/.test(m.makerHead) && m.makers.length === 5 && m.icons.some((r) => r.id === "home" && r.n === 5), at + ", friend, names shown: By player and the homes are there", [m.makerHead, m.icons.find((r) => r.id === "home")]);
+    // The owner's pins go by the owner's Minecraft name (OwnerName), as they do for the owner.
+    ok(/By player/.test(m.makerHead) && J(m.makers.map((r) => r.label)) === J(["BlockFan_42", "OwnerName", "pixel_pal", "a moderator"]) && m.icons.some((r) => r.id === "home" && r.n === 5), at + ", friend, names shown: By player and the homes are there", [m.makerHead, m.makers.map((r) => r.label), m.icons.find((r) => r.id === "home")]);
     const can = JSON.parse(await page.sent()).can;
     ok(J(can) === J({ add: false, remove: false, edit: false }), at + ", friend: the server says a friend may change nothing", can);
     await page.done("friend, names shown");
