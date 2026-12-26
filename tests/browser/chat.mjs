@@ -349,6 +349,57 @@ async function start(who, server = "on") {
   await page.close();
 }
 
+// ---------------------------------------------------------------- three sorts of line: speech, game events, the server's own
+for (const [size, opts] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844, dpr: 2, mobile: true, touch: true }]]) {
+  await start("owner");
+  for (let i = 0; i < 15; i++) await flip("say=1");
+  const page = await open(opts);
+  await page.load();
+  await page.waitFor("CHAT.push === 'live' && CHAT.lines.length === 15", 8000);
+  if (await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'true'")) { await page.press("chatToggle"); await sleep(200); }
+  // closed: a line of the server's own counts as unread and is shown as "System: ..."
+  await flip("say=1");
+  await page.waitFor(el("chatUnread") + ".textContent.trim() === '1'", 6000).catch(() => {});
+  ok((await page.text("chatUnread")).trim() === "1" && (await page.text("chatWho")) === "System: [OwnerName: Set the time to 1000]", size + ": closed, a System line is unread and previewed as System: text", [await page.text("chatUnread"), await page.text("chatWho")]);
+  await flip("say=1");
+  await page.waitFor(el("chatUnread") + ".textContent.trim() === '2'", 6000).catch(() => {});
+  ok((await page.text("chatWho")) === "System: <pixel_pal> not really pixel_pal", size + ": text that looks like somebody's chat is still System's", await page.text("chatWho"));
+  await page.snap("kinds-closed-" + size);
+  await page.press("chatToggle"); await sleep(200);
+  await flip("say=1");
+  await page.waitFor("CHAT.lines.length === 18", 6000);
+  await sleep(200);
+  const K = await page.eval(`JSON.stringify((() => {
+    const feed = document.getElementById("chatFeed"), q = (sel) => Array.from(feed.querySelectorAll(sel));
+    const look = (p) => { const c = getComputedStyle(p), b = p.querySelector("span:not(.tag):not(.offscreen)"); return [c.color, c.fontStyle, c.borderLeftColor, getComputedStyle(b).fontWeight].join("|"); };
+    const sys = q(".ln.sys"), forged = sys.find((p) => p.textContent.includes("not really pixel_pal"));
+    const speech = q(".ln:not(.ev):not(.sys):not(.web)");
+    return {
+      ev: ["join", "leave", "death", "adv"].map((k) => q(".ln.ev." + k).length), evLooks: Array.from(new Set(q(".ln.ev").map(look))), sysLooks: Array.from(new Set(sys.map(look))),
+      evBold: q(".ln.ev b, .ln.sys b").length, oldClasses: q(".ln.join:not(.ev), .ln.death:not(.ev), .ln.adv:not(.ev), .ln.leave:not(.ev)").length,
+      sys: sys.map((p) => p.querySelector("span").textContent), tags: sys.map((p) => { const t = p.querySelectorAll(".tag"); return t.length === 1 ? t[0].textContent + "|" + getComputedStyle(t[0]).fontStyle : "?"; }),
+      forged: forged ? { text: forged.querySelector("span").textContent, cls: forged.className, kids: Array.from(forged.querySelectorAll("*")).map((e) => e.tagName + "." + e.className + "=" + e.textContent) } : null,
+      namedPal: q(".ln.sys *").filter((e) => e.textContent.trim() === "pixel_pal").length,
+      speech: speech.length, names: Array.from(new Set(speech.map((p) => { const b = p.querySelector("b"), c = getComputedStyle(b); return c.color + "|" + c.fontWeight + "|" + c.fontStyle + "|" + getComputedStyle(p).color; }))),
+      speakers: Array.from(new Set(speech.map((p) => p.querySelector("b").textContent))).sort(),
+      wide: feed.scrollWidth <= feed.clientWidth,
+    };
+  })())`).then(JSON.parse);
+  ok(K.ev.every((n) => n >= 1) && K.oldClasses === 0, size + ": a join, a leave, a death and an advancement, all of the event class", K.ev);
+  ok(K.evLooks.length === 1 && K.evLooks[0] === "rgb(174, 170, 159)|italic|rgb(90, 90, 90)|400", size + ": the four look the same: one grey, slanted, a grey rule, not bold", K.evLooks);
+  ok(K.sysLooks.length === 1 && K.sysLooks[0] === K.evLooks[0] && K.evBold === 0, size + ": the server's own lines are that grey too, and nothing in either is bold", [K.sysLooks, K.evBold]);
+  ok(K.sys.length === 4 && K.tags.every((t) => t === "System|normal") && K.sys.every((t) => t.startsWith("System: ")), size + ": four System lines, each with the one label", [K.sys, K.tags]);
+  ok(K.sys.includes("System: [Server] Restarting in 5 minutes") && K.sys.includes("System: * BlockFan_42 waves") && K.sys.includes("System: [OwnerName: Set the time to 1000]"), size + ": /say, /me and command feedback, as written", K.sys);
+  ok(!!K.forged && K.forged.text === "System: <pixel_pal> not really pixel_pal" && /(^| )sys( |$)/.test(K.forged.cls) && !/(^| )ev( |$)/.test(K.forged.cls), size + ": the chat-shaped one is a System line, its text whole", K.forged);
+  ok(!!K.forged && K.forged.kids.length === 4 && !K.forged.kids.some((k) => k.startsWith("B.")) && K.namedPal === 0, size + ": no name element in it, and nothing that reads just pixel_pal", K.forged && K.forged.kids);
+  ok(K.speech >= 6 && K.names.length === 1 && K.names[0] === "rgb(255, 255, 255)|700|normal|rgb(233, 227, 211)" && K.speakers.join() === "BlockFan_42,pixel_pal", size + ": chat keeps its bold white name, upright", [K.names, K.speakers]);
+  ok(K.wide, size + ": nothing makes the feed scroll sideways");
+  ok(!(await page.shown("chatUnread")), size + ": open, nothing is unread");
+  await page.snap("kinds-open-" + size);
+  ok(real(page.errors).length === 0 && page.outside.length === 0, "clean (line kinds, " + size + ")", [page.errors, page.outside]);
+  await page.close();
+}
+
 // ---------------------------------------------------------------- resting: the game server has stopped, the VM draws the map
 {
   await start("owner");

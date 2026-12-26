@@ -80,9 +80,13 @@ body.boot .chat { opacity: 0; }
   font: 13px/1.45 var(--body); color: #e9e3d3; overflow-wrap: anywhere; }
 .chat .ln time { font: 11px/1.7 var(--body); color: #8f897c; }
 .chat .ln b { color: #fff; font-weight: 700; }
-.chat .ln.join, .chat .ln.leave { color: #ffef3a; border-left-color: #b9a51c; }
-.chat .ln.death { color: #ffb4a8; border-left-color: #d9453b; }
-.chat .ln.adv { color: #b6ff8f; border-left-color: #4f9a35; }
+/* Not speech: what the game says a player did (joined, left, died, an advancement) and what the
+   server itself announced. One grey for all of them, slanted, behind a thin grey rule, so they
+   are told from chat without colour; no name in them is bold. #aeaa9f on the feed's black is
+   9.0 to 1 (WCAG AA asks 4.5 to 1 for text this size). */
+.chat .ln.ev, .chat .ln.sys { color: #aeaa9f; font-style: italic; border-left-color: #5a5a5a; }
+.chat .ln.sys .tag { font: 700 9px/1 var(--body); font-style: normal; letter-spacing: .06em; text-transform: uppercase; color: #aeaa9f;
+  padding: 2px 4px; border: 1px solid #77736a; vertical-align: 1px; }
 .chat .ln.web { border-left-color: #3aa6bd; background: rgba(58,166,189,.12); }
 .chat .ln.web b { color: #b9f3ff; }
 .chat .ln.pending { opacity: .75; }

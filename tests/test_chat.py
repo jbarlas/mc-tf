@@ -428,6 +428,49 @@ class Feed(Base):
         code, out = self.feed()
         self.assertEqual((code, out["lines"]), (200, [good]))
 
+    def test_a_system_line_has_no_name(self):
+        self.fs.add_line("sys", "", "[Server] Restarting in 5 minutes", t=1000)
+        self.fs.add_line("chat", "TamsinBee", "ok", t=2000)
+        self.fs.add_line("sys", "", "<Pip_Harlow> not really Pip_Harlow", t=3000)       # stays the server's, as written
+        self.fs.add_line("sys", "", "* TamsinBee waves", t=4000)
+        code, out = self.feed()
+        self.assertEqual((code, out["lines"]), (200, [
+            {"n": 1, "t": 1000, "k": "sys", "who": "", "text": "[Server] Restarting in 5 minutes"},
+            {"n": 2, "t": 2000, "k": "chat", "who": "TamsinBee", "text": "ok"},
+            {"n": 3, "t": 3000, "k": "sys", "who": "", "text": "<Pip_Harlow> not really Pip_Harlow"},
+            {"n": 4, "t": 4000, "k": "sys", "who": "", "text": "* TamsinBee waves"}]))
+        self.assertIn("sys", self.main.chat.KINDS)
+
+    def test_a_system_line_with_a_name_or_without_text_is_dropped(self):
+        good = {"n": 50, "t": 5, "k": "sys", "who": "", "text": "[Server] hello"}
+        bad = [dict(good, who="TamsinBee"), dict(good, who="Server"), dict(good, who=" "), dict(good, who="System"),
+               dict(good, who=0), dict(good, text=""), dict(good, text="   "), dict(good, text="\x07\u202e"), dict(good, text=7),
+               dict(good, text="x" * 5000), {k: v for k, v in good.items() if k != "who"},
+               {k: v for k, v in good.items() if k != "text"}, dict(good, k="SYS"), dict(good, k="system")]
+        for i, fields in enumerate(bad):
+            self.fs.put(f"sessions/{SID}/lines/bad{i:03d}", dict(fields, n=10 + i))
+        # No other kind may go without a name.
+        for i, kind in enumerate(("chat", "join", "leave", "death", "adv", "web")):
+            self.fs.put(f"sessions/{SID}/lines/anon{i}", {"n": 30 + i, "t": 5, "k": kind, "who": "", "id": "0123456789abcdef",
+                                                          "text": "" if kind in ("join", "leave") else "words"})
+        self.fs.put(f"sessions/{SID}/lines/0000000050", dict(good, id="0123456789abcdef", html="<b>"))   # extras aren't passed on
+        code, out = self.feed()
+        self.assertEqual((code, out["lines"]), (200, [good]))
+
+    def test_system_text_is_cleaned_like_any_other(self):
+        self.fs.add_line("sys", "", "  \u00a7c[Server]\x1b[0m from 203.0.113.9 <b>hi</b>\n" + "x" * 300, t=1)
+        (line,) = self.feed()[1]["lines"]
+        self.assertEqual((line["who"], len(line["text"])), ("", 256))
+        self.assertTrue(line["text"].startswith("[Server] from [ip] <b>hi</b>x"))
+
+    def test_friends_get_no_system_lines_either(self):
+        self.fs.add_line("sys", "", "[Server] for staff eyes")
+        self.fs.calls.clear()
+        for who in self.NOBODY:
+            self.assertEqual(self.call(who, "GET", "/api/chat")[0], 403)
+            self.assertNotIn("staff eyes", json.dumps(self.call(who, "GET", "/api/status")[1]))
+        self.assertEqual(self.fs.calls, [])
+
     def test_text_is_cleaned_but_stays_text(self):
         cases = [
             ("<img src=x onerror=alert(1)>", "<img src=x onerror=alert(1)>"),     # text: the page writes it with textContent

@@ -214,8 +214,7 @@ class Recognisers(unittest.TestCase):
             "[12:00:00 INFO]: <TamsinBee> hello",                                        # not the strict head
             "[12:00:00] [Server thread/INFO]: [Not Secure] TamsinBee joined the game",
             "[12:00:00] [Server thread/INFO]: [Not Secure] [Not Secure] <TamsinBee> hi",
-            H + "[TamsinBee] hello",                                                     # /say
-            H + "* TamsinBee waves",                                                     # /me
+            H + "[Tamsin Bee] hello", H + "[TamsinBee]", H + "*TamsinBee waves", H + "* TamsinBee",
             H + "<TamsinBee>",
             H + "<TamsinBee> ",
             H + "<TamsinBee> \u200b\u202e",                                              # nothing left after cleaning
@@ -1330,15 +1329,19 @@ class Minecraft26(Base):
         p = self.a.chat_parse
         for line in (M26[0], M26[1], M26[1].replace("/IP", "/203.0.113.7:51234"), M26_LATER[2], M26_LATER[4]):
             self.assertIsNone(p(line), line)
-        for line in (S26 + "System chat: System chat: kitashi69 joined the game",
-                     S26 + "System chat:  kitashi69 joined the game", S26 + "System chat:kitashi69 joined the game",
-                     S26 + "system chat: kitashi69 joined the game", S26 + "System chat: <kitashi69> hello",
-                     S26 + "[Not Secure] System chat: kitashi69 joined the game",
-                     S26 + "System chat: [kitashi69] joined the game", S26 + "System chat: * kitashi69 left the game",
-                     S26 + "System chat: kitashi69 lost connection: Disconnected",
+        for line in (S26 + "System chat:kitashi69 joined the game", S26 + "system chat: kitashi69 joined the game",
+                     S26 + "[Not Secure] System chat: kitashi69 joined the game", S26 + "System chat: ",
                      "[02:10:00] [Async Chat Thread - #1/INFO]: System chat: kitashi69 joined the game",
+                     "[02:10:00] [Server thread/WARN]: System chat: [Server] hello",
+                     "[02:10:00] [Server thread/ERROR]: System chat: [Server] hello",
+                     "[02:10:00] [Server thread/INFO] [chatbridge/]: System chat: [Server] hello",
                      "[02:10:00 INFO]: System chat: kitashi69 joined the game"):
             self.assertIsNone(p(line), line)
+        # Anything else after the prefix is the server's, never a player's (see ServerLines).
+        for said in ("System chat: kitashi69 joined the game", " kitashi69 joined the game", "<kitashi69> hello",
+                     "[kitashi69] joined the game", "* kitashi69 left the game",
+                     "kitashi69 lost connection: Disconnected"):
+            self.assertEqual(p(S26 + "System chat: " + said), ("sys", "", said.strip()), said)
 
     def test_what_operators_and_commands_write_is_never_a_players_line(self):
         # Of these wordings only "System chat: [Rcon: Stopping the server]" is from the live 26.4.1
@@ -1359,10 +1362,15 @@ class Minecraft26(Base):
                      "System chat: [HallowedYves] kitashi69 was slain by Zombie",
                      "System chat: * HallowedYves has made the advancement [Sweet Dreams]"):
             line = S26 + said
-            self.assertIsNone(self.a.chat_parse(line), line)
+            got = self.a.chat_parse(line)                         # nothing, or a System line with no name
+            self.assertTrue(got is None or (got[0], got[1]) == ("sys", ""), line)
             self.assertIsNone(self.a.JOIN_RE.fullmatch(line), line)
             self.feed(line)
-        self.assertEqual((self.shown(), self.logs), (before, []))
+        after = self.shown()[len(before):]
+        self.assertTrue(after)                                    # shown, as System
+        self.assertEqual({(k, who) for k, who, _ in after}, {("sys", "")})
+        self.assertNotIn("Stopping the server", " ".join(t for _, _, t in after))   # the agent's own housekeeping
+        self.assertNotIn("kitashi69", self.relay.online)          # and nobody is counted in because a line named them
         # What can be made to look real (docs/WEB-CHAT.md, "What a line can be trusted for"): an
         # operator's or command block's output that the server logs as a bare announcement.
         # Never a chat line.
@@ -1412,6 +1420,109 @@ class Minecraft26(Base):
             self.assertEqual(p(head + "<TamsinBee> hi"), ("chat", "TamsinBee", "hi"))
             self.assertEqual(self.a._events((head + "TamsinBee joined the game").encode()), [("TamsinBee", "joined")])
         self.assertEqual(self.a._events(b"[12:00:00 INFO]: TamsinBee left the game"), [("TamsinBee", "left")])   # Paper
+
+
+class ServerLines(Base):
+    """Kind "sys": what the server itself announces, shown with no name.
+
+    From the live 26.4.1 log come only "System chat: [Rcon: Stopping the server]" and the join,
+    leave, death and advancement lines (M26, M26_LATER). Every other wording here is one of the
+    game's known formats (/say from the console, a player or rcon; /me; an operator's command
+    feedback), with the 26 prefix where those live lines show the server puts it."""
+
+    def shown(self):
+        return [(q["k"], q["who"], q["text"]) for q in self.relay.queue]
+
+    def test_minecraft_26(self):
+        p = self.a.chat_parse
+        self.assertIsNone(p(S26 + "System chat: [Rcon: Stopping the server]"))        # housekeeping (live line)
+        self.assertIsNone(p(S26 + "System chat: [Rcon: Saved the game]"))
+        for said in ("[Server] hello", "[HallowedYves] hello", "* HallowedYves waves", "[Rcon] hi",
+                     "[HallowedYves: Set the time to 1000]", "<HallowedYves> hi", "[Not Secure] <HallowedYves> hi",
+                     "The server will restart soon", "HallowedYves did something no death says"):
+            self.assertEqual(p(S26 + "System chat: " + said), ("sys", "", said), said)
+        # The player's kinds are what they were.
+        self.assertEqual(p(M26[2]), ("join", "HallowedYves", ""))
+        self.assertEqual(p(M26[4]), ("chat", "HallowedYves", "hi bb"))
+        self.assertEqual(p(M26_LATER[0]), ("death", "kitashi69", "was doomed to fall by Creeper"))
+        self.assertEqual(p(M26_LATER[1]), ("adv", "kitashi69", "has made the advancement [Sweet Dreams]"))
+        self.assertEqual(p(M26_LATER[3]), ("leave", "HallowedYves", ""))
+        # The relay's own words coming back, if the game logs them: not shown twice.
+        self.assertIsNone(p(S26 + "System chat: [web] HallowedYves: hello from the page"))
+        self.assertIsNone(p(S26 + "System chat: " + self.a.CHAT_NOTICE))
+
+    def test_before_26_only_the_forms_say_and_me_write(self):
+        p = self.a.chat_parse
+        for head in (H, FORGE):
+            for said in ("[Server] hi", "[TamsinBee] hi", "[Rcon] hi", "* TamsinBee waves"):
+                self.assertEqual(p(head + said), ("sys", "", said), said)
+                self.assertEqual(p(head + "[Not Secure] " + said), ("sys", "", said), said)
+            for line in ("Saved the game", "There are 2 of a max of 20 players online: a, b", "[Rcon: Saved the game]",
+                         "[TamsinBee: Set the time to 1000]", "TamsinBee lost connection: Disconnected",
+                         "Done (3.2s)! For help, type \"help\"", "Preparing spawn area: 80%", "[x] hi", "*TamsinBee waves",
+                         "TamsinBee[/203.0.113.7:51234] logged in with entity id 1 at (1.0, 2.0, 3.0)"):
+                self.assertIsNone(p(head + line), line)
+        for line in ("[12:00:00] [Server thread/WARN]: [Server] hi", "[12:00:00] [Server thread/ERROR]: * TamsinBee waves",
+                     "[12:00:00] [Async Chat Thread - #1/INFO]: [Server] hi", "[12:00:00 INFO]: [Server] hi",
+                     "[12:00:00] [Server thread/INFO] [chatbridge/]: [Server] hi"):
+            self.assertIsNone(p(line), line)
+
+    def test_text_is_cleaned_capped_and_addresses_go(self):
+        p = self.a.chat_parse
+        self.assertEqual(p(S26 + "System chat: [Server] \x1b[31mred\x1b[0m \u202eevil\u200b"), ("sys", "", "[Server] red evil"))
+        self.assertEqual(len(p(S26 + "System chat: " + "x" * 400)[2]), 256)
+        self.assertIsNone(p(S26 + "System chat: \u200b\u202e"))
+        for addr in ADDRESSES:
+            got = p(S26 + "System chat: [Server] join " + addr + " now")
+            self.assertEqual(got[:2], ("sys", ""))
+            self.assertIn("[ip]", got[2])
+            self.assertFalse(self.a.IP4_RE.search(got[2]) or self.a.IP6_RE.search(got[2]), addr)
+        self.assertEqual(p(H + "[Server] at 203.0.113.7"), ("sys", "", "[Server] at [ip]"))
+
+    def test_shown_with_no_name_and_nobody_counted_in_or_told(self):
+        self.on(PLAYERS26)
+        self.logs.clear()
+        self.feed(S26 + "System chat: [Server] hello", S26 + "System chat: * HallowedYves waves",
+                  S26 + "System chat: <HallowedYves> hi", S26 + "System chat: [HallowedYves: Set the time to 1000]",
+                  S26 + "System chat: [Rcon: Stopping the server]", S26 + "System chat: Stranger_1 joined the game")
+        self.assertEqual(self.shown(), [("sys", "", "[Server] hello"), ("sys", "", "* HallowedYves waves"),
+                                        ("sys", "", "<HallowedYves> hi"), ("sys", "", "[HallowedYves: Set the time to 1000]")])
+        self.assertEqual((self.relay.online, self.relay._notices), (set(), []))
+        self.assertEqual(self.logs, ["chat: a line from a player not on the allowlist was not shown"])
+        sid = self.relay.sid
+        self.flush()
+        self.turn()
+        self.assertEqual(self.tellraws(), [])
+        raw = self.store.docs[self.store.doc(f"sessions/{sid}/lines/0000000003")]
+        self.assertEqual(set(raw), {"n", "t", "k", "who", "text", "expireAt"})
+        self.assertEqual((raw["k"], raw["who"], raw["text"]),
+                         ({"stringValue": "sys"}, {"stringValue": ""}, {"stringValue": "<HallowedYves> hi"}))
+        # A real chat line from the same player is still theirs.
+        self.feed(M26[4])
+        self.assertEqual(self.shown()[-1], ("chat", "HallowedYves", "hi bb"))
+        self.assertEqual(self.relay.online, {"hallowedyves"})
+
+    def test_at_most_twenty_a_minute(self):
+        self.on(PLAYERS26)
+        self.logs.clear()
+        for i in range(30):
+            self.feed(S26 + f"System chat: [Server] secret number {i}")
+        self.assertEqual(len(self.shown()), self.a.CHAT_SYS_MOST)
+        self.assertEqual(self.a.CHAT_SYS_MOST, 20)
+        self.assertEqual(self.logs, ["chat: a server announcement was not shown: over the limit of 20 a minute"])
+        self.feed(M26[4])                                         # a player's chat is not held back by it
+        self.assertEqual(self.shown()[-1][0], "chat")
+        self.now += 61
+        self.feed(S26 + "System chat: [Server] a minute later")
+        self.assertEqual(self.shown()[-1], ("sys", "", "[Server] a minute later"))
+        self.assertFalse(any("secret" in m for m in self.logs))
+
+    def test_no_session_no_line(self):
+        self.store.fail = True
+        self.on(PLAYERS26)
+        self.feed(S26 + "System chat: [Server] hello")
+        self.assertEqual(self.relay.queue, [])
+        self.assertIn("chat: a line was not shown: no chat session with the database yet", self.logs)
 
 
 # --------------------------------------------------------------------------------------------

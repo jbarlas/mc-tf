@@ -34,10 +34,16 @@ SCRIPT = [
     ("death", "BlockFan_42", "was slain by Zombie"),
     ("chat", "pixel_pal", "rip. your stuff is at the cave mouth"),
     ("chat", "BlockFan_42", "on my way back"),
+    # What the server itself announces (kind "sys", nobody's name): /say from the console, /me,
+    # an operator's command feedback, and one whose text only looks like somebody's chat line.
+    ("sys", "", "[Server] Restarting in 5 minutes"),
     ("adv", "BlockFan_42", "has reached the goal [Sweet Dreams]"),
     ("chat", "pixel_pal", "found a horse by the birch hill"),
+    ("sys", "", "* BlockFan_42 waves"),
     ("death", "pixel_pal", "fell from a high place"),
     ("chat", "pixel_pal", "that was the horse's fault"),
+    ("sys", "", "[OwnerName: Set the time to 1000]"),
+    ("sys", "", "<pixel_pal> not really pixel_pal"),
     ("leave", "pixel_pal", ""),
     ("chat", "BlockFan_42", "a very long line to see how wrapping looks in the panel when somebody types a whole "
                             "paragraph into the game chat without stopping for breath at all"),

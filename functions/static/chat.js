@@ -15,7 +15,10 @@
 // The first half of this file is plain functions of their arguments (no page, no network), so
 // tests/test_chat_page.py can run them as they are. The second half is the component.
 
-const CHAT_KINDS = ["chat", "join", "leave", "death", "adv", "web"];
+// chat, web: somebody speaking. join, leave, death, adv: the game telling what a player did.
+// sys: what the server itself announced (/say, /me, command feedback): nobody's words, so it
+// carries no name at all, whatever its text looks like.
+const CHAT_KINDS = ["chat", "join", "leave", "death", "adv", "web", "sys"];
 const CHAT_NAME_RE = /^[A-Za-z0-9_]{3,16}$/;
 const CHAT_ID_RE = /^[0-9a-f]{16}$/;
 const CHAT_SID_RE = /^[a-z0-9]{8,32}$/;
@@ -30,7 +33,8 @@ function chatCleanLine(x) {
   if (!x || typeof x !== "object") return null;
   const k = x.k, who = x.who, n = x.n, t = x.t;
   if (typeof k !== "string" || !CHAT_KINDS.includes(k)) return null;
-  if (typeof who !== "string" || !CHAT_NAME_RE.test(who)) return null;
+  // A sys line is never anybody's: one that arrives with a name is not shown at all.
+  if (typeof who !== "string" || (k === "sys" ? who !== "" : !CHAT_NAME_RE.test(who))) return null;
   if (!Number.isSafeInteger(n) || n < 1 || !Number.isSafeInteger(t) || t < 0) return null;
   if (typeof x.text !== "string" || x.text.length > CHAT_TEXT_MAX) return null;
   const join = k === "join" || k === "leave";
@@ -219,19 +223,25 @@ function chatTime(t) {
   const d = new Date(t);
   return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
-// How a line reads in the feed: its colour class, the part in bold (the speaker), the rest, and
-// whether it wears the WEB chip. Joins and leaves are the game's own two sentences.
+// How a line reads in the feed. Three sorts:
+//   speech (chat, web): `name` is the speaker, in bold; web also wears the WEB chip.
+//   an event (join, leave, death, adv): one grey sentence, class "ev"; the player's name is part
+//     of the sentence, not a speaker. Joins and leaves are the game's own two sentences.
+//   the server's own (sys): grey as well, with `label` "System" where a name would stand. Its
+//     text is shown as it is and never taken apart: "<pixel_pal> hi" in it names nobody.
+const CHAT_SYS_LABEL = "System";
 function chatLineParts(l) {
-  if (l.k === "chat") return { cls: "", name: l.who, text: l.text, chip: false };
-  if (l.k === "web") return { cls: "web", name: l.who, text: l.text, chip: true };
-  if (l.k === "join") return { cls: "join", name: "", text: l.who + " joined the game", chip: false };
-  if (l.k === "leave") return { cls: "leave", name: "", text: l.who + " left the game", chip: false };
-  return { cls: l.k, name: "", text: l.who + " " + l.text, chip: false };   // death, adv: the sentence after the name
+  if (l.k === "chat") return { cls: "", name: l.who, label: "", text: l.text, chip: false };
+  if (l.k === "web") return { cls: "web", name: l.who, label: "", text: l.text, chip: true };
+  if (l.k === "sys") return { cls: "sys", name: "", label: CHAT_SYS_LABEL, text: l.text, chip: false };
+  if (l.k === "join") return { cls: "ev join", name: "", label: "", text: l.who + " joined the game", chip: false };
+  if (l.k === "leave") return { cls: "ev leave", name: "", label: "", text: l.who + " left the game", chip: false };
+  return { cls: "ev " + l.k, name: "", label: "", text: l.who + " " + l.text, chip: false };   // death, adv: the sentence after the name
 }
-// The same line as one string, for the closed bar.
+// The same line as one string, for the closed bar: "Name: text", "System: text", or the event's sentence.
 function chatSummary(l) {
-  const p = chatLineParts(l);
-  return p.name ? p.name + ": " + p.text : p.text;
+  const p = chatLineParts(l), head = p.name || p.label;
+  return head ? head + ": " + p.text : p.text;
 }
 // The line beside CHAT in the bar. Closed, it is the newest line; open (or with nothing said yet)
 // it is the world and how many are playing.
@@ -599,6 +609,12 @@ function chatLineEl(it) {
   time.textContent = it.state && !failed ? "now" : chatTime(it.t);
   if (failed) body.append(chatChip("red", "NOT SENT"), " "); else if (parts.chip) body.append(chatChip("web", "WEB"), " ");
   if (parts.name) { const b = document.createElement("b"); b.textContent = parts.name; body.append(b, " "); }
+  // "System", then (for a screen reader, which would run the words together) a colon nobody sees.
+  if (parts.label) {
+    const tag = document.createElement("span"), colon = document.createElement("span");
+    tag.className = "tag"; tag.textContent = parts.label; colon.className = "offscreen"; colon.textContent = ":";
+    body.append(tag, colon, " ");
+  }
   body.append(parts.text);
   if (it.state === "pending") { const w = document.createElement("i"); w.className = "sending"; w.textContent = "sending\u2026"; body.append(" ", w); }
   if (failed && it.again) body.append(" ", chatMini("TRY AGAIN", "Try again: " + parts.text, () => chatRetry(it.key)));

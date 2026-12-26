@@ -380,6 +380,14 @@ class Lines(unittest.TestCase):
                line(0), line(-1), line(1.5), line("1"), line(2 ** 53), dict(line(1), t="now"), dict(line(1), t=-1), dict(line(1), t=1.5),
                {"n": 1, "k": "chat", "who": "Pip_Harlow", "text": "no time"}]
         self.assertEqual(js("chatCleanLines(%s)" % json.dumps(bad)), [])
+        # sys: what the server itself announced. It has no name; one that comes with a name is not shown.
+        sys_ok = [line(1, "sys", "", "[Server] Restarting in 5 minutes"), line(2, "sys", "", "<Pip_Harlow> not really Pip_Harlow")]
+        self.assertEqual(js("chatCleanLines(%s)" % json.dumps(sys_ok)), sys_ok)
+        sys_bad = [line(1, "sys", "Pip_Harlow", "hello"), line(2, "sys", " ", "hello"), line(3, "sys", "", ""), line(4, "sys", "", "  "),
+                   line(5, "sys", "", "x" * 257), dict(line(6, "sys", "", "hi"), who=None), {"n": 7, "t": 1, "k": "sys", "text": "no who"},
+                   line(8, "chat", "", "nobody"), line(9, "join", "", "")]
+        self.assertEqual(js("chatCleanLines(%s)" % json.dumps(sys_bad)), [])
+        self.assertEqual(js("chatCleanLines(%s)" % json.dumps([dict(line(1, "sys", "", "hi"), id="00000000000000aa", name="Pip_Harlow")])), [line(1, "sys", "", "hi")])
         self.assertEqual(js("[chatCleanLines(null), chatCleanLines('x'), chatCleanLines({length: 1, 0: %s})]" % json.dumps(line(1))), [[], [], []])
 
     def test_fields_are_cut_down_to_the_known_ones(self):
@@ -650,18 +658,42 @@ class Words(unittest.TestCase):
     def test_lines_read_as_the_game_writes_them(self):
         got = js("[%s].map((l) => [chatLineParts(l), chatSummary(l)])" % ", ".join(json.dumps(x) for x in (
             line(1), line(2, "web", "TamsinBee", "on my way"), line(3, "join", text=""), line(4, "leave", text=""),
-            line(5, "death", text="was slain by Zombie"), line(6, "adv", "QuietMarrow", "has made the advancement [Acquire Hardware]"))))
-        self.assertEqual(got[0], [{"cls": "", "name": "Pip_Harlow", "text": "hi", "chip": False}, "Pip_Harlow: hi"])
-        self.assertEqual(got[1], [{"cls": "web", "name": "TamsinBee", "text": "on my way", "chip": True}, "TamsinBee: on my way"])
-        self.assertEqual(got[2], [{"cls": "join", "name": "", "text": "Pip_Harlow joined the game", "chip": False}, "Pip_Harlow joined the game"])
-        self.assertEqual(got[3][1], "Pip_Harlow left the game")
-        self.assertEqual(got[4], [{"cls": "death", "name": "", "text": "Pip_Harlow was slain by Zombie", "chip": False}, "Pip_Harlow was slain by Zombie"])
-        self.assertEqual(got[5][0]["cls"], "adv")
+            line(5, "death", text="was slain by Zombie"), line(6, "adv", "QuietMarrow", "has made the advancement [Acquire Hardware]"),
+            line(7, "sys", "", "[Server] Restarting in 5 minutes"), line(8, "sys", "", "<Pip_Harlow> not really Pip_Harlow"))))
+        # speech: the speaker is the name
+        self.assertEqual(got[0], [{"cls": "", "name": "Pip_Harlow", "label": "", "text": "hi", "chip": False}, "Pip_Harlow: hi"])
+        self.assertEqual(got[1], [{"cls": "web", "name": "TamsinBee", "label": "", "text": "on my way", "chip": True}, "TamsinBee: on my way"])
+        # events: one class for the four, and no speaker
+        self.assertEqual(got[2], [{"cls": "ev join", "name": "", "label": "", "text": "Pip_Harlow joined the game", "chip": False}, "Pip_Harlow joined the game"])
+        self.assertEqual(got[3], [{"cls": "ev leave", "name": "", "label": "", "text": "Pip_Harlow left the game", "chip": False}, "Pip_Harlow left the game"])
+        self.assertEqual(got[4], [{"cls": "ev death", "name": "", "label": "", "text": "Pip_Harlow was slain by Zombie", "chip": False}, "Pip_Harlow was slain by Zombie"])
+        self.assertEqual(got[5][0]["cls"], "ev adv")
         self.assertEqual(got[5][1], "QuietMarrow has made the advancement [Acquire Hardware]")
+        # the server's own: "System" where a name would be; a name inside its text is only text
+        self.assertEqual(got[6], [{"cls": "sys", "name": "", "label": "System", "text": "[Server] Restarting in 5 minutes", "chip": False}, "System: [Server] Restarting in 5 minutes"])
+        self.assertEqual(got[7], [{"cls": "sys", "name": "", "label": "System", "text": "<Pip_Harlow> not really Pip_Harlow", "chip": False}, "System: <Pip_Harlow> not really Pip_Harlow"])
+        self.assertTrue(all(g[0]["name"] == "" for g in got[2:]))
         self.assertEqual(js("[chatTime(Date.UTC(2026, 11, 25, 20, 7, 59)), chatTime(Date.UTC(2026, 11, 25, 3, 5))]"), ["20:07", "03:05"])
         css = read("chat.css")
-        for cls in (".ln.join", ".ln.leave", ".ln.death", ".ln.adv", ".ln.web", ".ln.pending", ".ln.failed", ".chip.web", ".chip.red"):
+        for cls in (".ln.ev", ".ln.sys", ".ln.sys .tag", ".ln.web", ".ln.pending", ".ln.failed", ".chip.web", ".chip.red"):
             self.assertIn(".chat " + cls, css)
+        # One grey for events and the server's own lines; the old colours per kind are gone.
+        self.assertIn(".chat .ln.ev, .chat .ln.sys { color: #aeaa9f; font-style: italic; border-left-color: #5a5a5a; }", css)
+        for gone in (".ln.join", ".ln.leave", ".ln.death", ".ln.adv", "#ffef3a", "#b6ff8f"):
+            self.assertNotIn(gone, css)
+        self.assertGreaterEqual(self.contrast("#aeaa9f", "#000000"), 4.5)   # WCAG AA for text this size
+        c = read("chat.js")
+        self.assertIn('tag.className = "tag"; tag.textContent = parts.label;', c)   # the label is text, never markup
+        self.assertIn('if (parts.name) { const b = document.createElement("b"); b.textContent = parts.name; body.append(b, " "); }', c)   # bold is for a speaker only
+
+    @staticmethod
+    def contrast(fg, bg):
+        def lum(h):
+            c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        a, b = sorted((lum(fg), lum(bg)), reverse=True)
+        return (a + 0.05) / (b + 0.05)
 
     def test_sender(self):
         v = self.view(self.SENDER)

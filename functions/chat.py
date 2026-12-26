@@ -17,7 +17,7 @@ Who does what
 
 Where it is kept (a named Firestore database of its own; every path is inside it)
   meta/current                {sid, at}             sid "" = no session (server stopped)
-  sessions/{sid}/lines/{n}    {n, t, k, who, text, id?, expireAt}     written by the agent
+  sessions/{sid}/lines/{n}    {n, t, k, who, text, id?, expireAt}     written by the agent (k "sys": who "")
   sessions/{sid}/out/{id}     {id, name, text, t, expireAt}           written here, taken by the agent
   The linked names and the off switch are NOT in Firestore: they live in the roles document
   beside the moderator list (roles.json in the state bucket; the mc-roles metadata key only
@@ -57,7 +57,8 @@ INT_RE = re.compile(r"[0-9]{1,16}\Z")
 # Minecraft's formatting codes: the section sign and the character after it. The game refuses
 # the sign in typed chat; said through the console it would colour or scramble the line.
 FORMAT_RE = re.compile("\u00a7.?", re.S)
-KINDS = ("chat", "join", "leave", "death", "adv", "web")
+KINDS = ("chat", "join", "leave", "death", "adv", "web", "sys")
+NO_NAME = ("sys",)                     # what the server itself announced (/say, /me, command feedback): nobody's words
 NO_TEXT = ("join", "leave")            # kinds that are just a name
 KEEP = 200                             # lines of the current session
 MAX_LINE = 256                         # characters of a line read back
@@ -154,10 +155,14 @@ def clean_line(fields, user_re, clean_text):
 
     Everything is checked again here: the kind is one of the fixed list, the name looks like a
     Minecraft name, the text is plain single-line text (main.clean_text: no control characters,
-    no addresses) of at most MAX_LINE characters. Only a web line carries an id (and must)."""
+    no addresses) of at most MAX_LINE characters. Only a web line carries an id (and must).
+    A sys line is the one kind without a name: its "who" must be the empty string, so nothing
+    the server printed can ever arrive attributed to a player, whatever its text looks like."""
     n, t = _int(fields.get("n"), 1, 2**53), _int(fields.get("t"), 0, 2**53)
     kind, who, text = fields.get("k"), fields.get("who"), fields.get("text", "")
-    if n is None or t is None or kind not in KINDS or not isinstance(who, str) or not user_re.fullmatch(who):
+    if n is None or t is None or kind not in KINDS or not isinstance(who, str):
+        return None
+    if who != "" if kind in NO_NAME else not user_re.fullmatch(who):
         return None
     if not isinstance(text, str) or len(text) > 4 * MAX_LINE:
         return None

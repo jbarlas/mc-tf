@@ -276,6 +276,12 @@ chat. It can't touch Compute, storage, secrets or IAM, and can't sign anything.
 - The page's account may act as the VM's account (required to keep setting metadata).
 - The owner can link a moderator to any allowlisted name, not only their own player.
 - A mod on the server can fake any line of the feed, as it can fake a waypoint command.
+- The feed began as chat, joins, leaves, deaths and advancements only, by the owner's rule. The
+  owner later widened it: what the server announces and what commands answer (`/say`, `/me`,
+  operator command feedback) is shown too, as "System" and never under a player's name. That
+  can include what an operator typed in a command. Still left out: the agent's own rcon
+  housekeeping, errors and warnings, addresses. An announcement worded like a join or a death
+  of an allowlisted player still reads as that event on Minecraft 26.
 - None of it has run in a real project yet: the rules, the IAM condition and the metadata block
   are tested as text ([checks](./WEB-CHAT.md#checks-after-the-first-apply)).
 
