@@ -81,7 +81,7 @@ function mapDetailNames(bytes) {
   const out = [];
   for (const line of lines) {
     const m = /^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?: ([a-z0-9_]{1,48}))?$/.exec(line);
-    if (!m) return null;
+    if (!m || /^(?:(?:[a-z0-9_]*_)?bed|respawn_anchor)$/.test(m[4] || "")) return null;      // never named: see functions/maps.py, BLOCK_PRIVATE_RE
     out.push({ c: [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)], n: m[4] || "" });
   }
   return out;

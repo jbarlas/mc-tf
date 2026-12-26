@@ -105,12 +105,13 @@ class Reading(unittest.TestCase):
         self.assertEqual(got[1:], [None, None])
 
     def test_anything_that_is_not_our_tile_gives_no_textures(self):
-        good = tile({(0, 0): (1, 0, 0)}, ["7f7f7f stone"])
+        good = tile({(0, 0): (1, 0, 0)}, ["7f7f7f stone", "555555 bedrock", "a02722 red_wool"])
         bad = {
             "empty": b"", "html": b"<html>" + b"x" * 100, "small": tile({(0, 0): (1, 0, 0)}, ["7f7f7f stone"], size=256),
             "nolist": good.replace(b"mcBk", b"mcZz"), "cut": good[:200], "junk": good[:60] + b"\x00" * 40 + good[100:],
             "upper": tile({}, ["7F7F7F stone"]), "space": tile({}, ["7f7f7f stone "]), "colon": tile({}, ["7f7f7f minecraft:stone"]),
             "script": tile({}, ["7f7f7f <img src=x>"]), "long": tile({}, ["7f7f7f " + "a" * 49]), "nohex": tile({}, ["stone"]),
+            "bed": tile({}, ["a02722 red_bed"]), "oldbed": tile({}, ["a02722 bed"]), "anchor": tile({}, ["6c958a respawn_anchor"]),
         }
         got = run("const out = {}; for (const k in F) out[k] = await mapDetailTile(F[k]) !== null; return out;", dict(bad, good=good))
         self.assertEqual(got, dict({k: False for k in bad}, good=True))
