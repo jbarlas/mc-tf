@@ -607,7 +607,7 @@ which Firebase Hosting keeps for itself.
 | `POST /api/chat/send`, `POST /api/chat/off` | key + owner or moderator; `off`: owner | Send a message into the game (1 every 2 s and 10 a minute an account, 30 a minute for the page); turn web sending off |
 | `GET /api/map/waypoints` | key | The current world's [waypoints](#waypoints) (`?world=`: owner only) |
 | `POST /api/map/waypoints/add`, `/remove` | key + owner or moderator | Drop a pin; remove any waypoint |
-| `POST /api/map/waypoints/edit` | key + owner or moderator | Change any waypoint's icon and display |
+| `POST /api/map/waypoints/edit` | key + owner or moderator | Change any waypoint's name, icon and display |
 | `GET /api/map/height` | key + owner or moderator | The Y a pin dropped at `?dim=&x=&z=` would get, from the map's [heights](#world-map); null if there is none |
 
 Every request but the public ones needs the key in a header, and the page's own `Origin`. A missing
@@ -747,7 +747,7 @@ bucket, and the page must answer while the VM is off.
 |---|---|---|
 | `/mnt/world/mc-waypoints/<world>.json` on the world disk: the game's list | `mc-agent` | the agent, which publishes the current world's list in guest attribute `mc/waypoints` (it rides in the page's one guest read per 10 s) |
 | `maps/<world>/waypoints-game.json` in the exports bucket: a copy of that attribute | the backup function, in the every-minute job that already saves the log tail (one more guest read a minute) | the page, while the VM is off |
-| `maps/<world>/waypoints-page.json`: the page's pins, and the removals (`gone`) and icon and display changes (`edits`) made on the page to game waypoints | the page | the page |
+| `maps/<world>/waypoints-page.json`: the page's pins, and the removals (`gone`) and name, icon and display changes (`edits`) made on the page to game waypoints | the page | the page |
 
 With one writer per object nothing is merged on write, so there is no lost update; the page merges
 on read. The page tells the agent what was removed, and how many pins count toward the world limit,
@@ -758,8 +758,12 @@ The limits reach the agent in metadata `mc-waypoint-limits`, set by Terraform.
 
 **A change made on the page to a game waypoint.** The agent stays the only writer of the game's
 list, so the page does not touch the row. It keeps the change in its own file (`edits`:
-`{id: [icon, display, when]}`), shows it at once, and hands it to the agent in the same metadata
-key (`set`: `[[id, icon, display, when]]`, at most 200 a world at a time). The agent writes a
+`{id: [icon, display, when]}`, plus the new name when it renames), shows it at once, and hands it
+to the agent in the same metadata key (`set`: `[[id, icon, display, when]]`, again plus the name for
+a rename; at most 200 a world at a time). A renamed row loses `auto` (it is called what was typed);
+a name its player already uses by the time the agent reads it is left out, and the rest of the
+change taken. Only a rename carries the name, so a page or agent from before renames (a rollback)
+drops the renames still on their way and nothing else. The agent writes a
 change into the row only if its `when` is later than the row's `edited`, and stamps the row with
 it. So each change is applied once: what the maker does afterwards with `!wp` is not undone when
 the agent reads the same key again. The page gives every change a `when` later than the row's

@@ -569,6 +569,8 @@ class Game(GameBase):
             for bad in HOSTILE_NAMES:
                 if "\n" in bad or "\r" in bad:
                     continue   # can't be in one log line
+                if cmd == "!wp " and "=" in bad:
+                    continue      # "!wp a=b" renames a to b (Rename, below)
                 if not bad.strip(" "):
                     continue   # no name at all: not hostile, and !save and !home may go without one (below)
                 told = self.say("Tindra", cmd + bad)
@@ -1003,7 +1005,7 @@ class Options(GameBase):
 
     def test_wp_alone_lists_the_options(self):
         for text in ("!wp", "!wp ", "!wp    "):
-            self.assertEqual(self.one("mossy_fox", text), "Change one of yours with !wp <name> +option. " + OPTIONS)
+            self.assertEqual(self.one("mossy_fox", text), "Change one of yours with !wp <name> +option, or rename it with !wp <name> = <new name>. " + OPTIONS)
             self.assertEqual(len(self.cmds), 1)                                 # the server is asked nothing
 
     def test_wp_changes_your_own(self):
@@ -1030,9 +1032,9 @@ class Options(GameBase):
         self.one("mossy_fox", "!save cow pen")
         before = json.dumps(self.book.rows)
         self.assertEqual(self.one("mossy_fox", "!wp cow pen"),
-                         '"cow pen" has the pin icon and is shown normal. Change it with !wp <name> +option.')
+                         '"cow pen" has the pin icon and is shown normal. Change it with !wp <name> +option, or rename it with !wp <name> = <new name>.')
         self.assertEqual(self.one("mossy_fox", "!wp home"),
-                         '''"mossy_fox's home" has the home icon and is shown big. Change it with !wp <name> +option.''')
+                         '''"mossy_fox's home" has the home icon and is shown big. Change it with !wp <name> +option, or rename it with !wp <name> = <new name>.''')
         self.assertEqual(json.dumps(self.book.rows), before)
 
     def test_wp_with_options_and_no_name_asks_which(self):
@@ -1131,7 +1133,7 @@ class Options(GameBase):
                                         "home 2": ["home", "normal", 1, 0], "Keep": ["base", "normal", 0, 0]})
         want = ("Presets: +cabin +farm. Icons: +pin +home +base +portal +mine +village +loot +star +heart +skull +tree +fish +gem. "
                 "Display: +big +normal.")
-        self.assertEqual(self.one("mossy_fox", "!wp"), "Change one of yours with !wp <name> +option. " + want)
+        self.assertEqual(self.one("mossy_fox", "!wp"), "Change one of yours with !wp <name> +option, or rename it with !wp <name> = <new name>. " + want)
         self.assertEqual(self.one("mossy_fox", "!save x +boat"), "Not saved. There is no +boat. " + want)
 
     def test_a_preset_the_owner_removed_is_an_icon_or_nothing(self):
@@ -1167,7 +1169,7 @@ class Options(GameBase):
             self.assertTrue(told.endswith(listed), text)                         # whole: the list of options is the end of it
             self.assertLessEqual(len(told), self.a.WP_REPLY)
             self.assertTrue(told.isascii())
-        self.assertLessEqual(len("Change one of yours with !wp <name> +option. " + listed), self.a.WP_REPLY)
+        self.assertLessEqual(len("Change one of yours with !wp <name> +option, or rename it with !wp <name> = <new name>. " + listed), self.a.WP_REPLY)
         told = self.one("mossy_fox", "!save +" + "a" * 12)
         self.assertEqual(told, f'Saved "mossy_fox\'s {"x" * 20}" (pin, big) {WHERE} 1 of 100.')
         self.one("mossy_fox", "!save " + "W" * 24 + " +village +big")
@@ -1327,7 +1329,8 @@ class FromThePage(GameBase):
         for bad in ([self.a_id, "boat", "normal", 5000], [self.a_id, "<b>", "normal", 5000], [self.a_id, "star", "big", 5000],
                     [self.a_id, "star", "normal", "5000"], [self.a_id, "star", "normal", True], [self.a_id, "star", "normal", 0],
                     [self.a_id, "star", "normal", -1], [self.a_id, "star", "normal", 2**41], [self.a_id, "star", "normal"],
-                    [self.a_id, "star", "normal", 5000, "x"], [self.a_id, None, None, 5000], [self.a_id, ["star"], "normal", 5000],
+                    [self.a_id, "star", "normal", 5000, "<b>"], [self.a_id, "star", "normal", 5000, 7], [self.a_id, "star", "normal", 5000, ""],
+                    [self.a_id, "star", "normal", 5000, "b", "c"], [self.a_id, "star", "normal", 5000, "two  spaces"], [self.a_id, None, None, 5000], [self.a_id, ["star"], "normal", 5000],
                     [self.a_id.upper(), "star", "normal", 5000], "x", None, {"id": self.a_id}):
             raw = json.dumps({"v": 1, "worlds": {"world": {"gone": [], "pins": 0, "since": 0, "set": [bad]}}})
             self.sync({"mc-waypoints": raw})
@@ -1360,6 +1363,72 @@ CONFIG = {"v": 1, "rev": 3, "world": "world", "delete": [],
           "worlds": {n: {"seed": "", "mode": "survival", "difficulty": "normal", "level_type": "normal",
                          "hardcore": False, "created": 0} for n in ("world", "second")},
           "players": [{"name": "OwnerName", "op": True}]}
+
+
+
+class Rename(GameBase):
+    """Custom names: "!save +home <name>" (the preset gives the look, the typed text the name), and
+    renaming one of your own with "!wp <name> = <new name>"; a rename from the page, as the agent takes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.one("mossy_fox", "!home")
+
+    def test_any_preset_takes_a_typed_name_and_bare_keeps_the_default(self):
+        self.assertTrue(self.one("mossy_fox", "!save +home Cozy cabin").startswith('Saved "Cozy cabin" (home, big)'))
+        self.assertTrue(self.one("mossy_fox", "!save Nether gate +portal").startswith('Saved "Nether gate" (portal)'))
+        self.assertTrue(self.one("mossy_fox", "!home Treehouse").startswith('Saved "Treehouse" (home, big)'))
+        self.assertTrue(self.one("mossy_fox", "!save +farm").startswith('Saved "farm" (farm)'))
+        self.assertEqual(self.looks()["home"], ["home", "prominent", 1, 0])          # bare !home: "mossy_fox's home"
+        self.assertEqual(self.looks()["Cozy cabin"], ["home", "prominent", 0, 0])
+
+    def test_rename_your_own(self):
+        self.assertEqual(self.one("mossy_fox", "!wp mossy_fox's home = Cozy cabin"), '"mossy_fox\'s home" is now "Cozy cabin".')
+        name, (icon, display, auto, stamp) = "Cozy cabin", self.looks()["Cozy cabin"]
+        self.assertEqual((icon, display, auto), ("home", "prominent", 0))           # the look stays; the maker's name no longer
+        self.assertGreater(stamp, 0)
+        self.assertEqual(self.stored()["list"][0][1], name)
+        self.assertEqual(self.guest["waypoints"]["list"][0][1], name)
+        # By its stored name too, with options, and without spaces around the =.
+        self.assertEqual(self.one("mossy_fox", "!wp cozy cabin=Hut +star +normal"), '"Cozy cabin" is now "Hut", with the star icon, shown normal.')
+        self.assertEqual(self.looks()["Hut"][:3], ["star", "normal", 0])
+        self.assertEqual(self.one("mossy_fox", "!wp Hut = hut"), '"Hut" is now "hut".')     # only its capitals
+        self.assertEqual(self.one("mossy_fox", "!wp hut +big = Lodge"), '"hut" is now "Lodge", with the star icon, shown big.')
+
+    def test_a_rename_that_cannot_be(self):
+        self.one("mossy_fox", "!save Mine")
+        before = json.dumps(self.book.rows)
+        rules = "A name is 1 to 24 letters, numbers, spaces, - _ or '."
+        for text, want in [("!wp home = Mine", 'Not changed. You already have "Mine".'),
+                           ("!wp home = mine", 'Not changed. You already have "Mine".'),
+                           ("!wp nope = x", 'You have no waypoint called "nope".'),
+                           ("!wp home = <b>", "Not changed. " + rules),
+                           ("!wp home = " + "x" * 25, "Not changed. " + rules),
+                           ("!wp home = a = b", "Not changed. " + rules),
+                           ("!wp home =", "Not changed. Rename one with !wp <name> = <new name>."),
+                           ("!wp home = +star", "Not changed. Rename one with !wp <name> = <new name>."),
+                           ("!wp home = x +<b>", "Not changed. " + NOT_A_WORD),
+                           ("!wp home = x +boat", "Not changed. There is no +boat. " + OPTIONS),
+                           ("!wp = x", "Not changed. Say which one: !wp <name> +option.")]:
+            self.assertEqual(self.one("mossy_fox", text), want, text)
+        self.assertEqual(json.dumps(self.book.rows), before)
+        # Only your own: another player's is not found by its name.
+        self.assertEqual(self.one("Tindra", "!wp Mine = Mine 2"), 'You have no waypoint called "Mine".')
+
+    def test_a_rename_from_the_page(self):
+        (wid,) = [r[0] for r in self.book.rows]
+        key = lambda *sets: {"mc-waypoints": waypoints.sync_wire({"world": {"gone": [], "pins": 0, "since": 0, "set": list(sets)}})}
+        self.sync(key([wid, "home", "prominent", 5000, "Cozy cabin"]))
+        self.assertEqual(self.looks(), {"Cozy cabin": ["home", "prominent", 0, 5000]})
+        self.assertEqual(waypoints.clean_game(self.guest["waypoints"])["list"][0]["name"], "Cozy cabin")
+        # The player meanwhile saved one by the next name: the name stays, the rest of the change is taken.
+        self.one("mossy_fox", "!save Hut")
+        self.sync(key([wid, "star", "normal", 6000, "hut"]))
+        self.assertEqual(self.looks()["Cozy cabin"], ["star", "normal", 0, 6000])
+        self.assertEqual(self.names(), ["Cozy cabin", "Hut"])
+        # An icon change with no name keeps the name.
+        self.sync(key([wid, "gem", "normal", 7000]))
+        self.assertEqual(self.looks()["Cozy cabin"], ["gem", "normal", 0, 7000])
 
 
 class Cloud:
@@ -2179,7 +2248,7 @@ class Looks(PageBase):
         wid = self.page_file()["pins"][0][0]
         writes, meta = len(self.cloud.writes), self.cloud.meta()
         for target in (wid, "g0000000a"):
-            for body in [{}, {"icon": None}, {"display": None}, {"icon": None, "display": None}, {"name": "x"}, {"x": 5, "y": 5, "z": 5}]:
+            for body in [{}, {"icon": None}, {"display": None}, {"icon": None, "display": None}, {"name": None}, {"x": 5, "y": 5, "z": 5}]:
                 code, out = self.edit("owner", target, **body)                   # neither: nothing to change
                 self.assertEqual((code, out["error"]), (400, LOOKS), body)
             for bad in BAD_ICONS:
@@ -2414,6 +2483,59 @@ class Looks(PageBase):
         self.wp._caught_up.clear()
         self.list()
         self.assertEqual([s[0] for s in self.cloud.meta()["worlds"]["world"]["set"]], [r[0] for r in rows[200:]])
+
+
+
+class RenameOnThePage(PageBase):
+    """The owner and moderators rename any waypoint from its card; its icon and display stay."""
+
+    def test_rename_a_pin(self):
+        self.add("moderator", "one", icon="star")
+        self.add("moderator", "two")
+        self.add("owner", "mine")
+        wid = self.page_file()["pins"][0][0]
+        code, out = self.edit("moderator", wid, name="  Town   hall ")
+        self.assertEqual((code, out["message"]), (200, "Renamed."))
+        self.assertEqual(self.looks(out)["Town hall"], ("star", "normal"))
+        self.assertEqual(self.page_file()["pins"][0][1], "Town hall")
+        self.assertEqual(self.edit("moderator", wid, name="town hall")[0], 200)     # its own capitals
+        self.assertEqual(self.edit("moderator", wid, name="TWO"), (409, {"error": "There is already a pin called that.", "signin": {"state": "ok"}}))
+        self.assertEqual(self.edit("moderator", wid, name="mine")[0], 200)          # the owner's pin of that name is another maker's
+        for bad in ("", " ", "<b>x</b>", "x" * 25, "a\tb", "a=b", 7, True, ["x"], {"a": 1}):
+            self.assertEqual(self.edit("owner", wid, name=bad), (400, {"error": waypoints.NAME_RULES, "signin": {"state": "ok"}}), repr(bad))
+        self.assertEqual(self.edit("friend", wid, name="x")[0], 403)
+
+    def test_rename_a_waypoint_saved_in_the_game(self):
+        home = row("g0000000c", "home", icon="home", display="prominent", auto=1, at=1700000300)
+        self.cloud.game = game_doc(G1, G2, home)
+        self.assertIn("mossy_fox's home", self.names(self.list("owner")))
+        code, out = self.edit("moderator", "g0000000c", name="Cozy cabin")
+        self.assertEqual((code, out["message"]), (200, "Renamed."))
+        self.assertEqual(self.looks(out)["Cozy cabin"], ("home", "prominent"))
+        (stamp,) = [e[2] for e in self.page_file()["edits"].values()]
+        self.assertEqual(self.page_file()["edits"], {"g0000000c": ["home", "prominent", stamp, "Cozy cabin"]})
+        self.assertEqual(self.cloud.meta()["worlds"]["world"]["set"], [["g0000000c", "home", "prominent", stamp, "Cozy cabin"]])
+        items = {i["key"]: i["value"] for i in self.cloud.compute.inst["metadata"]["items"]}
+        self.assertEqual(load_agent().parse_waypoint_sync(items["mc-waypoints"])["world"]["set"], [["g0000000c", "home", "prominent", stamp, "Cozy cabin"]])
+        # An icon change made after it keeps the rename on its way.
+        self.edit("moderator", "g0000000c", icon="star")
+        self.assertEqual(self.page_file()["edits"]["g0000000c"][::3], ["star", "Cozy cabin"])
+        self.assertEqual(self.looks(self.list("owner"))["Cozy cabin"], ("star", "prominent"))
+        # The maker's other waypoints' names are taken; another player's are not.
+        self.assertEqual(self.edit("owner", "g0000000c", name="Peaking Mountain")[0], 409)
+        self.assertEqual(self.edit("owner", "g0000000c", name="blaze farm")[0], 200)
+        # The agent writes it: the page forgets its copy, and the game's row is what is shown.
+        stamp = self.page_file()["edits"]["g0000000c"][2]
+        self.cloud.game = game_doc(G1, G2, home[:1] + ["blaze farm"] + home[2:8] + ["star", "prominent", 0, stamp])
+        self.assertIn("blaze farm", self.names(self.list("owner")))
+        self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {}})
+
+    def test_a_reader_from_before_renames_drops_only_the_renames(self):
+        page = {"v": 1, "world": "world", "pins": [], "gone": {},
+                "edits": {"g0000000a": ["star", "normal", 5000], "g0000000b": ["gem", "normal", 5000, "x"]}}
+        self.assertEqual(waypoints.clean_page(page)["edits"], page["edits"])
+        old = lambda e: len(e) == 4                                                  # main's clean_edit took exactly four
+        self.assertEqual([g for g, e in page["edits"].items() if old([g] + e)], ["g0000000a"])
 
 
 class Height(PageBase):

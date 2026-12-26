@@ -194,6 +194,7 @@
       <li>Press <kbd>T</kbd> to chat, or <kbd>/</kbd> to start a command.</li>
       <li>Type <kbd>/</kbd> and press <kbd>Tab</kbd>: the game suggests and completes commands and names.</li>
       <li><code>/help</code> lists every command you're allowed to use.</li>
+      <li>Mark a place on this page's map: type <code>!save Cozy cabin</code> in chat. Add a preset for its icon, like <code>!save +home Cozy cabin</code>; <code>!home</code> alone makes "&lt;you&gt;'s home". Rename one of yours with <code>!wp &lt;name&gt; = &lt;new name&gt;</code>.</li>
     </ul>
     <details class="ops" id="opsBox">
       <summary>OPERATOR COMMANDS</summary>
@@ -320,7 +321,7 @@
         <p class="toast pane-say" id="msToast" role="status"></p>
       </div>
       <form class="warnbox calm" id="preBox" novalidate data-can="waypoints.presets.set">
-        <p><b id="preName"></b>: the words players can add to <code>!save</code>, like <code>!save +home</code>. A preset fills in a waypoint's icon and display when it is made, and names it if no name was typed. Changing or removing one changes no waypoint that exists.</p>
+        <p><b id="preName"></b>: the words players can add to <code>!save</code>, like <code>!save +home</code>. A preset fills in a waypoint's icon and display when it is made, and names it if no name was typed: <code>!save +home</code> uses the name below, <code>!save +home Cozy cabin</code> is called Cozy cabin. Changing or removing one changes no waypoint that exists.</p>
         <div class="presets" id="preList"></div>
         <div class="row-actions"><button class="btn" id="preAdd" type="button">ADD A PRESET</button><span class="small" id="preCount"></span></div>
         <p class="err" id="preErr" role="status"></p>

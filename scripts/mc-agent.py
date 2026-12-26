@@ -1580,6 +1580,24 @@ def wp_options(options, presets):
     return out
 
 
+def wp_apply_changes(rows, changes):
+    """The rows with the page's changes [id, icon, display, when(, name)] written in: each one newer
+    than the row's last. A new name drops `auto`. One that its player already uses for another
+    waypoint (they saved one by that name in the game meanwhile) is left out, and the rest of the
+    change still taken, so the page stops waiting for it."""
+    change = {c[0]: c for c in changes}
+    out = list(rows)
+    for i, r in enumerate(out):
+        c = change.get(r[0])
+        if not c or c[3] <= r[11]:
+            continue
+        name, auto = r[1], r[10]
+        if len(c) > 4 and not any(o is not r and o[2].lower() == r[2].lower() and o[1].lower() == c[4].lower() for o in out):
+            name, auto = c[4], 0
+        out[i] = [r[0], name] + r[2:8] + [c[1], c[2], auto, c[3]]
+    return out
+
+
 def wp_option_list(presets):
     """The options a world has, for an answer in chat."""
     words = [p[0] for p in presets]
@@ -1627,8 +1645,9 @@ def clean_waypoints(v, most=WP_HARD_PER_WORLD):
 
 def parse_waypoint_sync(raw):
     """Metadata mc-waypoints from the page: {world: {"gone": [ids], "pins": n, "since": t,
-    "set": [[id, icon, display, when]]}}, where `since` is the `created` time of the world the
-    entry was written for and `set` the icon/display changes made on the page. Never raises."""
+    "set": [[id, icon, display, when(, name)]]}}, where `since` is the `created` time of the world
+    the entry was written for and `set` the changes made on the page: icon and display, and a new
+    name when it renames. Never raises."""
     try:
         v = json.loads(raw) if isinstance(raw, str) and len(raw) <= WP_MAX_DOC else None
     except (ValueError, RecursionError):
@@ -1642,9 +1661,10 @@ def parse_waypoint_sync(raw):
                 if isinstance(g, str) and WP_ID_RE.fullmatch(g) and g[0] == "g"]
         sets, seen = [], set()
         for c in (e.get("set") if isinstance(e.get("set"), list) else [])[:WP_MAX_GONE]:
-            if (isinstance(c, list) and len(c) == 4 and isinstance(c[0], str) and WP_ID_RE.fullmatch(c[0]) and c[0][0] == "g"
+            if (isinstance(c, list) and len(c) in (4, 5) and isinstance(c[0], str) and WP_ID_RE.fullmatch(c[0]) and c[0][0] == "g"
                     and isinstance(c[1], str) and c[1] in WP_ICONS and isinstance(c[2], str) and c[2] in WP_DISPLAYS
-                    and _wp_int(c[3], 1, 2**40) is not None and c[0] not in seen):
+                    and _wp_int(c[3], 1, 2**40) is not None and c[0] not in seen
+                    and (len(c) == 4 or (isinstance(c[4], str) and wp_clean_name(c[4]) == c[4]))):
                 seen.add(c[0])
                 sets.append(c)
         out[world] = {"gone": gone, "pins": _wp_int(e.get("pins"), 0, WP_HARD_PER_WORLD) or 0,
@@ -1793,11 +1813,9 @@ class WaypointBook:
                 page = {"gone": [], "pins": 0, "set": []}
             self.pins = page["pins"]
             gone = set(page["gone"])
-            # A change of icon and display made on the page: taken once (the row keeps its time),
-            # so what the maker does afterwards with !wp is not undone by the same change again.
-            change = {c[0]: c for c in page["set"]}
-            rows = [r[:8] + [change[r[0]][1], change[r[0]][2], r[10], change[r[0]][3]]
-                    if r[0] in change and change[r[0]][3] > r[11] else r for r in self.rows if r[0] not in gone]
+            # A change made on the page: taken once (the row keeps its time), so what the maker
+            # does afterwards with !wp is not undone by the same change again.
+            rows = wp_apply_changes([r for r in self.rows if r[0] not in gone], page["set"])
             if rows != self.rows:
                 before, self.rows = self.rows, rows
                 if self.save():
@@ -1842,9 +1860,26 @@ class WaypointBook:
             more = f" and {len(mine) - shown} more" if shown < len(mine) else ""
             return tell(player, f"Yours: {text}{more}. {total}")
         if cmd == "wp" and not (arg or "").strip(" "):
-            return tell(player, "Change one of yours with !wp <name> +option. " + wp_option_list(presets))
+            return tell(player, "Change one of yours with !wp <name> +option, or rename it with !wp <name> = <new name>. "
+                                + wp_option_list(presets))
         no = "Not saved. " if cmd in ("save", "home") else "Not changed. " if cmd == "wp" else ""
+        # "!wp <name> = <new name>": a name can't hold an =, so the first one splits the two.
+        # Options may stand on either side of it.
+        rename, also = None, []
+        if cmd == "wp" and "=" in (arg or ""):
+            arg, after = arg.split("=", 1)
+            more = wp_split(after)
+            if more is not None and not more[0]:
+                return tell(player, "Not changed. Rename one with !wp <name> = <new name>.")
+            if more is not None:
+                rename, also = wp_clean_name(more[0]), more[1]
+                if not rename:
+                    return tell(player, no + WP_RULES)
+            else:
+                arg += " +"          # a bad option after the =: answered below like one before it
         split = wp_split(arg)
+        if split is not None and also:
+            split = (split[0], split[1] + also)
         if split is not None and cmd == "unsave" and split[1]:
             return tell(player, "Not removed. !unsave takes only the name: !unsave <name>.")
         if split is None:
@@ -1875,15 +1910,24 @@ class WaypointBook:
                     done = f'Removed "{wp_shown(row)}".'
                 else:
                     icon, display = made["icon"] or row[8], made["display"] or row[9]
-                    if not options:
+                    if not options and not rename:
                         return tell(player, f'"{wp_shown(row)}" has the {row[8]} icon and is shown '
-                                            f'{"big" if row[9] == "prominent" else "normal"}. Change it with !wp <name> +option.')
+                                            f'{"big" if row[9] == "prominent" else "normal"}. Change it with !wp <name> +option, '
+                                            f'or rename it with !wp <name> = <new name>.')
+                    name, auto = row[1], row[10]
+                    if rename:
+                        have = next((r for r in before if r is not row and r[2].lower() == who and r[1].lower() == rename.lower()), None)
+                        if have:
+                            return tell(player, f'Not changed. You already have "{wp_shown(have)}".')
+                        name, auto = rename, 0
                     # Stamped like a change from the page: one made there before this, and not
                     # written yet, no longer applies (the last change wins).
                     stamp = max(int(time.time()), row[11] + 1)
-                    self.rows = [r[:8] + [icon, display, r[10], stamp] if r is row else r for r in before]
-                    done = (f'"{wp_shown(row)}" now has the {icon} icon and is shown '
-                            f'{"big" if display == "prominent" else "normal"}.')
+                    self.rows = [[r[0], name] + r[2:8] + [icon, display, auto, stamp] if r is row else r for r in before]
+                    now = [row[0], name] + row[2:8] + [icon, display, auto, stamp]
+                    shown = "big" if display == "prominent" else "normal"
+                    done = (f'"{wp_shown(row)}" is now "{wp_shown(now)}"' + (f", with the {icon} icon, shown {shown}." if options else ".")
+                            if rename else f'"{wp_shown(row)}" now has the {icon} icon and is shown {shown}.')
                 if not self.save():
                     self.rows = before
                     return tell(player, ("Not removed" if cmd == "unsave" else "Not changed") + ": something went wrong. Try again.")

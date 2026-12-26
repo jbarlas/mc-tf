@@ -456,8 +456,14 @@
   // ---- waypoints: the card, and (owner and moderators) Drop pin and Remove
   const popWaypoint = () => (pop && on.has("waypoints") ? wps.find((w) => "w:" + w.id === pop && w.dim === dim && seen(w)) : null);
   const canPin = () => !!map && wpAdd && can("waypoints.add");
+  // A short word from the map, just above the lowest lines on its left (the terrain stamp, else
+  // the coordinates): never over them, nor over Drop pin, which sits lower on the right.
   function said(text) {
     const box = $("mmSaid"); setText(box, text || ""); setCls(box, "hide", !text);
+    if (text) {
+      const area = box.offsetParent, under = [$("mmStamp"), $("mmCoords")].find((e) => e && !e.classList.contains("hide") && e.offsetHeight);
+      if (area && under) box.style.bottom = Math.round(area.clientHeight - under.offsetTop + 6) + "px";
+    }
     clearTimeout(saidTimer); if (text) saidTimer = setTimeout(() => said(""), 5000);
   }
   function takeWaypoints(a) {
@@ -520,7 +526,11 @@
     }
     if (naming) setText($("mmPinWhere"), mapPinWhere(pin.x, pin.z, pin.y, MAP_DIM_NAME[dim]));
     const a = naming ? pin : w; if (!a) return;
-    const p = mapPopPlace(sx(a.x), sz(a.z), box.offsetWidth, box.offsetHeight, W, H, PHONE_MAP.matches);
+    // The web chat's bar can stand over the bottom of the map (a wide window): the card stays above it.
+    const bar = document.body.classList.contains("has-chat") && $("chatBar"), mr = canvas.getBoundingClientRect();
+    const br = bar && bar.offsetHeight ? bar.getBoundingClientRect() : null;
+    const under = br && br.top < mr.bottom && br.bottom > mr.top ? Math.max(0, Math.round(mr.bottom - br.top) + 4) : 0;
+    const p = mapPopPlace(sx(a.x), sz(a.z), box.offsetWidth, box.offsetHeight, W, H - under, PHONE_MAP.matches);
     box.style.left = p.left + "px"; box.style.top = p.top + "px";     // two whole numbers of pixels, nothing from the server
   }
   function popError(text) { const err = $("mmPopErr"); if (!err) return; setText(err, text); setCls(err, "hide", !text); draw(); }
@@ -543,12 +553,12 @@
     box.setAttribute("aria-label", "Waypoint");
     const looks = el("p", "mm-popmeta mm-poplooks"); looks.append(iconCanvas({ id: "wp:" + w.icon, col: w.col }), el("strong", "", mapWaypointLooks(w)));
     box.append(el("b", "", w.name), looks, el("p", "mm-popmeta", mapWaypointBy(w)), el("p", "mm-popmeta", mapWaypointWhere(w)));
-    if (mayEdit) looksBoxes(box, w.icon, w.display, (sel) => editWaypoint(w, sel));
+    if (mayEdit) { nameBox(box, w); looksBoxes(box, w.icon, w.display, (sel) => editWaypoint(w, sel)); }
     if (!mayRemove && !mayEdit) box.append(el("p", "mm-popmeta", mapWaypointNote(w)));
     const err = el("p", "mm-err hide"); err.id = "mmPopErr"; err.setAttribute("role", "alert"); box.append(err);
     const row = el("div", "mm-poprow");
     if (mayRemove) {       // two presses: it goes for everyone, and a waypoint from the game can't be put back here
-      const del = el("button", "btn mm-btn", sure === w.id ? "Remove for everyone?" : "Remove"); del.type = "button"; del.id = "mmPopRemove";
+      const del = el("button", "btn mm-btn" + (sure === w.id ? " stop" : ""), sure === w.id ? "Remove for everyone?" : "Remove"); del.type = "button"; del.id = "mmPopRemove";
       del.onclick = () => { if (sure === w.id) removeWaypoint(w, del); else { sure = w.id; paintPop(); $("mmPopRemove").focus({ preventScroll: true }); } };
       row.append(del);
     }
@@ -559,6 +569,35 @@
     const close = el("button", "btn mm-btn", "Close"); close.type = "button"; close.id = "mmPopClose";
     close.onclick = () => { pop = null; sure = null; draw(); canvas.focus({ preventScroll: true }); };
     row.append(close); box.append(row);
+  }
+  // A waypoint's name on its card (staff): what it is called for everyone, its icon and display kept.
+  function nameBox(box, w) {
+    const lab = el("label", "", "Name"); lab.htmlFor = "mmWpName";
+    const inp = el("input", "inp"); inp.id = "mmWpName"; inp.type = "text"; inp.maxLength = wpMax; inp.autocomplete = "off"; inp.spellcheck = false;
+    inp.value = w.name; inp.setAttribute("aria-describedby", "mmPopErr");
+    const go = el("button", "btn mm-btn", "Rename"); go.type = "button"; go.id = "mmWpRename";
+    go.onclick = () => renameWaypoint(w);
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); renameWaypoint(w); } });
+    const row = el("div", "mm-namerow"); row.append(inp, go);
+    box.append(lab, row);
+  }
+  async function renameWaypoint(w) {
+    if (busy) return;
+    const name = mapPinName($("mmWpName").value, wpMax);
+    if (!name) { popError(mapPinRule(wpMax)); $("mmWpName").focus({ preventScroll: true }); return; }
+    if (name === w.name) { popError(""); said("No change."); return; }
+    busy = true; $("mmWpRename").disabled = true;
+    try {
+      const a = await sendEdit(w, { name });
+      if (a.world !== world) { busy = false; load(); return; }
+      takeWaypoints(a); said(typeof a.message === "string" ? a.message : "Renamed."); paintMenu();
+      popSig = ""; paintPop(); if ($("mmWpRename")) $("mmWpRename").focus({ preventScroll: true });
+    } catch (e) {
+      if ($("mmWpRename")) $("mmWpRename").disabled = false;
+      popError(errText(e)); if ($("mmWpName")) $("mmWpName").focus({ preventScroll: true });
+      if (e.status === 404) { said(errText(e)); loadWaypoints(); canvas.focus({ preventScroll: true }); }
+    }
+    busy = false; draw();
   }
   function buildPinForm(box) {
     box.setAttribute("aria-label", "New pin");
@@ -582,11 +621,13 @@
     try { const a = await call("GET", "/api/map/height?dim=" + MAP_WP_SEND[dim] + "&x=" + mine.x + "&z=" + mine.z + "&world=" + encodeURIComponent(world)); if (Number.isInteger(a.y)) y = a.y; } catch (e) { /* no y: the pin is still a pin */ }
     if (pin === mine) { pin.y = y; draw(); }
   }
+  // One change to a waypoint: its name, its icon or its display (whatever isn't sent stays).
+  function sendEdit(w, change) { return call("POST", "/api/map/waypoints/edit", Object.assign({ id: w.id, world }, change)); }
   async function editWaypoint(w, sel) {
     if (busy) { sel.value = sel.id === "mmWpIcon" ? w.icon : w.display; return; }
     busy = true; sel.disabled = true;
     try {
-      const a = await call("POST", "/api/map/waypoints/edit", Object.assign({ id: w.id, world }, sel.id === "mmWpIcon" ? { icon: sel.value } : { display: sel.value }));
+      const a = await sendEdit(w, sel.id === "mmWpIcon" ? { icon: sel.value } : { display: sel.value });
       if (a.world !== world) { busy = false; load(); return; }
       takeWaypoints(a); sel.disabled = false; said(typeof a.message === "string" ? a.message : "Changed."); paintMenu();
       const now = wps.find((q) => q.id === w.id); if (now && !seen(now)) { iconsOff.delete(now.icon); if (now.display !== "prominent") prefs.prom = false; savePrefs(); paintMenu(); }   // one just changed is never hidden by a filter

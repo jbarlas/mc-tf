@@ -61,6 +61,7 @@ of 14) and a **display** (normal or prominent); the two are independent.
 | `!save [name] [+option…]` | marks where you stand, in the dimension you are in (Overworld, Nether or End). Without a name it is called after you ("mossy_fox's pin"), or what the preset says |
 | `!home [name] [+option…]` | the same as `!save` with `+home` put first |
 | `!wp <name> +option…` | changes the icon or the display of one of your own |
+| `!wp <name> = <new name> [+option…]` | renames one of your own (options may come too); it keeps its icon and display unless an option changes them |
 | `!wp <name>` | says which icon it has and how it is shown |
 | `!wp` | lists the options this world has |
 | `!unsave <name>` | removes one of your own |
@@ -83,6 +84,7 @@ doesn't have, nothing is saved or changed, and the answer lists the valid ones.
 | `!save` | "mossy_fox's pin": pin icon, normal |
 | `!save Nether hub` | "Nether hub": pin icon, normal |
 | `!save +home` | "mossy_fox's home": home icon, prominent |
+| `!save +home Cozy cabin` | "Cozy cabin": home icon, prominent (the preset gives the look, what you typed the name; the same for every preset) |
 | `!home` | the same; with one saved that way already, "mossy_fox's home 2" |
 | `!save Beach house +home` | "Beach house": home icon, prominent |
 | `!save Nether hub +portal +big` | "Nether hub": portal icon, prominent |
@@ -90,6 +92,7 @@ doesn't have, nothing is saved or changed, and the answer lists the valid ones.
 | `!save Pond +fish` | "Pond": fish icon, normal |
 | `!wp Beach house +normal` | "Beach house" keeps its icon and is shown normal |
 | `!wp Wheat +mine +big` | "Wheat" gets the mine icon and is shown prominent |
+| `!wp mossy_fox's home = Cozy cabin` | the home is now called "Cozy cabin", still home icon, prominent |
 | `!save Dock +boat` | nothing saved: "Not saved. There is no +boat." and the list of options |
 
 - Everyone sees the line you typed (it is ordinary chat); the yellow `[Map]` answer goes to you alone.
@@ -100,6 +103,8 @@ doesn't have, nothing is saved or changed, and the answer lists the valid ones.
 - In `!wp` and `!unsave`, capitals in the name don't count, and a waypoint saved without a name
   answers to its plain name or the one shown: `!unsave home` and `!unsave mossy_fox's home` are the same.
 - In `!wp`, a preset sets both the icon and the display, as it does in `!save`; it never renames.
+  Only `= <new name>` renames, to a name you don't already use. A name can't contain `=`, so the
+  first `=` splits the old name from the new.
 - One command every 5 seconds a player; faster ones are dropped without an answer.
 - The commands work on vanilla and Forge servers only (`mc_type`). On Paper and Fabric the server
   writes chat to its log in another shape, which is deliberately not accepted: the commands
@@ -138,8 +143,8 @@ reaches a friend as its plain name ("pin", "fish") without the player's name. A 
 typed is always shown as typed, so someone who types their own name into it shows it. Friends only
 read.
 
-The signed-in owner and moderators can also drop a pin, change any waypoint's icon and display,
-and remove any waypoint (a rude name is the obvious case), up to 10 tries a minute per account. A
+The signed-in owner and moderators can also drop a pin, rename any waypoint or change its icon
+and display from its card on the map, and remove any waypoint (a rude name is the obvious case), up to 10 tries a minute per account. A
 pin is shown with its maker's Minecraft name: the owner's is `owner_minecraft_name` (so every pin
 of theirs, older ones too, follows that setting), and a moderator's is the name linked to their
 account in Server settings › Roles *now*: the pin keeps which moderator dropped it (a hash of the
@@ -331,7 +336,7 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | Budget: see spend, start past the budget lock | | | yes |
 | See who the moderators are, add or remove one | | | yes |
 | [Waypoints](#waypoints): see the waypoints of the current world | yes (who saved it, and any with the home icon: only if `show_online_names_to_friends`) | yes | yes (any world) |
-| Waypoints: drop a pin on the page, change anyone's waypoint's icon and display there, remove anyone's waypoint there | | yes | yes |
+| Waypoints: drop a pin on the page, rename anyone's waypoint or change its icon and display there, remove anyone's waypoint there | | yes | yes |
 | Waypoints: change a world's presets (the `+` words) | | | yes |
 | The map's settings (Server settings › Map): allow spoilers for a world, show player positions to friends | | | yes |
 | [Web chat](./WEB-CHAT.md) (`web_chat`): read the game chat on the page (`chat.read`) | | yes | yes |

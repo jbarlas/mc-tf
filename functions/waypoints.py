@@ -5,7 +5,7 @@ Where they come from
     ``!wp``, ``!unsave <name>`` and ``!waypoints``) in chat. The VM agent (scripts/mc-agent.py)
     handles that and is the only writer of the *game list*.
   * On the page, the signed-in owner and moderators drop pins, remove any waypoint and change
-    any waypoint's icon and display. The page is the only writer of the *page file*. Friends
+    any waypoint's name, icon and display. The page is the only writer of the *page file*. Friends
     (the link, no account) only read.
 
 Icon and display
@@ -17,10 +17,13 @@ Icon and display
   them. A waypoint saved without a name is stored with ``auto`` set and only the plain part of
   its name ("home"): "mossy_fox's home" is put together when it is shown, and only for someone
   who may see who made it.
-  The maker changes their own in the game (``!wp <name> +option``). When the owner or a
-  moderator changes a game waypoint on the page, the page keeps the change in its own file
+  The maker changes their own in the game (``!wp <name> +option``, and ``!wp <name> = <new
+  name>`` to rename it). When the owner or a moderator changes a game waypoint on the page, the page keeps the change in its own file
   (``edits``) and shows it at once; the agent is told through the metadata key and writes it
   into the game list, stamping the row with the change's time so the page knows it arrived.
+  A change is [icon, display, when], plus the new name when it renames: a renamed row loses
+  ``auto`` (it is called what was typed). Only a rename has the fourth field, so a reader from
+  before renames (a rollback) drops just the renames still on their way, never an icon change.
 
 Where they are kept: three things, one writer each
   ====================================  ==============  ==========================================
@@ -31,12 +34,12 @@ Where they are kept: three things, one writer each
   maps/<world>/waypoints-game.json      the backup      the page, while the VM is off
   (a copy of that guest attribute)      function
   maps/<world>/waypoints-page.json      the page        the page
-  (pins, and the removals and icon/display
-  changes made on the page)
+  (pins, and the removals and name/icon/
+  display changes made on the page)
   ====================================  ==============  ==========================================
   plus the VM metadata key ``mc-waypoints`` (written only by the page, read by the agent): for
   each world, the ids of game waypoints removed on the page that the agent hasn't dropped yet,
-  the icon/display changes it hasn't written yet, and how many pins the page holds (they count
+  the name/icon/display changes it hasn't written yet, and how many pins the page holds (they count
   toward the world limit).
   A deleted world's two bucket objects stay (a few kB); nothing in them is shown again.
 
@@ -314,10 +317,11 @@ def clean_page(v, most=HARD_PER_WORLD):
 
 
 def clean_edit(e):
-    """[game id, icon, display, when] as it is, or None."""
-    if (isinstance(e, list) and len(e) == 4 and isinstance(e[0], str) and ID_RE.fullmatch(e[0]) and e[0][0] == "g"
+    """[game id, icon, display, when] or [game id, icon, display, when, new name] as it is, or None."""
+    if (isinstance(e, list) and len(e) in (4, 5) and isinstance(e[0], str) and ID_RE.fullmatch(e[0]) and e[0][0] == "g"
             and isinstance(e[1], str) and e[1] in ICONS and isinstance(e[2], str) and e[2] in DISPLAYS
-            and _int(e[3], 1, 2**40) is not None):
+            and _int(e[3], 1, 2**40) is not None
+            and (len(e) == 4 or (isinstance(e[4], str) and clean_name(e[4]) == e[4]))):
         return e
     return None
 
@@ -338,9 +342,9 @@ def page_wire(world, doc):
 
 def parse_sync(raw):
     """The metadata key the page hands the agent:
-    {world: {"gone": [ids], "pins": n, "since": t, "set": [[id, icon, display, when]]}}.
+    {world: {"gone": [ids], "pins": n, "since": t, "set": [[id, icon, display, when(, name)]]}}.
     `since` is the world's `created` time: the agent ignores an entry written for an earlier
-    world of the same name. `set`: icon/display changes made on the page. Never raises."""
+    world of the same name. `set`: name/icon/display changes made on the page. Never raises."""
     try:
         v = json.loads(raw) if isinstance(raw, str) and len(raw) <= MAX_DOC else None
     except (ValueError, RecursionError):
@@ -385,6 +389,18 @@ def looks(w, page):
     return (e[0], e[1]) if pending(e, w) else (w["icon"], w["display"])
 
 
+def renamed(w, page):
+    """The name a game waypoint was given on the page, until the agent has written it; else None."""
+    e = page["edits"].get(w["id"])
+    return e[3] if pending(e, w) and len(e) > 3 else None
+
+
+def called(w, page):
+    """A game waypoint's (name, auto) as the map shows it."""
+    new = renamed(w, page)
+    return (new, 0) if new else (w["name"], w["auto"])
+
+
 def maker_key(account, email_key):
     """A moderator's pins are kept as this, not their address: "k:" + 16 hex of a hash of the
     address as roles compare it (email_key), so a Gmail spelled two ways is one maker."""
@@ -417,7 +433,8 @@ def merged(game, page, removable, names=True, editable=False, owner_name=None, m
         icon, display = looks(w, page)
         if w["id"] in page["gone"] or (icon == HIDDEN_ICON and not names):
             continue
-        out.append({"id": w["id"], "name": shown_name(w["name"], w["by"], w["auto"], names), "icon": icon, "display": display,
+        name, auto = called(w, page)
+        out.append({"id": w["id"], "name": shown_name(name, w["by"], auto, names), "icon": icon, "display": display,
                     "by": w["by"] if names else None, "via": "game", "role": None, "dim": w["dim"],
                     "x": w["x"], "y": w["y"], "z": w["z"], "ysrc": None, "at": w["at"],
                     "removable": removable, "editable": editable})
@@ -738,18 +755,23 @@ class Page:
         return 200, {"world": where[3], "y": self._height(where[3], place[0], x, z)}
 
     def edit(self, role, body):
-        """POST /api/map/waypoints/edit: the icon and the display of any waypoint. A pin is the
-        page's own; for a game waypoint the change is kept here, shown at once, and handed to the
-        agent, which writes it into the game's list."""
+        """POST /api/map/waypoints/edit: the name, the icon and the display of any waypoint (any
+        of the three; what isn't sent stays). A pin is the page's own; for a game waypoint the
+        change is kept here, shown at once, and handed to the agent, which writes it into the
+        game's list. A new name follows the rules of every name, and can't be one its maker
+        (the player, or for a pin the role) already uses for another."""
         no = self._begin(role, "waypoints.edit", "change waypoints on the map", body)
         if no:
             return no
-        wid, icon, display = body.get("id"), body.get("icon"), body.get("display")
+        wid, icon, display, typed = body.get("id"), body.get("icon"), body.get("display"), body.get("name")
         if not isinstance(wid, str) or not ID_RE.fullmatch(wid):
             return 400, {"error": "Bad request."}
-        if ((icon is None and display is None) or not (icon is None or (isinstance(icon, str) and icon in ICONS))
+        if ((icon is None and display is None and typed is None) or not (icon is None or (isinstance(icon, str) and icon in ICONS))
                 or not (display is None or (isinstance(display, str) and display in DISPLAYS))):
             return 400, {"error": self.LOOKS}
+        name = clean_name(typed) if typed is not None else None
+        if typed is not None and not name:
+            return 400, {"error": NAME_RULES}
         with self.lock:
             limited = self._limited(time.time())
             if limited:
@@ -765,25 +787,36 @@ class Page:
                 old = next((p for p in pins if p["id"] == wid), None)
                 if not old:
                     return 404, {"error": "That waypoint is gone."}
-                new = dict(old, icon=icon or old["icon"], display=display or old["display"])
+                if name and name.lower() != old["name"].lower() and any(
+                        p is not old and p["role"] == old["role"] and p["name"].lower() == name.lower() for p in pins):
+                    return 409, {"error": "There is already a pin called that."}
+                new = dict(old, name=name or old["name"], icon=icon or old["icon"], display=display or old["display"])
                 pins = [new if p is old else p for p in pins]
                 same = new == old
             else:
-                row = next((w for w in (since(game["list"], created) if game else []) if w["id"] == wid), None)
+                rows = since(game["list"], created) if game else []
+                row = next((w for w in rows if w["id"] == wid), None)
                 if not row or wid in page["gone"]:
                     return 404, {"error": "That waypoint is gone."}
-                was = looks(row, page)
+                was, was_called = looks(row, page), called(row, page)
+                if name and name.lower() != was_called[0].lower() and any(
+                        w is not row and w["by"].lower() == row["by"].lower() and w["id"] not in page["gone"]
+                        and called(w, page)[0].lower() == name.lower() for w in rows):
+                    return 409, {"error": f"{row['by']} already has a waypoint called that."}
                 now = (icon or was[0], display or was[1])
-                same = now == was
+                # A rename still on its way stays with an icon change made after it.
+                new_name = name if name and (name, 0) != was_called else renamed(row, page)
+                same = now == was and new_name == renamed(row, page)
                 # Later than the last change either side knows of: the agent takes only a newer one.
                 stamp = max(int(time.time()), row["edited"] + 1, (edits.get(wid) or [0, 0, 0])[2] + 1)
-                edits[wid] = [now[0], now[1], stamp]
+                edits[wid] = [now[0], now[1], stamp] + ([new_name] if new_name else [])
             if same:
                 return 200, {"message": "No change.", **self._view(role, world, created, game, live, page, cfg)}
             page = self._tidy(dict(page, pins=pins, edits=edits), game, keep=wid)
             self._save(world, page)
             synced = self._tell_agent(world, page, created)
-        return 200, {"message": "Changed." + ("" if synced or wid[0] == "p" else self.LATER),
+        return 200, {"message": ("Renamed." if name and not icon and not display else "Changed.")
+                     + ("" if synced or wid[0] == "p" else self.LATER),
                      **self._view(role, world, created, game, live, page, cfg)}
 
     def remove(self, role, body):
