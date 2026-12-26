@@ -6,6 +6,9 @@
  * This screen calls no API, stores nothing and puts nothing in the address: the
  * server's own seed never comes near it, and a seed typed here never leaves the tab.
  * All text is set with textContent; no markup is ever built from a string.
+ *
+ * The Layers panel, the dashed icons, the hit test, go to, the search and the distance numbers are
+ * mapview.js, shared with the world map; this file passes in its own layers and the engine.
  */
 (function () {
   "use strict";
@@ -76,7 +79,6 @@
     biomes: ["###....", "###.###", "###.###", "....###", "###....", "###.###", "###.###"],
     grid: ["..#..#.", "#######", "..#..#.", "..#..#.", "#######", "..#..#.", "..#..#."]
   };
-  const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
   // ---------- sizes ----------
   const TILE = 128;                  // biome cells along one side of a tile
@@ -114,9 +116,8 @@
   let holds = { xz: new Int32Array(0), asked: 0, ticket: null };
   let tick = 0, frame = 0, planning = 0, shownMarks = [];
 
-  function fmt(n) { return Math.round(n).toLocaleString("en-US"); }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  const el = mapEl;
   function versionCode() { for (let i = 0; i < E.VERSIONS.length; i++) if (E.VERSIONS[i].id === S.version) return E.VERSIONS[i].code; return 0; }
   function kindsOf(l) { return ((l.kinds && l.kinds[S.dim]) || []).filter(function (k) { const since = E.KINDS[k].since; return !since || versionCode() >= since; }); }
   function layersHere() {
@@ -147,18 +148,8 @@
     document.documentElement.style.setProperty("--tex-stone", "url(" + c.toDataURL() + ")");
   }
 
-  // A predicted place: an open, dashed frame in the layer's colour around its icon.
-  function drawIcon(ctx, id, x, y, px, col) {
-    const s = px * 7, pad = px * 2, x0 = Math.round(x - s / 2), y0 = Math.round(y - s / 2), L = s + pad * 2;
-    ctx.fillStyle = "rgba(10,10,14,.62)"; ctx.fillRect(x0 - pad, y0 - pad, L, L);
-    ctx.fillStyle = col;
-    for (let i = 0; i < L; i += px * 2) {
-      ctx.fillRect(x0 - pad + i, y0 - pad, px, px); ctx.fillRect(x0 - pad + i, y0 + s + pad - px, px, px);
-      ctx.fillRect(x0 - pad, y0 - pad + i, px, px); ctx.fillRect(x0 + s + pad - px, y0 - pad + i, px, px);
-    }
-    const bm = ICON[id];
-    if (bm) for (let r = 0; r < 7; r++) for (let c = 0; c < 7; c++) if (bm[r][c] === "#") ctx.fillRect(x0 + c * px, y0 + r * px, px, px);
-  }
+  // A predicted place: an open, dashed frame in the layer's colour around its icon (mapview.js).
+  function drawIcon(ctx, id, x, y, px, col) { mapIconDashed(ctx, ICON[id], x, y, px, col); }
   function iconEl(id) {
     const c = el("canvas", "ic"); c.width = c.height = 22;
     drawIcon(c.getContext("2d"), id, 11, 11, 2, LAYER[id].col); return c;
@@ -433,8 +424,7 @@
     }
     if (S.point) {
       const p = toScreen(S.point.x, S.point.z);
-      g.fillStyle = "#000"; g.fillRect(p[0] - 7, p[1] - 2, 14, 4); g.fillRect(p[0] - 2, p[1] - 7, 4, 14);
-      g.fillStyle = "#ffffa0"; g.fillRect(p[0] - 6, p[1] - 1, 12, 2); g.fillRect(p[0] - 1, p[1] - 6, 2, 12);
+      mapCross(g, p[0], p[1], 7);
     }
     const px = PHONE.matches || s < 0.5 ? 1 : 2, counts = {};
     marks.forEach(function (m) {
@@ -449,10 +439,7 @@
       g.strokeStyle = "#000"; g.lineWidth = 4; g.strokeRect(p[0] - 9, p[1] - 9, 18, 18);
       g.strokeStyle = "#ffffa0"; g.lineWidth = 2; g.strokeRect(p[0] - 9, p[1] - 9, 18, 18);
     }
-    if (S.keys) {     // moved by keyboard: mark the middle, which is what Enter measures to
-      g.fillStyle = "#000"; g.fillRect(W / 2 - 8, H / 2 - 2, 16, 4); g.fillRect(W / 2 - 2, H / 2 - 8, 4, 16);
-      g.fillStyle = "#ffffa0"; g.fillRect(W / 2 - 7, H / 2 - 1, 14, 2); g.fillRect(W / 2 - 1, H / 2 - 7, 2, 14);
-    }
+    if (S.keys) mapCross(g, W / 2, H / 2, 8);     // moved by keyboard: mark the middle, which is what Enter measures to
 
     // ----- the words around the map -----
     const at = S.hover || (S.keys ? null : S.point) || { x: Math.round(S.cx), z: Math.round(S.cz) };
@@ -471,11 +458,10 @@
     else if (S.flash) lines.push(["span", S.flash]);
     else if (S.seed === null) lines.push(["span", "Type a seed to see its map."]);
     else if (o && tp) {
-      const d = Math.hypot(tp.x - o.x, tp.z - o.z);
-      lines.push(["b", fmt(d) + " blocks " + COMPASS[(Math.round(Math.atan2(tp.x - o.x, -(tp.z - o.z)) / (Math.PI / 4)) + 8) % 8]]);
+      const m = mapDistance(o, tp, S.dim);                  // the sign's numbers (mapview.js)
+      lines.push(["b", m.title]);
       lines.push(["span", o.name + " to " + tp.name + " at " + tp.x + ", " + tp.z, tp.layer ? "predicted" : ""]);
-      if (S.dim === "over") lines.push(["span", fmt(d / 8) + " blocks through the Nether"]);
-      else if (S.dim === "nether") lines.push(["span", fmt(d * 8) + " blocks in the Overworld"]);
+      if (m.other) lines.push(["span", m.other]);
     }
     else if (far) lines.push(["span", "Zoom in to see " + far.label.toLowerCase() + "."]);
     else lines.push(["span", o ? CLICK + " a marker or the map to measure." : CLICK + " the map to pick a starting point."]);
@@ -501,22 +487,19 @@
   }
 
   // ---------- the layer menu ----------
+  /* The groups and rows are the shared panel (mapview.js, mapMenuBuild); the presses are heard in bind(). */
   function buildGroups() {
-    const box = $("groups"), ls = layersHere(); box.textContent = "";
-    GROUPS.forEach(function (grp) {
-      const items = ls.filter(function (l) { return l.group === grp[0]; }); if (!items.length) return;
-      const open = S.open[grp[0]], nOn = items.filter(function (l) { return S.on.has(l.id); }).length;
-      const gh = el("button", "mm-gh " + (grp[0] === "tool" ? "tool" : "pred")); gh.type = "button"; gh.dataset.group = grp[0]; gh.setAttribute("aria-expanded", open ? "true" : "false");
-      gh.appendChild(el("span", "mm-tw", open ? "v" : ">")).setAttribute("aria-hidden", "true"); gh.appendChild(el("span", "", grp[1])); gh.appendChild(el("span", "mm-gn", open ? "" : nOn + " on"));
-      box.appendChild(gh);
-      if (!open) return;
-      items.forEach(function (l) {
-        const row = el("button", "mm-row"); row.type = "button"; row.dataset.layer = l.id;
+    mapMenuBuild($("groups"), {
+      groups: GROUPS, layers: layersHere(), tick: "i",
+      open: function (gid) { return S.open[gid]; }, on: function (id) { return S.on.has(id); },
+      tally: function (n, open) { return open ? "" : n + " on"; },
+      headCls: function (gid) { return gid === "tool" ? "tool" : "pred"; },
+      icon: function (l) { return iconEl(l.id); },
+      head: function (gh, gid, open) { gh.setAttribute("aria-expanded", open ? "true" : "false"); gh.firstChild.setAttribute("aria-hidden", "true"); },
+      row: function (row, l, label, n) {
         row.setAttribute("role", "switch"); row.setAttribute("aria-checked", S.on.has(l.id) ? "true" : "false");
-        row.appendChild(el("i", "mm-box")); row.appendChild(iconEl(l.id)); row.appendChild(el("span", "mm-rl", l.label));
-        const n = el("span", "mm-rn"); n.dataset.count = l.id; row.appendChild(n);
-        box.appendChild(row);
-      });
+        n.dataset.count = l.id;                              // draw() writes how many are in view
+      }
     });
   }
   function syncChrome() {
@@ -577,15 +560,13 @@
   }
   /* X and Z as typed, or null: whole numbers inside the world, nothing else. */
   function typedPoint() {
-    const x = $("goX").value.trim(), z = $("goZ").value.trim();
-    if (!/^[+-]?\d{1,8}$/.test(x) || !/^[+-]?\d{1,8}$/.test(z)) return null;
-    return { x: clamp(parseInt(x, 10), -EDGE, EDGE), z: clamp(parseInt(z, 10), -EDGE, EDGE) };
+    return mapTypedPoint($("goX").value, $("goZ").value, EDGE);
   }
   function goTo() {
     const p = typedPoint();
-    if (!p) { flash("Type whole numbers for X and Z."); return; }
+    if (!p) { flash(MAP_GO_RULE); return; }
     if (view) view.stop(); moveTo(p.x, p.z);
-    S.point = { x: p.x, z: p.z, name: "X " + p.x + ", Z " + p.z }; if (S.origin !== "point") S.target = null;
+    S.point = { x: p.x, z: p.z, name: mapPointName(p) }; if (S.origin !== "point") S.target = null;
     replan();
   }
   /* The layer a structure kind is drawn on, in this dimension. */
@@ -596,42 +577,36 @@
   function findNearest() {
     const pick = $("findSel").value, typed = typedPoint();
     if (S.engine !== "ready" || S.seed === null || !pick) return;
-    if (!typed && ($("goX").value.trim() || $("goZ").value.trim())) { flash("Type whole numbers for X and Z."); return; }
+    if (!typed && ($("goX").value.trim() || $("goZ").value.trim())) { flash(MAP_GO_RULE); return; }
     const from = typed || { x: Math.round(S.cx), z: Math.round(S.cz) }, me = ++finding, w = world;
     const kind = pick.slice(0, 2) === "s:" ? pick.slice(2) : null, biome = kind ? null : parseInt(pick.slice(2), 10);
     const what = kind ? (kind === "stronghold" ? "Stronghold" : E.KINDS[kind].name) : (names && names[biome]) || "Biome";
-    root.dataset.finding = "1"; flash("Looking for the nearest " + what.toLowerCase() + "...", true);
-    (function go() {
-      const q = kind ? ask("nearestStructure", { kind: kind, x: from.x, z: from.z }, -1) : ask("nearestBiome", { dim: S.dim, biome: biome, x: from.x, z: from.z }, -1);
-      q.then(function (xz) {
-        if (me !== finding || w !== world) return;
-        root.dataset.finding = "0";
-        if (!xz.length) { flash("No " + what.toLowerCase() + " within reach of there."); return; }
-        const l = kind ? layerOf(kind) : LAYER.biomes;
-        if (l && !S.on.has(l.id)) { S.on.add(l.id); buildGroups(); }
-        S.origin = "point"; $("fromSel").value = "point";
-        S.point = { x: from.x, z: from.z, name: "X " + from.x + ", Z " + from.z };
-        S.target = { found: true, layer: l ? l.id : "biomes", x: xz[0], z: xz[1], name: what, id: kind === "stronghold" ? "sh" + xz[0] + "_" + xz[1] : kind ? kind + xz[0] + "_" + xz[1] : "biome" };
-        S.flash = ""; if (view) view.stop();
-        if (PHONE.matches) S.menu = false;                       // the menu is a sheet over the map there: out of the way of what was found
-        if (l && l.minS && S.s < l.minS) S.s = l.minS;
-        // both ends on screen when they fit, else the find in the middle
-        const dx = Math.abs(xz[0] - from.x), dz = Math.abs(xz[1] - from.z);
-        if (dx * S.s < S.W - 120 && dz * S.s < S.H - 160) moveTo((xz[0] + from.x) / 2, (xz[1] + from.z) / 2); else moveTo(xz[0], xz[1]);
-        syncChrome(); replan();
-      }, function (err) {
-        if (me !== finding || w !== world) return;
-        if (err && err.cancelled) { setTimeout(go, 30); return; }       // pushed out of the queue by a move of the map: ask again
-        root.dataset.finding = "0"; flash("That search did not work."); 
-      });
-    })();
+    root.dataset.finding = "1"; flash(MAP_FIND.looking(what), true);
+    // mapview.js asks, and asks again if a move of the map pushed the question out of the queue
+    mapSearch(function () {
+      return kind ? ask("nearestStructure", { kind: kind, x: from.x, z: from.z }, -1) : ask("nearestBiome", { dim: S.dim, biome: biome, x: from.x, z: from.z }, -1);
+    }, function () { return me === finding && w === world; }, function (xz) {
+      root.dataset.finding = "0";
+      if (!xz.length) { flash(MAP_FIND.none(what)); return; }
+      const l = kind ? layerOf(kind) : LAYER.biomes;
+      if (l && !S.on.has(l.id)) { S.on.add(l.id); buildGroups(); }
+      S.origin = "point"; $("fromSel").value = "point";
+      S.point = { x: from.x, z: from.z, name: mapPointName(from) };
+      S.target = { found: true, layer: l ? l.id : "biomes", x: xz[0], z: xz[1], name: what, id: kind === "stronghold" ? "sh" + xz[0] + "_" + xz[1] : kind ? kind + xz[0] + "_" + xz[1] : "biome" };
+      S.flash = ""; if (view) view.stop();
+      if (PHONE.matches) S.menu = false;                       // the menu is a sheet over the map there: out of the way of what was found
+      if (l && l.minS && S.s < l.minS) S.s = l.minS;
+      // both ends on screen when they fit, else the find in the middle
+      const c = mapFindCentre(from, { x: xz[0], z: xz[1] }, S.s, S.W, S.H);
+      moveTo(c.x, c.z);
+      syncChrome(); replan();
+    }, function () { root.dataset.finding = "0"; flash(MAP_FIND.failed); });
   }
 
   // ---------- measuring: a click, a tap, or the keyboard ----------
   function pickAt(px, py) {
-    let best = null, bd = 16;
-    shownMarks.forEach(function (m) { const q = toScreen(m.x, m.z), dd = Math.hypot(q[0] - px, q[1] - py); if (dd < bd) { bd = dd; best = m; } });
-    if (best) S.target = best;
+    const hit = mapMarkHit(shownMarks, function (m) { return toScreen(m.x, m.z); }, px, py, 16, true);
+    if (hit) S.target = hit.m;
     else { const w = toWorld(px, py); S.point = { x: Math.round(w[0]), z: Math.round(w[1]) }; if (S.origin !== "point") S.target = null; }
     invalidate();
   }

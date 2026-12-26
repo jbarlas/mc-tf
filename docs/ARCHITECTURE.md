@@ -312,7 +312,7 @@ every request and always backs the current disk up before replacing it.
 explored, world spawn, the Nether portals people built, and (if you allow it) where the online
 players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
 scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 16 pixels a block in; one
-handling shared with the seed viewer, `functions/static/mapview.js`); click a marker or any point to measure to it. The distance sign also
+handling shared with the seed viewer, `functions/static/mapview.js`, which also holds the two maps' Layers panel, icon frames, hit test, Go to, Find nearest and distance numbers; each screen passes in its own layers and data); click a marker or any point to measure to it. The distance sign also
 says how far that is through the Nether (or, from the Nether, in the Overworld).
 
 - **What is on it.** Only what a player could already know by having been there. Terrain is
