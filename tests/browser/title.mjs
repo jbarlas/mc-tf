@@ -5,7 +5,8 @@
 //     while the machine is still on; START AGAIN is offered small while the map is drawn; a
 //     refused stop puts the sign back and says why; a stop with no clear answer (504) stays
 //     STOPPING and follows the status, and says it didn't stop only if the status never shows it;
-//   - START SERVER says WAKING UP at once;
+//   - START SERVER says WAKING UP at once; a page opened while the server is already starting (a
+//     reload, another tab) shows the loading screen too, once (BACK keeps the title);
 //   - How to join is a small (i) in the top-left corner, clear of everything else;
 //   - phones: the footer is one block under the buttons, never over the scene; the title has no
 //     CSS filter (iPhone Safari blurs a filtered pixel canvas); the world map's New pin card fits
@@ -116,6 +117,33 @@ for (const size of [DESKTOP, PHONE]) {
   page.hold = null;
   for (const id of page.held.splice(0)) await page.send("Fetch.continueRequest", { requestId: id });
   await page.done("stop and start");
+}
+
+// ---------------------------------------------------------------- opened while it is already starting
+for (const size of [DESKTOP, PHONE]) {
+  const at = size.name + ", opened mid-start";
+  await set("reset=1"); await set("who=owner"); await set("server=off");
+  const r = await fetch(BASE + "/api/start", { method: "POST", headers: { "X-Key": KEY } });   // pressed somewhere else
+  ok(r.ok, at + ": started elsewhere", r.status);
+  const page = await launch(size);
+  page.on((m) => { if (m.method === "Fetch.requestPaused") { const u = m.params.request.url; if (u.startsWith(BASE + "/") || u.startsWith("data:")) page.send("Fetch.continueRequest", { requestId: m.params.requestId }).catch(() => {}); else page.send("Fetch.failRequest", { requestId: m.params.requestId, errorReason: "BlockedByClient" }).catch(() => {}); } });
+  await page.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  await page.goto(START, "typeof st !== 'undefined' && !!st");
+  await sleep(400);
+  const look = () => page.eval("({ load: document.getElementById('loadingScreen').classList.contains('on'), title: document.getElementById('titleScreen').classList.contains('on'), body: document.body.classList.contains('loading'), status: st.status, step: document.getElementById('loadStep').textContent })");
+  let s = await look();
+  ok(s.load && !s.title && s.body && /PROVISIONING|STAGING|RUNNING/.test(s.status), at + ": the dirt loading screen, as for a start pressed here", s);
+  if (SHOTS) await page.shot(join(SHOTS, "8-opened-mid-start-" + size.name + ".png"));
+  await page.eval("document.getElementById('loadBack').click()"); await sleep(3500);   // BACK: the title, and it stays
+  s = await look();
+  ok(!s.load && s.title, at + ": BACK keeps the title (it doesn't open again on the next status)", s);
+  // A status that flips for a moment mid-boot (not starting, not settled either) doesn't re-arm it.
+  await page.eval("(() => { const keep = st; st = Object.assign({}, keep, { status: 'RUNNING', ready: false, halting: true }); adoptStart(); st = keep; adoptStart(); })()");
+  s = await look();
+  ok(!s.load && s.title, at + ": a mid-boot flip doesn't reopen it after BACK", s);
+  const errs = page.errors.filter((e) => !KNOWN.test(e));
+  ok(errs.length === 0, at + ": no errors", errs);
+  await page.close();
 }
 
 // ---------------------------------------------------------------- START AGAIN while the map is drawn
