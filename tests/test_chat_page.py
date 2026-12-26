@@ -111,6 +111,12 @@ class Wiring(unittest.TestCase):
         self.assertIn('setCls(toggle, "hide", open);', self.chat)
         self.assertNotIn('"CLOSE"', self.chat)
         self.assertIn('chatEl("chatClose").onclick = () => chatSetOpen(false, true);', self.chat)
+        # One rule for where the chat puts the focus: the home control that can be seen (OPEN is hidden while open).
+        self.assertIn('(!chatIsOpen() ? chatEl("chatToggle") : usable ? input : chatEl("chatClose")).focus({ preventScroll: true });', self.chat)
+        self.assertIn("const input = chatEl(\"chatInput\"), usable = !input.disabled && input.getClientRects().length > 0;", self.chat)
+        self.assertEqual(self.chat.count('chatEl("chatToggle").focus('), 0)
+        self.assertEqual(self.chat.count(".focus("), 2)                 # chatHome, and NEW (the feed, which is shown whenever NEW is)
+        self.assertEqual(self.chat.count("chatHome();"), 3)             # opened/closed by hand, REMOVE, TRY AGAIN
         self.assertIn('<label class="offscreen" for="chatInput">Message to the players</label>', block)
         self.assertIn('id="chatInput" type="text" maxlength="100"', block)
         # Open, the bar is the panel's ONE bottom row: [dot] CHAT, one thing to say, "100 left". No row of

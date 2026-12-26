@@ -31,7 +31,12 @@ always has (that part follows `show_online_names_to_friends`), with the line
   the server's own thread and logger write for chat, a join, a leave, a death or an advancement.
   A mod running inside the server can log through that same logger, so a mod could make any of
   the five look real. That is the same boundary as the [waypoint](./OPERATIONS.md#waypoints)
-  commands: the feed is as honest as the mods you install.
+  commands: the feed is as honest as the mods you install. The same goes for operators, command
+  blocks and datapacks: a line no longer has to follow a join the agent saw, so only the
+  whole-line match and the allowlist decide what is shown, and output of theirs that the server
+  logs as its own announcement ("System chat: …" on Minecraft 26) could read as an allowlisted
+  player's join, leave, death or advancement. A chat line can't be forged this way: a player's
+  own line is `<name> text` with nothing before it, and the agent takes no other form as chat.
 
 ## Who can read and send
 

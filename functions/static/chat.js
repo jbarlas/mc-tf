@@ -572,8 +572,18 @@ function chatRetry(key) {
   if (chatQueueFull(CHAT.pending)) { chatPaint(); return; }
   CHAT.pending = CHAT.pending.filter((x) => x.key !== key);
   chatSubmit(p.text);
+  chatHome();   // TRY AGAIN went with the line it was on
 }
-function chatDrop(key) { CHAT.pending = CHAT.pending.filter((x) => x.key !== key); chatPaint(); chatEl("chatToggle").focus({ preventScroll: true }); }
+function chatDrop(key) { CHAT.pending = CHAT.pending.filter((x) => x.key !== key); chatPaint(); chatHome(); }
+// Where the focus goes whenever the chat has to put it somewhere (opened or closed by hand, or
+// the button that was pressed is gone with its line): the home control that can be seen. Closed,
+// that is the bar's OPEN. Open, OPEN is hidden: the message box for who can type, else the ×
+// (a friend's ONLINE window, no linked name, sending off, a stopped server). Never an element
+// that is hidden or off, from which the focus would fall back to the page.
+function chatHome() {
+  const input = chatEl("chatInput"), usable = !input.disabled && input.getClientRects().length > 0;
+  (!chatIsOpen() ? chatEl("chatToggle") : usable ? input : chatEl("chatClose")).focus({ preventScroll: true });
+}
 
 // ---------------------------------------------------------------- drawing
 function chatChip(cls, text) { const s = document.createElement("span"); s.className = "chip " + cls; s.textContent = text; return s; }
@@ -746,10 +756,9 @@ function chatSetOpen(open, byHand) {
   chatStore().set("mc-chat-open", open ? "1" : "0");
   chatPaint(open);
   if (!byHand) return;
-  // Opened by hand: straight into the message box for who can send. Closed: back on the button.
-  const input = chatEl("chatInput");
-  if (open && !chatEl("chatForm").classList.contains("hide") && !input.disabled) input.focus({ preventScroll: true });
-  else chatEl("chatToggle").focus({ preventScroll: true });
+  // Opened by hand: straight into the message box for who can send, else onto the ×. Closed: back
+  // on the bar's OPEN, which the paint above has just shown again.
+  chatHome();
 }
 // A phone's keyboard covers the bottom of the window, which is where the bar and the message box
 // are: while the focus is in the chat, the bar stands on top of the keyboard (--kb) and the open

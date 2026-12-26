@@ -35,6 +35,9 @@ const DONE = "Array.from(document.querySelectorAll('#chatFeed .ln.web:not(.pendi
 const ASKED = (re) => "performance.getEntriesByType('resource').map((e) => e.name).filter((u) => " + re + ".test(u)).length";
 const ANY_CHAT = "/\\/api\\/chat|\\/static\\/chat-push\\.js|\\/static\\/chatpush\\/|\\/__preview\\/chat\\//";
 const box = (id) => "(() => { const r = " + el(id) + ".getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; })()";
+// Where the focus is: the id of a control of the chat that can be seen and used, or "OUT:..." (it fell to the page).
+const FOCUS = "(() => { const a = document.activeElement, c = document.getElementById('chat'); return a && c.contains(a) && a.getClientRects().length > 0 && !a.disabled && !a.closest('.hide, [hidden]') ? a.id || a.className : 'OUT:' + (a ? a.tagName : ''); })()";
+const ESC = "void document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))";
 const apart = (a, b) => a.r <= b.l || b.r <= a.l || a.b <= b.t || b.b <= a.t || !a.w || !b.w;
 
 async function open(opts) {
@@ -156,7 +159,8 @@ async function start(who, server = "on") {
   await page.waitFor("/NOT SENT/.test(" + el("chatFeed") + ".textContent)", 8000).catch(() => {});
   ok(/NOT SENT/.test(await page.text("chatFeed")) && /TRY AGAIN/.test(await page.text("chatFeed")), "a lost message is marked NOT SENT, with TRY AGAIN", await page.eval(LINES));
   await page.snap("owner-not-sent");
-  await page.eval("Array.from(document.querySelectorAll('#chatFeed .minibtn')).find((b) => b.textContent === 'REMOVE').click()");
+  await page.eval("(() => { const b = Array.from(document.querySelectorAll('#chatFeed .minibtn')).find((b) => b.textContent === 'REMOVE'); b.focus(); b.click(); })()");
+  ok((await page.eval(FOCUS)) === "chatInput", "REMOVE went with its line: the focus is in the message box, not lost to the page", await page.eval(FOCUS));
 
   // the server takes a message and its answer never arrives: the page sends it again as the same
   // message (same id), the server knows it has it, and the game shows it once
@@ -183,6 +187,8 @@ async function start(who, server = "on") {
   await flip("push=on");
   await page.waitFor("CHAT.push === 'live'", 15000).catch(() => {});
   ok(await page.eval("CHAT.push === 'live'"), "push comes back by itself after having been down", await page.eval("CHAT.push"));
+  // (A request that was already on its way when push came back is counted by the browser only when it ends.)
+  await page.waitFor("!CHAT.pollBusy", 6000);
   const polls = await page.eval(ASKED("/\\/api\\/chat\\?after=/"));
   const back = (await page.eval(LINES)).length, t1 = Date.now();
   await flip("say=1");
@@ -195,7 +201,11 @@ async function start(who, server = "on") {
   // closed: unread count and the newest line on the bar; remembered after a reload
   await page.eval(el("chatInput") + ".focus()");
   await page.press("chatClose");
-  ok(await page.eval("document.activeElement === " + el("chatToggle")) && await page.shown("chatToggle"), "closed by the ×: the focus is back on the bar's OPEN");
+  ok(await page.eval("document.activeElement === " + el("chatToggle")) && await page.shown("chatToggle") && (await page.eval(FOCUS)) === "chatToggle", "closed by the ×: the focus is back on the bar's OPEN, which is shown again", await page.eval(FOCUS));
+  await page.press("chatToggle");
+  ok((await page.eval(FOCUS)) === "chatInput" && !(await page.shown("chatToggle")), "opened by who can send: the focus is in the message box", await page.eval(FOCUS));
+  await page.eval(ESC);
+  ok((await page.eval(FOCUS)) === "chatToggle" && !(await page.shown("chatPanel")), "closed by Escape: on OPEN again", await page.eval(FOCUS));
   ok(await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'false'"), "closed");
   ok(await page.shown("chatWho") && !(await page.shown("chatStatus")) && !(await page.shown("chatLeft")), "closed: the bar's line is back, and the open row's parts are gone");
   const bar = await page.eval(box("chat"));
@@ -254,6 +264,10 @@ async function start(who, server = "on") {
   await page.press("chatToggle"); await sleep(200);
   ok(await page.shown("chatOn") && /^ONLINE/.test(await page.text("chatOnHd")), "who is online stays");
   const asked = await page.eval(ASKED("/\\/api\\/chat|\\/__preview\\/chat\\//"));
+  ok((await page.eval(FOCUS)) === "chatClose", "a friend opens the window (no message box): the focus is on the ×", await page.eval(FOCUS));
+  await page.eval(ESC);
+  ok((await page.eval(FOCUS)) === "chatToggle", "Escape: back on OPEN", await page.eval(FOCUS));
+  await page.press("chatToggle"); await sleep(200);
   await flip("say=1");
   await sleep(4600);
   ok((await page.eval(ASKED("/\\/api\\/chat|\\/__preview\\/chat\\//"))) === asked, "and nothing more is asked", [asked, await page.eval(ASKED("/\\/api\\/chat|\\/__preview\\/chat\\//"))]);
@@ -321,6 +335,11 @@ async function start(who, server = "on") {
   // closing by the ×
   await page.press("chatClose"); await sleep(200);
   ok(await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'false' && document.activeElement === " + el("chatToggle")) && !(await page.shown("chatPanel")), "the × closes the sheet and the focus goes back to OPEN");
+  ok((await page.eval(FOCUS)) === "chatToggle", "which can be seen", await page.eval(FOCUS));
+  await page.press("chatToggle"); await sleep(200);
+  ok((await page.eval(FOCUS)) === "chatInput", "phone, opened by who can send: in the message box", await page.eval(FOCUS));
+  await page.press("chatShade"); await sleep(200);
+  ok((await page.eval(FOCUS)) === "chatToggle" && !(await page.shown("chatPanel")), "closed by a tap beside the sheet: on OPEN", await page.eval(FOCUS));
   // a browser without visualViewport: nothing moves, nothing breaks
   await page.press("chatToggle"); await sleep(200);
   await page.eval("void Object.defineProperty(window, 'visualViewport', { value: undefined, configurable: true })");
@@ -351,7 +370,13 @@ async function start(who, server = "on") {
   const asked = await page.eval(ASKED("/\\/api\\/chat|\\/__preview\\/chat\\//"));
   await sleep(4600);
   ok((await page.eval(ASKED("/\\/api\\/chat|\\/__preview\\/chat\\//"))) === asked, "and the chat asks nothing while the server rests");
+  await page.eval("(() => { const b = Array.from(document.querySelectorAll('#chatFeed .minibtn')).find((b) => b.textContent === 'REMOVE'); b.focus(); b.click(); })()");
+  ok((await page.eval(FOCUS)) === "chatClose" && await page.eval("document.querySelectorAll('#chatFeed .ln.failed').length === 0"), "REMOVE with the box off: the focus is on the ×", await page.eval(FOCUS));
+  await page.press("chatClose"); await sleep(200);
+  ok((await page.eval(FOCUS)) === "chatToggle", "closed: on OPEN", await page.eval(FOCUS));
   await page.press("chatToggle"); await sleep(200);
+  ok((await page.eval(FOCUS)) === "chatClose", "the owner opens it with the server stopped (the box is off): the focus is on the ×", await page.eval(FOCUS));
+  await page.press("chatClose"); await sleep(200);
   ok((await page.text("chatWho")) === "Server is asleep", "the closed bar says the server is asleep, like the title screen", await page.text("chatWho"));
   await flip("server=on");
   await page.eval("refresh()");
@@ -472,6 +497,7 @@ async function start(who, server = "on") {
   ok(!/BlockFan_42:|pixel_pal:|joined the game/.test(await page.text("chat")), "no newest-line preview on the bar", await page.text("chatWho"));
   await page.snap("friend-phone-closed");
   await page.press("chatToggle"); await sleep(300);
+  ok((await page.eval(FOCUS)) === "chatClose", "phone, a friend opens the window: the focus is on the ×", await page.eval(FOCUS));
   ok(!(await page.shown("chatInput")) && !(await page.shown("chatFeed")) && !(await page.shown("chatEmpty")), "open: no feed, no message box");
   ok(await page.shown("chatOn") && (await page.text("chatOnHd")) === "ONLINE \u00b7 2", "open: who is online", await page.text("chatOnHd"));
   ok(!/Up \d|uto-off|min/.test(await page.text("chatOn")), "and only that: no uptime, no auto-off sentence", await page.text("chatOn"));
