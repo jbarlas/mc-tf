@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Click through the page on this machine, with the cloud faked.
 
-    python3 scripts/preview.py [port] [--map DIR]     (default port 8803)
+    python3 scripts/preview.py [port] [--map DIR | --sample]     (default port 8803)
     open http://localhost:8803/__preview   (the switches: who you are, what the server is doing)
 
 It serves the real page (functions/main.py and functions/static) the way the unit tests do
@@ -19,8 +19,11 @@ What is faked, and how it differs from the real thing:
   - backups: a fixed list; BACK UP NOW and RESTORE answer "ok" and change nothing;
   - the web chat: a pretend database, pretend players and a pretend push channel (scripts/preview_chat.py);
   - the world map: made up (a few flat-colour tiles, a spawn, portals, players' beds and other beds), or a folder that
-    scripts/mc-map/mc-map.py rendered (--map DIR); with two players online, their places are
-    made up too. "resting" is the server stopped by itself while the VM draws the map;
+    scripts/mc-map/mc-map.py rendered (--map DIR), or (--sample) the made-up world of
+    tests/sampleworld.py, a village among hills, woods and water, built and drawn with the real
+    renderer when this starts (about 15 seconds; needs numpy, as the renderer does). Only the
+    last two have the textured zoom: zoom in past 5 pixels a block. With two players online,
+    their places are made up too. "resting" is the server stopped by itself while the VM draws the map;
   - waypoints: made up (a world full of them: every icon, prominent and normal ones, two homes
     of one player, names put together from the maker, two stored the old way, and pins, in all
     three dimensions). The owner and a moderator can drop and remove pins and change any
@@ -55,6 +58,28 @@ import preview_chat  # noqa: E402  (the web chat: pretend Firestore, agent and p
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8803
 MAP_DIR = sys.argv[sys.argv.index("--map") + 1] if "--map" in sys.argv[:-1] else None   # a rendered map; else an invented one
+
+
+def sample_map():
+    """The made-up world of tests/sampleworld.py, drawn by the real renderer: the folder of its map."""
+    import importlib.util
+    import tempfile
+    import sampleworld
+    try:
+        spec = importlib.util.spec_from_file_location("mc_map", os.path.join(ROOT, "scripts", "mc-map", "mc-map.py"))
+        renderer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(renderer)
+    except ImportError as exc:
+        sys.exit(f"--sample draws the map with the real renderer, which needs numpy ({exc}): run this with a Python that has it")
+    work = tempfile.mkdtemp(prefix="mc-preview-map.")
+    print("building the sample world and drawing its map...", flush=True)
+    sampleworld.make(os.path.join(work, "data"))
+    renderer.render(os.path.join(work, "data"), "world", os.path.join(work, "out"), log=lambda *a: None)
+    return os.path.join(work, "out")
+
+
+if "--sample" in sys.argv:
+    MAP_DIR = sample_map()
 KEY = helpers.PAGE_KEY
 START_SECONDS, STOP_SECONDS, ZIP_SECONDS = 8, 5, 6
 

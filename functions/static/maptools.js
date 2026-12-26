@@ -5,8 +5,9 @@
 // mapview.js, which loads after this file; functions here call it only when they run.
 // The icons are our own 7x7 bitmaps. No Mojang asset is involved anywhere on the map.
 
-// Screen pixels a block: from 8 blocks a pixel out to 16 pixels a block in (drawn crisp, never blurred).
-const MAP_TILE = 512, MAP_MIN_S = 0.125, MAP_MAX_S = 16;
+// Screen pixels a block: from 8 blocks a pixel out to 64 pixels a block in (drawn crisp, never blurred).
+// From 5 pixels a block the blocks' textures fade in, and from 8 they are the map (mapdetail.js).
+const MAP_TILE = 512, MAP_MIN_S = 0.125, MAP_MAX_S = 64;
 const MAP_DIMS = ["over", "nether", "end"];
 const MAP_DIM_NAME = { over: "Overworld", nether: "Nether", end: "The End" };
 const MAP_DIM_SHORT = { over: "Over", nether: "Nether", end: "End" };
