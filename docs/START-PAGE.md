@@ -58,7 +58,11 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   world, drawing the map (the game is down, the machine still on), switching the machine off, then
   ASLEEP. While the map is drawn the sign never says ASLEEP or shows an address; Start then brings
   the game straight back, so it is offered small, as **START AGAIN**. If the stop is refused the
-  sign goes back and says why. START SERVER (and START AGAIN) turn the sign to WAKING UP at once the
+  sign goes back and says why. If no clear answer comes (Google Cloud took too long, a 504, or the
+  connection dropped) the stop may well be under way: the sign stays STOPPING, says it is taking
+  longer than usual and follows the status; only if the status never shows the stop within two
+  minutes does it go back and say the server didn't stop. A status check sent just before the press
+  that comes back after it is dropped, so READY can't flash back. START SERVER (and START AGAIN) turn the sign to WAKING UP at once the
   same way. The sign is a polite live region, so a screen reader hears each step.
 - **Type:** the pixel font for labels, headings and buttons; the plain monospace for values (text
   boxes, a dropdown's value and options) and helper text. Values are 14 px, and 16 px on touch

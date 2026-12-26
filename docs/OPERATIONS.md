@@ -121,11 +121,21 @@ read.
 The signed-in owner and moderators can also drop a pin, change any waypoint's icon and display,
 and remove any waypoint (a rude name is the obvious case), up to 10 tries a minute per account. A
 pin is shown with its maker's Minecraft name: the owner's is `owner_minecraft_name` (so every pin
-of theirs, older ones too, follows that setting), and a moderator's is the name the owner linked to
-their account in Server settings › Roles, kept with the pin when it is dropped. With no name linked
-(or for a pin dropped before names were kept) it says "the owner" or "a moderator", and friends who
-may not see player names (`show_online_names_to_friends = false`) always get those words. The role
-and that public name are stored with the pin, never a Google address. There is no linking of a browser to a player: a friend on the page is not signed in, so
+of theirs, older ones too, follows that setting), and a moderator's is the name linked to their
+account in Server settings › Roles *now*: the pin keeps which moderator dropped it (a hash of the
+account, never the address) and the name is looked up each time the list is shown, so a new link
+renames their old pins and a moderator who is removed or unlinked goes back to "a moderator". With
+no name linked (or for a pin dropped before makers were kept) it says "the owner" or "a moderator",
+and friends who may not see player names (`show_online_names_to_friends = false`) always get those
+words.
+
+Rolling the page back past this: the pin rows in `maps/<world>/waypoints-page.json` keep the 10
+fields every earlier version reads; who dropped a moderator's pin is in a separate `makers` entry
+that earlier versions ignore (their pins show "a moderator" again, and the next change they save
+drops `makers`). One exception: for a few hours (PR #67) a moderator's pin was written with an 11th
+field (their name), which versions before #67 skip, and their next save would delete that pin.
+This version reads those rows and rewrites them as 10 fields with the next pin change in that world,
+so before rolling back further than #67, make any pin change (add or remove one) in each world first. There is no linking of a browser to a player: a friend on the page is not signed in, so
 the page cannot know which waypoints are theirs. That is why the maker changes their own in the
 game with `!wp`. Nobody can rename or move a waypoint: remove it and save it again.
 
