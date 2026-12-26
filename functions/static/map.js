@@ -16,6 +16,9 @@
 // button and the Icon and Display boxes are built here, and only for someone the server says may
 // use them (it checks again on every change). A world has its own waypoints.
 //
+// The Layers panel, the icons' frames, the hit test and moving about are mapview.js, shared with
+// the seed viewer.
+//
 // Stage 2 hooks (not built): the per-world "Allow spoilers on the map" setting with its Spoilers
 // group, and the seed viewer. Nothing here asks for, holds or draws from a seed.
 
@@ -59,11 +62,9 @@
   // a cell, or `thin` pixels (a waypoint's: thin, so the picture is what is seen), and a thin
   // one has a one-pixel dark edge outside it so it reads on any land.
   function drawIcon(c, id, col, px, x, y, thin) {
-    const rows = id.startsWith("wp:") ? MAP_WP_ICONS[id.slice(3)] : MAP_ICON[id], size = 7 * px + 2 * px, t = thin || px;
+    const rows = id.startsWith("wp:") ? MAP_WP_ICONS[id.slice(3)] : MAP_ICON[id], size = 7 * px + 2 * px;
     if (thin) { c.fillStyle = "rgba(0,0,0,.85)"; c.fillRect(x - 1, y - 1, size + 2, size + 2); }
-    c.fillStyle = "#000"; c.fillRect(x, y, size, size);
-    c.fillStyle = col; c.fillRect(x, y, size, t); c.fillRect(x, y + size - t, size, t); c.fillRect(x, y, t, size); c.fillRect(x + size - t, y, t, size);
-    rows.forEach((row, j) => { for (let i = 0; i < 7; i++) if (row[i] === "#") c.fillRect(x + (i + 1) * px, y + (j + 1) * px, px, px); });
+    mapIconSolid(c, rows, col, px, x, y, thin || px);       // mapview.js: the solid frame of something real
   }
   // An icon for a list or a card. A waypoint's is drawn as on the map: two pixels a cell in a
   // one-pixel frame, so the picture is what is seen (at one pixel a cell the frame and the
@@ -119,31 +120,28 @@
     build(all, box);
     const back = again && box.querySelector(again); if (back) back.focus({ preventScroll: true });
   }
+  // The groups and rows are the shared panel (mapview.js, mapMenuBuild); what is said in them and
+  // what a press does is this screen's.
   function build(all, box) {
-    box.textContent = "";
-    MAP_GROUPS.forEach(([gid, title]) => {
-      const mine = all.filter((l) => l.group === gid); if (!mine.length) return;
-      const open = prefs.groups[gid] !== false;
-      const head = el("button", "mm-gh"); head.type = "button"; head.setAttribute("aria-expanded", open ? "true" : "false");
-      head.append(el("span", "mm-tw", open ? "v" : ">"), el("span", "", title), el("span", "mm-gn", mine.filter((l) => on.has(l.id)).length + " on"));
-      head.onclick = () => { prefs.groups[gid] = !open; savePrefs(); paintMenu(); };
-      head.dataset.group = gid; box.append(head);
-      if (!open) return;
-      const rows = el("div", "mm-rows");
-      mine.forEach((l) => {
-        const row = el("button", "mm-row"); row.type = "button"; row.setAttribute("role", "switch"); row.dataset.layer = l.id;
+    mapMenuBuild(box, {
+      groups: MAP_GROUPS, layers: all, wrap: true, icon: iconCanvas,
+      open: (gid) => prefs.groups[gid] !== false, on: (id) => on.has(id), tally: (n) => n + " on",
+      head(head, gid, open) {
+        head.setAttribute("aria-expanded", open ? "true" : "false");
+        head.onclick = () => { prefs.groups[gid] = !open; savePrefs(); paintMenu(); };
+      },
+      row(row, l, label, num, rows) {
+        row.setAttribute("role", "switch");
         row.setAttribute("aria-checked", on.has(l.id) ? "true" : "false");
-        const label = el("span", "mm-rl", l.label);
         if (l.live) label.append(el("small", "", "live"));
         if (l.perm === "map.beds") label.append(el("small", "", "owner and moderators only"));
         const n = count(l);
-        row.append(el("span", "mm-box"), iconCanvas(l), label, el("span", "mm-rn", n == null ? "" : String(n)));
+        num.textContent = n == null ? "" : String(n);
         row.onclick = () => { if (on.has(l.id)) on.delete(l.id); else on.add(l.id); savePrefs(); paintMenu(); draw(); };
-        rows.append(row);
         if (l.id === "waypoints" && on.has("waypoints")) paintMakers(rows);
-      });
-      box.append(rows);
-      if (gid === "real") {                 // the one thing on the map that is not a layer: what blank means
+      },
+      after(gid) {
+        if (gid !== "real") return;         // the one thing on the map that is not a layer: what blank means
         const key = el("p", "mm-legend"); key.append(fogSwatch(), el("span", "", "Unexplored: nobody has been there"));
         box.append(key);
         // Stage 2's group, closed and locked (design: layout A). A placeholder: it holds nothing.
@@ -153,7 +151,7 @@
         lock.onclick = () => { spoilOpen = !spoilOpen; paintMenu(); };
         box.append(lock);
         if (spoilOpen) box.append(el("p", "mm-note spoil", MAP_LOCKED.note));
-      }
+      },
     });
   }
   // Under Waypoints, the viewer's own filters: Prominent only, By icon (the icons in use here,
@@ -315,10 +313,7 @@
       if (!p) return;
       const x = sx(p.x), z = sz(p.z); g.fillStyle = "#000"; g.fillRect(x - 5, z - 5, 10, 10); g.fillStyle = "#ffffa0"; g.fillRect(x - 3, z - 3, 6, 6);
     });
-    if (keys) {       // moved by keyboard: mark the middle, which is what Enter measures to
-      g.fillStyle = "#000"; g.fillRect(W / 2 - 8, H / 2 - 2, 16, 4); g.fillRect(W / 2 - 2, H / 2 - 8, 4, 16);
-      g.fillStyle = "#ffffa0"; g.fillRect(W / 2 - 7, H / 2 - 1, 14, 2); g.fillRect(W / 2 - 1, H / 2 - 7, 2, 14);
-    }
+    if (keys) mapCross(g, W / 2, H / 2, 8);       // moved by keyboard: mark the middle, which is what Enter measures to
     if (pin && pin.stage === "name") drawIcon(g, "wp:" + pin.icon, "#ffffa0", 2, sx(pin.x) - 9, sz(pin.z) - 9, 1);   // where the new pin will be
     paintSign(o);
     paintPin(); paintPop();
@@ -598,7 +593,7 @@
     hover(p) {
       hover = p; paintCoords();
       // the flag under the pointer: its label then also says whose it is
-      const near = p ? markers().filter((m) => m.layer === "waypoints").map((m) => ({ m, d: Math.hypot((m.x - p.x) * s, (m.z - p.z) * s) })).filter((c) => c.d <= 16).sort((a, b) => a.d - b.d)[0] : null;
+      const near = p ? mapMarkHit(markers().filter((m) => m.layer === "waypoints"), (m) => [(m.x - p.x) * s, (m.z - p.z) * s], 0, 0, 16) : null;
       const now = near ? near.m.id : null; if (now !== over) { over = now; draw(); }
     },
     pick(px, pz) { click({ px, pz }); },
@@ -616,12 +611,11 @@
       return;
     }
     sure = null;
-    const near0 = markers().map((m) => Math.hypot(sx(m.x) - q.px, sz(m.z) - q.pz)).filter((d) => d <= 16).sort((a, b) => a - b)[0];
-    const hits = (p) => !!p && mapHitsPoint(Math.hypot(sx(p.x) - q.px, sz(p.z) - q.pz), near0 === undefined ? null : near0);
+    const near = mapMarkHit(markers(), (m) => [sx(m.x), sz(m.z)], q.px, q.pz, 16);     // the marker under the press (mapview.js)
+    const hits = (p) => !!p && mapHitsPoint(Math.hypot(sx(p.x) - q.px, sz(p.z) - q.pz), near ? near.d : null);
     // The start point again takes the measurement away; the clicked end point again, just the end.
     if (origin === "point" && hits(point)) { clearMeasure(); return; }
     if (target && target.id === "pt" && hits(target)) { target = null; draw(); return; }
-    const near = markers().map((m) => ({ m, d: Math.hypot(sx(m.x) - q.px, sz(m.z) - q.pz) })).filter((c) => c.d <= 16).sort((a, b) => a.d - b.d)[0];
     const b = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id } : Object.assign(blockAt(q), { name: "Clicked point", id: "pt" });
     const flag = !!near && near.m.layer === "waypoints";               // a flag always opens its card
     if (origin === "point" && !point && !flag) { point = { x: b.x, z: b.z }; draw(); return; }

@@ -1,6 +1,8 @@
 "use strict";
 // World map: its words and small decisions, kept apart from the screen (map.js) so the tests can
 // run them with node (tests/test_mapui.py). Nothing here touches the page or the network.
+// What the seed viewer has too (the Layers panel, icons, the hit test, the distance numbers) is in
+// mapview.js, which loads after this file; functions here call it only when they run.
 // The icons are our own 7x7 bitmaps. No Mojang asset is involved anywhere on the map.
 
 // Screen pixels a block: from 8 blocks a pixel out to 16 pixels a block in (drawn crisp, never blurred).
@@ -65,7 +67,6 @@ const MAP_WP_ICONS = {
 };
 const MAP_WP_ICON_IDS = Object.keys(MAP_WP_ICONS);
 const MAP_WP_DISPLAYS = [["normal", "Normal"], ["prominent", "Prominent (big)"]];
-const MAP_COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
 // Which level of tiles to draw at `s` screen pixels a block: the most detailed one that is not
 // finer than the screen (level 0 is one pixel a block; each level above halves it).
@@ -76,8 +77,6 @@ function mapTilesInView(cx, cz, s, w, h, level) {
   return { size, x0: Math.floor((cx - w / 2 / s) / size), x1: Math.floor((cx + w / 2 / s) / size),
            z0: Math.floor((cz - h / 2 / s) / size), z1: Math.floor((cz + h / 2 / s) / size) };
 }
-function mapBearing(dx, dz) { return MAP_COMPASS[(Math.round(Math.atan2(dx, -dz) / (Math.PI / 4)) + 8) % 8]; }
-function mapFmt(n) { return Math.round(n).toLocaleString("en-US"); }
 // A place seen from another dimension: the Nether is the Overworld divided by 8. null: no way across.
 // `exact`: not rounded down to a whole block (for measuring; a block shown to someone is whole).
 function mapConvert(p, from, to, exact) {
@@ -94,10 +93,9 @@ function mapMeasureStart(touch) { return { title: "Start set", route: (touch ? "
 function mapHitsPoint(d, markerD) { return d <= 12 && (markerD == null || markerD > d); }
 // The distance sign: its three lines for a start and an end in the dimension being looked at.
 function mapMeasure(o, t, dim) {
-  const d = Math.hypot(t.x - o.x, t.z - o.z);
+  const m = mapDistance(o, t, dim);      // mapview.js: the numbers, the same on the seed viewer
   // Under half a block there is no direction to give.
-  return { title: d < 0.5 ? "Right here" : mapFmt(d) + " blocks " + mapBearing(t.x - o.x, t.z - o.z), route: o.name + " to " + t.name,
-           other: dim === "over" ? mapFmt(d / 8) + " blocks through the Nether" : dim === "nether" ? mapFmt(d * 8) + " blocks in the Overworld" : "" };
+  return { title: m.d < 0.5 ? "Right here" : m.title, route: o.name + " to " + t.name, other: m.other };
 }
 // Layers offered in a dimension to someone with these permissions (`can` answers for one).
 function mapLayersFor(dim, can) { return MAP_LAYERS.filter((l) => l.dims.includes(dim) && (!l.perm || can(l.perm))); }
