@@ -569,7 +569,7 @@ class Fields(Base):
 
     def test_owner_sees_moderators_but_owner_addresses_are_never_sent(self):
         st = self.as_role("owner", "GET", "/api/status")[1]
-        self.assertEqual(st["moderators"], [{"email": MOD_EMAIL, "tfvars": True}])
+        self.assertEqual(st["moderators"], [{"email": MOD_EMAIL, "tfvars": True, "mc": None, "mc_ok": False}])
         self.assertNotIn(OWNER_EMAIL, json.dumps(st))
         for role in ("friend", "moderator"):
             self.assertNotIn("example.com", json.dumps(self.as_role(role, "GET", "/api/status")[1]))
@@ -610,12 +610,12 @@ class Fields(Base):
                                             "online.names", "logs", "activity", "backup.list", "backup.now",
                                             "world.create", "world.rename", "backup.export",
                                             "map.view", "map.beds", "map.positions",
-                                            "waypoints.add", "waypoints.remove", "waypoints.edit"})
+                                            "waypoints.add", "waypoints.remove", "waypoints.edit", "chat.read", "chat.send"})
         self.assertEqual(can["owner"], set(self.main.PERMS))
         self.assertLess(can["friend"], can["moderator"])
         self.assertLess(can["moderator"], can["owner"])
         # What the brief says a moderator must never have.
-        for perm in ("world.delete", "backup.restore", "budget.override", "budget.view", "roles.view",
+        for perm in ("world.delete", "backup.restore", "budget.override", "budget.view", "roles.view", "chat.off",
                      "world.adopt", "worlds.detail", "players.ops", "errors.detail", "waypoints.presets.set"):
             self.assertEqual([r for r in ROLES if self.main.may(r, perm)], ["owner"], perm)
 

@@ -46,8 +46,10 @@ let pollTimer = 0, selected = null, titleFor = null;
 let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
 
 // ---------------------------------------------------------------- API
-async function call(method, path, body) {
+// `signal` (optional): an AbortSignal, for a caller that gives up waiting (the chat's send).
+async function call(method, path, body, signal) {
   const opts = { method, headers: { "X-Key": KEY }, cache: "no-store" };
+  if (signal) opts.signal = signal;
   if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
@@ -196,7 +198,8 @@ function layoutScene() {
     title.querySelectorAll(".plaque, .menu-stack, #signinBox").forEach((el) => {
       if (el.getClientRects().length) bottom = Math.max(bottom, el.getBoundingClientRect().bottom + title.scrollTop);
     });
-    top = Math.max(0, Math.min(Math.round(bottom + 12), innerHeight - 200));   // the scene keeps at least 200 px
+    // the scene keeps at least 200 px, not counting what the chat bar (64 px on phones, chat.css) covers at the bottom
+    top = Math.max(0, Math.min(Math.round(bottom + 12), innerHeight - 200 - (document.body.classList.contains("has-chat") ? 64 : 0)));
   }
   if (top === sceneTop) return;
   sceneTop = top;
@@ -297,7 +300,7 @@ function render() {
   // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
   const tabs = Array.from(document.querySelectorAll(".tabs .btn")).filter((t) => (!t.dataset.can || can(t.dataset.can)) && !t.classList.contains("hide"));
   setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
-  syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); paintZip(); followZip();
+  syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); chatRender(); paintZip(); followZip();
   layoutScene();
   document.dispatchEvent(new Event("mcstatus"));   // map.js: players move, the map may have been redrawn
 }
@@ -317,7 +320,16 @@ function renderRoles() {
     });
     if (!changes.length) { const li = document.createElement("li"); li.className = "small empty"; li.textContent = "No changes made on this page yet."; ul.appendChild(li); }
   }
-  if (!changed("roles", [mods, can("roles.manage"), st && st.max_moderators])) return;
+  // Web chat (only when the feature is on): the name the owner sends as, the switch that stops
+  // sending for everyone, and under each moderator the Minecraft name linked to the account.
+  const chat = st && st.chat && typeof st.chat === "object" ? st.chat : null;
+  setCls($("rolesChat"), "hide", !chat); setCls($("canChat"), "hide", !chat);
+  if (chat) {
+    setText($("chatOwnerName"), chatOwnerLine(chat));
+    setCls($("chatOwnerName"), "warn", !(chat.name && chat.why !== "not_listed"));
+    setAttr($("chatOnBtn"), "aria-pressed", chat.off ? "false" : "true"); setAttr($("chatOffBtn"), "aria-pressed", chat.off ? "true" : "false");
+  }
+  if (!changed("roles", [mods, can("roles.manage"), st && st.max_moderators, !!chat])) return;
   const ul = $("modList"); ul.textContent = ""; askBox = null;
   setCls($("tfvarsNote"), "hide", !mods.some((m) => m.tfvars));
   mods.forEach((m) => {
@@ -331,6 +343,17 @@ function renderRoles() {
       x.onclick = () => askPlayer(li, x, m.email + " stops being a moderator at once. Remove?", "REMOVE", "stop", () => roleAction("remove", m.email));
       li.append(x);
     }
+    if (chat) {
+      const v = chatModLine(m), line = document.createElement("span"), words = document.createElement("span");
+      line.className = "mcline" + (v.ok ? "" : v.name ? " bad" : " none"); words.textContent = v.text; line.append(words);
+      if (can("roles.manage")) {
+        const b = document.createElement("button"); b.className = "minibtn"; b.type = "button"; b.textContent = v.button;
+        b.setAttribute("aria-label", (v.name ? "Change the Minecraft name of " : "Set the Minecraft name of ") + m.email);
+        b.onclick = () => askName(li, b, m.email, v.name);
+        line.append(b);
+      }
+      li.append(line);
+    }
     ul.appendChild(li);
   });
   const full = st && st.max_moderators && mods.length >= st.max_moderators;
@@ -341,6 +364,46 @@ async function roleAction(action, email) {
   try { st = await call("POST", "/api/roles", { action, email }); render(); $("modToast").textContent = st.message || "Done."; return true; }
   catch (e) { $("modErr").textContent = errText(e); return false; }
 }
+// A moderator's account gets its Minecraft name from the owner (the name they send chat as): a
+// one-line form right under that moderator, like the questions in Players. The server checks the
+// name (on the allowlist, not somebody else's) and its refusal shows under the box. Empty unlinks.
+function askName(li, from, email, name) {
+  closeAsk();
+  const box = document.createElement("li"); box.className = "warnbox calm on ask linkname";
+  const form = document.createElement("form"); form.noValidate = true;
+  const label = document.createElement("label"); label.className = "field";
+  const cap = document.createElement("span"); cap.textContent = "MINECRAFT NAME";
+  const inp = document.createElement("input"); inp.className = "inp"; inp.maxLength = 16; inp.value = name;
+  inp.autocomplete = "off"; inp.spellcheck = false; inp.setAttribute("autocapitalize", "none");
+  const err = document.createElement("p"); err.className = "err"; err.setAttribute("role", "alert");
+  const hint = document.createElement("p"); hint.className = "small"; hint.textContent = "The name " + email + " plays as. It has to be on the allowlist (Players). Leave it empty to unlink.";
+  const row = document.createElement("div"); row.className = "row-actions";
+  const ok = document.createElement("button"); ok.type = "submit"; ok.className = "btn go"; ok.textContent = "SAVE";
+  const no = document.createElement("button"); no.type = "button"; no.className = "btn"; no.textContent = "CANCEL";
+  no.onclick = () => { closeAsk(); from.focus({ preventScroll: true }); };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const v = inp.value.trim();
+    if (v && !USER_RE.test(v)) { err.textContent = "Usernames are 3-16 letters, digits or _."; return; }
+    ok.disabled = true; err.textContent = ""; $("modErr").textContent = ""; $("modToast").textContent = "";
+    try {
+      st = await call("POST", "/api/roles", { action: "link", email, name: v });
+      closeAsk(); render(); $("modToast").textContent = st.message || "Saved.";
+    } catch (x) { ok.disabled = false; err.textContent = errText(x); }
+  };
+  box.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); no.click(); } };   // closes the form, not the whole screen
+  label.append(cap, inp); row.append(ok, no); form.append(label, err, hint, row); box.append(form);
+  li.after(box); askBox = box;
+  inp.focus(); inp.select();
+}
+// The owner's switch: nobody sends from the page while it is off (reading stays).
+async function chatSwitch(off) {
+  $("chatOffErr").textContent = "";
+  try { st = await call("POST", "/api/chat/off", { off }); render(); }
+  catch (e) { $("chatOffErr").textContent = errText(e); }
+}
+$("chatOnBtn").onclick = () => chatSwitch(false);
+$("chatOffBtn").onclick = () => chatSwitch(true);
 // The same rule as the server's (clean_email in main.py): a plain address, up to 254 characters.
 const EMAIL_RE = /^[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}$/;
 $("modForm").onsubmit = async (e) => {
@@ -792,14 +855,18 @@ document.querySelector(".tabs").addEventListener("keydown", (e) => {
   if (to < 0) return;
   e.preventDefault(); shown[to].click(); shown[to].focus();
 });
-// Tab stays inside an open menu screen: it used to walk on into the page behind it.
+// Tab stays inside an open menu screen (and the world map): it used to walk on into the page behind it.
 document.addEventListener("keydown", (e) => {
-  const scr = e.key === "Tab" && document.querySelector(".menu-screen.on"); if (!scr) return;
-  const items = Array.from(scr.querySelectorAll("button, input, select, summary, a[href], [tabindex]"))
+  const scr = e.key === "Tab" && document.querySelector(".menu-screen.on, .map-screen.on"); if (!scr) return;
+  // The chat bar sits above every screen and belongs to the round: after the menu's last control
+  // comes the bar (and its panel, when open), then the menu's first again.
+  const chat = $("chat");
+  const items = [scr, chat].flatMap((root) => Array.from(root.querySelectorAll("button, input, select, summary, a[href], [tabindex]")))
     .filter((el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
   if (!items.length) return;
   const first = items[0], last = items[items.length - 1], at = document.activeElement;
-  if (!scr.contains(at) || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }
+  const inside = scr.contains(at) || chat.contains(at);
+  if (!inside || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }
   else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
 });
 

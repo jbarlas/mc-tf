@@ -1097,7 +1097,9 @@ class FirstPaint(unittest.TestCase):
                 self.assertTrue(where == "/" or not path.endswith((".js", ".css")), (where, ref))
                 seen.add(path)
         for needed in ("/static/app.js", "/static/app.css", "/static/character.js", "/static/ps2p.ttf", "/static/textures/sheet.png",
-                       "/static/textures/oak_planks.png", "/static/textures/dirt.png", "/static/favicon-online.svg"):
+                       "/static/textures/oak_planks.png", "/static/textures/dirt.png", "/static/favicon-online.svg",
+                       # the chat: its two lazily loaded scripts are named in the page (a <template>), so they are stamped too
+                       "/static/chat.js", "/static/chat.css", "/static/chat-push.js", "/static/chatpush/firebase.js"):
             self.assertIn(needed, seen)
         # files on disk are untouched: only what is served carries the version
         self.assertNotIn(b"?v=", read("index.html") + read("app.css") + read("scene.js"))

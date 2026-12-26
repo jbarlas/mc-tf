@@ -2,6 +2,41 @@
 
 Notes for existing deployments moving to a newer version, newest first (the last section is the oldest).
 
+## Upgrading to web chat
+
+Nothing changes until you set `web_chat = true`: with it off (the default) the plan adds no
+resource for it, and the VM keeps no service account. The page function and the VM's startup
+script are redeployed as with any version (the script takes effect at the next start).
+
+The first apply with `web_chat = true`:
+
+- **Before it:** turn on Identity Platform for the project in the console, once. It can't be
+  turned off again ([WEB-CHAT.md](./WEB-CHAT.md#turning-it-on)).
+- **Stops and starts the VM if it is running**, to attach the service account `mc-vm-chat`.
+  Players are dropped; the world is saved as on any stop. Apply while the server is off and
+  nothing is interrupted: a stopped VM stays stopped.
+- Enables four APIs (Firestore, Firebase Rules, Identity Toolkit, API Keys). If the apply stops
+  because one "has not been used" yet, wait a minute and apply again.
+- Creates the Firestore database `mc-chat`, its rules, a browser API key, the service account and
+  two custom roles, and gives the page's service account the right to act as `mc-vm-chat` (it
+  needs that to keep saving settings to the VM).
+- Afterwards, run the [checks after the first apply](./WEB-CHAT.md#checks-after-the-first-apply):
+  none of this has run in a real project yet.
+
+With or without `web_chat`, this version's startup script also keeps containers from the VM's
+metadata server at each boot (DNS, which is at the same address, still gets through), and tests
+that before the server starts.
+The startup script grew with the chat's agent code, so the map renderer inside it is now
+compressed (a metadata value holds 256 KB at most). Nothing to do: it is unpacked at boot.
+
+The chat adds one metadata key, `mc-chat`, which Terraform owns: it is deliberately not in the
+VM's `ignore_changes`, so that list is as the settings-record upgrade below left it. The linked
+Minecraft names and the chat's off switch are kept in `roles.json` in the state bucket with the
+moderators, not on the VM.
+
+Setting it back to `false` undoes all of that except Identity Platform, and stops and starts a
+running VM once more ([what stays](./WEB-CHAT.md#turning-it-off)).
+
 ## Upgrading to the settings record in Cloud Storage
 
 `./scripts/tf.sh apply` creates the state bucket (`mc-state-<random>`, versioned, `prevent_destroy`)

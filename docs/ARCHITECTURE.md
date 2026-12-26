@@ -16,7 +16,8 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
 
 ## Components
 
-- **The VM** (`vm.tf`): an e2-standard-2 Spot VM with an ephemeral IP and no service account. Docker
+- **The VM** (`vm.tf`): an e2-standard-2 Spot VM with an ephemeral IP and no service account (one
+  narrow exception: [Web chat](#web-chat), off by default). Docker
   runs [`itzg/minecraft-server`](https://github.com/itzg/docker-minecraft-server) (Forge by default),
   with its data on a separate persistent **world disk** mounted at `/mnt/world`.
 - **mc-agent** (`scripts/mc-agent.py`), the VM's settings agent. It reads world and player settings
@@ -36,6 +37,9 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
   [Fixed server name](./CONFIGURATION.md#fixed-server-name-optional-duckdns).
 - **The backup function and Cloud Scheduler** (`backup.tf`, `functions/backups.py`): change-only
   snapshots of the world disk, retention, restore, saved session logs. See [Backups](#backups).
+- **Web chat** (`chat.tf`, `firestore.rules`, optional, off by default): the game chat on the
+  page for the signed-in owner and moderators, through a small Firestore database. See [Web chat](#web-chat) and
+  [WEB-CHAT.md](./WEB-CHAT.md).
 - **The budget-stop function** (`budget.tf`): at 100% of the monthly budget it stops the VM and
   closes the page. See [Budget lock](./OPERATIONS.md#budget-lock).
 - **Auth and roles**: one secret start link for everyone; a Google sign-in makes the caller an
@@ -48,7 +52,7 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
 
 | File | Resources | Purpose |
 |---|---|---|
-| `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP, no service account |
+| `vm.tf` | `google_compute_instance.minecraft_server_instance` | e2-standard-2 **Spot** VM, 10 GB pd-standard boot disk, ephemeral IP, no service account (unless `web_chat`) |
 | | `google_compute_disk.world` | **The world.** 20 GB pd-balanced, `prevent_destroy` |
 | | `google_compute_resource_policy.world_snapshots` | Off by default (`enable_snapshots`): the old fixed daily snapshot schedule |
 | `backup.tf` | `google_cloudfunctions2_function.backup`, `google_cloud_scheduler_job.backup`, two service accounts, custom roles | Backups of the world disk when it changed, retention, restore |
@@ -58,6 +62,7 @@ Cloud Scheduler ─5 min─▶ backup function ─▶ snapshot the world disk if
 | `page.tf` | `google_cloudfunctions2_function.page` + secrets + service account | The start page (a 2nd-gen function = a Cloud Run service) |
 | `state.tf` | `google_storage_bucket.state` + custom role | **The settings record.** Versioned, `prevent_destroy`; only the page's account can read or write it |
 | `hosting.tf` | `google_firebase_hosting_site.page` + version + release | Off by default (`hosting_site_id`): the page at `https://<name>.web.app`. Holds no files; every request goes to the page's Cloud Run service |
+| `chat.tf` | `google_firestore_database.chat` + TTL fields, rules (`firestore.rules`), `google_apikeys_key.chat`, `google_service_account.vm_chat`, two custom roles | Off by default (`web_chat`): the [web chat](#web-chat). Creates nothing when off |
 | `budget.tf` | `google_billing_budget.minecraft`, Pub/Sub topic, `google_cloudfunctions2_function.budget_stop` | Alerts at 50/90%; at 100% the VM is force-stopped |
 | `main.tf` | providers, GCS backend, API enablement | |
 
@@ -72,6 +77,11 @@ On the VM, the startup script (`scripts/startup.sh.tftpl`) runs on **every boot*
 
 The shutdown script (`scripts/shutdown.sh`) stops the container cleanly so the world is saved on
 every power-off, including Spot preemption.
+
+The startup script carries the agent and the map renderer inside it, and one metadata value may
+hold 256 KB at most. The chat's agent code brought the script up to that, so the map renderer is
+now shipped gzip-compressed and base64-encoded inside it and unpacked at boot. A test fails if the
+rendered script passes 242,000 bytes, so the limit is met in a test and not in an apply.
 
 ### Auto-off in detail
 
@@ -104,7 +114,8 @@ every power-off, including Spot preemption.
 - **Status:** the page polls the VM through Compute: instance state and IP, plus the guest
   attributes the agent writes (`mc/state`, `mc/stats`, `mc/boot`, and `mclog/tail` while the log
   viewer is open), read at most every 10 s in one call. READY! means the server itself answered a
-  status ping. The VM never calls anything: it has no service account.
+  status ping. The VM never calls anything: it has no service account. (With [web chat](#web-chat)
+  on it has one, and calls one thing: the chat database.)
 - **Settings:** the page saves world and player changes to `settings.json` in the state bucket
   (the record), then pushes an exact copy to the VM as JSON in metadata (`mc-config`; requests such
   as `mc-export` go the same way). `mc-agent` validates it again and runs fixed commands
@@ -487,7 +498,10 @@ which Firebase Hosting keeps for itself.
 | `POST /api/world/switch`, `/create`, `/delete`, `/rename` | key + role | Worlds (written to `mc-config`) |
 | `POST /api/world/presets` | key + owner | A world's [waypoint presets](#waypoints) (written to `mc-config` with the world's settings) |
 | `POST /api/players` | key + role | Allowlist and operators |
-| `POST /api/roles` | key + owner | Add or remove moderators (`mc-roles`) |
+| `POST /api/roles` | key + owner | Add or remove moderators; with web chat, link a Minecraft name to one (`roles.json`) |
+| `GET /api/chat/token` | key + owner or moderator | [Web chat](#web-chat): a 20-minute sign-in token for the live connection to Firestore |
+| `GET /api/chat` | key + owner or moderator | The chat's new lines through the page: the fallback while the live connection is down (asked every 2 s; one shared read a second) |
+| `POST /api/chat/send`, `POST /api/chat/off` | key + owner or moderator; `off`: owner | Send a message into the game (1 every 2 s and 10 a minute an account, 30 a minute for the page); turn web sending off |
 | `GET /api/map/waypoints` | key | The current world's [waypoints](#waypoints) (`?world=`: owner only) |
 | `POST /api/map/waypoints/add`, `/remove` | key + owner or moderator | Drop a pin; remove any waypoint |
 | `POST /api/map/waypoints/edit` | key + owner or moderator | Change any waypoint's icon and display |
@@ -526,6 +540,10 @@ see [Moderators](./OPERATIONS.md#moderators).
   ignores it), `mc-defaults` (the first allowlist and ops from tfvars: used only to make the record
   the first time), `mc-export` (a pending .zip upload URL), `startup-script`. `mc-roles` (moderators,
   before the state bucket) is read once to move it into `roles.json`, then removed.
+  With web chat on: `mc-chat` (which database the agent relays to; from Terraform). The linked
+  Minecraft names and the off switch are kept with the moderators (`roles.json`).
+- **Firestore** (only with `web_chat`): the database `mc-chat` holds the current session's chat,
+  at most 200 lines, deleted when the server stops ([Web chat](#web-chat)).
 - **VM labels:** `mc-budget-lock`, `mc-restore`.
 - **Guest attributes** (gone when the VM stops): `mc/state`, `mc/stats`, `mc/boot`, `mc/backup`,
   `mclog/tail`.
@@ -546,7 +564,8 @@ see [Moderators](./OPERATIONS.md#moderators).
 The VM is the most disposable thing here: replacing it (`terraform apply -replace`, a change to a
 boot-disk field, a zone move, a delete in the console) wipes its metadata. So the settings the owner
 makes on the page are recorded off the VM, in the state bucket (`state.tf`, `functions/state.py`),
-and metadata only carries a copy to the agent, which has no credentials and reads it as before.
+and metadata only carries a copy to the agent, which has no credentials for the bucket (none at
+all unless [web chat](#web-chat) is on, and then only for the chat database) and reads it as before.
 
 - **The record:** `settings.json` holds exactly what `mc-config` holds (worlds and their settings,
   the current world, players and ops, the delete queue, `rev`). `roles.json` holds the moderators
@@ -697,6 +716,82 @@ the waypoint is gone. A pin is the page's own and is changed in place.
 
 A new world that reuses a deleted world's name starts empty: the page and the agent both ignore
 anything made before the world's `created` time, including the old world's entry in `mc-waypoints`.
+
+## Web chat
+
+Optional and off by default (`web_chat`). Everything an owner needs is in
+[WEB-CHAT.md](./WEB-CHAT.md): turning it on, who can read and send, cost, the alternatives. The
+code is `chat.tf` and `firestore.rules`, `functions/chat.py` (the page), one section of
+`scripts/mc-agent.py` (the VM) and `functions/static/chat.js` with `chat-push.js` (the browser).
+
+**One Firestore database, three users.**
+
+| Who | Identity | Does |
+|---|---|---|
+| `mc-agent` on the VM | service account `mc-vm-chat`, token scoped to Firestore | writes the lines, keeps the newest 200, picks up waiting web messages once a second, wipes the session at stop |
+| The page function | the page's service account | checks and writes web messages, signs the owner's and moderators' token, reads new lines for them while their push is down (at most once a second, shared), wipes a session left behind by a preemption |
+| The owner's and moderators' browsers | a custom token signed by the page, good for 20 minutes: one shared user, `mc-chat-viewer`, no e-mail | read only, under `firestore.rules`: the current-session pointer and that session's lines, pushed as they are written (about 1 s) |
+| Friends' browsers | none: the page link's key only | nothing. Every chat route refuses them (`chat.read` is owner and moderator), and they never talk to Firestore. They still see who is online in the same window, as elsewhere on the page |
+
+Documents: `meta/current` (the session id), `sessions/<sid>/lines/<n>` (the feed) and
+`sessions/<sid>/out/<id>` (web messages waiting for the game, which no browser can read).
+
+**This is the one place the VM has a Google identity.** Where these docs say "the VM has no
+service account", that holds with `web_chat` off. With it on, the VM's account can read and write
+the chat database and nothing else: both service accounts get one custom role with five document
+permissions, granted on the project with the IAM condition
+`resource.name == "projects/<project>/databases/<database>"` (Firestore databases have no IAM
+policy of their own). The VM's account has no other grant, the token's scope is
+`https://www.googleapis.com/auth/datastore`, and the startup script keeps containers away from the
+metadata server (below). The page's account also gets `iam.serviceAccounts.actAs` on `mc-vm-chat`, on that
+account only: Compute Engine requires it of anyone who sets metadata on a VM that has a service
+account.
+
+**Containers and the metadata server.** On every boot, with or without web chat, the startup
+script drops what containers send to `169.254.169.254`, except DNS (port 53, UDP and TCP): on this
+image that address is also the VM's resolver, and containers ask it directly. The token endpoint
+is on port 80, which is dropped. The rule sits in the raw table's `PREROUTING` chain, which
+doesn't depend on Docker's chains, and again in `DOCKER-USER`. Before the server starts, the
+script proves both effects from a throwaway container (a name resolves, tested on the Minecraft
+container's own Docker network when it exists; the metadata server doesn't answer), and on a VM with a service account it won't start the server if the metadata
+server answers. The VM's subnet is IPv4-only (`vm.tf`), so there is no IPv6 way to the metadata
+server to block.
+
+**Only accounts the owner named hold a token.** A token can be used to query Firestore directly
+without limit, which neither rules nor the page can slow down, and the owner decided that the
+chat, reading included, is for the owner and moderators. So friends (anyone with the link) get no
+token and no chat line, and can cause no Firestore read. A
+misused moderator token is the remaining worst case, for up to 20 minutes after the moderator is
+removed ([Cost](./WEB-CHAT.md#worst-case-a-token-is-misused)). The rules accept any token with the
+`mc_chat` claim signed by a service account of the project; here only the page's account can sign
+as itself.
+
+**Sending is limited on the server**: 100 characters, one message every 2 seconds and 10 a minute
+for an account, 30 a minute for the page. The agent has its own cap of 40 a minute as a backstop.
+The browser doesn't make the sender wait: up to 5 messages queue there, show as "sending…" and go
+out at the allowed rate. The queue is a convenience only; the limits don't depend on it.
+
+**A message is said once.** The browser gives each message a 16-hex id and reuses it when it
+retries (a send with no answer is abandoned after 15 seconds). The page function answers a repeat
+of an id within 120 seconds as success, and writes the outgoing document with a must-not-exist
+precondition; the agent remembers handled ids for 150 seconds. The VM takes a message for 12
+seconds after it was sent, checked again right before the command, which has a 10-second timeout.
+The page calls a message NOT SENT at 30 seconds, by which time the VM can no longer say it.
+
+**What the feed can be trusted for.** The agent takes only whole lines written by the server's own
+thread and logger, as it does for [waypoint](#waypoints) commands. A mod inside the server can
+write through that logger too, so it can fake any of the five kinds of line, not only chat.
+
+The rules, the IAM condition and the metadata block are tested here as text and by unit tests
+only: [the checks to run after the first apply](./WEB-CHAT.md#checks-after-the-first-apply).
+
+What a compromised VM gains, and what else is new (Identity Platform, a public API key, the shared
+sign-in user), is in
+[WEB-CHAT.md](./WEB-CHAT.md#the-security-trade-off) and
+[decision 18](./DECISIONS.md#18-web-chat-the-vm-gets-one-narrow-identity).
+
+The page's CSP gains two addresses in `connect-src` when the feature is on
+(`firestore.googleapis.com`, `identitytoolkit.googleapis.com`); nothing else changes.
 
 ## Security model
 
@@ -894,13 +989,18 @@ anything made before the world's `created` time, including the old world's entry
   - **setMetadata is powerful.** It can change any metadata key, including `startup-script`, so
     whoever controls the start page's service account can effectively run code as root on the VM.
     The page only ever rewrites its own keys such as `mc-config` (with the metadata fingerprint, so it never
-    overwrites a concurrent change), the VM has no service account to escalate further, and the
+    overwrites a concurrent change), the VM has no service account to escalate further (with web chat: one
+    that reaches only the chat database, which the page reaches anyway), and the
     budget is the backstop. Treat the page's identity, its source and Terraform state as VM-admin.
   - Its only project-level permission is `compute.zoneOperations.get`, so it can see whether its own start
     succeeded. Operations can't have their own IAM policy.
+    With [web chat](#web-chat) on there is a second project-level grant: five document
+    permissions, limited to the chat database by an IAM condition (databases have no IAM policy
+    of their own either).
   - The budget function's account gets get, stop and setLabels on the instance, plus read/change of
     the IAM policy on the start page's service only, so it can close and reopen the page.
-  - The VM itself has no service account.
+  - The VM itself has no service account. The one exception is [web chat](#web-chat), off by
+    default: then it has one that reaches the chat database only.
 - **Minecraft.**
   - Whitelist is enforced, and `online-mode=true` lets in only authenticated accounts. Both are merged
     after `extra_env`, so it can't turn them off.

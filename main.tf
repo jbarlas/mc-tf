@@ -70,7 +70,7 @@ data "google_project" "this" {
 locals {
   network_tag = "minecraft-server"
 
-  services = toset(concat(local.hosting ? ["firebasehosting.googleapis.com"] : [], [
+  services = toset(concat(local.hosting ? ["firebasehosting.googleapis.com"] : [], local.chat_services, [
     "artifactregistry.googleapis.com",
     "billingbudgets.googleapis.com",
     "cloudbuild.googleapis.com",

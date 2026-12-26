@@ -652,3 +652,19 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm.is-phone .mm-row, .mm.is-phone .mm-gh, .mm.is-phone .mm-mh { min-height: 40px; }
 .mm.is-phone .btn.mm-btn { min-height: 40px; } .mm.is-phone .mm-zoom .btn.mm-btn { min-width: 40px; }
 @media (prefers-reduced-motion: reduce) { .mm.is-phone .mm-panel, .mm.is-phone.menu-open .mm-panel { transition: none; } }
+/* ---------- Roles: web chat ----------
+   Under each moderator's address, the Minecraft name the account sends chat as (green), or that
+   there is none (amber) or that it fell off the allowlist (red), with SET / CHANGE. The form it
+   opens is a row of its own under that moderator. Above them, the owner's own name and the
+   switch that stops sending from the page for everyone. */
+.player.mod .mcline { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; font: 12px/1.4 var(--body); color: #b6ff8f; overflow-wrap: anywhere; }
+.player.mod .mcline.none { color: #ffd36b; } .player.mod .mcline.bad { color: #ff9c8f; }
+.player.mod .mcline .minibtn { margin-left: auto; flex: none; }
+.players .warnbox.linkname .field { margin: 0 0 6px; }
+.players .warnbox.linkname .err { margin: 0 0 4px; }
+.players .warnbox.linkname .small { margin: 0 0 8px; }
+.chat-owner.warn { color: #ffd36b; }
+.chat-switch { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; }
+.chat-switch > span { flex: 1; font: 9px/1.4 var(--pix); }
+.chat-switch .btn { min-width: 58px; font-size: 9px; padding: 10px 12px; }
+#chatOffErr { margin: 0; } #chatOffErr:empty { display: none; }

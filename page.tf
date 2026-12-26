@@ -73,8 +73,10 @@ resource "google_service_account" "page" {
 //   (state.tf).
 //   NOTE: setMetadata can change any metadata key, including startup-script,
 //   so this service account can effectively run code as root on the VM. The VM
-//   has no service account (no Google API access), and the page only ever
-//   rewrites its own keys, but treat the page identity as VM-admin. See README.
+//   has no service account (no Google API access) unless web_chat is on, and
+//   then only one that reaches the chat database the page can reach anyway
+//   (chat.tf). The page only ever rewrites its own keys, but treat the page
+//   identity as VM-admin. See README.
 //   The same key space carries mc-export (the request for a world .zip). The
 //   moderators (mc-roles before) now live in the state bucket: the page reads
 //   mc-roles once to move them, then removes the key.
@@ -329,6 +331,11 @@ resource "google_cloudfunctions2_function" "page" {
       // Waypoints on the map (waypoints.tf): the same limits the VM agent gets.
       WAYPOINTS_PER_PLAYER = tostring(var.waypoints_per_player)
       WAYPOINTS_PER_WORLD  = tostring(var.waypoints_per_world)
+      // Web chat (chat.tf). Both empty = the feature is off and the page says
+      // nothing about chat. The key is public by design: every reader's browser
+      // gets it (see chat.tf for what it can and can't do).
+      CHAT_DATABASE = local.chat_database
+      CHAT_API_KEY  = local.chat_api_key
     }
 
     // Read from Secret Manager when an instance starts; never in plain env.
@@ -360,6 +367,10 @@ resource "google_cloudfunctions2_function" "page" {
     google_secret_manager_secret_iam_member.page_start_token,
     google_secret_manager_secret_iam_member.page_session_key,
     google_storage_bucket_iam_member.page_state,
+    // Web chat (nothing when web_chat = false): the page can use the database
+    // and still set the VM's metadata before a revision asks for either.
+    google_project_iam_member.page_chat,
+    google_service_account_iam_member.page_act_as_vm_chat,
   ]
 }
 

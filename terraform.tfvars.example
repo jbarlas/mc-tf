@@ -20,6 +20,13 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # A shorter address through Firebase Hosting (README "A shorter address"). Add Firebase to the project first.
 # hosting_site_id        = "myserver"   # the page is then at https://myserver.web.app
 
+# The game chat on the start page (docs/WEB-CHAT.md). Read the trade-off first: the VM gets a service
+# account for one small Firestore database. Turn on Identity Platform in the console once before applying
+# (it can't be turned off again). The apply stops and starts a running server.
+# web_chat               = true
+# chat_database_id       = "mc-chat"    # the Firestore database's name
+# chat_location          = "us-west1"   # Firestore location; default: gcp_region
+
 # Optional overrides (defaults shown in variables.tf)
 # gcp_region            = "us-west1"
 # gcp_zone              = "us-west1-a"

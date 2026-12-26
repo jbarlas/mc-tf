@@ -324,7 +324,7 @@ class RolesPane(unittest.TestCase):
             self.assertFalse(main.may("moderator", perm), perm)
             self.assertIn(words, cant)
         # every permission a moderator lacks is in the second list (a new owner-only one must be added here)
-        self.assertEqual({p for p in main.PERMS if not main.may("moderator", p)} - {"world.adopt", "worlds.detail", "dns.error", "errors.detail"},
+        self.assertEqual({p for p in main.PERMS if not main.may("moderator", p)} - {"world.adopt", "worlds.detail", "dns.error", "errors.detail", "chat.off"},
                          set(self.CANT))
         for li in re.findall(r"<li>(.*?)</li>", can + cant):
             self.assertLess(len(li.split()), 14, li)                        # short lines, not one 60-word sentence
@@ -582,8 +582,9 @@ class Keyboard(unittest.TestCase):
     def test_tab_stays_inside_an_open_menu(self):
         app = read("app.js")
         trap = section(app, "// Tab stays inside an open menu screen", "\n});")
-        self.assertIn('document.querySelector(".menu-screen.on")', trap)
-        self.assertIn("if (!scr.contains(at) || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }", trap)
+        self.assertIn('document.querySelector(".menu-screen.on, .map-screen.on")', trap)
+        self.assertIn("const inside = scr.contains(at) || chat.contains(at);", trap)   # the chat bar is part of the round
+        self.assertIn("if (!inside || (!e.shiftKey && at === last)) { e.preventDefault(); first.focus(); }", trap)
         self.assertIn("else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }", trap)
         self.assertIn("el.tabIndex >= 0 && el.getClientRects().length", trap)   # only what can take focus and is shown
 

@@ -136,7 +136,7 @@ def load_main(real_jwt=None, **env):
                        "GOOGLE_CLIENT_ID": CLIENT_ID, "OWNER_EMAILS": OWNER_EMAIL,
                        "MODERATOR_EMAILS": "", "OWNER_MINECRAFT_NAME": "",   # tests that want moderators pass MODERATOR_EMAILS
                        "PAGE_HOSTS": "page.example"})   # FakeRequest's default host; not on Cloud Run (no K_SERVICE)
-    for k in ("BACKUP_URL", "LOGS_BUCKET", "EXPORT_BUCKET", "PAGE_SA", "DISK", "K_SERVICE", "STATE_BUCKET"):
+    for k in ("BACKUP_URL", "LOGS_BUCKET", "EXPORT_BUCKET", "PAGE_SA", "DISK", "K_SERVICE", "STATE_BUCKET", "CHAT_DATABASE", "CHAT_API_KEY"):
         os.environ.pop(k, None)
     os.environ.update(env)
     if FUNCTIONS not in sys.path:
@@ -176,8 +176,9 @@ class FakeCompute:
     """Just enough of the Compute API for main.py, keyed on the URL suffix."""
 
     def __init__(self, main, status="TERMINATED", items=None, labels=None, guest=None, stats=None, logs=None,
-                 boot=None):
+                 boot=None, firestore=None):
         self.main = main
+        self.firestore = firestore   # a FakeFirestore: answers the web chat's calls (none are expected without one)
         self.calls = []
         self.guest = guest
         self.stats = stats
@@ -200,8 +201,13 @@ class FakeCompute:
         }
 
     def __call__(self, method, url, timeout=15, **kw):
+        if self.firestore is not None and url.startswith(FIRESTORE):
+            return self.firestore(method, url, timeout, **kw)
         tail = url.split("/instances/mc", 1)[-1] if "/instances/mc" in url else url
         self.calls.append((method, tail, kw.get("json")))
+        if self.firestore is not None and method == "POST" and url.endswith(":signBlob"):
+            # IAM signBlob (main.sign_blob), for the chat token: not a real signature, just recognisable.
+            return {"signedBlob": base64.b64encode(b"signed:" + base64.b64decode(kw["json"]["payload"])[-16:]).decode()}
         done = {"status": "DONE", "name": "op"}
         if method == "GET" and tail == "":
             return copy.deepcopy(self.inst)
@@ -305,6 +311,180 @@ class FakeGCS:
             gen = self.put(name, bytes(data))
             return FakeGCSResponse(200, json.dumps({"name": name, "generation": str(gen)}).encode())
         raise AssertionError(f"unexpected GCS call {method} {url}")
+
+
+FIRESTORE = "https://firestore.googleapis.com/v1/"
+
+
+class FakeFirestore:
+    """Just enough of Firestore's REST API for functions/chat.py: an in-memory document store.
+
+    Attach it to a FakeCompute, which passes every firestore.googleapis.com call on:
+
+        fs = FakeFirestore(main)
+        main._api = FakeCompute(main, status="RUNNING", firestore=fs)   # also answers IAM signBlob
+        fs.set_session("abcd1234")
+        fs.add_line("chat", "TamsinBee", "hello")          # n and t are filled in; returns the fields
+        fs.outs()                                          # the web messages waiting for the agent
+
+    Or use it alone: `main._api = fs` (it is callable like main._api). Documents are kept as
+    the REST API returns them: fs.docs = {"meta/current": {"sid": {"stringValue": ...}}, ...};
+    put() stores anything, however malformed. fs.fail: True makes every call fail like an HTTP
+    503 (main.ComputeError), an exception instance is raised as it is, and a function is asked
+    (method, path) for either. fs.calls lists (method, path, timeout) of every call; fs.queries
+    the structuredQuery of every runQuery, and fs.read counts the documents returned (what
+    Firestore bills)."""
+
+    def __init__(self, main, project="test-project", database="mc-chat"):
+        self.main = main
+        self.root = f"projects/{project}/databases/{database}/documents"
+        self.docs = {}       # path under the root -> REST fields
+        self.times = {}      # path -> updateTime
+        self.calls = []
+        self.queries = []
+        self.commits = []    # the body of every commit
+        self.read = 0
+        self.fail = None
+        self.sid = ""
+        self._clock = 0
+
+    # -- for the tests and the preview server ------------------------------------------------
+
+    @staticmethod
+    def encode(fields):
+        """{"n": 1, "who": "x"} -> REST fields (int, str; a key ending in "At": unix seconds -> timestamp)."""
+        import time
+        out = {}
+        for k, v in fields.items():
+            if k.endswith("At"):
+                out[k] = {"timestampValue": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(v))}
+            else:
+                out[k] = {"integerValue": str(v)} if isinstance(v, int) and not isinstance(v, bool) else {"stringValue": v}
+        return out
+
+    @staticmethod
+    def decode(fields):
+        out = {}
+        for k, v in fields.items():
+            if "integerValue" in v:
+                out[k] = int(v["integerValue"])
+            else:
+                out[k] = next(iter(v.values()))
+        return out
+
+    def put(self, path, fields, raw=False):
+        """Store a document at `path` (e.g. "sessions/abcd1234/lines/0000000001"). raw: `fields` is
+        already in REST form (to plant a hostile document)."""
+        self._clock += 1
+        self.docs[path] = copy.deepcopy(fields) if raw else self.encode(fields)
+        self.times[path] = f"2026-01-01T00:00:{self._clock % 60:02d}.{self._clock:06d}Z"
+
+    def set_session(self, sid, at=None):
+        """meta/current: the running session ("" = the server is stopped)."""
+        import time
+        self.sid = sid
+        self.put("meta/current", {"sid": sid, "at": int(time.time()) if at is None else at})
+
+    def add_line(self, k, who, text="", n=None, t=None, sid=None, **more):
+        """Append a line to the session as the agent would (k: chat|join|leave|death|adv|web;
+        a web line wants id="<16 hex>"). Keeps the newest 200. Returns the fields."""
+        import time
+        sid = self.sid if sid is None else sid
+        if n is None:
+            n = max([d["n"] for d in self.lines(sid)] or [0]) + 1
+        ms = int(time.time() * 1000) if t is None else t
+        fields = {"n": n, "t": ms, "k": k, "who": who, "text": text, "expireAt": ms // 1000 + 86400, **more}
+        self.put(f"sessions/{sid}/lines/{n:010d}", fields)
+        self.docs.pop(f"sessions/{sid}/lines/{n - 200:010d}", None)
+        return fields
+
+    def _under(self, prefix):
+        return [(p, f) for p, f in sorted(self.docs.items()) if p.startswith(prefix) and "/" not in p[len(prefix):]]
+
+    def lines(self, sid=None):
+        """The session's lines, decoded, oldest first."""
+        return [self.decode(f) for _, f in self._under(f"sessions/{self.sid if sid is None else sid}/lines/")]
+
+    def outs(self, sid=None):
+        """The web messages the page wrote and the agent hasn't taken, decoded, in the order written."""
+        got = self._under(f"sessions/{self.sid if sid is None else sid}/out/")
+        return [self.decode(f) for _, f in sorted(got, key=lambda pf: self.times[pf[0]])]
+
+    def take_out(self, sid=None):
+        """What the agent does with each waiting message: delete it and write its web line. Returns the lines."""
+        sid = self.sid if sid is None else sid
+        made = []
+        for out in self.outs(sid):
+            del self.docs[f"sessions/{sid}/out/{out['id']}"]
+            made.append(self.add_line("web", out["name"], out["text"], sid=sid, id=out["id"]))
+        return made
+
+    # -- the REST API ------------------------------------------------------------------------
+
+    def _doc(self, path):
+        return {"name": f"{self.root}/{path}", "fields": copy.deepcopy(self.docs[path]),
+                "createTime": self.times[path], "updateTime": self.times[path]}
+
+    def __call__(self, method, url, timeout=15, **kw):
+        base = FIRESTORE + self.root
+        assert url.startswith(base), f"unexpected Firestore address {url}"
+        path = url[len(base):]
+        self.calls.append((method, path, timeout))
+        fail = self.fail(method, path) if callable(self.fail) else self.fail
+        if isinstance(fail, BaseException):
+            raise fail
+        if fail:
+            raise self.main.ComputeError(f"{method} {path}: HTTP 503: unavailable")
+        body = kw.get("json") or {}
+        if method == "GET":
+            if path.lstrip("/") not in self.docs:
+                raise self.main.NotFound(f"GET {path}: HTTP 404")
+            self.read += 1
+            return self._doc(path.lstrip("/"))
+        if method == "POST" and path.endswith(":runQuery"):
+            q = body["structuredQuery"]
+            self.queries.append(q)
+            assert set(q) <= {"from", "where", "orderBy", "limit", "select"}, q
+            (source,) = q["from"]
+            rows = self._under(f"{path[1:-len(':runQuery')]}/{source['collectionId']}/")
+            if "where" in q:   # the one filter chat.py uses: an integer field greater than a value
+                f = q["where"]["fieldFilter"]
+                assert f["op"] == "GREATER_THAN" and set(f["value"]) == {"integerValue"}, q
+                rows = [r for r in rows if str(r[1].get(f["field"]["fieldPath"], {}).get("integerValue", "")).isdigit()
+                        and int(r[1][f["field"]["fieldPath"]]["integerValue"]) > int(f["value"]["integerValue"])]
+            for order in q.get("orderBy", []):
+                field = order["field"]["fieldPath"]
+                # As Firestore does: a document without the field isn't in an ordered result at all.
+                rows = [r for r in rows if str(r[1].get(field, {}).get("integerValue", "")).isdigit()]
+                rows.sort(key=lambda r: int(r[1][field]["integerValue"]), reverse=order.get("direction") == "DESCENDING")
+            docs = [self._doc(p) for p, _ in rows[:q.get("limit", 10**6)]]
+            if "select" in q:
+                assert q["select"] == {"fields": [{"fieldPath": "__name__"}]}, q
+                docs = [{k: v for k, v in d.items() if k != "fields"} for d in docs]
+            self.read += max(1, len(docs))   # an empty answer is billed as one read
+            return [{"document": d, "readTime": "2026-01-01T00:00:00Z"} for d in docs] or [{"readTime": "2026-01-01T00:00:00Z"}]
+        if method == "POST" and path == ":commit":
+            self.commits.append(copy.deepcopy(body))
+            todo = []
+            for w in body["writes"]:   # all or nothing: check every write before doing any
+                assert set(w) <= {"update", "delete", "currentDocument"} and ("update" in w) != ("delete" in w), w
+                name = w["update"]["name"] if "update" in w else w["delete"]
+                assert name.startswith(self.root + "/"), name
+                p, pre = name[len(self.root) + 1:], w.get("currentDocument") or {}
+                if ("exists" in pre and pre["exists"] != (p in self.docs)) or \
+                        ("updateTime" in pre and pre["updateTime"] != self.times.get(p)):
+                    raise self.main.ComputeError(f"POST :commit: HTTP {409 if pre.get('exists') is False else 400}: precondition failed")
+                todo.append((p, w.get("update")))
+            for p, update in todo:
+                if update is None:
+                    self.docs.pop(p, None)
+                    self.times.pop(p, None)
+                else:
+                    self.put(p, update["fields"], raw=True)
+            if "meta/current" in self.docs:
+                self.sid = self.decode(self.docs["meta/current"]).get("sid", "")
+            return {"writeResults": [{} for _ in todo], "commitTime": "2026-01-01T00:00:00Z"}
+        raise AssertionError(f"unexpected Firestore call {method} {path}")
 
 
 class FakeRequest:

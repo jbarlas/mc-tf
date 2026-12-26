@@ -68,6 +68,10 @@ The optional extras are covered in the same file:
 - a fixed server name
   ([DuckDNS](docs/CONFIGURATION.md#fixed-server-name-optional-duckdns)).
 
+One more extra has its own page: the game chat on the start page
+([docs/WEB-CHAT.md](docs/WEB-CHAT.md), `web_chat = true`). It is off by default because it is the
+one feature that gives the VM a Google identity; read the trade-off there first.
+
 ## Day-to-day
 
 - **Start:** the start link.
@@ -88,13 +92,14 @@ moderators, cost and troubleshooting.
 
 | Path | What |
 |---|---|
-| `*.tf` | Terraform. `vm.tf` (VM, world disk, network), `page.tf` (start page), `backup.tf`, `budget.tf`, `hosting.tf`, `main.tf`, `variables.tf`, `outputs.tf` |
+| `*.tf` | Terraform. `vm.tf` (VM, world disk, network), `page.tf` (start page), `backup.tf`, `budget.tf`, `hosting.tf`, `chat.tf` (web chat, off by default), `main.tf`, `variables.tf`, `outputs.tf` |
 | `functions/` | The Cloud Functions: `main.py` (start page and API), `backups.py`, `skin.py`, and `static/` (the page's HTML, JS, CSS, textures, font) |
 | `scripts/` | `tf.sh` (the Terraform wrapper), `session-key.sh` (the sign-in session key), the VM's `startup.sh.tftpl`, `shutdown.sh`, `autooff.sh` and `mc-agent.py`, and generators (`make-*.py`, `make-error-dog.mjs`) |
 | `tests/` | Unit tests, all offline: `python3 -m unittest discover -s tests` |
 | `scripts/preview.py` | The real page on `http://localhost:8803` with the cloud faked, to click through a change (switches at `/__preview`) |
 | `design/v2-character/` | Prototype of the walkable character scene; `scripts/make-character.py` builds it into the page. See its own README |
 | `docs/` | The documentation below |
+| `firestore.rules` | What browsers may read of the web chat (deployed by `chat.tf`) |
 | `PRIVACY.md` | The privacy note served at `/privacy`. After editing, run `python3 scripts/make-privacy.py` |
 
 Nothing in this repo contains a project ID, billing account, username, e-mail address, token or
@@ -110,6 +115,7 @@ IP. Those live only in `terraform.tfvars`, `backend.hcl`, state and Secret Manag
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, resources, data flow, auto-off, start-up progress, backups, endpoints, storage, security model |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Why it is built this way: choices, rejected alternatives, trade-offs |
 | [docs/UPGRADING.md](docs/UPGRADING.md) | Notes for moving an existing deployment to a newer version |
+| [docs/WEB-CHAT.md](docs/WEB-CHAT.md) | The optional game chat on the page: turning it on, who can read and send, how it works, the security trade-off, alternatives, cost |
 | [docs/SEED-VIEWER.md](docs/SEED-VIEWER.md) | The seed viewer at `/seed`: what it shows, how its engine (cubiomes, MIT) is built to WebAssembly, and how another screen reuses it |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What is planned and not built yet, starting with what the seed viewer still lacks |
 | [PRIVACY.md](PRIVACY.md) | What the page stores and sends |

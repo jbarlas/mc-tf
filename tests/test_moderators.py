@@ -34,8 +34,8 @@ class Store(Base):
         self.assertEqual(code, 200, st)
         self.assertEqual(st["message"], "helper.person@example.org is now a moderator.")
         self.assertEqual(self.roles()["moderators"], ["helper.person@example.org"])   # stored lowercased
-        self.assertEqual(st["moderators"], [{"email": MOD_EMAIL, "tfvars": True},
-                                            {"email": "helper.person@example.org", "tfvars": False}])
+        self.assertEqual(st["moderators"], [{"email": MOD_EMAIL, "tfvars": True, "mc": None, "mc_ok": False},
+                                            {"email": "helper.person@example.org", "tfvars": False, "mc": None, "mc_ok": False}])
         self.assertEqual(self.role_of("helper.person@example.org"), "moderator")
         self.assertIn("world.create", self.call("GET", "/api/status", KEY, "helper.person@example.org")[1]["can"])
 
@@ -191,10 +191,11 @@ class Store(Base):
         self.api.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps({"v": 1, "moderators": [
             OWNER_EMAIL, "not an address", "ok@example.org", "OK@example.org", 7], "history": [{"op": "drop", "email": "x@example.org", "at": 1}]})})
         r = self.main.page_roles(self.main.get_instance())
-        self.assertEqual(r, {"moderators": ["ok@example.org"], "history": []})
+        self.assertEqual(r, {"moderators": ["ok@example.org"], "history": [], "names": {}, "chat_off": False})
         self.assertEqual(self.role_of(OWNER_EMAIL), "owner")
         self.api.inst["metadata"]["items"][-1]["value"] = "{not json"
-        self.assertEqual(self.main.page_roles(self.main.get_instance()), {"moderators": [], "history": []})
+        self.assertEqual(self.main.page_roles(self.main.get_instance()),
+                         {"moderators": [], "history": [], "names": {}, "chat_off": False})
 
     def test_without_sign_in_nobody_is_added(self):
         main = load_main(GOOGLE_CLIENT_ID="")

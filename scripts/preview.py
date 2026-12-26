@@ -17,6 +17,7 @@ What is faked, and how it differs from the real thing:
     down after about 5 (the title says the map is drawn), and the VM off about 12 later;
   - a .zip download ends at a storage.googleapis.com link that doesn't exist;
   - backups: a fixed list; BACK UP NOW and RESTORE answer "ok" and change nothing;
+  - the web chat: a pretend database, pretend players and a pretend push channel (scripts/preview_chat.py);
   - the world map: made up (a few flat-colour tiles, a spawn, portals, beds), or a folder that
     scripts/mc-map/mc-map.py rendered (--map DIR); with two players online, their places are
     made up too. "resting" is the server stopped by itself while the VM draws the map;
@@ -49,6 +50,8 @@ sys.path.insert(0, os.path.join(ROOT, "design", "v2-character"))
 import helpers  # noqa: E402
 from helpers import FakeCompute, FakeRequest, load_main  # noqa: E402
 import dev_server  # noqa: E402  (made-up skins and a fake Mojang)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import preview_chat  # noqa: E402  (the web chat: pretend Firestore, agent and push channel)
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8803
 MAP_DIR = sys.argv[sys.argv.index("--map") + 1] if "--map" in sys.argv[:-1] else None   # a rendered map; else an invented one
@@ -61,7 +64,7 @@ main = load_main(MODERATOR_EMAILS=helpers.MOD_EMAIL + "," + MOD2, OWNER_MINECRAF
                  PAGE_HOSTS=f"localhost:{PORT},127.0.0.1:{PORT}", SESSION_KEY_SECRET="preview",
                  STATE_BUCKET="preview-state",   # the settings record, in the tests' fake bucket (reset() empties it)
                  SHOW_POSITIONS_TO_FRIENDS=os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false"),
-                 MAP_LIVE_MINUTES=os.environ.get("MAP_LIVE_MINUTES", "5"))
+                 MAP_LIVE_MINUTES=os.environ.get("MAP_LIVE_MINUTES", "5"), **preview_chat.env())
 main.skin._default_fetch = dev_server.fake_fetch
 main.skin.IP_RATE_PER_MIN = main.skin.IP_LOOKUPS_PER_MIN = 100000
 main.dns_tick = lambda target: None
@@ -234,8 +237,9 @@ main._gcs_bytes = bucket
 def reset(status="TERMINATED"):
     global fake
     items = [{"key": "mc-defaults", "value": json.dumps({"world": "world", "difficulty": "hard", "players": []})},
-             {"key": "mc-config", "value": json.dumps({"v": 1, "rev": 1, "world": "world", "worlds": WORLDS, "players": PLAYERS, "delete": []})}]
-    fake = FakeCompute(main, status=status, items=items)
+             {"key": "mc-config", "value": json.dumps({"v": 1, "rev": 1, "world": "world", "worlds": WORLDS, "players": PLAYERS, "delete": []})},
+             preview_chat.roles_item()]
+    fake = FakeCompute(main, status=status, items=items, firestore=preview_chat.attach(helpers, main))
     fake.inst["lastStopTimestamp"] = "2020-01-02T00:00:00+00:00"   # its last run ended long ago
     main._api = cloud
     # The settings record: made from the mc-config above on the first read, as on a real upgrade.
@@ -360,6 +364,7 @@ def switches():
         row("Budget stop:", "budget", [("0", "off", fake.inst["labels"].get("mc-budget-lock") != "true"), ("1", "on", fake.inst["labels"].get("mc-budget-lock") == "true")]),
         '<p><a href="/__preview?cold=1">The page function restarts</a> (it forgets what it kept in memory; the settings stay). '
         '<a href="/__preview?unseen=1">The VM ran and stopped with no page open</a> (server off; nobody saw what it did)</p>',
+        *preview_chat.switches(row),
         '<p><a href="/__preview?reset=1">Reset everything</a> (settings back to three worlds, server off)</p>',
         "<p>Nothing here is real: no Google calls, no secrets, made-up names. Sign-in is replaced by the switch above.</p>",
     ]
@@ -400,6 +405,7 @@ def flip(q):
             S.update(was="RUNNING", since=time.time() - 600)
     if q.get("names", [""])[0] in ("shown", "hidden"):
         main.SHOW_ONLINE_NAMES = q["names"][0] == "shown"
+    preview_chat.flip(q)
     if "online" in q:
         S["online"] = 2 if q["online"][0] == "2" else 0
     if "nomap" in q:
@@ -429,6 +435,10 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
         u = urlparse(self.path)
+        if u.path == "/__preview/chat/stream":
+            return preview_chat.stream(self, LOCK)
+        if u.path == "/static/chat-push.js":   # the pretend push channel, in place of the Firebase one
+            return self.send(200, preview_chat.FAKE_PUSH_JS, [("Content-Type", "text/javascript; charset=utf-8"), ("Cache-Control", "no-store")])
         with LOCK:
             if u.path == "/__preview":
                 q = parse_qs(u.query)
@@ -458,6 +468,10 @@ class Handler(BaseHTTPRequestHandler):
                         j["positions"] = POSITIONS
                     body = json.dumps(j)
             tick()   # notes a start or stop the request just asked for
+            lost = preview_chat.lose_reply(method, u.path, status)
+        if lost:   # the switch "its answer is lost": the message was taken; the browser gets a dead connection
+            self.close_connection = True
+            return
         self.send(status, body, headers.items() if isinstance(headers, dict) else headers)
 
     def do_GET(self):
@@ -472,5 +486,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     reset()
+    # Resting (the game server has stopped, the VM draws the map): no session, as on the real VM.
+    preview_chat.run(LOCK, lambda: fake.inst["status"] == "RUNNING" and not S["rest"] and time.time() - S["since"] > 2)
     print(f"preview: http://localhost:{PORT}/__preview  (the page itself: http://localhost:{PORT}/#k={KEY})", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

@@ -96,7 +96,7 @@ forwards every request to the same Cloud Run service.
 ## 7. The VM has no service account
 
 **Decision.** The game VM has no Google identity. Everything that needs an API call happens
-outside it.
+outside it. (One narrow, optional exception was made later: [18](#18-web-chat-the-vm-gets-one-narrow-identity).)
 
 **Consequences.**
 - The page reads the VM's guest attributes for progress, stats and the log tail.
@@ -129,7 +129,9 @@ its transactions with one writer and one small document.
 
 **Trade-offs.** `setMetadata` can change `startup-script`, so the page's service account is in
 effect root on the VM. Treat the page's identity, its source and Terraform state as VM admin. The
-VM has no service account to escalate further, and the budget is the backstop.
+VM has no service account to escalate further (with web chat, [18](#18-web-chat-the-vm-gets-one-narrow-identity):
+one that reaches only the chat database, which the page reaches anyway), and the budget is the
+backstop.
 
 ## 9. The start page owns the allowlist and operators after the first apply
 
@@ -231,3 +233,77 @@ only in a URL, so the page never logs that URL
   that the page can recognise them and draw its own character instead.
 
 **Why.** It keeps the repo freely distributable ([Credits](./START-PAGE.md#credits)).
+
+## 18. Web chat: the VM gets one narrow identity
+
+**Decision.** The optional web chat (`web_chat`, off by default) keeps the session's chat in a
+small Firestore database. The VM writes to it with its own service account, and the page function
+writes the messages going into the game. **Only the signed-in owner and moderators read it: from
+the database directly, pushed each line (about 1 s), or through the page function while that
+connection is down (1–3 s). Friends on the shared link get no chat at all.**
+
+Sending is limited on the server (one message every 2 seconds and 10 a minute an account, 30 a
+minute for the page; the VM caps at 40 a minute as a backstop). The browser queues up to 5
+messages and sends them at that rate instead of making the sender wait; the server's limits don't
+rely on it. Each message carries an id the page function and the VM both remember, so a retry
+after a lost reply isn't said twice.
+
+**What it gives up.** [Decision 7](#7-the-vm-has-no-service-account). With the feature on,
+anything running as root on the VM, or able to reach its metadata server, can get a token that
+reads and writes that one database: forge lines, read or drop waiting web messages, delete the
+chat. It can't touch Compute, storage, secrets or IAM, and can't sign anything.
+
+**What holds it in.**
+- The token's scope is Firestore only; the account's one grant is five document permissions with
+  an IAM condition naming the database.
+- Containers can't reach the metadata server: everything they send to its address is dropped
+  except DNS, which lives at the same address. The startup script tests both from a container
+  and won't start the server on a VM with a service account if the metadata server answers.
+- Every reader of the database treats it as untrusted: plain text in browsers, the name and
+  limits checked by the page before a write, and by the agent again before `tellraw`.
+- Nothing is kept past the session.
+
+**Also new, and accepted.**
+- Identity Platform is on for the project and can't be turned off.
+- A public browser API key exists.
+- A removed moderator's token works for up to 20 minutes more, and while it works it can be used
+  to read Firestore without limit: about $20 an hour at 100 queries a second. The budget lock is
+  the backstop, hours late ([WEB-CHAT.md](./WEB-CHAT.md#worst-case-a-token-is-misused)).
+- Every token signs in as one shared user, which any holder could change or delete; nothing
+  depends on that record.
+- The rules accept a token signed by any service account of the project that can sign as itself.
+  Only the page's can.
+- The page's account may act as the VM's account (required to keep setting metadata).
+- The owner can link a moderator to any allowlisted name, not only their own player.
+- A mod on the server can fake any line of the feed, as it can fake a waypoint command.
+- None of it has run in a real project yet: the rules, the IAM condition and the metadata block
+  are tested as text ([checks](./WEB-CHAT.md#checks-after-the-first-apply)).
+
+**Rejected.**
+- *(a) Metadata and guest attributes only.* No new credentials, but 2–7 s from game to web and
+  3–8 s from web to game.
+- *(b) Firestore for browsers only, the page relaying to and from the VM.* No VM credentials, but
+  only the last hop gets faster: still 3–8 s into the game.
+- *(c) Pub/Sub with the VM subscribed.* The VM needs credentials here as well, and browsers can't
+  subscribe.
+- *Push for friends too, bounded by limits on signing tokens* (per address and page-wide limits,
+  shorter tokens, a smaller first query). This was the first build. A limit on signing doesn't
+  limit a token already held: with one, anyone who has the link could query Firestore in a loop,
+  200 reads a query, with nothing in the way.
+- *Friends reading through the page function* (one shared read a second, following
+  `show_online_names_to_friends`). Built second, and bounded. Considered and dropped by the
+  owner: the chat is for the owner and moderators. That also removes the link's cost exposure
+  entirely, since somebody who only has the link can cause no Firestore read.
+- *Dropping everything containers send to the metadata address.* It is also the VM's DNS
+  resolver, so the game server would have lost DNS.
+- *Managing Identity Platform in Terraform.* It can't be deleted, so a flag would pretend to
+  remove it; it is one console step instead, like adding Firebase ([6](#6-firebase-hosting-only-as-a-pass-through-for-a-shorter-address)).
+- *A website restriction on the API key.* The page sends no `Referer`, and whether the restriction
+  then lets the requests through isn't documented. The key is restricted to two APIs only.
+- *A gRPC listener on the VM.* The agent asks for waiting web messages once a second instead, to
+  stay standard-library Python. Cost: up to a second's delay and 3,600 small reads an hour.
+
+**Trade-offs.** Turning the feature on or off stops and starts a running VM. Friends don't see
+the chat. Firestore's free quota may not apply to a named database, so assume a few cents a month
+in ordinary use
+([WEB-CHAT.md](./WEB-CHAT.md#cost)).

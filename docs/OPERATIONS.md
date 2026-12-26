@@ -13,6 +13,7 @@ Running the server day to day. Setup is in [the README](../README.md) and [CONFI
 | **Make someone an operator** | Server settings › Players › **OP** |
 | **New world / switch / delete** | Server settings › Worlds or New world. Deleting needs the name typed again; the disk is backed up first, so a restore can bring a world back |
 | **Mark a place for the map** | in game: `!save [name] [+option…]`, `!home [name]`, `!wp <name> +option…`, `!unsave <name>`, `!waypoints` (see [Waypoints](#waypoints)) |
+| **Chat from the page** | signed in as owner or moderator: the bar at the bottom, if `web_chat` is on ([WEB-CHAT.md](./WEB-CHAT.md)). A moderator can send once the owner has given them a Minecraft name in Server settings › Roles |
 | **Back up now / restore / download the world** | Server settings › Backups. In game, an operator can type `!backup` in chat |
 | **Add a mod** | start the server. `gcloud compute scp --tunnel-through-iap --zone us-west1-a --configuration personal mod.jar minecraft-server-instance:/tmp`, then on the VM: `sudo mv /tmp/*.jar /mnt/world/mods/ && sudo docker restart mc`. Friends need the same mods (and Forge version) in their client |
 | Shell on the VM | `$(./scripts/tf.sh output -raw ssh_cmd)` |
@@ -285,6 +286,15 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | [Waypoints](#waypoints): see the waypoints of the current world | yes (who saved it, and any with the home icon: only if `show_online_names_to_friends`) | yes | yes (any world) |
 | Waypoints: drop a pin on the page, change anyone's waypoint's icon and display there, remove anyone's waypoint there | | yes | yes |
 | Waypoints: change a world's presets (the `+` words) | | | yes |
+| [Web chat](./WEB-CHAT.md) (`web_chat`): read the game chat on the page (`chat.read`) | | yes | yes |
+| Web chat: send a message into the game (`chat.send`) | | yes, with a linked Minecraft name | yes, as `owner_minecraft_name` |
+| Web chat: link a Minecraft name to a moderator; turn web sending off for everyone (`chat.off`) | | | yes |
+
+The name the owner links to a moderator is the name their web messages carry in the game. The
+page only checks that it is on the allowlist, not that it is that moderator's own player: link
+each moderator to their own name. A moderator also holds a chat token that could be misused to
+run up Firestore reads ([worst case](./WEB-CHAT.md#worst-case-a-token-is-misused)), one more
+reason the role is for people you trust.
 
 A moderator creates worlds only while the server is running: a folder copied onto the disk by hand
 shows only in the server's report from its current boot, and making a world with that folder's name
@@ -495,6 +505,7 @@ Rough us-west1 list prices; Spot prices move. Check the [pricing calculator](htt
 | Backups (incremental snapshots: 48 h + 14 daily + 8 weekly) | ~$0.15–0.40 | ~$0.10–0.30 |
 | Egress (a few players) | ~$0.10–0.50 | $0 |
 | Start page, budget and backup functions, Cloud Scheduler (2 jobs: the backup check and the once-a-minute log save; 3 per billing account are free, then $0.10 each), Secret Manager, Pub/Sub | $0 (free tier) | $0 |
+| [Web chat](./WEB-CHAT.md#cost), if on (Firestore; assume it is billed; ordinary use, see its worst case) | ~$0.05 | $0 |
 | World .zip downloads (stored ≤ 1 day; egress ~$0.12/GB) | ~$0.25 per 2 GB download | $0 |
 | **Total** | **~$3–4** | **~$2.50** |
 
@@ -552,4 +563,6 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
   It should print the server status. That is the hung-server rule's ping. If it fails on a healthy
   server, the VM would power off 60 minutes after each start, so check `journalctl -u mc-autooff`.
 - **Startup or auto-off problems:** check `sudo cat /var/log/mc-startup.log` and `journalctl -u mc-autooff` on the VM.
+- **The chat bar says it is reconnecting, or web messages don't arrive:** see
+  [WEB-CHAT.md](./WEB-CHAT.md#troubleshooting).
 - **Disk full:** raise `world_disk_gb`, run `./scripts/tf.sh apply`, then restart the VM. The startup script runs `resize2fs`.
