@@ -1468,13 +1468,15 @@ class PageBase(unittest.TestCase):
 
 
 class PinNames(PageBase):
-    """A pin dropped on the page is shown as its maker's Minecraft name: OWNER_MINECRAFT_NAME for the
-    owner (every pin of theirs, old ones too), the name the owner linked to a moderator's account
-    (kept with the pin when it is dropped), else "the owner" / "a moderator" as before."""
+    """A pin dropped on the page is shown as its maker's Minecraft name, decided when it is shown:
+    OWNER_MINECRAFT_NAME for the owner (every pin of theirs, old ones too), the name linked NOW to
+    the moderator who dropped it (the pin keeps a hash of their account, beside the rows), else
+    "the owner" / "a moderator" as before. The pin rows stay the 10 fields every earlier reader takes."""
 
     def link(self, name):
-        roles = {"v": 1, "moderators": [], "history": [], "names": {MOD_EMAIL: name}}
-        self.cloud.compute.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps(roles)})
+        roles = {"v": 1, "moderators": [], "history": [], "names": {MOD_EMAIL: name} if name else {}}
+        items = self.cloud.compute.inst["metadata"]["items"]
+        items[:] = [i for i in items if i["key"] != "mc-roles"] + [{"key": "mc-roles", "value": json.dumps(roles)}]
         self.main._roles_cache[1] = None
 
     def by(self, out):
@@ -1487,16 +1489,49 @@ class PinNames(PageBase):
         self.assertEqual((code, out["waypoint"]["by"], out["waypoint"]["role"]), (200, "OwnerName", "owner"))
         # Stored as the role only: the name follows the setting, for pins dropped before it was set too.
         self.assertEqual(len(self.page_file()["pins"][0]), 10)
+        self.assertNotIn("makers", self.page_file())
         self.assertEqual(self.by(self.list("friend")), {"the gateway": "OwnerName"})
 
-    def test_a_moderator_is_their_linked_name_kept_with_the_pin(self):
+    def test_a_moderator_is_the_name_linked_to_them_now(self):
         self.link("Tindra")
         self.assertEqual(self.list("moderator")["pin_as"], "Tindra")
         code, out = self.add("moderator", "swamp hut")
         self.assertEqual((code, out["waypoint"]["by"]), (200, "Tindra"))
-        self.assertEqual(self.page_file()["pins"][0][2:3] + self.page_file()["pins"][0][10:], ["moderator", "Tindra"])
-        self.assertNotIn(MOD_EMAIL, json.dumps(self.page_file()))   # a public Minecraft name, never the address
+        f = self.page_file()
+        self.assertEqual([len(r) for r in f["pins"]], [10])     # every earlier reader takes the row
+        self.assertRegex(f["makers"][f["pins"][0][0]], r"^k:[0-9a-f]{16}$")
+        self.assertNotIn(MOD_EMAIL, json.dumps(f))               # a hash of the account, never the address
+        self.assertNotIn("Tindra", json.dumps(f))                # nor the name: that is looked up when shown
         self.assertEqual(self.by(self.list("friend")), {"swamp hut": "Tindra"})
+        # A new name linked: the old pins follow it.
+        self.link("Tindra_2")
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "Tindra_2"})
+        # Unlinked: the old words.
+        self.link(None)
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "a moderator"})
+
+    def test_a_former_moderators_pins_say_a_moderator(self):
+        self.link("Tindra")
+        self.add("moderator", "swamp hut")
+        self.main.SEED_KEYS = frozenset()       # taken out of terraform.tfvars: no longer a moderator
+        self.main._roles_cache[1] = None
+        self.assertEqual(self.by(self.list("owner")), {"swamp hut": "a moderator"})
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "a moderator"})
+
+    def test_a_name_kept_in_the_row_before_makers_is_checked_against_the_roles_now(self):
+        row = ["p0a1b2c3d", "swamp hut", "moderator", "overworld", -420, None, 330, 1798000000, "pin", "normal"]
+        self.cloud.objects["maps/world/waypoints-page.json"] = {"v": 1, "world": "world", "gone": {}, "pins": [row + ["tindra"]]}
+        self.link("Tindra")
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "Tindra"})   # still a moderator with that name
+        self.link("Somebody")
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "a moderator"})
+        # The next save writes it the new way: a 10-field row, the old name under "makers".
+        self.link("Tindra")
+        self.assertEqual(self.add("owner", "the gateway")[0], 200)
+        f = self.page_file()
+        self.assertEqual([len(r) for r in f["pins"]], [10, 10])
+        self.assertEqual(f["makers"], {"p0a1b2c3d": "tindra"})
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "Tindra", "the gateway": "the owner"})
 
     def test_no_name_linked_keeps_the_old_words(self):
         self.assertEqual(self.list("moderator")["pin_as"], "a moderator")
@@ -1506,6 +1541,8 @@ class PinNames(PageBase):
         self.add("owner", "the gateway")
         self.assertEqual([len(r) for r in self.page_file()["pins"]], [10, 10])
         self.assertEqual(self.by(self.list("friend")), {"swamp hut": "a moderator", "the gateway": "the owner"})
+        self.link("Tindra")   # linked later: the pin dropped before it follows
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "Tindra", "the gateway": "the owner"})
 
     def test_friends_who_may_not_see_names_get_the_roles(self):
         self.start(OWNER_MINECRAFT_NAME="ownername", SHOW_ONLINE_NAMES_TO_FRIENDS="false")
@@ -1515,16 +1552,41 @@ class PinNames(PageBase):
         self.assertEqual(self.by(self.list("owner")), {"the gateway": "OwnerName", "swamp hut": "Tindra"})
         self.assertEqual(self.by(self.list("friend")), {"the gateway": "the owner", "swamp hut": "a moderator"})
 
-    def test_a_stored_name_is_checked(self):
+    def test_a_stored_maker_is_checked(self):
         w = self.main.waypoints
         row = ["p0a1b2c3d", "hut", "moderator", "overworld", 1, None, 2, 1798000000, "pin", "normal"]
-        self.assertEqual(w.clean_page({"v": 1, "pins": [row + ["Tindra"]]})["pins"][0]["mc"], "Tindra")
+        key = "k:0123456789abcdef"
+        self.assertEqual(w.clean_page({"v": 1, "pins": [row + ["Tindra"]]})["pins"][0]["maker"], "Tindra")
+        self.assertEqual(w.clean_page({"v": 1, "pins": [row], "makers": {row[0]: key}})["pins"][0]["maker"], key)
+        self.assertEqual(w.clean_page({"v": 1, "pins": [row + ["Tindra"]], "makers": {row[0]: key}})["pins"][0]["maker"], key)
         for bad in (["../x"], [""], [7], ["Tindra", "x"]):
             self.assertEqual(w.clean_page({"v": 1, "pins": [row + bad]})["pins"], [], bad)
+        for bad in ("k:xyz", "../x", 7, ["k"], "k:0123456789abcdef0"):   # a bad maker loses the name, not the pin
+            self.assertNotIn("maker", w.clean_page({"v": 1, "pins": [row], "makers": {row[0]: bad}})["pins"][0], bad)
         self.assertEqual(w.clean_page({"v": 1, "pins": [row[:2] + ["owner"] + row[3:] + ["Tindra"]]})["pins"], [])   # only a moderator's
+        owner = row[:2] + ["owner"] + row[3:]
+        self.assertNotIn("maker", w.clean_page({"v": 1, "pins": [owner], "makers": {row[0]: key}})["pins"][0])
         self.assertEqual(w.pin_by({"role": "owner"}), "the owner")
         self.assertEqual(w.pin_by({"role": "owner"}, "OwnerName"), "OwnerName")
-        self.assertEqual(w.pin_by({"role": "moderator", "mc": "Tindra"}, "OwnerName", names=False), "a moderator")
+        mods = {key: "Tindra", "tindra": "Tindra"}
+        self.assertEqual(w.pin_by({"role": "moderator", "maker": key}, mods=mods), "Tindra")
+        self.assertEqual(w.pin_by({"role": "moderator", "maker": "TINDRA"}, mods=mods), "Tindra")
+        self.assertEqual(w.pin_by({"role": "moderator", "maker": "k:ffffffffffffffff"}, mods=mods), "a moderator")
+        self.assertEqual(w.pin_by({"role": "moderator", "maker": key}, "OwnerName", names=False, mods=mods), "a moderator")
+        # One account, however Gmail spells it.
+        ek = self.main.email_key
+        self.assertEqual(w.maker_key("Tin.dra+x@gmail.com", ek), w.maker_key("tindra@googlemail.com", ek))
+        self.assertNotEqual(w.maker_key("tindra@gmail.com", ek), w.maker_key("other@gmail.com", ek))
+
+    def test_a_page_file_with_makers_reads_back_in_a_reader_from_before_them(self):
+        # The reader as main had it before pin makers (rows of 8 or 10 fields; nothing else looked at):
+        # a rollback keeps every pin, only the names go back to "a moderator".
+        self.link("Tindra")
+        self.add("moderator", "swamp hut")
+        self.add("owner", "the gateway")
+        f = self.page_file()
+        self.assertTrue(all(isinstance(r, list) and len(r) in (8, 10) for r in f["pins"]))
+        self.assertEqual(set(f) - {"makers"}, {"v", "world", "pins", "gone", "edits"})
 
 
 class Reading(PageBase):
@@ -1746,7 +1808,8 @@ class Changing(PageBase):
         self.assertLessEqual(abs(pin["at"] - time.time()), 5)
         self.assertEqual(self.names(out), ["peaking mountain", "swamp hut"])
         self.assertEqual(self.page_file(), {"v": 1, "world": "world", "gone": {}, "edits": {}, "pins": [
-            [pin["id"], "swamp hut", "moderator", "overworld", -420, None, 330, pin["at"], "pin", "normal"]]})
+            [pin["id"], "swamp hut", "moderator", "overworld", -420, None, 330, pin["at"], "pin", "normal"]],
+            "makers": {pin["id"]: waypoints.maker_key(MOD_EMAIL, self.main.email_key)}})   # which moderator: beside the row
         self.assertEqual(self.cloud.meta(), {"v": 1, "worlds": {"world": {"gone": [], "pins": 1, "since": 0}}})   # counts toward the world limit
         code, out = self.add("owner", "the gateway", dim="the_end", x=0, z=0, y=65)
         # The y the browser sent is not taken: only the drawn map says how high the ground is (none here).

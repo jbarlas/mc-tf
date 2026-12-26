@@ -3,7 +3,8 @@
 //   - STOP SERVER says STOPPING at once, before the server has answered, then follows the real
 //     steps (saving, drawing the map, switching off) as one state, never ASLEEP or an address
 //     while the machine is still on; START AGAIN is offered small while the map is drawn; a
-//     refused stop puts the sign back and says why;
+//     refused stop puts the sign back and says why; a stop with no clear answer (504) stays
+//     STOPPING and follows the status, and says it didn't stop only if the status never shows it;
 //   - START SERVER says WAKING UP at once;
 //   - How to join is a small (i) in the top-left corner, clear of everything else;
 //   - phones: the footer is one block under the buttons, never over the scene; the title has no
@@ -28,7 +29,7 @@ let failed = 0, passed = 0;
 function ok(cond, what, detail) { if (cond) { passed++; } else { failed++; console.log("FAIL: " + what + (detail !== undefined ? "  -> " + JSON.stringify(detail) : "")); } }
 const J = JSON.stringify;
 const set = async (q) => { const r = await fetch(BASE + "/__preview?" + q, { redirect: "manual" }); if (r.status !== 303) throw new Error("the preview did not take " + q + ": " + r.status); };
-const KNOWN = /Failed to load resource: the server responded with a status of (404 \(Not Found\) http:\/\/127\.0\.0\.1:\d+\/api\/skin|502 .*\/api\/stop)$/;
+const KNOWN = /Failed to load resource: the server responded with a status of (404 \(Not Found\) http:\/\/127\.0\.0\.1:\d+\/api\/skin|50[24] .*\/api\/stop)$/;
 const DESKTOP = { name: "desktop", width: 1280, height: 800 };
 const PHONE = { name: "phone", width: 390, height: 844, dpr: 3, mobile: true, touch: true };
 
@@ -150,6 +151,52 @@ for (const size of [DESKTOP, PHONE]) {
   await page.done("refused stop");
 }
 
+// ---------------------------------------------------------------- a stop that took too long to answer (504)
+for (const real of [true, false]) {
+  const at = real ? "504, then the stop shows" : "504, and the stop never shows";
+  const page = await open(DESKTOP, "owner", ["server=on"]);
+  await page.waitFor("st.ready === true", 15000); await sleep(300);
+  page.hold = "/api/stop";
+  await page.press("#stopBtn"); await sleep(60);
+  page.hold = null;
+  const body = Buffer.from(J({ error: "Google Cloud is still working on it. Refresh in a minute." })).toString("base64");
+  for (const id of page.held.splice(0)) await page.send("Fetch.fulfillRequest", { requestId: id, responseCode: 504, responseHeaders: [{ name: "Content-Type", value: "application/json" }], body });
+  await sleep(400);
+  let s = await page.sign();
+  const err = () => page.q("#msgLine", "classList.contains('err')");
+  ok(s.status === "STOPPING..." && s.stopOff && s.loader && /taking longer than usual/.test(s.msg) && !/didn't stop/.test(s.msg) && !(await err()),
+    at + ": still STOPPING, no 'didn't stop', it says it is taking longer", s);
+  if (real) {
+    // The stop had begun after all (here: asked again behind the page's back): the sign follows it.
+    const r = await fetch(BASE + "/api/stop", { method: "POST", headers: { "X-Key": KEY } });
+    ok(r.ok, at + ": the stop goes through", r.status);
+    await page.waitFor("/Saving the world/.test(document.getElementById('addrLine').textContent)", 15000);
+    s = await page.sign();
+    ok(s.status === "STOPPING..." && s.msg === "", at + ": follows the real steps; the 'taking longer' line is gone", s);
+  } else {
+    await page.eval("stopAsked = Date.now() - STOP_ASK_MS - 1; render()");
+    s = await page.sign();
+    ok(s.status === "READY!" && s.stop === "STOP SERVER" && !s.stopOff && /^The server didn't stop\./.test(s.msg) && await err(),
+      at + ": after two minutes: back to READY, and now it says it didn't stop", s);
+  }
+  await page.done(at);
+}
+
+// ---------------------------------------------------------------- between phone and desktop (521-700 px)
+// The footer stays in the corners there (the one-block footer is for 520 px and less): nothing it
+// holds may touch the buttons, the corner buttons or the walk hint.
+for (const width of [521, 600, 700]) {
+  const page = await open({ name: width + "px", width, height: 900 }, "owner", ["server=on"]);
+  await page.waitFor("st.ready === true", 15000); await sleep(600);
+  const b = {};
+  for (const id of ["playHint", "versionText", "privacy", "seedlink", "cornerStatus", "helpBtn"]) b[id] = await page.box("#" + id);
+  const stack = await page.box(".menu-stack"), corner = await page.box(".corner-btns"), plaque = await page.box(".plaque");
+  const foot = ["versionText", "privacy", "seedlink", "cornerStatus"].map((k) => b[k]).filter(Boolean);
+  ok(foot.length >= 1 && foot.every((f) => apart(f, stack) && apart(f, plaque) && apart(f, corner) && apart(f, b.playHint)), width + " px: the footer touches nothing", { foot, stack });
+  ok(apart(b.playHint, corner) && apart(b.playHint, b.helpBtn) && b.playHint.r <= width, width + " px: the walk hint clears the corner buttons", { hint: b.playHint, corner });
+  await page.done(width + " px");
+}
+
 // ---------------------------------------------------------------- the (i), the corners and the footer
 for (const size of [DESKTOP, PHONE]) {
   const at = size.name;
@@ -208,7 +255,8 @@ for (const size of [DESKTOP, PHONE]) {
   await page.snap("6-new-pin");
   await page.press("#mmPinCancel") || await page.eval("Array.from(document.querySelectorAll('#mmPop button')).find((b) => /Cancel/.test(b.textContent)).click()");
   await sleep(300);
-  // The measurement sign: its X in a corner of its own.
+  // The measurement sign: its X in a corner of its own. (Measure is a mode: its button first, then a press on the map.)
+  ok(await page.press("#mmMeasBtn"), "measure: the Measure button can be pressed"); await sleep(200);
   await page.touch("touchStart", [[m.l + m.w * 0.3, m.t + m.h * 0.5]]); await sleep(40); await page.touch("touchEnd", []); await sleep(500);
   await page.waitFor("!document.getElementById('mmMeasure').classList.contains('hide')", 5000);
   const x = await page.box("#mmMClear"), texts = await page.eval("['mmMTitle', 'mmMRoute', 'mmMOther'].map((id) => { const e = document.getElementById(id); if (!e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; }).filter(Boolean)");

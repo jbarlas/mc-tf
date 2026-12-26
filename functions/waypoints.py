@@ -67,7 +67,7 @@ The JSON the map screen draws (GET /api/map/waypoints, and the answer to add and
         "icon": "pin",            # one of ICONS
         "display": "normal",      # or "prominent"
         "by": "mossy_fox",        # the player; for a pin the owner's Minecraft name
-                                  # (OWNER_MINECRAFT_NAME) or the one linked to the moderator who
+                                  # (OWNER_MINECRAFT_NAME) or the one linked now to the moderator who
                                   # dropped it, else "the owner" or "a moderator" (pin_by); null
                                   # for a friend when show_online_names_to_friends is off
         "via": "game",            # or "page"
@@ -118,6 +118,10 @@ MAX_DOC = 262144                  # bytes: the most a guest attribute value can 
 SYNC_KEY = "mc-waypoints"         # the VM metadata key (page -> agent)
 CLOCK_SKEW = 120                  # seconds a time from the VM may be ahead of ours
 STAFF_NAMES = {"owner": "the owner", "moderator": "a moderator"}
+# Which moderator dropped a pin: "k:" + 16 hex of a hash of their account (maker_key), never the
+# address. Kept beside the pins (the page file's "makers"), so the pin rows keep the 10 fields every
+# earlier reader takes. A Minecraft name there (or as an 11th field of a row) is a pin from before keys.
+MAKER_RE = re.compile(r"k:[0-9a-f]{16}\Z")
 NAME_RULES = "A name is 1 to 24 letters, numbers, spaces, - _ or '."
 # Icons: a fixed set, drawn for this project (functions/static/maptools.js). No upload, so there
 # is no picture to check and nothing of Mojang's can get in.
@@ -264,12 +268,16 @@ def clean_page(v, most=HARD_PER_WORLD):
     "edits": {game id: [icon, display, when changed]}}.
 
     A pin is [id, name, role, dim, x, y or null, z, at, icon, display] (the first eight, as
-    stored before icons: a pin icon shown normal).
+    stored before icons: a pin icon shown normal). "makers": {pin id: maker} says which moderator
+    dropped one (MAKER_RE, or a Minecraft name from before keys). An 11th field (a moderator's
+    Minecraft name) is read too: rows written for a few hours, before "makers"; the next save
+    moves it there.
     """
     out = empty_page()
     if not isinstance(v, dict) or v.get("v") != 1:
         return out
     ids, names = set(), set()
+    makers = v.get("makers") if isinstance(v.get("makers"), dict) else {}
     for row in (v.get("pins") if isinstance(v.get("pins"), list) else [])[:most * 2]:
         if not isinstance(row, list) or len(row) not in (8, 10, 11) or len(out["pins"]) >= most:
             continue
@@ -278,6 +286,9 @@ def clean_page(v, most=HARD_PER_WORLD):
         mc = row[10] if len(row) == 11 else None   # a moderator's linked Minecraft name when they dropped it
         if mc is not None and not (role == "moderator" and isinstance(mc, str) and PLAYER_RE.fullmatch(mc)):
             continue
+        maker = makers.get(wid, mc) if role == "moderator" else None
+        if not (maker is None or (isinstance(maker, str) and (MAKER_RE.fullmatch(maker) or PLAYER_RE.fullmatch(maker)))):
+            maker = None   # a bad maker loses only the name, never the pin
         if not (isinstance(wid, str) and ID_RE.fullmatch(wid) and wid[0] == "p" and wid not in ids
                 and isinstance(name, str) and clean_name(name) == name and isinstance(role, str) and role in STAFF_NAMES
                 and clean_place(dim, x, y, z, need_y=False) and _int(made, 1, 2**40) is not None
@@ -289,7 +300,7 @@ def clean_page(v, most=HARD_PER_WORLD):
         ids.add(wid)
         names.add(key)
         out["pins"].append({"id": wid, "name": name, "role": role, "dim": dim, "x": x, "y": y, "z": z, "at": made,
-                            "icon": icon, "display": display, **({"mc": mc} if mc else {})})
+                            "icon": icon, "display": display, **({"maker": maker} if maker else {})})
     gone = v.get("gone") if isinstance(v.get("gone"), dict) else {}
     for wid, when in list(gone.items())[:most * 2]:
         if isinstance(wid, str) and ID_RE.fullmatch(wid) and wid[0] == "g" and _int(when, 1, 2**40) is not None:
@@ -320,8 +331,9 @@ def pending(edit, row):
 def page_wire(world, doc):
     return {"v": 1, "world": world,
             "pins": [[p["id"], p["name"], p["role"], p["dim"], p["x"], p["y"], p["z"], p["at"], p["icon"], p["display"]]
-                     + ([p["mc"]] if p.get("mc") else []) for p in doc["pins"]],
-            "gone": doc["gone"], "edits": doc["edits"]}
+                     for p in doc["pins"]],
+            "gone": doc["gone"], "edits": doc["edits"],
+            **({"makers": makers} if (makers := {p["id"]: p["maker"] for p in doc["pins"] if p.get("maker")}) else {})}
 
 
 def parse_sync(raw):
@@ -373,23 +385,33 @@ def looks(w, page):
     return (e[0], e[1]) if pending(e, w) else (w["icon"], w["display"])
 
 
-def pin_by(p, owner_name=None, names=True):
-    """Who a pin is shown as: the owner's Minecraft name (OWNER_MINECRAFT_NAME, so every pin of
-    theirs, old ones too, follows the setting), the Minecraft name a moderator had linked when they
-    dropped it, else "the owner" / "a moderator" (no name linked, a pin from before names were
-    kept, or a caller who may not see player names)."""
+def maker_key(account, email_key):
+    """A moderator's pins are kept as this, not their address: "k:" + 16 hex of a hash of the
+    address as roles compare it (email_key), so a Gmail spelled two ways is one maker."""
+    return "k:" + hashlib.sha256(b"mc-tf pin maker\0" + email_key(account).encode()).hexdigest()[:16]
+
+
+def pin_by(p, owner_name=None, names=True, mods=None):
+    """Who a pin is shown as, decided when it is shown: the owner's Minecraft name
+    (OWNER_MINECRAFT_NAME, so every pin of theirs, old ones too, follows the setting), the name
+    linked NOW to the moderator who dropped it (mods: {maker key or lowercased name: name}, built
+    from the current roles), else "the owner" / "a moderator" (no name linked, somebody who is no
+    longer a moderator, a pin from before makers were kept, or a caller who may not see names)."""
     if names and p["role"] == "owner" and owner_name:
         return owner_name
-    if names and p["role"] == "moderator" and p.get("mc"):
-        return p["mc"]
+    maker = p.get("maker") if names and p["role"] == "moderator" else None
+    if maker and mods:
+        name = mods.get(maker if maker.startswith("k:") else maker.lower())
+        if name:
+            return name
     return STAFF_NAMES[p["role"]]
 
 
-def merged(game, page, removable, names=True, editable=False, owner_name=None):
+def merged(game, page, removable, names=True, editable=False, owner_name=None, mods=None):
     """One list for the map: the game's waypoints that weren't removed on the page, then the pins.
     names=False: the caller may not see player names, so who saved a waypoint is left out, a
     name made from the maker is only its plain part, and nothing with the home icon is sent.
-    owner_name: the owner's Minecraft name, shown for the owner's pins (pin_by)."""
+    owner_name, mods: who pins are shown as (pin_by)."""
     out = []
     for w in game:
         icon, display = looks(w, page)
@@ -403,7 +425,7 @@ def merged(game, page, removable, names=True, editable=False, owner_name=None):
         if p["icon"] == HIDDEN_ICON and not names:
             continue
         out.append({"id": p["id"], "name": p["name"], "icon": p["icon"], "display": p["display"],
-                    "by": pin_by(p, owner_name, names), "via": "page", "role": p["role"], "dim": p["dim"],
+                    "by": pin_by(p, owner_name, names, mods), "via": "page", "role": p["role"], "dim": p["dim"],
                     "x": p["x"], "y": p["y"], "z": p["z"], "ysrc": None if p["y"] is None else "surface", "at": p["at"],
                     "removable": removable, "editable": editable})
     return sorted(out, key=lambda w: w["at"])   # oldest first; the sort keeps the order within one second
@@ -539,20 +561,28 @@ class Page:
         own = self.m.OWNER_MC_NAME
         return next((p["name"] for p in cfg["players"] if p["name"].lower() == own), own) if own else None
 
-    def linked_name(self, role, cfg):
-        """The Minecraft name the caller's new pins carry: the owner's setting, or the name the owner
-        linked to this moderator's account (Server settings > Roles, the web chat's link). None if none."""
+    def moderator_names(self, cfg):
+        """{maker key: name, lowercased name: name} for every moderator with a Minecraft name linked
+        now (Server settings > Roles, the web chat's link), spelled as the allowlist spells it. The
+        roles keep names only for current moderators, so a former one's pins fall back to "a moderator"."""
         m = self.m
+        spell = {p["name"].lower(): p["name"] for p in cfg["players"]}
+        out = {}
+        for e, n in m.page_roles()["names"].items():
+            n = spell.get(n.lower(), n)
+            out[maker_key(e, m.email_key)] = n
+            out.setdefault(n.lower(), n)
+        return out
+
+    def linked_name(self, role, cfg):
+        """What the caller's pins are shown as now: the owner's setting, or the name linked to this
+        moderator's account. None if none."""
         if role == "owner":
             return self.owner_name(cfg)
-        account = m.caller_account()
+        account = self.m.caller_account()
         if role != "moderator" or not account:
             return None
-        key = m.email_key
-        name = next((n for e, n in m.page_roles()["names"].items() if key(e) == key(account)), None)
-        if not name:
-            return None
-        return next((p["name"] for p in cfg["players"] if p["name"].lower() == name.lower()), name)
+        return self.moderator_names(cfg).get(maker_key(account, self.m.email_key))
 
     def _view(self, role, world, created, game, live, page, cfg):
         m = self.m
@@ -566,7 +596,7 @@ class Page:
                 # owner's setting says so (main.describe does the same).
                 "waypoints": merged(rows, page, can["remove"], editable=can["edit"],
                                     names=m.may(role, "online.names") or m.SHOW_ONLINE_NAMES,
-                                    owner_name=self.owner_name(cfg)),
+                                    owner_name=self.owner_name(cfg), mods=self.moderator_names(cfg)),
                 # What a pin this caller drops is shown as (the New pin card says it); null for a friend.
                 "pin_as": (self.linked_name(role, cfg) or STAFF_NAMES[role]) if can["add"] and role in STAFF_NAMES else None}
 
@@ -654,7 +684,7 @@ class Page:
         inst, cfg, gs, world, created = where
         dim, x, _, z = place
         y = self._height(world, dim, x, z)      # a read of the bucket: not while the lock is held
-        mc = self.linked_name(role, cfg) if role == "moderator" else None
+        account = self.m.caller_account() if role == "moderator" else None
         with self.lock:
             page = self.page_file(world, fresh=True)
             game, live = self.game_list(world, inst, gs)
@@ -668,8 +698,8 @@ class Page:
             wid = next(i for i in iter(lambda: "p" + secrets.token_hex(4), None) if i not in used)
             pin = {"id": wid, "name": name, "role": role, "dim": dim, "x": x, "y": y, "z": z,
                    "at": int(time.time()), "icon": icon, "display": display}
-            if role == "moderator" and mc:
-                pin["mc"] = mc   # which moderator it was, as a public Minecraft name (never an address)
+            if account:
+                pin["maker"] = maker_key(account, self.m.email_key)   # which moderator: a hash, never the address
             page = self._tidy(dict(page, pins=pins + [pin]), game)
             self._save(world, page)
             synced = self._tell_agent(world, page, created)

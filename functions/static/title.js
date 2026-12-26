@@ -22,6 +22,14 @@ function stopPhase(st, asked) {
   return asked ? "asking" : null;
 }
 
+// A failed POST /api/stop that may still have stopped the server: Google Cloud took too long (504,
+// the page's OpTimeout) or no answer came back at all (no status: the connection dropped). Anything
+// else (a refusal with a status) means it didn't stop.
+function stopUnsure(e) {
+  const code = e && e.status;
+  return !code || code === 504;
+}
+
 function tabStatus(st) {
   const phase = st.phase && st.phase.name;
   if (st.status === "TERMINATED" || (st.resting && st.budget_locked)) return st.budget_locked ? "Resting" : "Asleep";

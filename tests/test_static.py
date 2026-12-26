@@ -487,6 +487,34 @@ console.log(JSON.stringify(cases.map((c) => [vm.runInContext("tabTitle", ctx)(c)
             self.assertEqual((got, got_online), (title, online), st)
             self.assertNotIn("SecretPlayer", got)
 
+    def test_a_stop_with_no_clear_answer_is_followed_not_called_off(self):
+        # stopUnsure: a 504 (Google Cloud still working on it) or no answer at all (the connection
+        # dropped) may still have stopped the server; a refusal with any other status did not.
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const f = vm.runInContext("stopUnsure", ctx);
+console.log(JSON.stringify([{ status: 504 }, new Error("Failed to fetch"), null, { status: 502 }, { status: 403 }, { status: 409 }, { status: 500 }].map(f)));
+"""
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "title.js")],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(out), [True, True, True, False, False, False, False])
+        app = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
+        stop = app[app.index("async function doStop"):app.index("// How many people a stop")]
+        self.assertIn("if (stopUnsure(e)) { stopSlow = true; say(STOP_SLOW); }", stop)   # STOPPING stays, no error
+        # ... and if the status never shows the stop within STOP_ASK_MS, the sign goes back and says so.
+        self.assertIn("} else if (stopAsked && Date.now() - stopAsked >= STOP_ASK_MS) {", app)
+        self.assertIn("if (stopSlow) say(STOP_NOT, true);", app)
+        # A status poll sent before Stop or Start, back after it, is dropped (READY can't flash back),
+        # and an older refresh never leaves a second poll loop running.
+        refresh = app[app.index("async function refresh"):app.index("// The server doesn't know this link")]
+        self.assertIn("const gen = stGen;", refresh)
+        self.assertIn("if (gen === stGen) { st = got;", refresh)
+        self.assertIn("clearTimeout(pollTimer);   // one poll loop", refresh)
+        self.assertEqual(stop.count("stGen++"), 1)
+        self.assertIn("stGen++", app[app.index("async function startServer"):app.index('$("startBtn").onclick')])
+
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class Hearts(unittest.TestCase):

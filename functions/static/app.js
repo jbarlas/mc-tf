@@ -41,6 +41,10 @@ let stAt = 0;           // when it arrived (ms)
 let starting = false;   // START SERVER pressed, the server hasn't answered yet
 let stopAsked = 0;      // when STOP SERVER was pressed here, until the status shows the stop (ms; 0: not waiting)
 const STOP_ASK_MS = 120000;   // after this, the status is believed again even if it never showed the stop
+let stGen = 0;          // bumped when Stop or Start is sent: a status poll sent before that is dropped (refresh)
+let stopSlow = false;   // the stop got no clear answer (a 504, or the connection dropped): it may well be under way
+const STOP_SLOW = "Stopping is taking longer than usual. The sign follows the server.";
+const STOP_NOT = "The server didn't stop. Try STOP SERVER again.";
 let wasRestoring = false;   // this page saw a restore running (to say when it ends)
 let wasStaff = false;       // the last status said owner or moderator (to notice a removal)
 let seq = null;         // the action the loading screen is following
@@ -116,12 +120,19 @@ function loadSnap() {
 
 async function refresh() {
   clearTimeout(pollTimer);
-  try { st = await call("GET", "/api/status"); stAt = Date.now(); KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); }
+  const gen = stGen;
+  try {
+    const got = await call("GET", "/api/status");
+    // Sent before Stop or Start was pressed, and back after: older than what the sign shows, so dropped
+    // (it would put READY and an enabled STOP back for a moment).
+    if (gen === stGen) { st = got; stAt = Date.now(); KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); }
+  }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
     if (!st) unreachable();   // nothing to show yet: say so on the sign, and keep trying every few seconds
     else say(errText(e), true);
   }
+  clearTimeout(pollTimer);   // one poll loop, even when an older refresh comes back after a newer one began
   pollTimer = setTimeout(refresh, !st || seq || zipId || transitional() ? 3000 : 10000);
 }
 // The server doesn't know this link's key (a mistyped, renewed or retired link).
@@ -143,7 +154,9 @@ function unreachable() {
 }
 function transitional() {
   if (stopAsked || (st.status === "RUNNING" && st.halting)) return true;   // a stop on its way: follow it closely
-  if (st.resting) return false;   // the server stopped by itself; the VM is finishing up (drawing the map)
+  // The game is down and the VM is drawing the map (after any stop, this page's too): a few minutes
+  // with nothing to press but START AGAIN, so the usual 10 s is close enough to see it switch off.
+  if (st.resting) return false;
   return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
 }
 const busyPhase = () => st && st.phase && ["warn", "stopping", "starting"].includes(st.phase.name);
@@ -236,7 +249,16 @@ function render() {
   if (st) wasStaff = staff();
   // The stop this page asked for: once the status shows it (or the machine is off), the status alone
   // says what happens next, so a later Start isn't drawn as "stopping".
-  if (stopAsked && st && (stopPhase(st, false) || st.status === "TERMINATED")) stopAsked = 0;
+  // A stop with no clear answer (stopSlow) that the status never showed within STOP_ASK_MS didn't happen.
+  if (stopAsked && st && (stopPhase(st, false) || st.status === "TERMINATED")) {
+    stopAsked = 0;
+    if (stopSlow && STOP_SLOW === $("msgLine").textContent) say("");
+    stopSlow = false;
+  } else if (stopAsked && Date.now() - stopAsked >= STOP_ASK_MS) {
+    stopAsked = 0;
+    if (stopSlow) say(STOP_NOT, true);
+    stopSlow = false;
+  }
   setCls(document.body, "owner", owner);
   setCls(document.body, "staff", staff());
   setCls(document.body, "can-switch", can("world.switch"));
@@ -683,7 +705,7 @@ async function act(kind, world, generate, path, body, title) {
 // switched on, too many starts this hour, budget, a restore) stays on the title, on the sign.
 async function startServer() {
   if (!st || starting) return;   // no status yet: nothing to start (the button is hidden then anyway)
-  starting = true; stopAsked = 0; say("");
+  starting = true; stopAsked = 0; stopSlow = false; stGen++; say("");
   render();   // at once: WAKING UP on the sign, STARTING... on the button
   setText($("startBtn"), "STARTING..."); setDis($("startBtn"), true);
   let answer = null;
@@ -701,10 +723,14 @@ $("againBtn").onclick = startServer;
 // seconds), then follows the real steps as the status shows them (see STOP_WORDS). If the request
 // fails, the sign goes back to what it was and says why.
 async function doStop() {
-  stopAsked = Date.now(); say("");
+  stopAsked = Date.now(); stopSlow = false; stGen++; say("");
   render();
   try { st = await call("POST", "/api/stop"); stAt = Date.now(); render(); }
-  catch (e) { stopAsked = 0; render(); say("The server didn't stop: " + errText(e), true); }
+  catch (e) {
+    // No clear answer (stopUnsure): the stop may have begun, so the sign stays STOPPING and follows the status.
+    if (stopUnsure(e)) { stopSlow = true; say(STOP_SLOW); }
+    else { stopAsked = 0; render(); say("The server didn't stop: " + errText(e), true); }
+  }
   refresh();
 }
 // How many people a stop, a switch or a new world would disconnect right now.
