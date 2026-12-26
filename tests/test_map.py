@@ -268,7 +268,10 @@ class Nbt(unittest.TestCase):
                 for v in spec:
                     yield from names(v)
         specs = {k: v for k, v in vars(self.m).items() if k.endswith("_SPEC")}
-        self.assertEqual(sorted(specs), ["CHUNK_SPEC", "INHABITED_SPEC", "LEVEL_SPEC", "POI_SPEC"])
+        self.assertEqual(sorted(specs), ["CHUNK_SPEC", "INHABITED_SPEC", "LEVEL_SPEC", "PLAYER_SPEC", "POI_SPEC"])
+        # A player file gives where they respawn, and nothing else (no inventory, no position).
+        self.assertEqual(sorted(names(self.m.PLAYER_SPEC)),
+                         ["SpawnDimension", "SpawnX", "SpawnY", "SpawnZ", "dimension", "pos", "respawn"])
         for name, spec in specs.items():
             for key in names(spec):
                 self.assertNotIn("seed", key.lower(), name)
@@ -385,7 +388,7 @@ class Regions(unittest.TestCase):
             self.assertGreaterEqual(s["chunks"], 3)                  # the good chunk, in each dimension
             self.assertGreater(s["bad"], 0)
             with open(os.path.join(d, "out", "markers.json"), "rb") as f:
-                self.assertEqual(json.loads(f.read())["over"], {"portals": [], "beds": []})
+                self.assertEqual(json.loads(f.read())["over"], {"portals": [], "beds": [], "allbeds": []})
             lines = []
             self.m.inhabited(d, "world", log=lines.append)
             self.assertEqual(lines[0], "over: 1 chunks, longest 0 ticks (0.0 h)")
@@ -816,11 +819,14 @@ class Rendered(unittest.TestCase):
         self.assertEqual(doc["spawn"], {"x": 8, "y": 64, "z": -24})
         # Six portal blocks each: one marker a portal, at its middle and lowest block.
         self.assertEqual(doc["over"]["portals"], [[-300, 70, 40], [100, 64, 200]])
-        self.assertEqual(doc["over"]["beds"], [[104, 64, 201]])     # the armorer's workstation is not a marker
-        self.assertEqual(doc["nether"], {"portals": [[12, 41, 25]], "beds": []})
-        self.assertEqual(doc["end"], {"portals": [], "beds": []})
+        self.assertEqual(doc["over"]["beds"], [[104, 64, 201, "Alex"]])   # Alex sleeps there; the armorer's workstation is not a marker
+        self.assertEqual(doc["over"]["allbeds"], [])
+        self.assertEqual(doc["nether"], {"portals": [[12, 41, 25]], "beds": [], "allbeds": []})
+        self.assertEqual(doc["end"], {"portals": [], "beds": [], "allbeds": []})
         self.assertNotIn(b"armorer", self.files["markers.json"])
-        self.assertNotIn(b"minecraft", self.files["markers.json"])  # numbers only: no names from the save
+        self.assertNotIn(b"minecraft", self.files["markers.json"])  # numbers only, and a player's name on their bed
+        for gone in (b"Sam", b"Kim", mapworld.ALEX.encode(), b"red_bed"):
+            self.assertNotIn(gone, self.files["markers.json"])
 
     def test_state_json(self):
         doc = json.loads(self.files["state.json"])
@@ -981,6 +987,139 @@ class Markers(unittest.TestCase):
             self.assertIsNone(spawn(b""))
             os.remove(os.path.join(d, "level.dat"))
             self.assertIsNone(self.m.read_spawn(d))
+
+
+NEWCOMER = "0b6c4e3a-4444-3aaa-8bbb-000000000004"
+
+
+@NEEDS_NUMPY
+class PlayerBeds(World):
+    """Beds: a player's own (where they respawn, named from usercache.json) apart from every
+    other bed. Player files and usercache.json are untrusted like the rest of the save."""
+
+    def over(self):
+        self.render()
+        return self.json("markers.json")["over"]
+
+    def homes(self, *beds):
+        path = os.path.join(mapworld.dim_folder(self.world, "overworld", self.new), "poi", "r.0.0.mca")
+        mapworld.write(path, mapworld.region({(6, 12): mapworld.poi([("minecraft:home", *b) for b in beds])}))
+
+    def test_the_fixture_has_player_files_where_the_game_keeps_them(self):
+        self.assertTrue(os.path.isfile(os.path.join(mapworld.player_dir(self.world, self.new), mapworld.ALEX + ".dat")))
+        self.assertTrue(os.path.isfile(os.path.join(self.data, "usercache.json")))
+
+    def test_a_players_bed_has_their_name_and_the_rest_are_all_beds(self):
+        self.homes((104, 64, 201), (130, 64, 230), (-40, -18, 12))      # Alex's, a village's, one in a structure underground
+        self.assertEqual(self.over()["beds"], [[104, 64, 201, "Alex"]])
+        self.assertEqual(self.over()["allbeds"], [[-40, -18, 12], [130, 64, 230]])
+
+    def test_respawn_points_that_are_not_a_bed_in_the_overworld_are_left_out(self):
+        # Sam's is a respawn anchor in the Nether; Kim never slept; a /spawnpoint on open ground has no bed.
+        mapworld.player(self.world, mapworld.KIM, (500, 70, 500), new=self.new)
+        self.homes((104, 64, 201), (12, 41, 25))
+        over = self.over()
+        self.assertEqual((over["beds"], over["allbeds"]), ([[104, 64, 201, "Alex"]], [[12, 41, 25]]))
+
+    def test_the_foot_of_the_bed_counts(self):
+        mapworld.player(self.world, mapworld.KIM, (130, 64, 231), new=self.new)        # one block from the head
+        mapworld.player(self.world, mapworld.SAM, (132, 64, 232), new=self.new)        # two blocks: not this bed
+        self.homes((104, 64, 201), (130, 64, 230))
+        self.assertEqual(self.over()["beds"], [[104, 64, 201, "Alex"], [130, 64, 230, None]])   # Kim: not in usercache
+        self.assertEqual(self.over()["allbeds"], [])
+
+    def test_two_players_sharing_a_bed(self):
+        mapworld.player(self.world, mapworld.SAM, (104, 64, 201), new=self.new)
+        self.assertEqual(self.over()["beds"], [[104, 64, 201, "Alex"], [104, 64, 201, "Sam"]])
+
+    def test_without_usercache_a_bed_is_still_a_players_bed(self):
+        os.remove(os.path.join(self.data, "usercache.json"))
+        self.assertEqual(self.over()["beds"], [[104, 64, 201, None]])
+
+    def test_hostile_usercache(self):
+        cache = os.path.join(self.data, "usercache.json")
+        for junk in (b"", b"{", b"{}", b"5", b'"x"', b"[5, null, []]", b"[" * 5000 + b"]" * 5000, b"\xff\xfe",
+                     json.dumps([{"uuid": mapworld.ALEX, "name": n} for n in ("<b>", "x" * 17, "", 5, None, "Al ex", "Alex\n")]).encode(),
+                     json.dumps([{"uuid": mapworld.ALEX.replace("-", ""), "name": "Alex"}, {"uuid": "../Alex", "name": "Alex"},
+                                 {"uuid": 5, "name": "Alex"}, {"name": "Alex"}]).encode()):
+            mapworld.write(cache, junk)
+            self.assertEqual(self.over()["beds"], [[104, 64, 201, None]], junk[:40])
+        mapworld.write(cache, json.dumps([{"uuid": mapworld.ALEX.upper(), "name": "Alex_2"}]).encode())
+        self.assertEqual(self.over()["beds"], [[104, 64, 201, "Alex_2"]])
+        os.remove(cache)
+        os.symlink(os.path.join(self.tmp.name, "elsewhere.json"), cache)
+        mapworld.write(os.path.join(self.tmp.name, "elsewhere.json"), json.dumps([{"uuid": mapworld.ALEX, "name": "Alex"}]).encode())
+        self.assertEqual(self.over()["beds"], [[104, 64, 201, None]])                 # a link is not followed
+
+    def test_hostile_player_files(self):
+        folder = mapworld.player_dir(self.world, self.new)
+        os.remove(os.path.join(folder, mapworld.ALEX + ".dat"))
+        good = mapworld.player_file((104, 64, 201), new=self.new)
+        for name, data in (("not-a-uuid.dat", good), (mapworld.ALEX.upper() + ".dat", good), (mapworld.ALEX + ".dat_old", good),
+                           (mapworld.ALEX + ".dat.tmp", good), ("." + mapworld.ALEX + ".dat", good)):
+            mapworld.write(os.path.join(folder, name), data)
+        self.assertEqual(self.over()["beds"], [])                                       # not a player file
+        for f in os.listdir(folder):
+            os.remove(os.path.join(folder, f))
+        path = os.path.join(folder, mapworld.ALEX + ".dat")
+        for junk in (b"", b"x", good[:20], gzip.compress(b""), gzip.compress(b"\x0a\0\0" + b"\x0a\0\x01a" * 60), bytes(100),
+                     gzip.compress(mapworld.nbt({"respawn": {"pos": mapworld.IA([1, 2]), "dimension": "minecraft:overworld"}})),
+                     gzip.compress(mapworld.nbt({"respawn": {"pos": mapworld.LA([104, 64, 201])}})),
+                     gzip.compress(mapworld.nbt({"respawn": "x"})),
+                     gzip.compress(mapworld.nbt({"respawn": {"pos": mapworld.IA([104, 64, 201]), "dimension": mapworld.I(0)}})),
+                     gzip.compress(mapworld.nbt({"SpawnX": "104", "SpawnY": mapworld.I(64), "SpawnZ": mapworld.I(201)})),
+                     gzip.compress(mapworld.nbt({"SpawnX": mapworld.I(104), "SpawnY": mapworld.I(64), "SpawnZ": mapworld.I(201),
+                                                 "SpawnDimension": mapworld.I(5)})),
+                     gzip.compress(mapworld.nbt({"SpawnX": mapworld.I(40_000_000), "SpawnY": mapworld.I(64), "SpawnZ": mapworld.I(201)}))):
+            mapworld.write(path, junk)
+            self.assertEqual(self.over()["beds"], [], junk[:40])
+        mapworld.write(path, b"\x1f\x8b" + bytes(self.m.MAX_PLAYER_BYTES))                 # too large to read
+        self.assertEqual(self.over()["beds"], [])
+        os.remove(path)
+        elsewhere = os.path.join(self.tmp.name, "alex.dat")
+        mapworld.write(elsewhere, good)
+        os.symlink(elsewhere, path)                                                     # a link is not followed
+        self.assertEqual(self.over()["beds"], [])
+        os.remove(path)
+        os.mkdir(path)                                                                  # nor is a folder read
+        self.assertEqual(self.over()["beds"], [])
+
+    def test_a_player_folder_that_is_a_link_is_not_followed(self):
+        folder = mapworld.player_dir(self.world, self.new)
+        os.rename(folder, folder + "-real")
+        os.symlink(folder + "-real", folder)
+        self.assertEqual(self.over()["beds"], [])
+
+    def test_the_number_of_player_files_is_capped(self):
+        self.m.MAX_PLAYERS = 2
+        for i in range(5):
+            mapworld.player(self.world, "00000000-0000-3000-8000-00000000000%d" % i, (104, 64, 201), new=self.new)
+        self.assertEqual(len(self.over()["beds"]), 2)        # the first two by name; Alex's comes after them
+
+    def test_a_world_that_kept_both_folders(self):
+        # An old world opened by 26.x: players/data is read first, playerdata only for anyone not in it.
+        other = not self.new
+        mapworld.player(self.world, mapworld.ALEX, (500, 64, 500), new=other)          # Alex in the other folder too
+        mapworld.player(self.world, NEWCOMER, (104, 64, 201), new=other)               # someone only there
+        got = self.over()["beds"]
+        if self.new:      # Alex's own file wins over the copy in playerdata; the newcomer's is read from there
+            self.assertEqual(got, [[104, 64, 201, "Alex"], [104, 64, 201, None]])
+        else:             # here players/data is the other folder, and wins: Alex's says 500 (no bed)
+            self.assertEqual(got, [[104, 64, 201, None]])
+
+
+@NEEDS_NUMPY
+class PlayerBedsNew(PlayerBeds):
+    """The same, with player files as 26.x keeps them (players/data, respawn: {pos, dimension})."""
+
+    new = True
+
+    def test_the_fixture_is_the_26_format(self):
+        with open(os.path.join(self.world, "players", "data", mapworld.ALEX + ".dat"), "rb") as f:
+            d = self.m.nbt_load(gzip.decompress(f.read()), True)
+        self.assertNotIn("SpawnX", d)
+        self.assertEqual((list(d["respawn"]["pos"]), d["respawn"]["dimension"]), ([104, 64, 201], "minecraft:overworld"))
+        self.assertFalse(os.path.exists(os.path.join(self.world, "playerdata")))
 
 
 @NEEDS_NUMPY
@@ -1981,7 +2120,7 @@ class Live(World):
     def test_a_torn_marker_file_keeps_that_dimensions_markers(self):
         self.render()
         before = self.json("markers.json")
-        self.assertEqual(before["over"], {"portals": [[-300, 70, 40], [100, 64, 200]], "beds": [[104, 64, 201]]})
+        self.assertEqual(before["over"], {"portals": [[-300, 70, 40], [100, 64, 200]], "beds": [[104, 64, 201, "Alex"]], "allbeds": []})
         path = os.path.join(self.world, "poi", "r.0.0.mca")
         mapworld.write(path, mapworld.region({(6, 12): poi_bed(), (7, 12): mapworld.poi([("minecraft:home", 120, 64, 200)])}))
         self.tear(path, 7, 12)
@@ -1996,7 +2135,7 @@ class Live(World):
         self.live()
         after = self.json("markers.json")
         self.assertEqual(after["over"], before["over"])
-        self.assertEqual(after["nether"], {"portals": [[40, 50, 60]], "beds": []})
+        self.assertEqual(after["nether"], {"portals": [[40, 50, 60]], "beds": [], "allbeds": []})
         self.assertEqual(after["spawn"], before["spawn"])
 
     def test_a_whole_marker_file_that_changed_is_taken_up(self):
@@ -2004,7 +2143,7 @@ class Live(World):
         path = os.path.join(self.world, "poi", "r.0.0.mca")
         mapworld.write(path, mapworld.region({(6, 12): poi_bed()}))
         self.live()
-        self.assertEqual(self.json("markers.json")["over"], {"portals": [[-300, 70, 40]], "beds": [[110, 64, 210]]})
+        self.assertEqual(self.json("markers.json")["over"], {"portals": [[-300, 70, 40]], "beds": [], "allbeds": [[110, 64, 210]]})
 
     def test_the_full_pass_takes_a_torn_marker_file_as_it_is(self):
         self.render()
@@ -2012,7 +2151,7 @@ class Live(World):
         mapworld.write(path, mapworld.region({(6, 12): poi_bed(), (7, 12): mapworld.poi([("minecraft:home", 120, 64, 200)])}))
         self.tear(path, 7, 12)
         self.render()
-        self.assertEqual(self.json("markers.json")["over"], {"portals": [[-300, 70, 40]], "beds": [[110, 64, 210]]})
+        self.assertEqual(self.json("markers.json")["over"], {"portals": [[-300, 70, 40]], "beds": [], "allbeds": [[110, 64, 210]]})
 
     def test_a_torn_marker_file_with_no_markers_before_gives_what_could_be_read(self):
         path = os.path.join(self.world, "poi", "r.0.0.mca")
@@ -2023,8 +2162,8 @@ class Live(World):
                 mapworld.write(os.path.join(self.out, "markers.json"), junk)
             self.live()
             doc = self.json("markers.json")
-            self.assertEqual(doc["over"], {"portals": [[-300, 70, 40]], "beds": [[110, 64, 210]]}, junk)
-            self.assertEqual(doc["end"], {"portals": [], "beds": []}, junk)
+            self.assertEqual(doc["over"], {"portals": [[-300, 70, 40]], "beds": [], "allbeds": [[110, 64, 210]]}, junk)
+            self.assertEqual(doc["end"], {"portals": [], "beds": [], "allbeds": []}, junk)
             self.assertEqual(doc["spawn"], {"x": 8, "y": 64, "z": -24})
 
     # -- the command line --
@@ -2157,7 +2296,7 @@ class PaperLayout(World):
                          {k: v for k, v in b.items() if k.endswith(".png")})
         self.assertEqual(sorted(k for k in a if k.startswith(("nether/", "end/"))),
                          sorted([f"{dim}/{level}/0_0.png" for dim in ("nether", "end") for level in "0123"] + ["end/h/0_0.png"]))
-        self.assertEqual(self.json("markers.json")["nether"], {"portals": [[12, 41, 25]], "beds": []})
+        self.assertEqual(self.json("markers.json")["nether"], {"portals": [[12, 41, 25]], "beds": [], "allbeds": []})
 
     def test_another_worlds_dimensions_are_not_borrowed(self):
         self.assertEqual(sorted(self.m.dim_dirs(self.data, "other")), ["over"])
@@ -2208,9 +2347,9 @@ class NewLayout(World):
                          {k: v for k, v in b.items() if k.endswith(".png")})
         m = self.json("markers.json")
         self.assertEqual(m["spawn"], {"x": 8, "y": 64, "z": -24})
-        self.assertEqual(m["over"]["beds"], [[104, 64, 201]])
+        self.assertEqual((m["over"]["beds"], m["over"]["allbeds"]), ([[104, 64, 201, "Alex"]], []))
         self.assertEqual(len(m["over"]["portals"]), 2)
-        self.assertEqual(m["nether"], {"portals": [[12, 41, 25]], "beds": []})
+        self.assertEqual(m["nether"], {"portals": [[12, 41, 25]], "beds": [], "allbeds": []})
 
     def test_a_live_pass_draws_it_and_then_only_what_changed(self):
         live = dict(LIVE)

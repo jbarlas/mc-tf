@@ -98,6 +98,7 @@
     const m = (map && map.markers && map.markers[dim]) || {};
     if (l.id === "portals") return (m.portals || []).length;
     if (l.id === "beds") return (m.beds || []).length;
+    if (l.id === "allbeds") return (m.allbeds || []).length;
     if (l.id === "waypoints") return wps.filter((w) => w.dim === dim).length;
     if (l.id === "players") return players().filter((p) => p.dim === dim).length;
     return null;
@@ -352,6 +353,11 @@
       g.font = "8px " + PIX; const w = Math.ceil(g.measureText(m.name).width) + 8, x0 = Math.round(x - w / 2);
       return { icon: [x - 11, z - 11, 22, 22], dot: null, names: [[x0, z + 14, w, 14], [x0, z - 28, w, 14], [x + 14, z - 7, w, 14], [x - 14 - w, z - 7, w, 14]] };
     }
+    if (m.layer === "allbeds") return { icon: [x - 4, z - 4, 8, 8], dot: null, names: [] };
+    if (m.layer === "beds") {               // a player's bed: its icon and "<name>'s bed"
+      g.font = "8px " + PIX; const w = Math.ceil(g.measureText(m.name).width) + 8, x0 = Math.round(x - w / 2);
+      return { icon: [x - 9, z - 9, 18, 18], dot: null, names: [[x0, z + 12, w, 14], [x0, z - 26, w, 14], [x + 12, z - 7, w, 14], [x - 12 - w, z - 7, w, 14]] };
+    }
     if (m.layer !== "waypoints") return { icon: [x - 9, z - 9, 18, 18], dot: null, names: [] };
     const k = wpLook(m, picked), h = k.half, dot = [x - 4, z - 4, 8, 8];
     if (k.lv === 0) return { icon: dot, dot: null, names: [] };
@@ -373,9 +379,17 @@
       return;
     }
     const l = MAP_LAYERS.find((q) => q.id === m.layer);
+    if (l.dot) {                           // one of all the other beds: a small dot, no name
+      g.fillStyle = "rgba(0,0,0,.85)"; g.fillRect(x - 3, z - 3, 6, 6); g.fillStyle = picked ? "#ffffa0" : l.col; g.fillRect(x - 2, z - 2, 4, 4);
+      return;
+    }
     if (m.layer !== "waypoints") {
       if (picked) { g.fillStyle = "#ffffa0"; g.fillRect(x - 11, z - 11, 22, 22); }
       drawIcon(g, l.id, l.col, 2, x - 9, z - 9);
+      if (m.layer === "beds" && at.name) {
+        g.font = "8px " + PIX; g.textAlign = "left"; g.textBaseline = "top";
+        g.fillStyle = "rgba(0,0,0,.72)"; g.fillRect(at.name[0], at.name[1], at.name[2], 14); g.fillStyle = "#fff"; g.fillText(m.name, at.name[0] + 4, at.name[1] + 3);
+      }
       return;
     }
     // A waypoint: a dot, an icon, an icon and its name, or (prominent) a large icon and its name.

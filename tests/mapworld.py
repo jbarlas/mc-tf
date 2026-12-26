@@ -3,6 +3,7 @@ scripts/mc-map/mc-map.py to read. Everything here is invented (no real world, se
 
 import gzip
 import io
+import json
 import os
 import struct
 import zlib
@@ -191,7 +192,7 @@ def write(path, data):
 
 
 def make_world(data, name="world", paper=False, new=False):
-    """A small save: two Overworld regions, a Nether, an End, two portals and a bed.
+    """A small save: two Overworld regions, a Nether, an End, two portals, a bed and three players.
 
     Overworld region 0,0: chunk 0,0 is grass with a step up at z >= 8 and a pond; chunk 1,0 is
     not finished (never drawn). Region -1,-1: one chunk of sand. Returns the world folder.
@@ -247,4 +248,45 @@ def _make_world(data, name, paper, new):
     end = os.path.join(data, name + "_the_end", "DIM1") if paper else dim_folder(w, "the_end", new)
     write(os.path.join(end, "region", "r.0.0.mca"), region({
         (0, 0): chunk(0, 0, lambda x, z: (60, "minecraft:end_stone") if x < 8 else None, ypos=0)}))
+    # The players: Alex sleeps in the bed at 104,64,201; Sam's respawn point is a respawn anchor in
+    # the Nether; Kim has never slept anywhere. usercache.json (beside the world) knows Alex and Sam.
+    player(w, ALEX, (104, 64, 201))
+    player(w, SAM, (12, 41, 25), "minecraft:the_nether")
+    player(w, KIM, None)
+    write(os.path.join(data, "usercache.json"), json.dumps([
+        {"uuid": ALEX, "name": "Alex", "expiresOn": "2027-01-26 02:52:06 +0000"},
+        {"uuid": SAM, "name": "Sam", "expiresOn": "2027-01-26 02:52:06 +0000"}]).encode())
     return w
+
+
+ALEX, SAM, KIM = ("0b6c4e3a-1111-3aaa-8bbb-000000000001", "0b6c4e3a-2222-3aaa-8bbb-000000000002",
+                  "0b6c4e3a-3333-3aaa-8bbb-000000000003")
+
+
+def player_file(respawn, dim="minecraft:overworld", new=None):
+    """A player file (gzip NBT) with a respawn point, or none. Up to 1.21.4: SpawnX/Y/Z and
+    SpawnDimension; 26.x: respawn: {pos, dimension, forced, yaw, pitch} (as 26.4.1 writes it).
+    The rest is what a real one has around it: a position, an inventory (with a bed in it)."""
+    new = NEW if new is None else new
+    doc = {"DataVersion": I(5141 if new else 3465), "Dimension": "minecraft:overworld", "Pos": [L(1), L(2), L(3)],
+           "Inventory": [{"id": "minecraft:red_bed", "count": B(1), "Slot": B(0)}], "playerGameType": I(0)}
+    if respawn and new:
+        doc["respawn"] = {"pos": IA(list(respawn)), "dimension": dim, "forced": B(0), "yaw": I(0), "pitch": I(0)}
+    elif respawn:
+        doc.update(SpawnX=I(respawn[0]), SpawnY=I(respawn[1]), SpawnZ=I(respawn[2]), SpawnForced=B(0))
+        if dim != "minecraft:overworld" or respawn[0] % 2:       # (the game leaves it out for the Overworld at times)
+            doc["SpawnDimension"] = dim
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as f:
+        f.write(nbt(doc))
+    return out.getvalue()
+
+
+def player_dir(world, new=None):
+    """Where a world keeps its player files: <world>/players/data (26.x) or <world>/playerdata."""
+    new = NEW if new is None else new
+    return os.path.join(world, "players", "data") if new else os.path.join(world, "playerdata")
+
+
+def player(world, uuid, respawn, dim="minecraft:overworld", new=None):
+    write(os.path.join(player_dir(world, new), uuid + ".dat"), player_file(respawn, dim, new))

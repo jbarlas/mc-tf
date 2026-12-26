@@ -227,7 +227,8 @@ MAP_PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">IIBBBBB", 512, 
 MAP_BUCKET = {
     "maptiles/world/map.json": json.dumps({"v": 1, "at": 5, "dims": {"over": {"at": 5, "tiles": {"0": {"0_0": 7}}}}}).encode(),
     "maptiles/world/markers.json": json.dumps({"v": 1, "at": 5, "spawn": {"x": 1, "y": 64, "z": 2},
-                                           "over": {"portals": [[10, 64, 10]], "beds": [[20, 70, 20]]}}).encode(),
+                                           "over": {"portals": [[10, 64, 10]], "beds": [[20, 70, 20, "Alex"]],
+                                                    "allbeds": [[30, 70, 30]]}}).encode(),
     "maptiles/world/over/0/0_0.png": MAP_PNG,
 }
 ROLES = ("friend", "moderator", "owner")
@@ -514,11 +515,12 @@ class Matrix(Base):
             over = out["map"]["markers"]["over"]
             self.assertEqual(over["portals"], [[10, 64, 10]], role)
             self.assertEqual("beds" in over, beds, role)
+            self.assertEqual("allbeds" in over, beds, role)
             if beds:
-                self.assertEqual(over["beds"], [[20, 70, 20]])
+                self.assertEqual((over["beds"], over["allbeds"]), ([[20, 70, 20, "Alex"]], [[30, 70, 30]]))
             else:
-                self.assertNotIn("beds", json.dumps(out))
-                self.assertNotIn("[20, 70, 20]", json.dumps(out))
+                for gone in ("beds", "20, 70, 20", "30, 70, 30", "Alex"):
+                    self.assertNotIn(gone, json.dumps(out))
 
     def test_moderator_switch_warns_players_like_the_owners_does(self):
         # Same code path as the owner: the config is saved and the VM agent does the chat countdown.

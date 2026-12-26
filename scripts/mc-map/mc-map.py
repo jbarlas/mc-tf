@@ -18,7 +18,8 @@ uploads anything; mc-agent does that with the files it finds in the output folde
 Output, under --out:
   <dim>/0/<rx>_<rz>.png     one 512x512 tile per region file, one pixel a block
   <dim>/<L>/<tx>_<tz>.png   L = 1..MAX_LEVEL: each covers 2x2 tiles of the level below
-  markers.json              world spawn, portals people built, beds
+  markers.json              world spawn, portals people built, beds: each player's own (where
+                            they respawn, with their name) and the others, unnamed
   map.json                  which tiles exist and a version (CRC) for each, written last
   state.json                what was drawn from which file (not for upload)
 dim is one of over, nether, end.
@@ -29,8 +30,11 @@ Security notes
     decompression is capped per chunk; nesting depth is capped. Nothing from the save is ever
     executed, used as a path or copied into the output except numbers: tile pixels come from
     this file's own colour table (block names are only looked up in it), and markers are
-    whole numbers inside the world's limits.
-  * Only the tags named in the specs below are read. In particular the seed in level.dat is
+    whole numbers inside the world's limits. The one exception is a player's name on their
+    bed: taken from the server's usercache.json only if it is a valid Minecraft name
+    (1 to 16 of A-Z, a-z, 0-9, _), for a player file named by a proper UUID.
+  * Only the tags named in the specs below are read. A player file gives its respawn point and
+    nothing else (PLAYER_SPEC): no inventory, no position. In particular the seed in level.dat is
     never read: LEVEL_SPEC asks for the spawn point and nothing else.
   * No Mojang assets: the colours are this project's own table; no texture is read.
 """
@@ -251,6 +255,19 @@ POI_SPEC = {"Sections": {"*": {"Records": [{"pos": True, "type": True}]}}}
 # level.dat: the spawn point, and nothing else. The seed (WorldGenSettings) is never read.
 # (26.x: spawn: {pos: [x, y, z], dimension})
 LEVEL_SPEC = {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True, "spawn": {"pos": True, "dimension": True}}}
+
+
+# A player file: where they respawn, and nothing else. Up to 1.21.4: SpawnX/Y/Z and
+# SpawnDimension (absent: the Overworld); later and in 26.x: respawn: {pos: [x, y, z], dimension}
+# (seen in a world made by 26.4.1). The file is in <world>/players/data (26.x) or <world>/playerdata.
+PLAYER_SPEC = {"SpawnX": True, "SpawnY": True, "SpawnZ": True, "SpawnDimension": True,
+               "respawn": {"pos": True, "dimension": True}}
+PLAYER_DIRS = (("players", "data"), ("playerdata",))
+PLAYER_FILE_RE = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.dat\Z")
+PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,16}\Z")
+MAX_PLAYERS = 2000              # player files read (a busy server has a few hundred)
+MAX_PLAYER_BYTES = 4_000_000    # one player file, compressed; a real one is a few kilobytes
+MAX_USERCACHE_BYTES = 4_000_000
 
 
 # ---- region files -------------------------------------------------------------------
@@ -768,9 +785,87 @@ def merge_portals(blocks):
     return sorted(out)
 
 
+def read_respawns(world_dir, deadline=None):
+    """[(x, y, z, uuid)]: where each player respawns in the Overworld, from their player file.
+    Files are untrusted like the rest of the save: a proper UUID name, a regular file (no link),
+    a size limit, only PLAYER_SPEC read; one that doesn't parse is left out."""
+    out, seen = [], set()
+    for sub in PLAYER_DIRS:
+        folder, ok = world_dir, True
+        for part in sub:
+            folder = os.path.join(folder, part)
+            ok = ok and os.path.isdir(folder) and not os.path.islink(folder)
+        if not ok:
+            continue
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for n in names:
+            m = PLAYER_FILE_RE.fullmatch(n)
+            if not m or m.group(1) in seen or len(seen) >= MAX_PLAYERS:
+                continue
+            if deadline and time.monotonic() > deadline:
+                return out
+            seen.add(m.group(1))
+            raw = read_file(os.path.join(folder, n), MAX_PLAYER_BYTES)
+            if not raw:
+                continue
+            try:
+                d = nbt_load(gzip.GzipFile(fileobj=io.BytesIO(raw)).read(MAX_CHUNK_BYTES), PLAYER_SPEC)
+            except NBT_ERRORS + (OSError,):
+                continue
+            r = d.get("respawn")
+            if isinstance(r, dict):
+                pos, dim = r.get("pos"), r.get("dimension", "minecraft:overworld")
+                if not (isinstance(pos, np.ndarray) and pos.dtype == np.dtype(">i4") and len(pos) == 3):
+                    continue
+                x, y, z = (int(v) for v in pos)
+            else:
+                x, y, z, dim = d.get("SpawnX"), d.get("SpawnY"), d.get("SpawnZ"), d.get("SpawnDimension", "minecraft:overworld")
+            if dim == "minecraft:overworld" and _coord(x) and _coord(y, 4096) and _coord(z):
+                out.append((x, y, z, m.group(1)))
+    return out
+
+
+def read_names(data):
+    """{uuid: name} from the server's usercache.json (beside the world, mounted read-only). Only
+    entries with a proper UUID and a valid Minecraft name; anything else is left out."""
+    raw = read_file(os.path.join(data, "usercache.json"), MAX_USERCACHE_BYTES)
+    try:
+        rows = json.loads(raw) if raw else []
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return {}
+    out = {}
+    for row in (rows if isinstance(rows, list) else [])[:10_000]:
+        if not isinstance(row, dict):
+            continue
+        u, name = row.get("uuid"), row.get("name")
+        if (isinstance(u, str) and PLAYER_FILE_RE.fullmatch(u.lower() + ".dat") and isinstance(name, str)
+                and PLAYER_NAME_RE.fullmatch(name)):
+            out[u.lower()] = name
+    return out
+
+
+def split_beds(homes, respawns, names):
+    """(beds, allbeds) from the beds in the poi files and where players respawn. beds: [[x, y, z,
+    name or None]], a bed some player respawns at (the game records the head of the bed; the foot,
+    next to it, is accepted too). allbeds: [[x, y, z]], every other bed (villages, other
+    structures, spares). A respawn point with no bed there (the bed is gone, or /spawnpoint) is
+    not a bed and is not shown."""
+    homes, mine = set(homes), {}
+    for x, y, z, u in respawns:
+        for at in ((x, y, z), (x + 1, y, z), (x - 1, y, z), (x, y, z + 1), (x, y, z - 1)):
+            if at in homes:
+                mine.setdefault(at, []).append(names.get(u))
+                break
+    beds = sorted(([*at, n] for at, who in mine.items() for n in who), key=lambda b: (b[:3], b[3] is None, b[3] or ""))
+    return beds[:MAX_MARKERS], sorted([list(at) for at in homes if at not in mine])[:MAX_MARKERS]
+
+
 def read_markers(poi_dir, deadline=None, log=None, stats=None):
-    """{"portals": [[x, y, z]], "beds": [[x, y, z]]} from a dimension's poi folder. A file that
-    takes too long is left out; at the deadline the rest are."""
+    """{"portals": [[x, y, z]], "homes": [(x, y, z)]} from a dimension's poi folder (homes: every
+    bed; split_beds sorts them). A file that takes too long is left out; at the deadline the rest are."""
     portals, beds = set(), set()
     was = _until[0]
     try:
@@ -784,14 +879,14 @@ def read_markers(poi_dir, deadline=None, log=None, stats=None):
                 for kind, x, y, z in poi_records(buf or b"", stats):
                     if kind == "minecraft:nether_portal" and len(portals) < 200_000:
                         portals.add((x, y, z))
-                    elif kind == "minecraft:home" and len(beds) < MAX_MARKERS:
+                    elif kind == "minecraft:home" and len(beds) < 20_000:
                         beds.add((x, y, z))
             except OutOfTime:
                 if log:
                     log(f"poi {rx},{rz}: took too long, left out")
     finally:
         _until[0] = was
-    return {"portals": merge_portals(portals), "beds": sorted([x, y, z] for x, y, z in beds)}
+    return {"portals": merge_portals(portals), "homes": sorted(beds)}
 
 
 # ---- the folders of a world --------------------------------------------------------------
@@ -921,6 +1016,8 @@ def render(data, world, out, seconds=600, log=print, live=None):
     read_bytes = 0                      # what a live pass has read from the disk so far
     new_index = {"v": 1, "at": int(time.time()), "dims": {}}
     markers = {"v": 1, "at": int(time.time()), "spawn": read_spawn(os.path.join(data, world))}
+    respawns = read_respawns(os.path.join(data, world), deadline + 30)
+    names = read_names(data) if respawns else {}
     for dim in DIMS:
         if dim not in dims:
             continue
@@ -1082,7 +1179,9 @@ def render(data, world, out, seconds=600, log=print, live=None):
                         pass
         new_index["dims"][dim] = {"at": newest, "tiles": tiles}
         poi_stats = {}
-        markers[dim] = read_markers(os.path.join(dims[dim], "poi"), deadline + 30, log, poi_stats)
+        found = read_markers(os.path.join(dims[dim], "poi"), deadline + 30, log, poi_stats)
+        beds, allbeds = split_beds(found["homes"], respawns, names) if dim == "over" else ([], [])
+        markers[dim] = {"portals": found["portals"], "beds": beds, "allbeds": allbeds}
         kept = old_markers.get(dim)
         if live and poi_stats.get("bad") and isinstance(kept, dict):
             markers[dim] = kept                        # a marker file caught half written: what was there stays

@@ -8,7 +8,8 @@ exports bucket:
                                              level 0 is one pixel a block, each level above halves it
     maptiles/<world>/<dim>/h/<x>_<z>.png         the height of the top block of every column of a
                                              level-0 tile (over and end only; see height_at)
-    maptiles/<world>/markers.json                world spawn, portals people built, beds
+    maptiles/<world>/markers.json                world spawn, portals people built, beds (each
+                                             player's own, named, and every other bed)
     maptiles/<world>/map.json                    which tiles exist, and a version for each
 
 The VM has no service account. It uploads with one signed POST policy the page makes when
@@ -186,8 +187,27 @@ def _points(v):
     return out
 
 
+PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,16}\Z")      # a Minecraft name
+
+
+def _named(v):
+    """Players' beds: [[x, y, z, name or None]]. A name that isn't a Minecraft name becomes None."""
+    out, seen = [], set()
+    for p in (v if isinstance(v, list) else [])[:MAX_MARKERS]:
+        if not (isinstance(p, list) and len(p) == 4 and _points([p[:3]])):
+            continue
+        name = p[3] if isinstance(p[3], str) and PLAYER_NAME_RE.fullmatch(p[3]) else None
+        if (*p[:3], name) not in seen:
+            seen.add((*p[:3], name))
+            out.append([p[0], p[1], p[2], name])
+    return out
+
+
 def clean_markers(v):
-    """markers.json as the page uses it: whole numbers inside the world's limits and nothing else."""
+    """markers.json as the page uses it: whole numbers inside the world's limits and, on a
+    player's bed, a Minecraft name. beds: where players respawn, [[x, y, z, name or None]];
+    allbeds: every other bed, [[x, y, z]]. A markers.json from before beds had names lists every
+    bed in "beds" as [x, y, z]: those are not known to be anyone's, so they count as allbeds."""
     if not isinstance(v, dict) or v.get("v") != 1:
         return None
     s = v.get("spawn") if isinstance(v.get("spawn"), dict) else {}
@@ -198,8 +218,15 @@ def clean_markers(v):
     out = {"at": _int(v.get("at"), 0, 2**40) or 0, "spawn": spawn}
     for dim in DIMS:
         d = v.get(dim) if isinstance(v.get(dim), dict) else {}
-        out[dim] = {"portals": _points(d.get("portals")) if dim != "end" else [],
-                    "beds": _points(d.get("beds")) if dim == "over" else []}
+        beds, allbeds = [], []
+        if dim == "over":
+            raw = d.get("beds") if isinstance(d.get("beds"), list) else []
+            beds = _named(raw)
+            mine = {tuple(b[:3]) for b in beds}
+            old = [p for p in raw if isinstance(p, list) and len(p) == 3]
+            allbeds = [p for p in _points((d.get("allbeds") if isinstance(d.get("allbeds"), list) else []) + old)
+                       if tuple(p) not in mine]
+        out[dim] = {"portals": _points(d.get("portals")) if dim != "end" else [], "beds": beds, "allbeds": allbeds}
     return out
 
 
@@ -224,7 +251,7 @@ def tile_request(args):
 
 def view(index, markers, beds):
     """What GET /api/map answers with, from a cleaned index and cleaned markers. `beds`: may this
-    caller see beds (staff only)? Friends are never sent them."""
+    caller see beds, players' and the rest (staff only)? Friends are never sent either."""
     out = {"at": index["at"], "left": index["left"], "tile": TILE, "levels": MAX_LEVEL,
            "dims": {dim: {"at": d["at"], "tiles": d["tiles"]} for dim, d in index["dims"].items()},
            "spawn": None, "markers": {}}
@@ -234,5 +261,6 @@ def view(index, markers, beds):
             m = {"portals": markers[dim]["portals"]}
             if beds:
                 m["beds"] = markers[dim]["beds"]
+                m["allbeds"] = markers[dim]["allbeds"]
             out["markers"][dim] = m
     return out

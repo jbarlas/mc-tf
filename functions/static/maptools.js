@@ -30,18 +30,22 @@ const MAP_LAYERS = [
   { id: "portals", group: "real", label: "Portals built", col: "#c58bff", dims: ["over", "nether"] },
   { id: "waypoints", group: "real", label: "Waypoints", col: "#ff9be0", dims: MAP_DIMS },
   { id: "beds", group: "real", label: "Beds", col: "#ff9c8f", dims: ["over"], perm: "map.beds" },
+  { id: "allbeds", group: "real", label: "All beds", col: "#d9a79f", dims: ["over"], perm: "map.beds", dot: true },
   { id: "grid", group: "tool", label: "Chunk grid", col: "#cfcfcf", dims: MAP_DIMS },
 ];
 const MAP_GROUPS = [["real", "Explored"], ["tool", "Tools"]];
+// "beds": where each player respawns, with their name. "allbeds": every other bed in the world
+// (villages, other structures, spares), small unnamed dots; off until someone ticks it.
 // What is on when the map opens: only what people have already seen for themselves, and the
-// places they chose to share.
-const MAP_DEFAULT_ON = ["terrain", "players", "spawn", "portals", "waypoints"];
+// places they chose to share; for the owner and moderators, also players' own beds.
+const MAP_DEFAULT_ON = ["terrain", "players", "spawn", "portals", "waypoints", "beds"];
 // The layers a device that remembered its choices before waypoints existed had been offered.
 const MAP_LAYERS_BEFORE = ["terrain", "players", "spawn", "portals", "beds", "grid"];
 const MAP_ICON = {
   portals: [".#####.", ".#...#.", ".#...#.", ".#...#.", ".#...#.", ".#...#.", ".#####."],
   spawn: ["...#...", "...#...", "...#...", "###.###", "...#...", "...#...", "...#..."],
   beds: [".......", "#......", "##.....", "#######", "#######", "#.....#", "#.....#"],
+  allbeds: [".......", ".......", "..###..", "..###..", "..###..", ".......", "......."],
   terrain: [".......", "...#...", "..###..", ".##.##.", "##...##", "#######", "#######"],
   grid: ["..#..#.", "#######", "..#..#.", "..#..#.", "#######", "..#..#.", "..#..#."],
   waypoints: [".#####.", ".#####.", ".#####.", ".#.....", ".#.....", ".#.....", "###...."],
@@ -155,12 +159,16 @@ function mapCenter(map, dim) {
   tiles.forEach((k) => { const [x, z] = k.split("_").map(Number); x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); });
   return { x: (x0 + x1 + 1) * MAP_TILE / 2, z: (z0 + z1 + 1) * MAP_TILE / 2 };
 }
+// A player's bed: "<name>'s bed" (the name as the server sent it: a Minecraft name, or null if
+// the server doesn't know whose it is).
+function mapBedName(name) { return typeof name === "string" && /^[A-Za-z0-9_]{1,16}$/.test(name) ? name + "'s bed" : "A player's bed"; }
 // The markers of a dimension that are switched on: [{layer, x, z, name, id}].
 function mapMarkers(map, dim, on, players, waypoints) {
   const out = [], m = (map && map.markers && map.markers[dim]) || {};
   if (on.has("spawn") && dim === "over" && map && map.spawn) out.push({ layer: "spawn", x: map.spawn.x, z: map.spawn.z, name: "World spawn", id: "spawn" });
   if (on.has("portals")) (m.portals || []).forEach((p) => out.push({ layer: "portals", x: p[0], z: p[2], name: "Portal at " + p[0] + ", " + p[2], id: "portal" + p.join("_") }));
-  if (on.has("beds")) (m.beds || []).forEach((p) => out.push({ layer: "beds", x: p[0], z: p[2], name: "Bed", id: "bed" + p.join("_") }));
+  if (on.has("beds")) (m.beds || []).forEach((p) => out.push({ layer: "beds", x: p[0], z: p[2], name: mapBedName(p[3]), id: "bed" + p.join("_") }));
+  if (on.has("allbeds")) (m.allbeds || []).forEach((p) => out.push({ layer: "allbeds", x: p[0], z: p[2], name: "Bed at " + p[0] + ", " + p[2], id: "abed" + p.join("_") }));
   if (on.has("waypoints")) (waypoints || []).filter((w) => w.dim === dim).forEach((w) => {
     const m = { layer: "waypoints", x: w.x, z: w.z, name: w.name, id: "w:" + w.id, icon: w.icon, display: w.display };
     if (w.col) { m.col = w.col; m.by = w.by; }           // whose it is: mapWithMakers

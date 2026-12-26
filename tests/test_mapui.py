@@ -39,19 +39,23 @@ def run(expr):
 MAP = {"spawn": {"x": 8, "y": 64, "z": -24}, "levels": 3,
        "dims": {"over": {"at": 1000, "tiles": {"0": {"0_0": 1, "-1_-1": 2}, "1": {}, "2": {}, "3": {}}},
                 "end": {"at": 900, "tiles": {"0": {"2_0": 5, "3_0": 5}, "1": {}, "2": {}, "3": {}}}},
-       "markers": {"over": {"portals": [[100, 64, 200], [-300, 70, 40]], "beds": [[104, 64, 201]]}}}
+       "markers": {"over": {"portals": [[100, 64, 200], [-300, 70, 40]], "beds": [[104, 64, 201, "Alex_1"], [90, 64, 90, None]],
+                            "allbeds": [[150, 66, 120], [-20, 63, 260]]}}}
 PLAYERS = [{"name": "Alex_1", "dim": "over", "x": 0, "y": 70, "z": 0}, {"name": "Sam_2", "dim": "nether", "x": 10, "y": 60, "z": -20}]
 
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Tools(unittest.TestCase):
     def test_defaults_are_what_people_already_know(self):
-        self.assertEqual(run("MAP_DEFAULT_ON"), ["terrain", "players", "spawn", "portals", "waypoints"])
+        self.assertEqual(run("MAP_DEFAULT_ON"), ["terrain", "players", "spawn", "portals", "waypoints", "beds"])
         layers = {l["id"]: l for l in run("MAP_LAYERS")}
         self.assertEqual(layers["beds"]["perm"], "map.beds")           # beds: owner and moderators
+        self.assertEqual(layers["allbeds"]["perm"], "map.beds")        # all of them too
+        self.assertEqual((layers["allbeds"]["dims"], layers["allbeds"]["group"], layers["allbeds"]["label"]), (["over"], "real", "All beds"))
+        self.assertNotIn("allbeds", run("MAP_DEFAULT_ON"))               # off until ticked: players' beds are what is looked for
         self.assertEqual(layers["players"]["perm"], "map.positions")
         # No spoiler or seed layer of any kind. Waypoints are for everyone (no permission), in every dimension.
-        self.assertEqual(sorted(layers), ["beds", "grid", "players", "portals", "spawn", "terrain", "waypoints"])
+        self.assertEqual(sorted(layers), ["allbeds", "beds", "grid", "players", "portals", "spawn", "terrain", "waypoints"])
         self.assertEqual((layers["waypoints"].get("perm"), layers["waypoints"]["dims"], layers["waypoints"]["group"]), (None, ["over", "nether", "end"], "real"))
         self.assertEqual(run("MAP_GROUPS"), [["real", "Explored"], ["tool", "Tools"]])
 
@@ -59,7 +63,7 @@ class Tools(unittest.TestCase):
         ids = lambda dim, perms: [l["id"] for l in run("mapLayersFor(%s, (p) => %s.includes(p))" % (json.dumps(dim), json.dumps(perms)))]
         self.assertEqual(ids("over", []), ["terrain", "spawn", "portals", "waypoints", "grid"])          # a friend
         self.assertEqual(ids("over", ["map.positions"]), ["terrain", "players", "spawn", "portals", "waypoints", "grid"])
-        self.assertEqual(ids("over", ["map.positions", "map.beds"]), ["terrain", "players", "spawn", "portals", "waypoints", "beds", "grid"])
+        self.assertEqual(ids("over", ["map.positions", "map.beds"]), ["terrain", "players", "spawn", "portals", "waypoints", "beds", "allbeds", "grid"])
         self.assertEqual(ids("end", ["map.positions", "map.beds"]), ["terrain", "players", "waypoints", "grid"])
         self.assertEqual(ids("nether", ["map.beds"]), ["terrain", "portals", "waypoints", "grid"])
 
@@ -99,11 +103,19 @@ class Tools(unittest.TestCase):
             json.dumps(MAP), json.dumps(dim), json.dumps(on), json.dumps(PLAYERS)))]
         self.assertEqual(ids([]), [])
         self.assertEqual(ids(["spawn", "portals"]), ["spawn", "portal100_64_200", "portal-300_70_40"])
-        self.assertEqual(ids(["beds", "players"]), ["bed104_64_201", "p:Alex_1"])      # only players in this dimension
-        self.assertEqual(ids(["spawn", "portals", "beds", "players"], "nether"), ["p:Sam_2"])
-        # A friend's answer has no "beds" at all: the layer being on draws nothing.
-        friend = json.loads(json.dumps(MAP)); del friend["markers"]["over"]["beds"]
-        self.assertEqual(run("mapMarkers(%s, 'over', new Set(['beds']), [])" % json.dumps(friend)), [])
+        self.assertEqual(ids(["beds", "players"]), ["bed104_64_201_Alex_1", "bed90_64_90_", "p:Alex_1"])   # only players in this dimension
+        self.assertEqual(ids(["allbeds"]), ["abed150_66_120", "abed-20_63_260"])
+        self.assertEqual(ids(["spawn", "portals", "beds", "allbeds", "players"], "nether"), ["p:Sam_2"])
+        # A friend's answer has no "beds" or "allbeds" at all: the layers being on draw nothing.
+        friend = json.loads(json.dumps(MAP)); del friend["markers"]["over"]["beds"]; del friend["markers"]["over"]["allbeds"]
+        self.assertEqual(run("mapMarkers(%s, 'over', new Set(['beds', 'allbeds']), [])" % json.dumps(friend)), [])
+
+    def test_a_players_bed_is_labelled_with_their_name(self):
+        names = lambda on: [m["name"] for m in run("mapMarkers(%s, 'over', new Set(%s), [])" % (json.dumps(MAP), json.dumps(on)))]
+        self.assertEqual(names(["beds"]), ["Alex_1's bed", "A player's bed"])          # no name known: whose is not guessed
+        self.assertEqual(names(["allbeds"]), ["Bed at 150, 120", "Bed at -20, 260"])    # the others are nobody's in particular
+        for bad in ("<b>", "x" * 17, "", 5, None, "Al ex"):
+            self.assertEqual(run("mapBedName(%s)" % json.dumps(bad)), "A player's bed", bad)
 
     def test_zoom_levels_and_tiles(self):
         self.assertEqual(run("[8, 1, 0.75, 0.5, 0.25, 0.125].map((s) => mapLevel(s, 3))"), [0, 0, 0, 1, 2, 3])
@@ -208,7 +220,7 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("mapCenter(null, 'over')"), {"x": 0, "z": 0})
 
     def test_remembered_choices_are_read_as_untrusted(self):
-        first = ["terrain", "players", "spawn", "portals", "waypoints"]
+        first = ["terrain", "players", "spawn", "portals", "waypoints", "beds"]
         groups = {"real": True, "tool": True, "icon": True, "maker": True}        # the two lists under Waypoints start open too
         self.assertEqual(run("mapPrefs(null, false)"), {"menu": True, "on": first, "groups": groups, "prom": False, "icons": []})
         self.assertFalse(run("mapPrefs(null, true)")["menu"])                   # a phone starts with the sheet closed
@@ -225,8 +237,10 @@ class Tools(unittest.TestCase):
         known = ["terrain", "players", "spawn", "portals", "waypoints", "beds", "grid"]
         self.assertEqual(prefs({"on": ["terrain"], "known": known}), ["terrain"])
         self.assertEqual(prefs({"on": ["terrain", "waypoints"], "known": known}), ["terrain", "waypoints"])
-        self.assertEqual(prefs({"on": ["terrain"], "known": ["terrain", "players", "spawn", "portals", "<b>", 7]}), ["terrain", "waypoints"])
+        self.assertEqual(prefs({"on": ["terrain"], "known": ["terrain", "players", "spawn", "portals", "<b>", 7]}), ["terrain", "waypoints", "beds"])
         self.assertEqual(prefs({"on": ["terrain"], "known": "waypoints"}), ["terrain", "waypoints"])
+        # Beds switched off by someone who had the layer stays off; All beds is never switched on by itself.
+        self.assertEqual(prefs({"on": ["terrain"], "known": known + ["allbeds"]}), ["terrain"])
         self.assertIn('known: MAP_LAYERS.map((l) => l.id)', read("map.js"))
 
     def test_words(self):

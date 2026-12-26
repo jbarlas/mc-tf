@@ -822,6 +822,19 @@ class Draw(MapCase):
         self.assertIn(["docker", "rm", "-f", "mc-map"], self.cmds)   # a leftover from before is cleared first
         self.assertTrue(any("mc-map exit 0" in line and "drawn" in line for line in self.logs))
 
+    def test_usercache_is_lent_read_only_for_the_names_on_beds(self):
+        mounts = lambda: [a for i, a in enumerate(self.popen[-1][0]) if i and self.popen[-1][0][i - 1] == "-v"]
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop))
+        self.assertFalse(any("usercache" in m for m in mounts()))          # none on this server: nothing lent
+        cache = os.path.join(self.a.DATA, "usercache.json")
+        write(cache, b"[]")
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop))
+        self.assertIn(f"{cache}:/data/usercache.json:ro", mounts())         # the one file, read-only
+        os.remove(cache)
+        os.symlink(os.path.join(self.a.DATA, "world", "level.dat"), cache)
+        self.assertTrue(self.a.draw_map("world", self.out, self.stop))
+        self.assertFalse(any("usercache" in m for m in mounts()))          # a link is not followed
+
     def test_the_full_pass_has_three_gigabytes_and_no_live_rules(self):
         self.a._live["near"] = [("over", 10, -20)]                   # where the players were: not the full pass's business
         self.assertTrue(self.a.draw_map("world", self.out, self.stop))

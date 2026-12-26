@@ -99,9 +99,13 @@ def index(dims=None, **over):
 
 
 MARKERS = {"v": 1, "at": 1700000001, "spawn": {"x": 8, "y": 64, "z": -24},
-           "over": {"portals": [[100, 70, -200]], "beds": [[12, 65, 40], [13, 65, 40]]},
-           "nether": {"portals": [[12, 80, -25]], "beds": [[1, 2, 3]]},
-           "end": {"portals": [[0, 60, 0]], "beds": [[4, 5, 6]]}}
+           "over": {"portals": [[100, 70, -200]], "beds": [[12, 65, 40, "Alex"], [13, 65, 40, None]],
+                    "allbeds": [[30, 64, 50], [31, 64, 50]]},
+           "nether": {"portals": [[12, 80, -25]], "beds": [[1, 2, 3, "Sam"]], "allbeds": [[1, 2, 3]]},
+           "end": {"portals": [[0, 60, 0]], "beds": [[4, 5, 6, "Sam"]], "allbeds": [[4, 5, 6]]}}
+OVER_STAFF = {"portals": [[100, 70, -200]], "beds": [[12, 65, 40, "Alex"], [13, 65, 40, None]],
+              "allbeds": [[30, 64, 50], [31, 64, 50]]}
+NETHER_STAFF = {"portals": [[12, 80, -25]], "beds": [], "allbeds": []}
 
 
 def keys_of(v):
@@ -361,16 +365,16 @@ class CleanMarkers(unittest.TestCase):
     def test_good_markers_pass(self):
         self.assertEqual(maps.clean_markers(MARKERS), {
             "at": 1700000001, "spawn": {"x": 8, "y": 64, "z": -24},
-            "over": {"portals": [[100, 70, -200]], "beds": [[12, 65, 40], [13, 65, 40]]},
-            "nether": {"portals": [[12, 80, -25]], "beds": []},     # beds only in the overworld
-            "end": {"portals": [], "beds": []}})                    # and no portals in the end
+            "over": OVER_STAFF,
+            "nether": NETHER_STAFF,                                  # beds only in the overworld
+            "end": {"portals": [], "beds": [], "allbeds": []}})      # and no portals in the end
 
     def test_nothing_is_none(self):
         for bad in (None, "", 3, [], [MARKERS], {}, {"v": 2}, {"v": "1"}, dict(MARKERS, v=0)):
             self.assertIsNone(maps.clean_markers(bad), bad)
 
     def test_an_empty_document_has_the_fixed_shape(self):
-        empty = {"at": 0, "spawn": None, **{d: {"portals": [], "beds": []} for d in maps.DIMS}}
+        empty = {"at": 0, "spawn": None, **{d: {"portals": [], "beds": [], "allbeds": []} for d in maps.DIMS}}
         self.assertEqual(maps.clean_markers({"v": 1}), empty)
         self.assertEqual(maps.clean_markers({"v": 1, "at": "x", "spawn": "here", "over": [], "nether": 5, "end": None}), empty)
         self.assertEqual(maps.clean_markers({"v": 1, "over": {"portals": "x", "beds": {"0": [1, 2, 3]}}}), empty)
@@ -382,8 +386,27 @@ class CleanMarkers(unittest.TestCase):
                {"x": 1, "y": 64, "z": 1}, {"x": 1, "y": 64, "z": 1, "name": "Alex"}, [[1, 64, 1]], [1, 64, [1]],
                [10**30, 64, 1], [float("inf"), 64, 1], [float("nan"), 64, 1]]
         good = [[lim, 4096, -lim], [-lim, -4096, lim], [0, 0, 0]]
-        got = maps.clean_markers({"v": 1, "over": {"portals": bad + good, "beds": good + bad}})
-        self.assertEqual(got["over"], {"portals": good, "beds": good})
+        got = maps.clean_markers({"v": 1, "over": {"portals": bad + good, "allbeds": good + bad}})
+        self.assertEqual(got["over"], {"portals": good, "beds": [], "allbeds": good})
+        named = [p + ["Alex"] for p in bad if isinstance(p, list)] + [[1, 64], [1, 64, 1, "Alex", 2], ["Alex"]]
+        got = maps.clean_markers({"v": 1, "over": {"beds": named + [[0, 0, 0, "Alex"]]}})
+        self.assertEqual(got["over"]["beds"], [[0, 0, 0, "Alex"]])
+
+    def test_a_bed_name_is_a_minecraft_name_or_none(self):
+        cases = [("Alex", "Alex"), ("a_b_9", "a_b_9"), ("x" * 16, "x" * 16), ("x" * 17, None), ("", None), ("<b>", None),
+                 ("Al ex", None), ("Alex's", None), ("\u00c4lex", None), ("Alex\n", None), (7, None), (None, None),
+                 (["Alex"], None), ({"n": 1}, None), (True, None)]
+        for i, (name, want) in enumerate(cases):
+            got = maps.clean_markers({"v": 1, "over": {"beds": [[i, 64, 0, name]]}})
+            self.assertEqual(got["over"]["beds"], [[i, 64, 0, want]], name)
+
+    def test_beds_from_before_names_are_all_beds(self):
+        # A markers.json the VM wrote before beds had names: every bed, unnamed, in "beds".
+        got = maps.clean_markers({"v": 1, "over": {"portals": [], "beds": [[1, 64, 1], [2, 64, 2]]}})
+        self.assertEqual(got["over"], {"portals": [], "beds": [], "allbeds": [[1, 64, 1], [2, 64, 2]]})
+        # A player's bed is never listed twice.
+        got = maps.clean_markers({"v": 1, "over": {"beds": [[1, 64, 1, "Alex"]], "allbeds": [[1, 64, 1], [3, 64, 3]]}})
+        self.assertEqual(got["over"], {"portals": [], "beds": [[1, 64, 1, "Alex"]], "allbeds": [[3, 64, 3]]})
 
     def test_spawn_is_three_whole_numbers_or_nothing(self):
         lim = maps.WORLD_LIMIT
@@ -399,11 +422,14 @@ class CleanMarkers(unittest.TestCase):
                                                 structures=[[1, 2, 3]], html="<script>")))
         self.assertEqual(set(got), {"at", "spawn", "over", "nether", "end"})
         for dim in maps.DIMS:
-            self.assertEqual(set(got[dim]), {"portals", "beds"})
+            self.assertEqual(set(got[dim]), {"portals", "beds", "allbeds"})
         text = json.dumps(got)
-        for gone in ("seed", "name", "Alex", "4172144997902289642", "waypoints", "structures", "<"):
+        for gone in ("seed", "name", "Base of", "4172144997902289642", "waypoints", "structures", "<", "Sam"):
             self.assertNotIn(gone, text)
-        # Nothing but whole numbers (and the fixed keys) is left anywhere.
+        # Nothing but whole numbers (and the fixed keys) is left anywhere, but the names on
+        # players' beds.
+        for b in got["over"]["beds"]:
+            b[3] = 0
         def leaves(v):
             if isinstance(v, dict):
                 for x in v.values():
@@ -417,21 +443,23 @@ class CleanMarkers(unittest.TestCase):
 
     def test_duplicates_are_removed(self):
         got = maps.clean_markers({"v": 1, "over": {"portals": [[1, 2, 3], [1, 2, 3], [3, 2, 1], [1, 2, 3]],
-                                                   "beds": [[5, 5, 5]] * 10}})
-        self.assertEqual(got["over"], {"portals": [[1, 2, 3], [3, 2, 1]], "beds": [[5, 5, 5]]})
+                                                   "allbeds": [[5, 5, 5]] * 10, "beds": [[6, 6, 6, "A"]] * 3 + [[6, 6, 6, "B"]]}})
+        self.assertEqual(got["over"], {"portals": [[1, 2, 3], [3, 2, 1]], "beds": [[6, 6, 6, "A"], [6, 6, 6, "B"]],
+                                       "allbeds": [[5, 5, 5]]})
 
     def test_the_lists_are_capped(self):
         many = [[i, 64, i] for i in range(maps.MAX_MARKERS + 300)]
-        got = maps.clean_markers({"v": 1, "over": {"portals": many, "beds": many}, "nether": {"portals": many}})
-        self.assertEqual((len(got["over"]["portals"]), len(got["over"]["beds"]), len(got["nether"]["portals"])),
-                         (maps.MAX_MARKERS,) * 3)
+        named = [p + ["A"] for p in many]
+        got = maps.clean_markers({"v": 1, "over": {"portals": many, "beds": named, "allbeds": [[i, 65, i] for i in range(maps.MAX_MARKERS + 300)]}, "nether": {"portals": many}})
+        self.assertEqual((len(got["over"]["portals"]), len(got["over"]["beds"]), len(got["over"]["allbeds"]),
+                          len(got["nether"]["portals"])), (maps.MAX_MARKERS,) * 4)
 
     def test_beds_only_in_the_overworld_and_no_portals_in_the_end(self):
         pts = [[1, 2, 3]]
-        got = maps.clean_markers({"v": 1, **{d: {"portals": pts, "beds": pts} for d in maps.DIMS}})
-        self.assertEqual(got["over"], {"portals": pts, "beds": pts})
-        self.assertEqual(got["nether"], {"portals": pts, "beds": []})
-        self.assertEqual(got["end"], {"portals": [], "beds": []})
+        got = maps.clean_markers({"v": 1, **{d: {"portals": pts, "beds": [[1, 2, 3, "A"]], "allbeds": [[4, 5, 6]]} for d in maps.DIMS}})
+        self.assertEqual(got["over"], {"portals": pts, "beds": [[1, 2, 3, "A"]], "allbeds": [[4, 5, 6]]})
+        self.assertEqual(got["nether"], {"portals": pts, "beds": [], "allbeds": []})
+        self.assertEqual(got["end"], {"portals": [], "beds": [], "allbeds": []})
 
 
 class HeightNames(unittest.TestCase):
@@ -685,14 +713,15 @@ class View(unittest.TestCase):
     def test_friends_get_no_beds_key_at_all(self):
         got = maps.view(self.index, self.markers, beds=False)
         self.assertNotIn("beds", set(keys_of(got)))
+        self.assertNotIn("allbeds", set(keys_of(got)))
         self.assertNotIn("beds", json.dumps(got))
-        self.assertNotIn("[12, 65, 40]", json.dumps(got))
+        for gone in ("12, 65, 40", "30, 64, 50", "Alex"):
+            self.assertNotIn(gone, json.dumps(got))
         self.assertEqual(got["markers"], {"over": {"portals": [[100, 70, -200]]}, "nether": {"portals": [[12, 80, -25]]}})
 
     def test_staff_get_beds(self):
         got = maps.view(self.index, self.markers, beds=True)
-        self.assertEqual(got["markers"], {"over": {"portals": [[100, 70, -200]], "beds": [[12, 65, 40], [13, 65, 40]]},
-                                          "nether": {"portals": [[12, 80, -25]], "beds": []}})
+        self.assertEqual(got["markers"], {"over": OVER_STAFF, "nether": NETHER_STAFF})
 
     def test_the_rest_is_the_same_for_everyone(self):
         friend, staff = maps.view(self.index, self.markers, False), maps.view(self.index, self.markers, True)
@@ -710,7 +739,7 @@ class View(unittest.TestCase):
             self.assertEqual(set(got["markers"]), {"over", "nether"})   # the end has markers but no tiles
         only = maps.clean_index(index({"nether": {"tiles": {"0": {"0_0": 1}}}}))
         got = maps.view(only, self.markers, True)
-        self.assertEqual((set(got["dims"]), got["markers"]), ({"nether"}, {"nether": {"portals": [[12, 80, -25]], "beds": []}}))
+        self.assertEqual((set(got["dims"]), got["markers"]), ({"nether"}, {"nether": NETHER_STAFF}))
 
     def test_without_markers(self):
         for beds in (False, True):
@@ -885,8 +914,9 @@ class MapRoutes(PageBase):
         self.assertEqual(m["markers"], {"over": {"portals": [[100, 70, -200]]}, "nether": {"portals": [[12, 80, -25]]}})
         self.assertNotIn("beds", set(keys_of(out)))
         self.assertNotIn("beds", json.dumps(out))
-        for bed in MARKERS["over"]["beds"]:
-            self.assertNotIn(json.dumps(bed), json.dumps(out))
+        for bed in MARKERS["over"]["beds"] + MARKERS["over"]["allbeds"]:
+            self.assertNotIn(json.dumps(bed[:3])[1:-1], json.dumps(out))
+        self.assertNotIn("Alex", json.dumps(out))
         self.assertEqual(out["signin"], {"state": "needed"})
 
     def test_a_signed_in_stranger_is_a_friend(self):
@@ -902,9 +932,7 @@ class MapRoutes(PageBase):
         for role in ("moderator", "owner"):
             code, out = self.get("/api/map", role)
             self.assertEqual(code, 200)
-            self.assertEqual(out["map"]["markers"], {
-                "over": {"portals": [[100, 70, -200]], "beds": [[12, 65, 40], [13, 65, 40]]},
-                "nether": {"portals": [[12, 80, -25]], "beds": []}}, role)
+            self.assertEqual(out["map"]["markers"], {"over": OVER_STAFF, "nether": NETHER_STAFF}, role)
 
     def test_the_answer_is_json_with_the_security_headers_and_never_cached(self):
         for role in ROLES:
@@ -1034,7 +1062,7 @@ class MapRoutes(PageBase):
             {"over": {"at": 5, "seed": 1, "tiles": {"0": {"0_0": 7, "../../exports/x": 1, "<img src=x>": 2}}}},
             seed="-4172144997902289642", note="<script>alert(1)</script>")).encode()
         self.bucket["maptiles/world/markers.json"] = json.dumps(dict(
-            MARKERS, seed=5, name="Alex's base", over={"portals": [[1, 2, 3], "<b>", [1, 2, 3]], "beds": [[4, 5, 6, "Alex"]],
+            MARKERS, seed=5, name="Alex's base", over={"portals": [[1, 2, 3], "<b>", [1, 2, 3]], "beds": [[4, 5, 6, "<img src=x>"], [7, 8, 9, "Al ex"]],
                                                        "seed": 5})).encode()
         for role in ROLES:
             code, out = self.get("/api/map", role)
