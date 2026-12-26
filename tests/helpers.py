@@ -386,8 +386,9 @@ class FakeFirestore:
         self.put("meta/current", {"sid": sid, "at": int(time.time()) if at is None else at})
 
     def add_line(self, k, who, text="", n=None, t=None, sid=None, **more):
-        """Append a line to the session as the agent would (k: chat|join|leave|death|adv|web;
-        a web line wants id="<16 hex>"). Keeps the newest 200. Returns the fields."""
+        """Append a line to the session as the agent would (k: chat|join|leave|death|adv|web|sys;
+        a web line wants id="<16 hex>"; a sys line, what the server itself announced, has
+        who=""). Keeps the newest 200. Returns the fields."""
         import time
         sid = self.sid if sid is None else sid
         if n is None:

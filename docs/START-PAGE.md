@@ -77,8 +77,9 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   the edges. Nothing on the page uses `title`. On a touch screen buttons show no tooltip (what it
   would say is also on the page in words); a tap on a chart day or a badge shows its tooltip.
 - **Chat** (only if the owner turned on [web chat](./WEB-CHAT.md)): a bar at the bottom of every
-  screen. For the signed-in owner and moderators it holds the current session's game chat, joins,
-  leaves, deaths and advancements, each line as it is written; it remembers in this browser
+  screen. For the signed-in owner and moderators it holds the current session's game chat under each
+  player's name, joins, leaves, deaths and advancements as grey lines, and what the server
+  announces or a command answers as grey "System" lines, each as it is written; it remembers in this browser
   whether you left it open, and counts unread lines while closed. For everyone else the same
   window is titled ONLINE and shows who is online, as the page always has, with the line "Chat is
   for the owner and moderators. Sign in.": no chat line, no unread count. The owner and

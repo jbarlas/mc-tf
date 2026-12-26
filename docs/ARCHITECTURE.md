@@ -775,6 +775,11 @@ code is `chat.tf` and `firestore.rules`, `functions/chat.py` (the page), one sec
 | The owner's and moderators' browsers | a custom token signed by the page, good for 20 minutes: one shared user, `mc-chat-viewer`, no e-mail | read only, under `firestore.rules`: the current-session pointer and that session's lines, pushed as they are written (about 1 s) |
 | Friends' browsers | none: the page link's key only | nothing. Every chat route refuses them (`chat.read` is owner and moderator), and they never talk to Firestore. They still see who is online in the same window, as elsewhere on the page |
 
+A line has a kind `k`: `chat`, `join`, `leave`, `death`, `adv` and `web` carry the player's (or
+linked) name in `who`; `sys` (what the server announces and what commands answer) always has
+`who` = `""`. The page function and the browser both drop a `sys` line that names anybody, and
+any kind they don't know.
+
 Documents: `meta/current` (the session id), `sessions/<sid>/lines/<n>` (the feed) and
 `sessions/<sid>/out/<id>` (web messages waiting for the game, which no browser can read).
 
@@ -822,7 +827,13 @@ The page calls a message NOT SENT at 30 seconds, by which time the VM can no lon
 
 **What the feed can be trusted for.** The agent takes only whole lines written by the server's own
 thread and logger, as it does for [waypoint](#waypoints) commands. A mod inside the server can
-write through that logger too, so it can fake any of the five kinds of line, not only chat.
+write through that logger too, so it can fake any kind of line, chat included. Short of a mod: on
+Minecraft 26 the server's own announcements (`/say`, `/me`, command feedback) carry its system
+mark and are shown as `sys`, never as a player's chat; but joins, leaves, deaths and advancements
+carry the same mark, so an announcement worded exactly like one for an allowlisted name is still
+taken as that event. Before 26 only the `/say` and `/me` shapes are recognised as `sys`. Not
+relayed at all: rcon housekeeping, errors and warnings, addresses (scrubbed), and more than 20
+`sys` lines a minute.
 
 The rules, the IAM condition and the metadata block are tested here as text and by unit tests
 only: [the checks to run after the first apply](./WEB-CHAT.md#checks-after-the-first-apply).

@@ -267,6 +267,7 @@ class Docs(unittest.TestCase):
         self.assertIn("## Game chat on the page", md)
         self.assertIn("<h2>Game chat on the page</h2>", page)
         for words in ("only to the owner and moderators who have signed in", "Players are told so in the game when they join",
+                      "what the server announces and what commands answer",
                       "deleted when it stops",
                       "No email address reaches the game, other browsers or Firebase"):
             self.assertIn(words, md)

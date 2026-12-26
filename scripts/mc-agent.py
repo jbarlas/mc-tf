@@ -1970,9 +1970,11 @@ WAYPOINTS = None  # the running WaypointBook (None in `render` and in tests)
 # The access token is the VM's own, from the metadata server; nothing else is stored.
 #
 # What goes out is decided line by line, whole lines only (fullmatch), on the strict head the
-# waypoints use (WP_LOG_HEAD: the server thread, the game's own logger or none). Five kinds:
-# chat, join, leave, death, advancement. Everything else in the log (errors, addresses, command
-# output, a mod's lines that look like chat) matches nothing and is dropped. The name must be on
+# waypoints use (WP_LOG_HEAD: the server thread, the game's own logger or none). Five kinds
+# belong to a player: chat, join, leave, death, advancement. A sixth, "sys", is what the server
+# itself announces (/say, /me, command feedback: see CHAT_SYS_RE) and is shown with no name.
+# Everything else in the log (errors, warnings, other threads and loggers, a mod's lines that
+# look like chat) matches nothing and is dropped. For the five, the name must be on
 # the allowlist; having seen that player's join is not required (a join can be missed, and a
 # line from someone not known to be in counts them in: see ChatRelay.take). A death counts only
 # if its wording is one of the game's own (CHAT_DEATHS). Text is cleaned and capped; a line that
@@ -1997,7 +1999,7 @@ CHAT_DB_RE = re.compile(r"[a-z][a-z0-9-]{2,61}[a-z0-9]\Z")
 CHAT_SID_RE = re.compile(r"[a-z0-9]{8,32}\Z")
 CHAT_OUT_ID_RE = re.compile(r"[0-9a-f]{16}\Z")
 CHAT_DOC_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")   # a document id we are willing to put in a delete
-CHAT_KINDS = ("chat", "join", "leave", "death", "adv", "web")
+CHAT_KINDS = ("chat", "join", "leave", "death", "adv", "web", "sys")
 CHAT_KEEP = 200            # lines in the database, and the most waiting to be written
 CHAT_TEXT = 256
 CHAT_OUT_TEXT = 100
@@ -2018,6 +2020,7 @@ CHAT_FRESH = 15            # seconds since the database last answered for the se
 # the whole page; its minute and this one don't start together, so this is set higher: nothing
 # the page let through honestly is dropped here, and a flood past the page still stops.
 CHAT_SENDS = 40
+CHAT_SYS_MOST = 20         # "sys" lines shown per rolling minute (a command block can announce without end)
 CHAT_HTTP = 5              # seconds, every request
 CHAT_TOKEN_BACKOFF = 30
 CHAT_STOP_SECONDS = 8      # what a SIGTERM gets to clean up
@@ -2098,6 +2101,14 @@ CHAT_ADV_RE = re.compile(WP_LOG_HEAD + _CHAT_SYS + _CHAT_NAME + r" (has (?:made 
 CHAT_DEATH_RE = re.compile(WP_LOG_HEAD + _CHAT_SYS + _CHAT_NAME + " ("
                            + "|".join(d.replace("{E}", _CHAT_E).replace("{I}", _CHAT_I) for d in CHAT_DEATHS)
                            + r")\Z")
+# What the server itself says, shown as kind "sys" with no name: never a player's line, whatever
+# it contains. On Minecraft 26 that is everything after "System chat: " that isn't one of the
+# kinds above (/say, /me, an operator's command feedback, any other announcement; "<name> hi"
+# after the prefix too: a player's own chat never has it). Before 26 nothing marks the server's
+# announcements, so only the forms /say and /me are known to write: "[Server] text", "[Name]
+# text" ("[Rcon] text" over rcon) and "* Name text", each perhaps after "[Not Secure] ".
+CHAT_SYS_RE = re.compile(WP_LOG_HEAD + r"(?:System chat: (.*)|(?:\[Not Secure\] )?"
+                         r"((?:\[[A-Za-z0-9_]{3,16}\]|\* [A-Za-z0-9_]{3,16}) .*))\Z")
 _CHAT_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"
 
 
@@ -2124,7 +2135,8 @@ def chat_clean(s, cap=None):
 
 
 def chat_parse(line):
-    """(kind, name, text) if this whole log line is one of the five kinds the page may show."""
+    """(kind, name, text) if this whole log line is one of the kinds the page may show: the
+    five that belong to a player, or ("sys", "", text) for what the server itself announced."""
     if len(line) > CHAT_MAX_LINE:
         return None
     m = CHAT_SAID_RE.fullmatch(line)
@@ -2139,7 +2151,16 @@ def chat_parse(line):
     if not m:
         m, kind = CHAT_DEATH_RE.fullmatch(line), "death"
     if not m:
-        return None
+        m = CHAT_SYS_RE.fullmatch(line)
+        raw = (m.group(1) if m.group(1) is not None else m.group(2)) if m else ""
+        # Not shown: "[Rcon: ...]" is housekeeping (the agent's own save-all, a backup, a stop),
+        # and "[web] ..." or the join notice would be the echo of what the relay itself sent.
+        if raw.startswith(("[Rcon: ", "[web] ")) or raw == CHAT_NOTICE:
+            return None
+        # Addresses go, as in the log viewer: only a player's own chat may carry one.
+        text = IP6_RE.sub("[ip]", IP4_RE.sub("[ip]", IP_PEER_RE.sub("/[ip]", chat_clean(raw))))
+        text = IP_RUN_RE.sub("[ip]", text)[:CHAT_TEXT].strip()
+        return ("sys", "", text) if text else None
     text = chat_clean(m.group(2), CHAT_TEXT)
     # Only a player's own chat may carry something that looks like an address.
     if not text or text != m.group(2) or IP4_RE.search(text) or IP6_RE.search(text) or IP_PEER_RE.search(text):
@@ -2370,6 +2391,7 @@ class ChatRelay:
         self._done = {}                    # out ids handled (said or dropped) -> when; kept CHAT_DONE_KEEP s
         self._pending = set()              # ... whose line (and delete) is still in the queue
         self._sends = []                   # times of the last sends, for the cap
+        self._sys = []                     # times of the last "sys" lines shown, for theirs
         self._noted = {}                   # what was last logged when (one line a minute per kind)
         self._closing = False
         self.sent, self._said = 0, (0, float("-inf"))   # lines written, and (how many, when) last logged
@@ -2481,7 +2503,17 @@ class ChatRelay:
         why, shown = None, False
         with self.lock:
             who = self.allowed.get(name.lower())
-            if not who:
+            if kind == "sys":
+                # Nobody's line: no allowlist to ask, nobody counted in, nobody told. Capped.
+                self._sys = [t for t in self._sys if 0 <= now - t < 60]
+                if len(self._sys) >= CHAT_SYS_MOST:
+                    why = f"a server announcement was not shown: over the limit of {CHAT_SYS_MOST} a minute"
+                else:
+                    self._sys.append(now)
+                    shown = self._push({"k": "sys", "who": "", "text": text, "t": int(now * 1000)})
+                    if not shown:
+                        why = "a line was not shown: no chat session with the database yet"
+            elif not who:
                 why = "a line from a player not on the allowlist was not shown"
             else:
                 key = who.lower()

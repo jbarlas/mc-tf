@@ -8,8 +8,8 @@ the VM a Google identity.
 ## What it is
 
 A bar at the bottom of the page, on every screen. For a signed-in owner or moderator it opens
-onto the current session's chat: what players say, who joins and leaves, deaths and advancements.
-They can also type a message, which shows in the game as `[web] <their Minecraft name>: text`.
+onto the current session's chat: what players say, who joins and leaves, deaths and advancements,
+and what the server itself announces. They can also type a message, which shows in the game as `[web] <their Minecraft name>: text`.
 
 **All of it is behind sign-in, reading too.** A friend on the shared link sees no chat line and no
 unread count. For them the same window is titled ONLINE and shows who is online, as the page
@@ -17,8 +17,28 @@ always has (that part follows `show_online_names_to_friends`), with the line
 "Chat is for the owner and moderators. Sign in."
 
 - **Current session only.** The newest 200 lines. When the server stops, everything is deleted.
-- **Only those five kinds of line** (plus web messages). Never IP addresses, errors or command
-  output.
+- **Three sorts of line**, told apart at a glance:
+  - **What a player says**, under the player's name. Messages sent from the page look the same,
+    with a WEB tag.
+  - **Game events** in grey: a join, a leave, a death, an advancement
+    ("TamsinBee joined the game"). The name is part of the sentence, not a speaker.
+  - **System** in grey, labelled "System" where a name would be: what the server announces and
+    what commands answer. That is `/say` ("[Server] Restarting in 5 minutes"), `/me`
+    ("* TamsinBee waves") and the feedback of an operator's command
+    ("[TamsinBee: Set the time to 1000]"). **A System line is never put under a player's name**,
+    even when its text contains one or is written like chat (`<TamsinBee> hello`): it is shown
+    as written, as System.
+- **What is not shown.** The agent's own housekeeping commands and their answers ("Saved the
+  game", "Stopping the server": everything the server logs as coming from rcon); errors and
+  warnings; IP addresses (replaced before a line is written); a join, leave, death or advancement
+  of a name that isn't on the allowlist; the server's own echo of a web message.
+- **System lines are capped at 20 a minute.** The rest are dropped (the agent's journal says how
+  many, never their text), so a command block in a loop can't push the chat out of the window.
+  System lines count as unread like any other line, and never count anybody as online.
+- **Before Minecraft 26 only `/say` and `/me` are recognised** as System lines. From 26 on the
+  server marks its own messages in the log (`System chat: …`), and the agent goes by that mark.
+  Older versions write command feedback like any other log line, so it can't be told from the
+  rest and isn't shown.
 - **Players are told.** Each player sees one line as they join:
   `Chat here also shows on the server's web page, to the owner and moderators who sign in there.`
   It is sent once to each player in a server run, and only while the chat is really being relayed.
@@ -27,16 +47,20 @@ always has (that part follows `show_online_names_to_friends`), with the line
   waiting in the browser are marked NOT SENT.
 - **Restarting the agent keeps the chat.** The session belongs to the server run, not to the
   agent: restart `mc-agent` in the middle of a game and it carries on with the same lines.
-- **What a line can be trusted for.** The agent takes a line only if the whole of it matches what
-  the server's own thread and logger write for chat, a join, a leave, a death or an advancement.
-  A mod running inside the server can log through that same logger, so a mod could make any of
-  the five look real. That is the same boundary as the [waypoint](./OPERATIONS.md#waypoints)
-  commands: the feed is as honest as the mods you install. The same goes for operators, command
-  blocks and datapacks: a line no longer has to follow a join the agent saw, so only the
-  whole-line match and the allowlist decide what is shown, and output of theirs that the server
-  logs as its own announcement ("System chat: …" on Minecraft 26) could read as an allowlisted
-  player's join, leave, death or advancement. A chat line can't be forged this way: a player's
-  own line is `<name> text` with nothing before it, and the agent takes no other form as chat.
+- **What a line can be trusted for.** The agent takes a line only if the whole of it is written
+  by the server's own thread and logger, in one of the shapes it knows.
+  - **A line under a player's name is what the server logged as that player's chat.** On
+    Minecraft 26, what operators, command blocks and datapacks make the server announce carries
+    the server's system mark, so it shows as System and can't read as somebody's chat.
+  - **A game event is weaker.** On 26 the server writes joins, leaves, deaths and advancements
+    with the same system mark as everything else it announces. So an announcement worded exactly
+    like one, for a name on the allowlist (`System chat: TamsinBee joined the game`), still shows
+    as that event, and whoever can make the server announce a line of their choosing (an operator,
+    a command block, a datapack) can fake one. Only for allowlisted names; never as chat.
+  - **A mod is trusted completely.** A mod running inside the server can log through the same
+    logger with no mark at all, so it can make any line look real, chat included. That is the
+    same boundary as the [waypoint](./OPERATIONS.md#waypoints) commands: the feed is as honest as
+    the mods you install.
 
 ## Who can read and send
 
@@ -207,7 +231,7 @@ the VM runs as a service account, `mc-vm-chat`.
 metadata server, can get a token for that account. With it, it can read and write **this one
 database**:
 
-- put made-up lines in the feed (any name, any of the kinds);
+- put made-up lines in the feed (any name, any kind of line);
 - read web messages waiting for the game, or delete them before they arrive;
 - delete the chat.
 
@@ -447,7 +471,8 @@ are worth running once with `web_chat` off too: the block is installed on every 
 - **Lines don't appear, or web messages don't reach the game.** The agent only starts relaying on
   a boot after the apply: stop and start the server. Then `journalctl -u mc-agent` on the VM.
   A working relay logs `chat: N lines relayed`. A line the agent did not show is logged with the
-  reason and never its text: the player isn't on the allowlist, or there is no chat session yet.
+  reason and never its text: the player isn't on the allowlist, there is no chat session yet, or
+  more than 20 System lines came in a minute.
   The agent reads the game's own log lines, and their wording changes between Minecraft versions:
   26.x writes join, leave, death and advancement lines as `System chat: <name> joined the game`,
   which the agent accepts; if a later version changes a line again, chat itself still shows (a
