@@ -210,35 +210,8 @@ resource "google_compute_instance" "minecraft_server_instance" {
 
   // `metadata.startup-script` (unlike `metadata_startup_script`) updates in place:
   // editing the script does not destroy and recreate the VM. Changes apply on next boot.
-  metadata = merge({
-    enable-oslogin = "TRUE"
-    // mc-agent reports progress to the start page here (guest attribute mc/state).
-    enable-guest-attributes = "TRUE"
-    mc-defaults             = local.mc_defaults
-    // The start page keeps the settings record (state.tf) and pushes mc-config before every
-    // start: a boot without mc-config waits for it instead of using mc-defaults, and powers off
-    // if it doesn't come (mc-agent.py, RECORD_KEY). Covers a VM Terraform replaced and booted.
-    mc-settings-record = "required"
-    // How many waypoints a player and a world may have (waypoints.tf); read by mc-agent.
-    mc-waypoint-limits = local.waypoint_limits
-    // The map while the server runs: how often, and the most players online for a pass (read by mc-agent).
-    mc-map-live = jsonencode({ v = 1, minutes = var.map_live_minutes, max_players = var.map_live_max_players })
-    startup-script = templatefile("${path.module}/scripts/startup.sh.tftpl", {
-      mc_image       = var.mc_image
-      mc_env         = local.mc_env
-      mc_port        = var.mc_port
-      autooff_script = file("${path.module}/scripts/autooff.sh")
-      agent_script   = file("${path.module}/scripts/mc-agent.py")
-      // The world map renderer and the recipe for its container image (scripts/mc-map).
-      // Gzipped and base64-encoded: the whole startup script is one metadata value (256 KB at
-      // most), and the renderer is the one big part the boot can do without. The script unpacks it.
-      map_script_gz    = base64gzip(file("${path.module}/scripts/mc-map/mc-map.py"))
-      map_dockerfile   = file("${path.module}/scripts/mc-map/Dockerfile")
-      map_requirements = file("${path.module}/scripts/mc-map/requirements.txt")
-    })
-    shutdown-script = file("${path.module}/scripts/shutdown.sh")
-    // mc-chat (only when web_chat = true): which database mc-agent relays the chat to.
-  }, local.chat_vm_metadata)
+  // What is in it, and the size checks, are in locals below the resource.
+  metadata = local.vm_metadata
 
   // Initial scheduling only. After creation the start page owns it: before each
   // start it sets Spot (or standard, if var.spot = false) and falls back to
@@ -264,7 +237,69 @@ resource "google_compute_instance" "minecraft_server_instance" {
     // state bucket, the page moves it into roles.json on its first read and then
     // removes the key; an apply must not remove it first.
     ignore_changes = [scheduling, metadata["mc-config"], metadata["mc-export"], metadata["mc-roles"], metadata["mc-map"], metadata["mc-wake"], metadata["mc-stop"], metadata["mc-waypoints"]]
+
+    // GCE refuses a metadata value over 256 KiB, and all values together over 512 KiB, but only
+    // at apply, part way through. These stop the plan instead (sizes in locals below).
+    precondition {
+      condition     = alltrue([for k, n in local.vm_metadata_bytes : n <= local.metadata_value_limit])
+      error_message = "A VM metadata value is over GCE's 262,144-byte limit: ${jsonencode({ for k, n in local.vm_metadata_bytes : k => n if n > local.metadata_value_limit })}. Ship it smaller (gzipped, as mc-agent-py), or split it into another key."
+    }
+    precondition {
+      condition     = local.vm_metadata_total <= local.metadata_terraform_budget
+      error_message = "The VM metadata Terraform writes comes to ${local.vm_metadata_total} bytes; it may use at most ${local.metadata_terraform_budget} of GCE's 524,288, the rest is kept for the keys the start page writes (mc-config, mc-waypoints, mc-map, ...)."
+    }
   }
 
   depends_on = [google_project_service.apis]
+}
+
+locals {
+  // The agent and the map renderer are too big to ride inside the startup script (one metadata
+  // value holds 256 KiB at most), so each is a metadata value of its own, gzipped and
+  // base64-encoded. The startup script fetches them from the metadata server at boot and checks
+  // each against the sha256 it carries (so a piece from another apply is refused too). A missing
+  // or damaged agent: the server is not started that boot; a missing renderer: no map that boot.
+  vm_pieces = {
+    mc-agent-py = base64gzip(file("${path.module}/scripts/mc-agent.py"))
+    mc-map-py   = base64gzip(file("${path.module}/scripts/mc-map/mc-map.py"))
+  }
+
+  vm_metadata = merge({
+    enable-oslogin = "TRUE"
+    // mc-agent reports progress to the start page here (guest attribute mc/state).
+    enable-guest-attributes = "TRUE"
+    mc-defaults             = local.mc_defaults
+    // The start page keeps the settings record (state.tf) and pushes mc-config before every
+    // start: a boot without mc-config waits for it instead of using mc-defaults, and powers off
+    // if it doesn't come (mc-agent.py, RECORD_KEY). Covers a VM Terraform replaced and booted.
+    mc-settings-record = "required"
+    // How many waypoints a player and a world may have (waypoints.tf); read by mc-agent.
+    mc-waypoint-limits = local.waypoint_limits
+    // The map while the server runs: how often, and the most players online for a pass (read by mc-agent).
+    mc-map-live = jsonencode({ v = 1, minutes = var.map_live_minutes, max_players = var.map_live_max_players })
+    startup-script = templatefile("${path.module}/scripts/startup.sh.tftpl", {
+      mc_image       = var.mc_image
+      mc_env         = local.mc_env
+      mc_port        = var.mc_port
+      autooff_script = file("${path.module}/scripts/autooff.sh")
+      // The agent and the map renderer are metadata values of their own (vm_pieces): the script
+      // carries what each must unpack to.
+      agent_sha256 = filesha256("${path.module}/scripts/mc-agent.py")
+      map_sha256   = filesha256("${path.module}/scripts/mc-map/mc-map.py")
+      // The recipe for the renderer's container image (scripts/mc-map).
+      map_dockerfile   = file("${path.module}/scripts/mc-map/Dockerfile")
+      map_requirements = file("${path.module}/scripts/mc-map/requirements.txt")
+    })
+    shutdown-script = file("${path.module}/scripts/shutdown.sh")
+    // mc-chat (only when web_chat = true): which database mc-agent relays the chat to.
+  }, local.vm_pieces, local.chat_vm_metadata)
+
+  // Sizes in bytes. length() counts characters, not bytes, and Terraform has no byte count; the
+  // base64 of n bytes is 4*ceil(n/3) characters, so 3/4 of that is n rounded up to a multiple of 3.
+  vm_metadata_bytes = { for k, v in local.vm_metadata : k => floor(length(base64encode(v)) * 3 / 4) }
+  vm_metadata_total = sum(concat([0], [for k, n in local.vm_metadata_bytes : n + length(k)]))
+  // GCE: 262,144 bytes per value, 524,288 for all keys and values together. A quarter of the
+  // total is left to the keys the start page writes (Terraform ignores those, see lifecycle).
+  metadata_value_limit      = 262144
+  metadata_terraform_budget = 393216
 }

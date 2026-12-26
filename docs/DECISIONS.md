@@ -307,3 +307,36 @@ chat. It can't touch Compute, storage, secrets or IAM, and can't sign anything.
 the chat. Firestore's free quota may not apply to a named database, so assume a few cents a month
 in ordinary use
 ([WEB-CHAT.md](./WEB-CHAT.md#cost)).
+
+## 19. The agent and the map renderer are metadata values of their own
+
+**Decision.** The startup script no longer carries the agent and the map renderer. Each is a VM
+metadata value of its own (`mc-agent-py` and `mc-map-py`), gzipped and base64-encoded. The startup
+script fetches them from the metadata server at boot and checks each against a sha256 that it
+carries. One metadata value holds at most 256 KiB, and the script had grown to 236 KB. Now the
+largest value is about 76 KB, and everything Terraform writes comes to about 130 KB of the 512 KiB
+allowed in all.
+
+**Why a check, and what happens when it fails.** The sha256 is the file's own hash, written into
+the startup script by the same apply that writes the pieces. So a value that is missing, cut short,
+not gzip, or from another apply is refused. If the agent is refused, the boot stops before the
+server starts: the old copy is removed and a running server container is stopped, so there is no
+stale or partial agent. One clear `ERROR` line goes to `/var/log/mc-startup.log`, and auto-off
+powers the VM off within 30 minutes. If the map renderer is refused, the boot goes on without a map,
+as before.
+
+**Rejected.**
+- *A Cloud Storage object read with the VM's service account.* The VM has a service account only
+  when `web_chat` is on ([decision 7](#7-the-vm-has-no-service-account)). This would give it one
+  always, or need a second path.
+- *Gzipping the whole startup script, or only the agent inside it.* That buys about a factor of 3
+  once, and every feature would still compete for one value. Separate keys give each part its own
+  256 KiB.
+- *Keeping the agent as plain text in its key.* That would be 186 KB of 256 KiB, the same squeeze a
+  little later. You can still read it on the VM, at `/usr/local/sbin/mc-agent`.
+
+**Trade-offs.** `mc-agent-py` can be read and changed by the same people who can read and change
+`startup-script` (`compute.instances.get` and `setMetadata`), so nobody gains anything new. The page
+never writes either key. Terraform stops a plan, not an apply, if a value is over 262,144 bytes or
+everything it writes is over 393,216 bytes. The rest is left for the keys the page writes. A test
+gives warning sooner, at 200,000 and 300,000.

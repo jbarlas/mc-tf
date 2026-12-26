@@ -120,8 +120,9 @@ class TheVm(unittest.TestCase):
         self.assertRegex(meta, r"project\s*=\s*var\.gcp_project")
         self.assertRegex(meta, r"database\s*=\s*var\.chat_database_id")
         self.assertEqual(sorted(re.findall(r"^\s*(\w+)\s*=", meta.split("jsonencode({")[1], re.M)), ["database", "project", "v"])
-        self.assertRegex(self.vm, r"metadata = merge\(\{")
-        self.assertRegex(self.vm, r"\}, local\.chat_vm_metadata\)")
+        self.assertRegex(self.vm, r"vm_metadata = merge\(\{")
+        self.assertRegex(self.vm, r"\}, local\.vm_pieces, local\.chat_vm_metadata\)")
+        self.assertRegex(self.vm, r"\n  metadata = local\.vm_metadata\n")
         # Terraform owns this key: the agent must follow web_chat, so it is not among the ignored ones.
         ignored = re.search(r"ignore_changes = \[([^\]]*)\]", self.vm.split('resource "google_compute_instance"')[1]).group(1)
         self.assertNotIn("mc-chat", ignored)
