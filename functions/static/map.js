@@ -45,7 +45,7 @@
   let fetching = 0, shownFor = "", toldText = "";               // toldText: what Go to or Find nearest last said
   // Waypoints: the list as the server last gave it; `pop` is the marker whose card is open;
   // `pin` is a pin being dropped ({stage: "place"}, then {stage: "name", x, z}).
-  let wps = [], makersOff = new Set(), over = null, wpMax = 24, wpAdd = false, wpAsk = 0, pop = null, pin = null, sure = null, busy = false, popSig = "", saidTimer = 0;
+  let wps = [], makersOff = new Set(), over = null, wpMax = 24, wpAdd = false, wpAs = "", wpAsk = 0, pop = null, pin = null, sure = null, busy = false, popSig = "", saidTimer = 0;
   // The viewer's own filters: "Prominent only" and the icons switched off are kept on this device;
   // the players switched off only for this visit (names are not left in a browser's storage).
   const iconsOff = new Set(prefs.icons);
@@ -469,7 +469,7 @@
   }
   function takeWaypoints(a) {
     wpAsk++;                                  // an answer asked for before this one is out of date
-    wps = mapWithMakers(mapWaypoints(a)); wpMax = mapNameMax(a); wpAdd = !!(a && a.can && a.can.add === true);
+    wps = mapWithMakers(mapWaypoints(a)); wpMax = mapNameMax(a); wpAdd = !!(a && a.can && a.can.add === true); wpAs = a && typeof a.pin_as === "string" && a.pin_as.length <= 40 ? a.pin_as : "";
     if (target && String(target.id).startsWith("w:") && !wps.some((w) => "w:" + w.id === target.id)) target = null;
     if (pop && !wps.some((w) => "w:" + w.id === pop)) pop = null;
   }
@@ -516,7 +516,7 @@
     if (!w && pop && !(pin && pin.stage === "place")) pop = null;
     const mayRemove = !!w && w.removable && can("waypoints.remove");
     const mayEdit = !!w && w.editable && can("waypoints.edit");
-    const sig = naming ? "pin|" + pin.x + "|" + pin.z + "|" + (st && st.role) : w ? JSON.stringify([w, mayRemove, mayEdit, sure === w.id]) : "";
+    const sig = naming ? "pin|" + pin.x + "|" + pin.z + "|" + (st && st.role) + "|" + wpAs : w ? JSON.stringify([w, mayRemove, mayEdit, sure === w.id]) : "";
     if (sig !== popSig) {
       const had = box.contains(document.activeElement) && document.activeElement.id;     // a box just changed keeps the keyboard
       popSig = sig; box.textContent = "";
@@ -573,7 +573,7 @@
     const inp = el("input", "inp"); inp.id = "mmPinName"; inp.type = "text"; inp.maxLength = wpMax; inp.autocomplete = "off"; inp.spellcheck = false;
     inp.setAttribute("aria-describedby", "mmPopErr");
     inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); savePin(); } });
-    const as = el("p", "mm-popmeta", "Shown to everyone as "); as.append(el("strong", "", mapPinAs(st && st.role)));
+    const as = el("p", "mm-popmeta", "Shown to everyone as "); as.append(el("strong", "", mapPinAs(st && st.role, wpAs)));
     const err = el("p", "mm-err hide"); err.id = "mmPopErr"; err.setAttribute("role", "alert");
     const save = el("button", "btn mm-btn", "Save pin"); save.type = "button"; save.id = "mmPinSave"; save.onclick = savePin;
     const no = el("button", "btn mm-btn", "Cancel"); no.type = "button"; no.onclick = () => { pin = null; draw(); canvas.focus({ preventScroll: true }); };

@@ -191,7 +191,8 @@ class TitleLayout(unittest.TestCase):
         # START SERVER or the line of text, never both; a visitor who can't start sees the reason.
         for rule in ('setCls($("startBtn"), "hide", !on)', 'setDis($("startBtn"), !on)', 'setCls($("addrLine"), "hide", on)'):
             self.assertIn(rule, fn)
-        self.assertIn("showStart(off && !st.restoring && (!st.budget_locked || override));", self.js)
+        self.assertIn("showStart(off && mayStart);", self.js)
+        self.assertIn('const sp = stopping(), mayStart = !st.restoring && (!st.budget_locked || override);', self.js)
 
     def test_no_separate_copy_address_button(self):
         for gone in ('id="copyBtn"', '$("copyBtn")', "COPY ADDRESS</button>"):
@@ -205,9 +206,17 @@ class TitleLayout(unittest.TestCase):
         self.assertIn('Object.assign(code, { className: "copyable", tabIndex: 0 });', self.js)
         self.assertIn('code.setAttribute("data-tip", "Click to copy"); code.setAttribute("data-tip-side", "below");', self.js)   # the themed tooltip
 
-    def test_how_to_join_is_the_one_wide_button(self):
+    def test_how_to_join_is_a_small_info_button_top_left(self):
         nav = self.section('<nav class="menu-stack"', "</nav>")
-        self.assertIn('<button class="btn wide" id="helpBtn" type="button">HOW TO JOIN</button>', nav)
+        # Not in the menu any more: a small (i) in the top-left corner, named for screen readers and with a tooltip.
+        self.assertNotIn('id="helpBtn"', nav)
+        btn = self.html[self.html.index('id="helpBtn"') - 60:self.html.index('id="helpBtn"') + 200]
+        self.assertIn('class="btn iconbtn infocorner"', btn)
+        self.assertIn('aria-label="How to join"', btn)
+        self.assertIn('data-tip="How to join"', btn)
+        self.assertLess(self.html.index('id="helpBtn"'), self.html.index('<div class="corner-btns">'))
+        self.assertIn(".btn.iconbtn.infocorner { position: absolute; top: 10px; left: 10px;", self.css)
+        self.assertIn(".corner.top { top: 8px; bottom: auto; left: 64px;", self.css)   # the walk hint moves beside it
         for elsewhere in ('id="sceneBtn"', 'id="gSignBtn"', 'id="ownerBtn"', 'id="startBtn"'):
             self.assertNotIn(elsewhere, nav, elsewhere)
         # What's left in the menu: WORLDS (a friend who may switch) and STOP SERVER (who may stop).
@@ -237,7 +246,7 @@ class PhoneSceneAndNames(unittest.TestCase):
         js, css, scene = read("app.js").decode(), read("app.css").decode(), read("scene.js").decode()
         ch = read("character.js").decode()
         self.assertIn('const PHONE = matchMedia("(max-width: 700px)");', js)
-        self.assertIn('title.querySelectorAll(".plaque, .menu-stack, #signinBox")', js)
+        self.assertIn('title.querySelectorAll(".plaque, .menu-stack, #signinBox, #footLinks")', js)
         self.assertIn('document.documentElement.style.setProperty("--scene-top", top + "px");', js)
         self.assertIn('dispatchEvent(new Event("scenebox"));', js)
         self.assertIn("canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px)); }", css)
@@ -256,7 +265,7 @@ class PhoneSceneAndNames(unittest.TestCase):
         self.assertIn('setCls($("stopBtn"), "hide", !stop && !slot);', js)
         self.assertIn('setCls($("stopBtn"), "slot", slot);', js)
         self.assertIn('setCls($("worldsBtn").parentNode, "hide", !worlds && !stop && !slot);', js)
-        self.assertIn('setDis($("stopBtn"), !running() || !!st.resting);', js)   # never pressable while it's a slot
+        self.assertIn('setDis($("stopBtn"), !running() || !!st.resting || !!sp);', js)   # never pressable while it's a slot
         self.assertIn(".btn.slot { visibility: hidden; }", css)
         self.assertIn("@media (min-width: 701px) { .half.owner-only.slot-only { display: none !important; } }", css)
 
@@ -288,10 +297,10 @@ class StartFlowText(unittest.TestCase):
             self.assertIn(text, un)
         self.assertIn("if (!st) unreachable();", self.js)
         self.assertIn("setTimeout(refresh, !st || seq", self.js)   # every few seconds until it answers
-        self.assertIn("if (!st || starting) return;", self.fn('$("startBtn").onclick'))
+        self.assertIn("if (!st || starting) return;", self.fn('async function startServer()'))
 
     def test_a_refused_start_stays_on_the_title(self):
-        start = self.fn('$("startBtn").onclick')
+        start = self.fn('async function startServer()')
         self.assertIn('catch (e) { say(errText(e), true); }', start)
         # The loading screen opens only after the server said yes.
         self.assertLess(start.index('await call("POST", "/api/start")'), start.index("beginSeq("))
@@ -449,7 +458,13 @@ class TabTitle(unittest.TestCase):
         ({"status": "RUNNING", "ready": False, "world": "survival"}, "Survival \u00b7 Starting\u2026", False),
         ({"status": "TERMINATED", "world": "survival"}, "Survival \u00b7 Asleep", False),
         ({"status": "TERMINATED", "budget_locked": True, "world": "survival"}, "Survival \u00b7 Resting", False),
-        ({"status": "STOPPING", "world": "survival"}, "Survival \u00b7 Saving\u2026", False),
+        ({"status": "STOPPING", "world": "survival"}, "Survival \u00b7 Stopping\u2026", False),
+        # A stop, step by step: the game saving (halting), the map being drawn (resting), the VM off.
+        ({"status": "RUNNING", "ready": True, "halting": True, "world": "survival"}, "Survival \u00b7 Stopping\u2026", False),
+        ({"status": "RUNNING", "resting": True, "world": "survival"}, "Survival \u00b7 Stopping\u2026", False),
+        ({"status": "RUNNING", "resting": True, "budget_locked": True, "world": "survival"}, "Survival \u00b7 Resting", False),
+        ({"status": "RUNNING", "ready": True, "world": "two", "running_world": "survival",
+          "phase": {"name": "stopping"}}, "Survival \u00b7 Saving\u2026", False),
         ({"status": "RUNNING", "ready": True, "world": "two", "running_world": "survival",
           "phase": {"name": "warn", "seconds": 20}}, "Survival \u00b7 Switching soon", False),
         ({"status": "RUNNING", "ready": True, "world": "two", "running_world": "survival"},
@@ -853,7 +868,7 @@ class ThemedControls(unittest.TestCase):
         self.assertIn("overflow-wrap: anywhere;", css)
         touch = css[css.index("@media (pointer: coarse), (max-width: 520px) {"):]
         self.assertIn(".tsel-box, .tsel.sm .tsel-box, .tsel-opt, .tools .tsel-opt { min-height: 44px; }", touch)
-        self.assertIn(".tsel.sm .tsel-box { font: 16px/1.2 var(--body, ui-monospace, monospace); }", touch)   # the small one is never 8 px on a phone
+        self.assertIn(".tsel-box, .tsel.sm .tsel-box, .tsel-opt, .tools .tsel-opt, .tsel-list { font-size: 16px; }", touch)   # values: 16 px on a phone (no iOS zoom)
         # CSSOM writes only (allowed by style-src 'self'); listeners for scroll and resize only while a list is open
         self.assertIn('s.left = p.left + "px"; s.top = p.top + "px"; s.maxHeight = p.height + "px";', js)
         self.assertEqual(js.count('window.addEventListener("scroll", follow, true)'), 1)

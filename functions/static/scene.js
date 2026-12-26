@@ -773,12 +773,20 @@ function drawTitle(name) {
     for (const g of gs) { g.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] === "1") cells.push([cx + x, oy + y]); }); cx += g[0].length + 1; }
   });
   const hCells = lines.length * 7 + (lines.length - 1) * GAP, cv = document.getElementById("titleArt");
-  cv.width = wCells * C + DEPTH + PAD * 2; cv.height = hCells * C + DEPTH + PAD * 2;
+  // SH: the drop shadow under the lettering, drawn here rather than with a CSS filter, which makes
+  // some browsers (iPhone Safari) smooth the scaled-up pixels and blur the title.
+  const SH = 3;
+  cv.width = wCells * C + DEPTH + PAD * 2; cv.height = hCells * C + DEPTH + PAD * 2 + SH;
   // Fill the width, but a short name doesn't get giant blocks (at most 1.6x, about the old "MINECRAFT").
   cv.style.maxWidth = Math.round(cv.width * 1.6) + "px";
   const g = cv.getContext("2d"), set = new Set(cells.map(([x, y]) => x + "," + y)), r = rng(17);
   const at = (x, y) => set.has(x + "," + y);
   const X = (x) => PAD + x * C, Y = (y) => PAD + y * C;
+  // 0) the shadow: the outline's shape, SH pixels lower, see-through (one pass, so overlaps don't darken)
+  const sh = document.createElement("canvas"); sh.width = cv.width; sh.height = cv.height;
+  const sg = sh.getContext("2d"); sg.fillStyle = "#000";
+  for (let d = 0; d <= DEPTH; d++) cells.forEach(([x, y]) => sg.fillRect(X(x) + d - 2, Y(y) + d - 2 + SH, C + 4, C + 4));
+  g.globalAlpha = 0.35; g.drawImage(sh, 0, 0); g.globalAlpha = 1;
   // 1) black outline around the whole extruded shape
   g.fillStyle = "#000";
   for (let d = 0; d <= DEPTH; d++) cells.forEach(([x, y]) => g.fillRect(X(x) + d - 2, Y(y) + d - 2, C + 4, C + 4));

@@ -39,6 +39,8 @@ const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 let st = null;          // last /api/status
 let stAt = 0;           // when it arrived (ms)
 let starting = false;   // START SERVER pressed, the server hasn't answered yet
+let stopAsked = 0;      // when STOP SERVER was pressed here, until the status shows the stop (ms; 0: not waiting)
+const STOP_ASK_MS = 120000;   // after this, the status is believed again even if it never showed the stop
 let wasRestoring = false;   // this page saw a restore running (to say when it ends)
 let wasStaff = false;       // the last status said owner or moderator (to notice a removal)
 let seq = null;         // the action the loading screen is following
@@ -140,6 +142,7 @@ function unreachable() {
   showStart(false); say("");
 }
 function transitional() {
+  if (stopAsked || (st.status === "RUNNING" && st.halting)) return true;   // a stop on its way: follow it closely
   if (st.resting) return false;   // the server stopped by itself; the VM is finishing up (drawing the map)
   return st.status !== "TERMINATED" && !(st.status === "RUNNING" && st.ready && !st.pending && !busyPhase());
 }
@@ -147,9 +150,22 @@ const busyPhase = () => st && st.phase && ["warn", "stopping", "starting"].inclu
 const running = () => st && RUNNING.includes(st.status);
 
 // ---------------------------------------------------------------- title screen
+// The words for each step of a stop (stopPhase in title.js). One state from the click to the
+// machine being off: never ASLEEP, an address or START SERVER on the sign while it is still on.
+const STOP_WORDS = {
+  asking: "Asking the server to stop...",
+  saving: "Saving the world. Then the map is drawn and the server switches off.",
+  map: "World saved. Drawing the map, then the server switches off.",
+  off: "Switching the machine off...",
+};
+const stopping = () => stopPhase(st, stopAsked && Date.now() - stopAsked < STOP_ASK_MS);
 function plaqueState() {
   if (!st) return ["LOADING...", "Checking the server...", "off"];
   const s = st.status;
+  // Start pressed (on the sign, or START AGAIN while the map is drawn): the sign says so at once.
+  if (starting && (s === "TERMINATED" || st.resting)) return ["WAKING UP", "Asking the server to start...", "starting"];
+  const sp = stopping();
+  if (sp) return ["STOPPING...", STOP_WORDS[sp], "stopping"];
   if (s === "TERMINATED" && st.restoring) return ["RESTORING", "A backup is being put back. This takes a few minutes; Start works again after that.", "locked"];
   // (Asleep, START SERVER takes the place of this line; it shows when this visitor can't start.)
   // (Resting: the server stopped by itself and the VM is still on for a few minutes, drawing the
@@ -157,10 +173,8 @@ function plaqueState() {
   if (s === "TERMINATED" || st.resting) return st.budget_locked
     ? ["RESTING", can("budget.override") ? "Budget reached: closed to friends. You can override." : "This month's budget is used up. Back next month.", "locked"]
     : ["ASLEEP", st.fixed_name ? "Press Start. When this says READY, join at " + st.fixed_name + "." : "Press Start. The address appears here when it's ready.", "off"];
-  if (s === "STOPPING" || s === "SUSPENDING") return ["SAVING", "Saving the world and shutting down...", "stopping"];
   if (s === "PROVISIONING" || s === "STAGING") return ["WAKING UP", "Starting the machine...", "starting"];
   if (s === "RUNNING") {
-    if (st.halting) return ["SAVING", "Saving the world. The map is drawn before the server switches off.", "stopping"];
     if (st.phase && st.phase.name === "warn") return ["SWITCHING SOON", "Players are being warned in chat.", "starting"];
     if (st.phase && st.phase.name === "stopping") return ["SAVING", "Saving the world before switching...", "stopping"];
     if (st.running_world && st.running_world !== st.world && !st.agent_error) return ["SWITCHING WORLDS", "Loading " + worldTitle(st, st.world) + "...", "booting"];
@@ -195,7 +209,7 @@ function layoutScene() {
   if (PHONE.matches) {
     if (!title.classList.contains("on")) return;
     let bottom = 0;
-    title.querySelectorAll(".plaque, .menu-stack, #signinBox").forEach((el) => {
+    title.querySelectorAll(".plaque, .menu-stack, #signinBox, #footLinks").forEach((el) => {
       if (el.getClientRects().length) bottom = Math.max(bottom, el.getBoundingClientRect().bottom + title.scrollTop);
     });
     // the scene keeps at least 200 px, not counting what the chat bar (64 px on phones, chat.css) covers at the bottom
@@ -208,6 +222,8 @@ function layoutScene() {
   dispatchEvent(new Event("scenebox"));
 }
 addEventListener("resize", layoutScene);
+// The phone footer grows when the walk hint appears (character.js shows it once the scene is up): the scene moves down with it.
+if (window.ResizeObserver) new ResizeObserver(() => layoutScene()).observe($("footLinks"));
 function render() {
   const owner = st && st.role === "owner", override = can("budget.override");
   // Taken off the moderator list: still signed in, but as an account that is nobody here now
@@ -218,6 +234,9 @@ function render() {
     say("Your account isn't a moderator here any more.");
   }
   if (st) wasStaff = staff();
+  // The stop this page asked for: once the status shows it (or the machine is off), the status alone
+  // says what happens next, so a later Start isn't drawn as "stopping".
+  if (stopAsked && st && (stopPhase(st, false) || st.status === "TERMINATED")) stopAsked = 0;
   setCls(document.body, "owner", owner);
   setCls(document.body, "staff", staff());
   setCls(document.body, "can-switch", can("world.switch"));
@@ -254,17 +273,23 @@ function render() {
   // Fixed name (DuckDNS): How to join says "save the name once" instead of "copy every time".
   setCls(document.body, "has-name", st && st.fixed_name);
   setCls(document.body, "dns-on", st && st.fixed_name_set);   // a fixed name is configured: the sign reserves its taller height from the start
-  paintIpFallback();
+  paintIpFallback(withAddr);   // the backup IP only under the name it backs up, never on its own
   document.querySelectorAll(".fixedName").forEach((e) => setText(e, (st && st.fixed_name) || ""));
   // Asleep: START SERVER takes the place of the line under the status (when this visitor can start).
-  const off = st && (st.status === "TERMINATED" || st.resting);
+  // While the VM draws the map after the game stopped (stopping "map"), the sign says STOPPING and
+  // Start is offered small, as START AGAIN: the game comes straight back.
+  const sp = stopping(), mayStart = !st.restoring && (!st.budget_locked || override);
+  const off = st && (st.status === "TERMINATED" || st.resting) && sp !== "map";
   setText($("startBtn"), starting ? "STARTING..." : override && st.budget_locked ? "START ANYWAY (OWNER)" : "START SERVER");
-  showStart(off && !st.restoring && (!st.budget_locked || override));
+  showStart(off && mayStart);
   if (starting) setDis($("startBtn"), true);
+  const again = sp === "map" && mayStart && !starting;   // pressed: the sign says WAKING UP instead
+  setCls($("againBtn"), "hide", !again); setDis($("againBtn"), !again);
   // A restore just ended (this page saw it run): tell the owner on the sign.
   if (st.restoring) wasRestoring = true;
   else if (wasRestoring) { wasRestoring = false; if (off && owner) say("Restore finished. Press Start."); }
-  setDis($("stopBtn"), !running() || !!st.resting);   // resting: the game server has already stopped itself
+  setDis($("stopBtn"), !running() || !!st.resting || !!sp);   // resting: the game server has already stopped itself
+  setText($("stopBtn"), sp ? "STOPPING..." : "STOP SERVER");
   // The top-right account spot: owner and moderators open their tools there; a friend who may
   // switch worlds gets WORLDS in the menu instead.
   const tools = "SERVER SETTINGS";   // owner and moderators alike
@@ -656,9 +681,11 @@ async function act(kind, world, generate, path, body, title) {
 }
 // START SERVER: the loading screen opens only once the server has said yes. A refusal (just
 // switched on, too many starts this hour, budget, a restore) stays on the title, on the sign.
-$("startBtn").onclick = async () => {
+async function startServer() {
   if (!st || starting) return;   // no status yet: nothing to start (the button is hidden then anyway)
-  starting = true; setText($("startBtn"), "STARTING..."); setDis($("startBtn"), true); say("");
+  starting = true; stopAsked = 0; say("");
+  render();   // at once: WAKING UP on the sign, STARTING... on the button
+  setText($("startBtn"), "STARTING..."); setDis($("startBtn"), true);
   let answer = null;
   try { answer = await call("POST", "/api/start"); }
   catch (e) { say(errText(e), true); }
@@ -666,10 +693,18 @@ $("startBtn").onclick = async () => {
   if (answer) { st = answer; stAt = Date.now(); beginSeq("start", st.world, false); render(); followSeq(); }
   else render();
   refresh();
-};
+}
+$("startBtn").onclick = startServer;
+// The game stopped and the VM is still drawing the map: Start brings the game straight back.
+$("againBtn").onclick = startServer;
+// STOP SERVER: the sign says STOPPING at once (before the server has answered, which can take a few
+// seconds), then follows the real steps as the status shows them (see STOP_WORDS). If the request
+// fails, the sign goes back to what it was and says why.
 async function doStop() {
-  $("stopBtn").disabled = true;
-  try { st = await call("POST", "/api/stop"); render(); say(st.message || "Stopping."); } catch (e) { say(errText(e), true); }
+  stopAsked = Date.now(); say("");
+  render();
+  try { st = await call("POST", "/api/stop"); stAt = Date.now(); render(); }
+  catch (e) { stopAsked = 0; render(); say("The server didn't stop: " + errText(e), true); }
   refresh();
 }
 // How many people a stop, a switch or a new world would disconnect right now.
@@ -697,8 +732,8 @@ async function copyText(text) {
   return fallbackCopy(text);
 }
 // The raw-IP fallback row on the title plaque: see ipFallback() in title.js.
-function paintIpFallback() {
-  const ip = ipFallback(st), row = ipFallbackRow(st);
+function paintIpFallback(withAddr) {
+  const ip = withAddr ? ipFallback(st) : "", row = ipFallbackRow(st);
   document.querySelectorAll(".ipfb").forEach((p) => {
     const want = row;
     if (p.hidden !== !want) p.hidden = !want;

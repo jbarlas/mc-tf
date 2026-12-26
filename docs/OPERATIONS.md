@@ -120,8 +120,12 @@ read.
 
 The signed-in owner and moderators can also drop a pin, change any waypoint's icon and display,
 and remove any waypoint (a rude name is the obvious case), up to 10 tries a minute per account. A
-pin is shown as made by "the owner" or "a moderator": the role is stored with it, never a Google
-address. There is no linking of a browser to a player: a friend on the page is not signed in, so
+pin is shown with its maker's Minecraft name: the owner's is `owner_minecraft_name` (so every pin
+of theirs, older ones too, follows that setting), and a moderator's is the name the owner linked to
+their account in Server settings › Roles, kept with the pin when it is dropped. With no name linked
+(or for a pin dropped before names were kept) it says "the owner" or "a moderator", and friends who
+may not see player names (`show_online_names_to_friends = false`) always get those words. The role
+and that public name are stored with the pin, never a Google address. There is no linking of a browser to a player: a friend on the page is not signed in, so
 the page cannot know which waypoints are theirs. That is why the maker changes their own in the
 game with `!wp`. Nobody can rename or move a waypoint: remove it and save it again.
 

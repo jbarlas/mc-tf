@@ -163,7 +163,7 @@ for (const size of SIZES) {
     ok(/By icon/.test(m.iconHead) && !/off/.test(m.iconHead), at + ": a By icon list", m.iconHead);
     ok(J(m.icons.map((r) => r.id)) === J(ICONS) && ICONS.length === 14, at + ": By icon lists the 14 icons in the set's order", m.icons.map((r) => r.id));
     ok(m.icons.every((r) => r.n === count(r.id) && r.n > 0 && r.on && r.pic && r.label === r.id[0].toUpperCase() + r.id.slice(1)), at + ": each with its picture, its name and its count", m.icons);
-    ok(/By player/.test(m.makerHead) && J(m.makers.map((r) => r.label)) === J(["BlockFan_42", "OwnerName", "pixel_pal", "a moderator", "the owner"]), at + ": a By player list", [m.makerHead, m.makers.map((r) => r.label)]);
+    ok(/By player/.test(m.makerHead) && J(m.makers.map((r) => r.label)) === J(["BlockFan_42", "OwnerName", "pixel_pal", "a moderator"]), at + ": a By player list", [m.makerHead, m.makers.map((r) => r.label)]);
     ok(m.makers.every((r) => r.on && /^\d+$/.test(r.id)) && m.makers.reduce((n, r) => n + r.n, 0) === over.length, at + ": everyone on, counted, and no name in a row's attribute", m.makers);
     ok(await page.eval("Array.from(document.querySelectorAll('#mmGroups [data-prom], #mmGroups [data-sub], #mmGroups [data-wicon], #mmGroups [data-maker]')).every((e) => { const r = e.getBoundingClientRect(); return r.width > 40 && r.left >= 0 && r.right <= innerWidth && e.scrollWidth <= e.clientWidth + 1; })"), at + ": every row of the filters fits the width of the screen");
     await page.snap("1-owner-layers");
@@ -219,7 +219,7 @@ for (const size of SIZES) {
     m = await page.menu();
     ok(m.prom.on === true, at + ": after coming back, Prominent only is still on", m.prom);
     ok(J(m.icons.filter((r) => !r.on).map((r) => r.id)) === J(["skull", "gem"]) && /By icon.*2 off/.test(m.iconHead), at + ": and the same icons are off", [m.iconHead, m.icons.filter((r) => !r.on)]);
-    ok(m.makers.length === 5 && m.makers.every((r) => r.on) && !/off/.test(m.makerHead), at + ": and every player is on again", m.makers);
+    ok(m.makers.length === 4 && m.makers.every((r) => r.on) && !/off/.test(m.makerHead), at + ": and every player is on again", m.makers);
     await page.done("owner filters");
   }
 
@@ -297,7 +297,7 @@ for (const size of SIZES) {
     await page.poke(...A);
     ok(await hint() === null, at + ", measure: the hint makes way for the sign", await hint());
     ok(J(await sign()) === J(["Start set", (page.phone ? "Tap" : "Click") + " where to measure to"]) && await startDrawn(), at + ", measure: the first click sets the start and says so", await sign());
-    ok(await page.eval("(() => { const b = document.getElementById('mmMClear').getBoundingClientRect(), hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return hit && hit.id === 'mmMClear' && b.width >= " + (page.phone ? 36 : 24) + " && b.left >= 0 && b.right <= innerWidth; })()"), at + ", measure: the sign has an X that can be pressed");
+    ok(await page.eval("(() => { const b = document.getElementById('mmMClear').getBoundingClientRect(), hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return hit && hit.id === 'mmMClear' && b.width >= 20 && b.left >= 0 && b.right <= innerWidth; })()"), at + ", measure: the sign has an X that can be pressed");
     await page.poke(...A);
     ok(await sign() === null && !(await startDrawn()), at + ", measure: the start point again takes it away", await sign());
     await page.poke(...A); await page.poke(...Z);

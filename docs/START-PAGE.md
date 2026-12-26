@@ -42,13 +42,29 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   `Survival · Asleep` (signed in as the owner: `· Owner`), and the icon gets a green dot while the server is
   ready. The title never contains the link's key or any player names. The phone home-screen icon
   is `apple-touch-icon.png`.
-- **Title screen:** status plaque (ASLEEP, WAKING UP, LOADING WORLD, READY!, SAVING, RESTING),
-  the address, **Copy address**, **How to join** and **Scene…**. READY! means the Minecraft server
+- **Title screen:** status plaque (ASLEEP, WAKING UP, LOADING WORLD, READY!, STOPPING..., SAVING, RESTING),
+  the address and **Scene…**; **How to join** is the small (i) in the top-left corner (tooltip and
+  screen-reader name "How to join"; the top right is the account spot and the scene, the bottom the
+  footer and, on phones, the chat bar). On phones the footer (walk hint, version, Privacy, Seed
+  viewer) is one small block under the buttons, and the scene starts below it. READY! means the Minecraft server
   itself answered a status ping, not just that the VM is up.
   While people are playing, their heads show on the plaque: each player's own skin face, from the
   page's skin proxy, or a generated pattern if they have no skin of their own (hover or long-press
   for the name). Skins the page has fetched are kept in the browser tab until it closes (player
   name and skin image, both public), so a reload doesn't fetch them again.
+- **Stop and Start answer at once.** STOP SERVER turns the sign to STOPPING... the moment it is
+  pressed (after the question, if people are playing), with a row of blinking blocks and the button
+  off, before the server has answered; then it follows the real steps as one state: saving the
+  world, drawing the map (the game is down, the machine still on), switching the machine off, then
+  ASLEEP. While the map is drawn the sign never says ASLEEP or shows an address; Start then brings
+  the game straight back, so it is offered small, as **START AGAIN**. If the stop is refused the
+  sign goes back and says why. START SERVER (and START AGAIN) turn the sign to WAKING UP at once the
+  same way. The sign is a polite live region, so a screen reader hears each step.
+- **Type:** the pixel font for labels, headings and buttons; the plain monospace for values (text
+  boxes, a dropdown's value and options) and helper text. Values are 14 px, and 16 px on touch
+  screens and phones, where iPhone Safari would otherwise zoom the page in on a text box. Pixel
+  text on the corner buttons and map cards is 8 px, the font's own size, so it stays crisp at 2x
+  and 3x; the title's shadow is drawn in its canvas (a CSS filter made iPhone Safari blur it).
 - **Controls:** dropdowns, checkboxes, text fields and scrollbars are all in the page's own style.
   A browser's dropdown menu can't be styled, so `controls.js` shows its own list in front of the
   real `<select>` (which stays as the source of truth). It works with the keyboard (arrows, Home/End,
