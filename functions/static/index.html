@@ -480,7 +480,12 @@
 <div class="chat-shade" id="chatShade" aria-hidden="true"></div>
 <section class="chat hide" id="chat" aria-label="Server chat and who is online">
   <div class="chat-panel" id="chatPanel" hidden>
-    <span class="chat-grip" aria-hidden="true"></span>
+    <!-- The panel's top row: only the way out (a phone's sheet also shows its grip here). Up here it is as far
+         from SEND as the panel allows; the title and the status stay in the bar below, said once. -->
+    <div class="chat-top">
+      <span class="chat-grip" aria-hidden="true"></span>
+      <button class="btn chat-x" id="chatClose" type="button" aria-label="Close chat">&times;</button>
+    </div>
     <div class="chat-main">
       <div class="chat-body">
         <div class="chat-feed" id="chatFeed" role="log" aria-label="Chat from the game" aria-live="off" tabindex="0"></div>

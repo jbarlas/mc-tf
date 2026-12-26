@@ -19,7 +19,7 @@ body.boot .chat { opacity: 0; }
 .chat-hd h2 { margin: 0; font: 11px/1 var(--pix); color: #ffd36b; }
 .chat-hd .who { flex: 1; min-width: 0; margin: 0; font: 11px/1.3 var(--body); color: var(--light-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-hd .who.said { color: #e9e3d3; }
-/* open: the bar is the panel's one bottom row. One thing to say, the characters left, CLOSE. */
+/* open: the bar is the panel's one bottom row. One thing to say and the characters left. (The × that closes is at the top.) */
 .chat-hd .say { flex: 1; min-width: 0; margin: 0; font: 11px/1.35 var(--body); color: var(--light-soft); overflow-wrap: anywhere; }
 .chat-hd .say b { color: #b9f3ff; } .chat-hd .say.bad { color: #ffb4a8; }
 .chat-hd .left { flex: none; font: 11px/1.35 var(--body); color: var(--light-soft); white-space: nowrap; } .chat-hd .left.bad { color: #ffb4a8; }
@@ -36,7 +36,10 @@ body.boot .chat { opacity: 0; }
 /* the panel */
 .chat-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .chat-panel[hidden] { display: none; }
-.chat-grip { display: none; align-self: center; width: 56px; height: 6px; background: #8a8a8a; box-shadow: inset 0 0 0 2px #000; }
+/* its top row: the × that closes it, top right, as far from SEND as the panel allows */
+.chat-top { position: relative; flex: none; display: flex; justify-content: center; align-items: center; min-height: 30px; }
+.chat .chat-x { position: absolute; top: 0; right: 0; min-width: 44px; min-height: 30px; padding: 0 0 2px; font: 700 20px/1 var(--body); }
+.chat-grip { display: none; width: 56px; height: 6px; background: #8a8a8a; box-shadow: inset 0 0 0 2px #000; }
 .chat-main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 .chat-body { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
 .chat-feed, .chat-empty { flex: 1; min-width: 0; min-height: 0; background: #000; border: 2px solid #555; }
@@ -63,7 +66,7 @@ body.boot .chat { opacity: 0; }
 .chat.only-on { width: clamp(440px, 50vw - 342px, 560px); }   /* room for "World · 2 playing · auto-off 15 min" beside ONLINE */
 .chat.open.only-on { height: auto; max-height: min(492px, calc(100vh - 16px)); }
 /* Its one sentence ("Chat is for the owner and moderators. Sign in.") doesn't fit beside ONLINE,
-   SIGN IN and CLOSE in a bar this narrow: it stands on its own line above them. */
+   and SIGN IN in a bar this narrow: it stands on its own line above them. */
 .chat.open.only-on .chat-hd { flex-wrap: wrap; }
 .chat.open.only-on .chat-hd .say { order: -1; flex: 0 0 100%; }
 .chat.open.only-on .chat-hd h2 { margin-right: auto; }
@@ -138,6 +141,7 @@ body.has-chat #cornerStatus { display: none; }
   .chat, .chat.open { left: 0; right: 0; width: auto; max-width: none; padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
   .chat.open { height: min(572px, calc(100vh - 56px)); height: min(572px, calc(100dvh - 56px)); }
   .chat.open .chat-grip { display: block; }
+  .chat-top, .chat .chat-x { min-height: 44px; }
   .chat-send .inp { font-size: 16px; }   /* smaller, and iOS zooms the page on focus */
   .chat.only-on, .chat.open.only-on { width: auto; max-height: min(572px, calc(100vh - 56px)); }
   /* who is online: a short row above the feed; the names wrap, and scroll past three rows */
@@ -155,4 +159,15 @@ body.has-chat #cornerStatus { display: none; }
   body.has-chat .corner.seedlink { bottom: calc(14px + var(--chat-h)); }
 }
 @media (max-width: 520px) { body.has-chat .corner.top { bottom: calc(40px + var(--chat-h)); max-width: 94vw; } }
-@media (pointer: coarse) { .chat .minibtn { min-width: 44px; min-height: 40px; } }
+@media (pointer: coarse) {
+  .chat .minibtn { min-width: 44px; min-height: 40px; }
+  .chat-top, .chat .chat-x { min-height: 44px; }
+  .chat-send .inp { font-size: 16px; }   /* a tablet too: smaller, and iOS zooms the page on focus */
+}
+/* An on-screen keyboard that covers the page instead of shrinking it (iOS): chat.js measures it
+   while the focus is in the chat. The bar stands on the keyboard, and the open panel is no
+   taller than what is left to see. --kb is not set otherwise, and on a desktop never. */
+.chat { bottom: var(--kb, 0px); }
+.chat.kb, .chat.kb.open { padding-bottom: 8px; }   /* the home indicator is under the keyboard */
+.chat.kb.open { max-height: calc(var(--kb-h) - 8px); }
+.chat.kb-short .chat-on { display: none; }         /* very little room (a phone on its side): the lines and the box */

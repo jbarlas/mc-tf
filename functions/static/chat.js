@@ -192,6 +192,23 @@ function chatHoldText(said, left) {
   return (first ? first + " " : "") + "The rest go out in " + left + " s.";
 }
 function chatLeft(text, max) { return max - String(text).length; }
+// How much of the bottom of the window an on-screen keyboard covers, in CSS px (0: none).
+// `inner` is window.innerHeight, `vv` window.visualViewport ({height, offsetTop, scale}).
+//   iOS Safari keeps the layout viewport (and with it innerHeight and everything position: fixed)
+//   at full height and only shrinks the visual viewport: 844 - 508 - 0 = 336.
+//   A browser that honours interactive-widget=resizes-content (Chrome on Android) shrinks the
+//   layout viewport too, so innerHeight is the visual height already: 508 - 508 - 0 = 0, and
+//   nothing is shifted twice.
+//   offsetTop: iOS may also slide the visual viewport down the layout viewport to show the box
+//   that has the focus; what it still leaves covered at the bottom is what counts.
+// Not a keyboard: a page zoomed with two fingers (the visual viewport is small because it is
+// magnified), and a few px of browser toolbar coming or going.
+const CHAT_KB_MIN = 80;
+function chatKbInset(inner, vv) {
+  if (!vv || !(vv.height > 0) || (vv.scale || 1) > 1.01) return 0;
+  const kb = Math.round(inner - vv.height - (vv.offsetTop || 0));
+  return kb >= CHAT_KB_MIN ? kb : 0;
+}
 // After push failed: when to try it again. 60 s, then twice as long each time, 10 minutes at
 // most; a connection that stayed up for two minutes starts the count afresh (chatPushState).
 const CHAT_RECONNECT_MS = 60000, CHAT_RECONNECT_MAX_MS = 600000, CHAT_STEADY_MS = 120000;
@@ -646,8 +663,9 @@ function chatPaintBar(guest, open, dotCls, who, said, unread, line, left, signin
   if (open && left !== null) { setText(lf, left + " left"); setCls(lf, "bad", left <= 0); }
   setCls(chatEl("chatSignin"), "hide", !(open && signin));
   if (open && signin) setDis(chatEl("chatSignin"), chatEl("gSignBtn").disabled);
+  // Open, the way out is the × in the panel's top row (far from SEND); the bar's button is only OPEN.
   const toggle = chatEl("chatToggle");
-  setText(toggle, open ? "CLOSE" : "OPEN"); setAttr(toggle, "aria-expanded", open ? "true" : "false");
+  setCls(toggle, "hide", open); setAttr(toggle, "aria-expanded", open ? "true" : "false");
   if (panel.hidden === open) panel.hidden = !open;
   setCls(box, "open", open); setCls(document.body, "chat-open", open);
 }
@@ -733,13 +751,38 @@ function chatSetOpen(open, byHand) {
   if (open && !chatEl("chatForm").classList.contains("hide") && !input.disabled) input.focus({ preventScroll: true });
   else chatEl("chatToggle").focus({ preventScroll: true });
 }
+// A phone's keyboard covers the bottom of the window, which is where the bar and the message box
+// are: while the focus is in the chat, the bar stands on top of the keyboard (--kb) and the open
+// panel is no taller than what is left to see (--kb-h), so the box and the newest lines are in
+// view while typing. With the keyboard gone (or the focus elsewhere: another screen's box must
+// not get the bar put over it) everything is where it was. At most once a frame; a reader who
+// was at the newest line still is afterwards.
+function chatKeyboard() {
+  CHAT.kbRaf = 0;
+  const box = chatEl("chat"), feed = chatEl("chatFeed"), vv = window.visualViewport;
+  const kb = box.contains(document.activeElement) ? chatKbInset(window.innerHeight, vv) : 0;
+  const h = kb ? Math.round(vv.height) : 0, sig = kb + "|" + h;
+  if (sig === CHAT.kb) return;
+  const pinned = chatAtEnd(feed);
+  CHAT.kb = sig;
+  if (kb) { box.style.setProperty("--kb", kb + "px"); box.style.setProperty("--kb-h", h + "px"); }
+  else { box.style.removeProperty("--kb"); box.style.removeProperty("--kb-h"); }
+  setCls(box, "kb", !!kb); setCls(box, "kb-short", !!kb && h < 420);
+  if (pinned) feed.scrollTop = feed.scrollHeight;
+}
+function chatKbSoon() { if (!CHAT.kbRaf) CHAT.kbRaf = requestAnimationFrame(chatKeyboard); }
 // Once, when the bar first shows: the listeners.
 function chatSetup() {
   CHAT.ready = true;
   const box = chatEl("chat"), feed = chatEl("chatFeed");
-  addEventListener("resize", () => chatPaint());
+  addEventListener("resize", () => { chatPaint(); chatKbSoon(); });
   chatEl("chatToggle").onclick = () => chatSetOpen(!chatIsOpen(), true);
+  chatEl("chatClose").onclick = () => chatSetOpen(false, true);
   chatEl("chatShade").onclick = () => chatSetOpen(false, true);
+  // The on-screen keyboard: see chatKeyboard. (No visualViewport: nothing is listened for, nothing moves.)
+  const vv = window.visualViewport;
+  if (vv && vv.addEventListener) { vv.addEventListener("resize", chatKbSoon); vv.addEventListener("scroll", chatKbSoon); }
+  box.addEventListener("focusin", chatKbSoon); box.addEventListener("focusout", chatKbSoon);
   chatEl("chatForm").onsubmit = (e) => { e.preventDefault(); chatSubmit(); };
   chatEl("chatInput").oninput = () => { CHAT.err = ""; chatPaint(); };
   chatEl("chatStart").onclick = () => chatEl("startBtn").click();

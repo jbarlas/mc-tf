@@ -441,6 +441,12 @@ are worth running once with `web_chat` off too: the block is installed on every 
   signed in as the owner or a moderator. Anyone else sees only ONLINE, by design.
 - **Lines don't appear, or web messages don't reach the game.** The agent only starts relaying on
   a boot after the apply: stop and start the server. Then `journalctl -u mc-agent` on the VM.
+  A working relay logs `chat: N lines relayed`. A line the agent did not show is logged with the
+  reason and never its text: the player isn't on the allowlist, or there is no chat session yet.
+  The agent reads the game's own log lines, and their wording changes between Minecraft versions:
+  26.x writes join, leave, death and advancement lines as `System chat: <name> joined the game`,
+  which the agent accepts; if a later version changes a line again, chat itself still shows (a
+  player whose join was missed is counted in at their first line) and the journal says so.
 - **Messages sit at "sending…".** They are waiting their turn in the browser: one goes out every
   2 seconds, 10 a minute for an account, 30 a minute for the whole page. With 5 waiting the bar
   takes no more until one has gone.

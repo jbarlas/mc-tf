@@ -103,9 +103,17 @@ class Wiring(unittest.TestCase):
         self.assertIn('<div class="chat-panel" id="chatPanel" hidden>', block)
         self.assertIn('id="chatFeed" role="log" aria-label="Chat from the game" aria-live="off" tabindex="0"', block)
         self.assertIn('id="chatToggle" type="button" aria-expanded="false" aria-controls="chatPanel">OPEN</button>', block)
+        # The way out of the open panel is a × in its top row, away from SEND (they were neighbours and got mis-tapped).
+        top = block[block.index('<div class="chat-top">'):block.index('<div class="chat-main">')]
+        self.assertIn('<button class="btn chat-x" id="chatClose" type="button" aria-label="Close chat">&times;</button>', top)
+        self.assertNotRegex(top, r">\s*(CHAT|ONLINE)")   # the title is said once, in the bar
+        self.assertLess(block.index('id="chatClose"'), block.index('id="chatFeed"'))   # focus order: ×, the lines, the box, SEND (top to bottom, as seen)
+        self.assertIn('setCls(toggle, "hide", open);', self.chat)
+        self.assertNotIn('"CLOSE"', self.chat)
+        self.assertIn('chatEl("chatClose").onclick = () => chatSetOpen(false, true);', self.chat)
         self.assertIn('<label class="offscreen" for="chatInput">Message to the players</label>', block)
         self.assertIn('id="chatInput" type="text" maxlength="100"', block)
-        # Open, the bar is the panel's ONE bottom row: [dot] CHAT, one thing to say, "100 left", CLOSE. No row of
+        # Open, the bar is the panel's ONE bottom row: [dot] CHAT, one thing to say, "100 left". No row of
         # its own for the name, for a note, or for a warning: they take turns in the bar's status place.
         bar = block[block.index('<header class="chat-hd" id="chatBar">'):block.index("</header>")]
         order = ['id="chatDot"', 'id="chatTitle"', 'id="chatUnread"', 'id="chatWho"', '<p class="say hide" id="chatStatus" role="status" aria-live="polite"></p>',
@@ -594,6 +602,29 @@ class Sending(unittest.TestCase):
         self.assertEqual(got[12:], [{"kind": "lost"}] * 2)                                   # the network: no answer at all
         self.assertEqual(js("[chatLeft('', 100), chatLeft('x'.repeat(13), 100), chatLeft('x'.repeat(100), 100), chatLeft('x'.repeat(104), 100)]"), [100, 87, 0, -4])
 
+    def test_keyboard_inset(self):
+        """A phone's keyboard: how much of the window's bottom it covers, from visualViewport."""
+        got = js("""[chatKbInset(844, {height: 508, offsetTop: 0, scale: 1}),      // iOS: the window keeps its height
+                     chatKbInset(508, {height: 508, offsetTop: 0, scale: 1}),      // resizes-content honoured: the window shrank too, nothing to add
+                     chatKbInset(844, {height: 508, offsetTop: 100, scale: 1}),    // iOS slid the view down by 100
+                     chatKbInset(844, {height: 508, offsetTop: 400, scale: 1}),    // never negative
+                     chatKbInset(844, {height: 844, offsetTop: 0, scale: 1}),      // no keyboard
+                     chatKbInset(844, {height: 790, offsetTop: 0, scale: 1}),      // a toolbar, not a keyboard
+                     chatKbInset(844, {height: 422, offsetTop: 0, scale: 2}),      // zoomed with two fingers
+                     chatKbInset(844, {height: 508.4, offsetTop: 0}),              // no scale given; whole px
+                     chatKbInset(844, undefined), chatKbInset(844, null), chatKbInset(844, {})]""")
+        self.assertEqual(got, [336, 0, 236, 0, 0, 0, 0, 336, 0, 0, 0])
+        c, css = read("chat.js"), read("chat.css")
+        self.assertIn('const kb = box.contains(document.activeElement) ? chatKbInset(window.innerHeight, vv) : 0;', c)   # only while the focus is in the chat
+        self.assertIn('vv.addEventListener("resize", chatKbSoon); vv.addEventListener("scroll", chatKbSoon);', c)
+        self.assertIn('box.addEventListener("focusin", chatKbSoon); box.addEventListener("focusout", chatKbSoon);', c)
+        self.assertIn("function chatKbSoon() { if (!CHAT.kbRaf) CHAT.kbRaf = requestAnimationFrame(chatKeyboard); }", c)   # once a frame
+        self.assertIn("if (pinned) feed.scrollTop = feed.scrollHeight;", c)
+        self.assertIn(".chat { bottom: var(--kb, 0px); }", css)
+        self.assertIn(".chat.kb.open { max-height: calc(var(--kb-h) - 8px); }", css)
+        self.assertRegex(css, r"@media \(max-width: 700px\) \{[^@]*\.chat-top, \.chat \.chat-x \{ min-height: 44px; \}[^@]*\.chat-send \.inp \{ font-size: 16px; \}")
+        self.assertIn(".chat .chat-x { position: absolute; top: 0; right: 0; min-width: 44px;", css)
+
     def test_push_is_tried_again_later_and_later(self):
         self.assertEqual(js("[CHAT_RECONNECT_MS, CHAT_RECONNECT_MAX_MS, CHAT_STEADY_MS]"), [60000, 600000, 120000])
         waits, w = [], 60000
@@ -663,7 +694,7 @@ class Words(unittest.TestCase):
             self.assertNotIn(gone, css)
         self.assertIn(".chat-hd .say { flex: 1; min-width: 0;", css)
         self.assertIn(".chat-hd .left { flex: none;", css)                               # "100 left" is never squeezed
-        self.assertIn(".chat.open.only-on .chat-hd .say { order: -1; flex: 0 0 100%; }", css)   # a friend's one sentence: its own line above ONLINE / SIGN IN / CLOSE
+        self.assertIn(".chat.open.only-on .chat-hd .say { order: -1; flex: 0 0 100%; }", css)   # a friend's one sentence: its own line above ONLINE / SIGN IN
         self.assertIn(".chat.open { width: 760px; height: min(492px,", css)             # a row less: the panel is shorter, not the feed taller
 
     def test_server_off(self):
