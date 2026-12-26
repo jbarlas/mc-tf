@@ -49,6 +49,17 @@ async function open(size, who, extra) {
     else { outside.push(url); page.send("Fetch.failRequest", { requestId: m.params.requestId, errorReason: "BlockedByClient" }).catch(() => {}); }
   });
   await page.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  // The map's tiles on their way: a tile not yet arrived is dark fog on the canvas, which reads as
+  // a name's dark band where there is none. page.still waits for every one; a tile that fails is
+  // a failure of its own (the page tries it again only 20 s later).
+  const tilesOut = new Set(), tilesBad = [];
+  page.on((m) => {
+    if (m.method === "Network.requestWillBeSent" && m.params.request.url.startsWith(BASE + "/api/map/tile?")) tilesOut.add(m.params.requestId);
+    else if (m.method === "Network.loadingFinished" && tilesOut.has(m.params.requestId)) tilesOut.delete(m.params.requestId);
+    else if (m.method === "Network.loadingFailed" && tilesOut.has(m.params.requestId)) { tilesOut.delete(m.params.requestId); tilesBad.push(m.params.errorText); }
+    else if (m.method === "Network.responseReceived" && tilesOut.has(m.params.requestId) && m.params.response.status !== 200) tilesBad.push(m.params.response.status + " " + m.params.response.url);
+  });
+  await page.send("Network.enable");
   // The chat panel starts open for the owner and a moderator and would lie over the map: these tests are about the map.
   await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.setItem('mc-chat-open', '0'); } catch (e) { /* no storage */ }" });
   Object.assign(page, { outside, phone: !!size.mobile, size: size.name, v: Object.assign({}, SPAWN) });
@@ -63,7 +74,8 @@ async function open(size, who, extra) {
   page.shown = (sel) => page.eval("(() => { const e = document.querySelector(" + J(sel) + "); return !!e && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' && e.getClientRects().length > 0; })()");
   // The canvas: wait until it has stopped changing (tiles arrive one by one), then read pixels.
   const SUM = "(() => { const c = document.getElementById('mmCanvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 4 * 53) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) | 0; return h; })()";
-  page.still = async () => { let last = null; for (let n = 0; n < 60; n++) { await sleep(130); const now = await page.eval(SUM); if (now === last) return; last = now; } throw new Error("the map never stopped changing"); };
+  // Every tile asked for has arrived, and two looks 130 ms apart see the same picture.
+  page.still = async () => { let last = null; for (let n = 0; n < 100; n++) { await sleep(130); const now = tilesOut.size ? null : await page.eval(SUM); if (now !== null && now === last) return; last = now; } throw new Error("the map never stopped changing (" + tilesOut.size + " tiles still on their way)"); };
   // Pixels at points given in CSS pixels from the canvas's corner: [[r, g, b], ...].
   page.pixels = (points) => page.eval("(() => { const c = document.getElementById('mmCanvas'), k = c.width / c.clientWidth, g = c.getContext('2d'); return " + J(points) + ".map(([x, y]) => Array.from(g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data).slice(0, 3)); })()");
   // Where a block is: on the canvas (x, y) and on the screen (sx, sy), as map.js works it out.
@@ -120,6 +132,7 @@ async function open(size, who, extra) {
   page.snap = async (name) => { if (!SHOTS) return; const f = join(SHOTS, name + "-" + page.size + ".png"); await page.shot(f); shots.push(f); };
   page.done = async (what) => {
     ok(page.outside.length === 0, page.size + ", " + what + ": nothing was asked of another host", page.outside);
+    ok(tilesBad.length === 0, page.size + ", " + what + ": every tile of the map arrived", tilesBad);
     ok(page.unexpected().length === 0, page.size + ", " + what + ": no errors or policy violations", page.unexpected());
     await page.close();
   };

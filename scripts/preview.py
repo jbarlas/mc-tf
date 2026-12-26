@@ -430,7 +430,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(k, str(v))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass    # the browser went away first (a test closes its page mid-request): nobody to tell
 
     def answer(self, method):
         n = int(self.headers.get("Content-Length") or 0)
