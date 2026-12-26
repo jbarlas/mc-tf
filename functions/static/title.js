@@ -5,10 +5,28 @@
 
 const RUNNING_STATES = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
+// Where a stop has got, from the status (and, for the moment between the click and the server's
+// answer, from this page having just asked): null when nothing is stopping, else
+//   "asking"  Stop server was pressed on this page; the server hasn't answered yet
+//   "saving"  the VM's agent is saving the world and stopping the game server (halting)
+//   "map"     the game server is down and the VM is still on, drawing the map (resting);
+//             Start brings the game straight back
+//   "off"     the VM itself is switching off (with no map, the world is saved in this step)
+// A budget stop that leaves the VM drawing the map keeps its own words (RESTING), not these.
+function stopPhase(st, asked) {
+  if (!st) return asked ? "asking" : null;
+  if (st.status === "TERMINATED") return null;
+  if (st.status === "STOPPING" || st.status === "SUSPENDING") return "off";
+  if (st.resting) return st.budget_locked ? null : "map";
+  if (st.status === "RUNNING" && st.halting) return "saving";
+  return asked ? "asking" : null;
+}
+
 function tabStatus(st) {
   const phase = st.phase && st.phase.name;
-  if (st.status === "TERMINATED" || st.resting) return st.budget_locked ? "Resting" : "Asleep";
-  if (st.status === "STOPPING" || st.status === "SUSPENDING" || phase === "stopping") return "Saving\u2026";
+  if (st.status === "TERMINATED" || (st.resting && st.budget_locked)) return st.budget_locked ? "Resting" : "Asleep";
+  if (stopPhase(st, false)) return "Stopping\u2026";
+  if (phase === "stopping") return "Saving\u2026";
   if (phase === "warn") return "Switching soon";
   if (st.running_world && st.world && st.running_world !== st.world && !st.agent_error) return "Switching\u2026";
   if (st.status === "RUNNING" && st.ready) {

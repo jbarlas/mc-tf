@@ -1467,13 +1467,73 @@ class PageBase(unittest.TestCase):
         return self.cloud.objects.get(f"maps/{world}/waypoints-page.json")
 
 
+class PinNames(PageBase):
+    """A pin dropped on the page is shown as its maker's Minecraft name: OWNER_MINECRAFT_NAME for the
+    owner (every pin of theirs, old ones too), the name the owner linked to a moderator's account
+    (kept with the pin when it is dropped), else "the owner" / "a moderator" as before."""
+
+    def link(self, name):
+        roles = {"v": 1, "moderators": [], "history": [], "names": {MOD_EMAIL: name}}
+        self.cloud.compute.inst["metadata"]["items"].append({"key": "mc-roles", "value": json.dumps(roles)})
+        self.main._roles_cache[1] = None
+
+    def by(self, out):
+        return {w["name"]: w["by"] for w in out["waypoints"] if w["via"] == "page"}
+
+    def test_the_owner_is_their_minecraft_name_as_the_allowlist_spells_it(self):
+        self.start(OWNER_MINECRAFT_NAME="ownername")
+        self.assertEqual(self.list("owner")["pin_as"], "OwnerName")
+        code, out = self.add("owner", "the gateway")
+        self.assertEqual((code, out["waypoint"]["by"], out["waypoint"]["role"]), (200, "OwnerName", "owner"))
+        # Stored as the role only: the name follows the setting, for pins dropped before it was set too.
+        self.assertEqual(len(self.page_file()["pins"][0]), 10)
+        self.assertEqual(self.by(self.list("friend")), {"the gateway": "OwnerName"})
+
+    def test_a_moderator_is_their_linked_name_kept_with_the_pin(self):
+        self.link("Tindra")
+        self.assertEqual(self.list("moderator")["pin_as"], "Tindra")
+        code, out = self.add("moderator", "swamp hut")
+        self.assertEqual((code, out["waypoint"]["by"]), (200, "Tindra"))
+        self.assertEqual(self.page_file()["pins"][0][2:3] + self.page_file()["pins"][0][10:], ["moderator", "Tindra"])
+        self.assertNotIn(MOD_EMAIL, json.dumps(self.page_file()))   # a public Minecraft name, never the address
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "Tindra"})
+
+    def test_no_name_linked_keeps_the_old_words(self):
+        self.assertEqual(self.list("moderator")["pin_as"], "a moderator")
+        self.assertEqual(self.list("owner")["pin_as"], "the owner")   # no OWNER_MINECRAFT_NAME
+        self.assertIsNone(self.list("friend")["pin_as"])
+        self.add("moderator", "swamp hut")
+        self.add("owner", "the gateway")
+        self.assertEqual([len(r) for r in self.page_file()["pins"]], [10, 10])
+        self.assertEqual(self.by(self.list("friend")), {"swamp hut": "a moderator", "the gateway": "the owner"})
+
+    def test_friends_who_may_not_see_names_get_the_roles(self):
+        self.start(OWNER_MINECRAFT_NAME="ownername", SHOW_ONLINE_NAMES_TO_FRIENDS="false")
+        self.link("Tindra")
+        self.add("owner", "the gateway")
+        self.add("moderator", "swamp hut")
+        self.assertEqual(self.by(self.list("owner")), {"the gateway": "OwnerName", "swamp hut": "Tindra"})
+        self.assertEqual(self.by(self.list("friend")), {"the gateway": "the owner", "swamp hut": "a moderator"})
+
+    def test_a_stored_name_is_checked(self):
+        w = self.main.waypoints
+        row = ["p0a1b2c3d", "hut", "moderator", "overworld", 1, None, 2, 1798000000, "pin", "normal"]
+        self.assertEqual(w.clean_page({"v": 1, "pins": [row + ["Tindra"]]})["pins"][0]["mc"], "Tindra")
+        for bad in (["../x"], [""], [7], ["Tindra", "x"]):
+            self.assertEqual(w.clean_page({"v": 1, "pins": [row + bad]})["pins"], [], bad)
+        self.assertEqual(w.clean_page({"v": 1, "pins": [row[:2] + ["owner"] + row[3:] + ["Tindra"]]})["pins"], [])   # only a moderator's
+        self.assertEqual(w.pin_by({"role": "owner"}), "the owner")
+        self.assertEqual(w.pin_by({"role": "owner"}, "OwnerName"), "OwnerName")
+        self.assertEqual(w.pin_by({"role": "moderator", "mc": "Tindra"}, "OwnerName", names=False), "a moderator")
+
+
 class Reading(PageBase):
     def test_a_friend_sees_the_list_and_can_change_nothing(self):
         self.cloud.game = game_doc(ROW1, ROW2)
         self.cloud.objects["maps/world/waypoints-page.json"] = {"v": 1, "world": "world", "gone": {}, "pins": [
             ["p0000000a", "swamp hut", "moderator", "overworld", -420, None, 330, 1700000150]]}
         out = self.list("friend")
-        self.assertEqual(set(out), {"world", "live", "at", "limits", "can", "waypoints", "signin"})
+        self.assertEqual(set(out), {"world", "live", "at", "limits", "can", "waypoints", "pin_as", "signin"})
         self.assertEqual((out["world"], out["live"], out["at"]), ("world", True, self.cloud.game["at"]))
         self.assertEqual(out["limits"], {"per_player": 100, "per_world": 1000, "name_max": 24})
         self.assertEqual(out["can"], {"add": False, "remove": False, "edit": False})
@@ -2034,7 +2094,7 @@ class Looks(PageBase):
         made = self.page_file()["pins"][0][:8]
         code, out = self.edit("owner", wid, icon="star")                          # the owner changes a moderator's
         self.assertEqual((code, out["message"], self.looks(out)), (200, "Changed.", {"one": ("star", "normal")}))
-        self.assertEqual(set(out), {"message", "world", "live", "at", "limits", "can", "waypoints", "signin"})
+        self.assertEqual(set(out), {"message", "world", "live", "at", "limits", "can", "waypoints", "pin_as", "signin"})
         self.assertEqual(self.page_file()["pins"], [made + ["star", "normal"]])
         code, out = self.edit("moderator", wid, display="prominent")
         self.assertEqual((code, self.looks(out)), (200, {"one": ("star", "prominent")}))

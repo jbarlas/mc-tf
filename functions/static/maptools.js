@@ -303,16 +303,15 @@ function mapMakers(wps, dim) {
 }
 // A flag's label: the name, and (when asked for: under the pointer, or picked) whose it is.
 function mapFlagLabel(m, whose) { return { name: m.name, by: whose && m.by ? " \u00b7 " + m.by : "" }; }
-// Who made a waypoint, as its card says it. For a pin the server sends "the owner" or
-// "a moderator" in `by`.
-// Hook (the chat design): once a signed-in account is linked to a Minecraft name, the server
-// sends that name in `by` for pins too and this line shows it with no change here.
+// Who made a waypoint, as its card says it. For a pin the server sends the owner's Minecraft
+// name or the one linked to the moderator who dropped it in `by` (else "the owner" / "a moderator"),
+// so the owner's pins and their own saves in the game are one player in By player.
 function mapWaypointBy(w) {
   const how = w.via === "game" ? "saved in the game" : "pinned on the page";
   return w.by ? "by " + w.by + " \u00b7 " + how : how.charAt(0).toUpperCase() + how.slice(1);
 }
-// What a new pin will be shown as. Hook: `linked` is the Minecraft name linked to the account,
-// once the server reports one; until then pins carry the role.
+// What a new pin will be shown as: `linked` is the server's pin_as (the caller's Minecraft name,
+// or the role's words when none is linked); the role's words if it sent none.
 function mapPinAs(role, linked) { return linked || MAP_STAFF_NAME[role] || ""; }
 function mapWaypointWhere(w) { return "X " + w.x + " \u00b7 " + (w.y == null ? "Y not recorded" : "Y " + w.y + (w.surface ? " (surface)" : "")) + " \u00b7 Z " + w.z; }
 // For someone who may not change it: who can.

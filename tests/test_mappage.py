@@ -2572,10 +2572,13 @@ class StopDrawsTheMap(PageBase):
     def test_the_page_says_saving_while_halting(self):
         with open(os.path.join(FUNCTIONS, "static", "app.js"), encoding="utf-8") as f:
             app = f.read()
-        line = 'if (st.halting) return ["SAVING", "Saving the world. The map is drawn before the server switches off.", "stopping"];'
-        self.assertIn(line, app)
-        running = app[app.index('if (s === "RUNNING") {'):]
-        self.assertLess(running.index(line), running.index("READY") if "READY" in running else len(running))   # before anything else is said
+        # halting is the "saving" step of one STOPPING state (stopPhase in title.js), said before anything else.
+        with open(os.path.join(FUNCTIONS, "static", "title.js"), encoding="utf-8") as f:
+            title = f.read()
+        self.assertIn('if (st.status === "RUNNING" && st.halting) return "saving";', title)
+        self.assertIn('saving: "Saving the world. Then the map is drawn and the server switches off.",', app)
+        plaque = app[app.index("function plaqueState() {"):]
+        self.assertLess(plaque.index('if (sp) return ["STOPPING...", STOP_WORDS[sp], "stopping"];'), plaque.index('if (s === "RUNNING") {'))
 
 
 class LiveSettings(unittest.TestCase):

@@ -43,6 +43,11 @@
     <!-- Asleep: the one thing to do sits on the sign, in place of the line under the status. -->
     <button class="btn wide go insign hide" id="startBtn" type="button">START SERVER</button>
     <p class="addrline" id="addrLine">Checking the server...</p>
+    <!-- Stopping (pressed here, or the server stopped by itself and the VM is drawing the map):
+         a small row of blinking blocks, so the sign visibly works while it waits. -->
+    <span class="loader" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    <!-- While the VM draws the map after the game stopped, Start brings the game straight back: offered, but small. -->
+    <button class="linkbtn again hide" id="againBtn" type="button">START AGAIN</button>
     <!-- With a fixed name: "or" and the raw IP as a fallback (space kept all session, so nothing jumps). -->
     <div class="ipfb" hidden>
       <p class="ipfb-or">or</p>
@@ -54,7 +59,6 @@
   </section>
 
   <nav class="menu-stack" aria-label="Main menu">
-    <button class="btn wide" id="helpBtn" type="button">HOW TO JOIN</button>
     <button class="btn wide hide" id="mapBtn" type="button">WORLD MAP</button>
     <div class="half owner-only">
       <button class="btn" id="worldsBtn" type="button">WORLDS</button>
@@ -62,24 +66,32 @@
     </div>
   </nav>
 
+  <!-- Top-left corner: How to join, as a small (i). The top right is the account spot and the scene;
+       the bottom has the footer and, on phones, the chat bar. -->
+  <button class="btn iconbtn infocorner" id="helpBtn" type="button" aria-label="How to join" data-tip="How to join" data-tip-side="below"><svg class="info" viewBox="0 0 10 10" width="20" height="20" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1d3f8a" d="M3 0h4v1H3zM1 1h8v1H1zM1 2h8v1H1zM0 3h10v1H0zM0 4h10v1H0zM0 5h10v1H0zM0 6h10v1H0zM1 7h8v1H1zM1 8h8v1H1zM3 9h4v1H3z"/><path fill="#3f78e0" d="M3 1h4v1H3zM2 2h6v1H2zM1 3h8v1H1zM1 4h8v1H1zM1 5h8v1H1zM1 6h8v1H1zM2 7h6v1H2zM3 8h4v1H3z"/><path fill="#fff" d="M4 2h2v1H4zM4 4h2v4H4z"/></svg></button>
+
   <!-- Top-right corner: the account spot and the scene settings. -->
   <div class="corner-btns">
     <!-- Google sign-in, for the owner and moderators (everyone uses the same link): see app.js "sign-in".
          Signed in as one of them, the same spot opens their tools. -->
     <button class="btn iconbtn gsign hide" id="gSignBtn" type="button" aria-label="Sign in with Google" data-tip="Owner or moderator? Sign in with Google"><span class="gmark"><img src="/static/google-g.svg" alt="" width="18" height="18"></span><span class="ilabel">Sign in</span></button>
     <button class="btn iconbtn hide" id="ownerBtn" type="button" aria-label="Server settings"><span class="ilabel long" id="ownerBtnText">SERVER SETTINGS</span><span class="ilabel short">SETTINGS</span></button>
-    <button class="btn iconbtn" id="sceneBtn" type="button" aria-label="Scene settings" data-tip="Scene settings"><svg class="sun" viewBox="0 0 10 10" width="22" height="22" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ffd84a" d="M3 0h1v1H3zM6 0h1v1H6zM1 1h1v1H1zM8 1h1v1H8zM0 3h1v1H0zM9 3h1v1H9zM0 6h1v1H0zM9 6h1v1H9zM1 8h1v1H1zM8 8h1v1H8zM3 9h1v1H3zM6 9h1v1H6z"/><path fill="#e8a317" d="M3 2h4v1H3zM2 3h1v4H2zM7 3h1v4H7zM3 7h4v1H3z"/><path fill="#fff27a" d="M3 3h4v4H3z"/></svg></button>
+    <button class="btn iconbtn" id="sceneBtn" type="button" aria-label="Scene settings" data-tip="Scene settings"><svg class="sun" viewBox="0 0 10 10" width="20" height="20" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ffd84a" d="M3 0h1v1H3zM6 0h1v1H6zM1 1h1v1H1zM8 1h1v1H8zM0 3h1v1H0zM9 3h1v1H9zM0 6h1v1H0zM9 6h1v1H9zM1 8h1v1H1zM8 8h1v1H8zM3 9h1v1H3zM6 9h1v1H6z"/><path fill="#e8a317" d="M3 2h4v1H3zM2 3h1v4H2zM7 3h1v4H7zM3 7h4v1H3z"/><path fill="#fff27a" d="M3 3h4v4H3z"/></svg></button>
   </div>
   <section class="signin hide" id="signinBox" aria-label="Sign in">
     <p class="signin-note" id="signinNote" role="status"></p>
     <button class="linkbtn mod-signin hide" id="forgetBtn" type="button">FORGET THIS ACCOUNT</button>
   </section>
 
+  <!-- The footer: fixed in the corners on wider screens; on phones one small block under the
+       buttons, above the scene, so nothing stands on the character or the ground. -->
+  <div class="foot-links" id="footLinks">
   <p class="corner top hide" id="playHint"><span class="k-hint">A/D or arrows walk · Space jumps · Shift sneaks</span><span class="t-hint">Tap to walk · tap yourself to jump · swipe down to sneak</span></p>
   <p class="corner left" id="versionText"></p>
   <a class="corner privacy" href="/privacy" target="_blank" rel="noopener noreferrer">Privacy</a>
   <a class="corner seedlink" href="/seed">Seed viewer</a>
   <p class="corner right" id="cornerStatus"></p>
+  </div>
 </main>
 
 <!-- ================= LOADING SCREEN ================= -->

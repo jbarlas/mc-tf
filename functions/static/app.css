@@ -107,6 +107,9 @@ select.inp { background-image: linear-gradient(45deg, transparent 50%, #f2ead8 5
   background-position: calc(100% - 16px) 55%, calc(100% - 11px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
 .inp:focus { box-shadow: inset 0 0 0 2px #fff; outline: none; }
 .inp:disabled, select.inp:disabled { opacity: .5; }
+/* Touch screens and phones: 16 px, or iPhone Safari zooms the page in when the box gets the focus
+   (the world map's New pin card ran off the screen that way). See the type note in controls.css. */
+@media (pointer: coarse), (max-width: 520px) { .inp, select.inp { font-size: 16px; } }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 .err { font: 11px/1.4 var(--body); color: #ff9c8f; min-height: 1.4em; margin: -6px 0 8px; }
 .check { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; }
@@ -180,7 +183,9 @@ canvas#fg { position: fixed; inset: 0; width: 100%; height: 100%; image-renderin
 .title-screen { flex-direction: column; align-items: center; justify-content: flex-start; padding: max(4vh, 18px) 12px 60px; gap: 14px; pointer-events: none; overflow: auto; }
 .title-screen > * { pointer-events: auto; }
 .title-wrap { position: relative; width: min(92vw, 640px); pointer-events: none; }
-#titleArt { width: 100%; height: auto; display: block; margin: 0 auto; image-rendering: pixelated; filter: drop-shadow(0 6px 0 rgba(0,0,0,.35)); }
+/* No CSS filter here: the shadow is drawn in the canvas (scene.js drawTitle). A filter on a pixel-art canvas
+   makes iPhone Safari smooth the pixels, and the title (and what is layered near it) looks blurry. */
+#titleArt { width: 100%; height: auto; display: block; margin: 0 auto; image-rendering: pixelated; image-rendering: crisp-edges; }
 .plaque { width: min(92vw, 400px); padding: 12px 16px; color: var(--ink); text-align: center;
   background: #c0905a var(--tex-planks) 0 0 / 48px 48px repeat; image-rendering: pixelated;
   box-shadow: inset 0 0 0 3px #6b4320, inset 0 0 0 6px #43280f, 0 6px 0 rgba(0,0,0,.3); }
@@ -469,7 +474,7 @@ canvas#scene:focus-visible { outline: 3px solid #fff3b0; outline-offset: -5px; }
 body.character canvas#scene { display: block; }
 body.character canvas#bg, body.character canvas#fg { display: none; }
 body.loading canvas#scene { visibility: hidden; }
-.corner.top { top: 8px; bottom: auto; left: 10px; opacity: .8; font-size: 8px; }
+.corner.top { top: 8px; bottom: auto; left: 64px; opacity: .8; font-size: 8px; }   /* beside the (i) */
 @media (max-width: 520px) { .corner.top { top: auto; bottom: 40px; max-width: 94vw; font-size: 7px; } }   /* clear of the title lettering */
 /* On the narrowest phones the version label wraps to two lines: the links and the hint above it move up a line. */
 @media (max-width: 360px) { .corner.privacy { bottom: 34px; } .corner.seedlink { bottom: 24px; } .corner.top { bottom: 52px; } }
@@ -514,8 +519,14 @@ body.loading canvas#scene { visibility: hidden; }
    tabbed to or read out. Only phones need it (the scene starts under the buttons there). */
 .btn.slot { visibility: hidden; }
 @media (min-width: 701px) { .half.owner-only.slot-only { display: none !important; } }
-.corner-btns { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; z-index: 1; }
-.btn.iconbtn { width: auto; min-width: 44px; height: 44px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 9px; text-shadow: 1px 1px 0 #333; }
+/* (No z-index: it comes after the title in the page, so it is drawn over it anyway, and a layer of its
+   own was rasterised soft on iPhones.) Labels at 8 px, the font's own pixel size, so each of its
+   pixels is a whole number of screen pixels at 1x, 2x and 3x: crisp, not smoothed. */
+.corner-btns { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; }
+.btn.iconbtn { width: auto; min-width: 44px; height: 44px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 8px; text-shadow: 1px 1px 0 #333; }
+/* How to join: a small (i) in the top-left corner (the top right is the account spot and the scene). */
+.btn.iconbtn.infocorner { position: absolute; top: 10px; left: 10px; padding: 0; width: 44px; }
+.btn.iconbtn svg { display: block; image-rendering: pixelated; }
 .btn.iconbtn .gmark { width: 22px; height: 22px; box-shadow: 0 0 0 1px #111; }
 .btn.iconbtn .gmark img { width: 15px; height: 15px; }
 .btn.iconbtn .sun { display: block; image-rendering: pixelated; }
@@ -538,6 +549,32 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .heads .head { width: 20px; height: 20px; }
 .heads .lead { font-weight: 700; }
 .heads .more { font: 12px/1.4 var(--body); }
+
+/* ---------- the sign while it works: stopping (and waking up) ---------- */
+/* The row of blinking blocks (.loader, above) under the line, on the sign's planks. */
+.plaque .loader { margin: 8px 0 0; }
+.plaque .loader i { background: #43280f; }
+@keyframes step-sign { 0%, 60% { background: #43280f; } 30% { background: #ffd36b; } }
+.plaque .loader i { animation-name: step-sign; }
+@media (prefers-reduced-motion: reduce) { .plaque .loader i { animation: none; } .plaque .loader i:nth-child(odd) { background: #ffd36b; } }
+/* START AGAIN while the map is drawn: offered, but quieter than the sign's own START SERVER. */
+.plaque .linkbtn.again { margin: 6px 0 0; color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; font-size: 8px; padding: 10px 8px; min-height: 36px; }
+.plaque .linkbtn.again:hover:not(:disabled) { color: #ffffa0; }
+.plaque .linkbtn.again:disabled { opacity: .6; cursor: default; }
+
+/* ---------- the footer ---------- */
+/* Wider screens: the wrapper is no box at all; each line keeps its own corner (.corner above). */
+.foot-links { display: contents; }
+/* Phones: one small centred block in the title's own column, right under the buttons, so the scene
+   (which starts below it: app.js layoutScene) has nothing standing on the character, its name or the ground. */
+@media (max-width: 520px) {
+  .foot-links { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 2px 14px; width: min(92vw, 400px); flex: none; }
+  .foot-links .corner, body.has-chat .foot-links .corner { position: static; max-width: 100%; font-size: 8px; padding: 0; text-align: center; }
+  .foot-links .corner.top { order: -1; flex-basis: 100%; opacity: .85; }
+  .foot-links .corner.right { flex-basis: 100%; }
+  .foot-links .corner.right:empty { display: none; }
+  .foot-links .corner.privacy, .foot-links .corner.seedlink { padding: 8px 0; }   /* a finger-sized target */
+}
 
 /* ---------- touch targets (UX #24) ----------
    On touch screens and phone-width windows nothing you tap in the menu screens (How to join,
@@ -572,10 +609,10 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm-measure b { font: 10px/1.5 var(--pix); color: #fff4dc; text-shadow: 2px 2px 0 #2b1a0c; }
 .mm-measure span { font: 7px/1.8 var(--pix); color: #ffe9c4; text-shadow: 1px 1px 0 #2b1a0c; background: rgba(43,26,12,.58); padding: 1px 6px 0; overflow-wrap: anywhere; }
 .mm-measure span:empty { display: none; }
-.mm-measure, .mm.is-phone .mm-measure { padding-right: 38px; }
-.mm-mx { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; padding: 0; border: 0; cursor: pointer; pointer-events: auto; font: 9px/1 var(--pix); color: #fff4dc; background: #43280f; box-shadow: inset 0 0 0 2px #2b1a0c; touch-action: manipulation; }
-.mm-mx:hover { background: #5a3716; } .mm-mx:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
-.mm.is-phone .mm-measure { padding-right: 48px; min-height: 44px; box-sizing: border-box; } .mm.is-phone .mm-mx { width: 36px; height: 36px; top: 4px; right: 4px; }
+
+
+
+
 /* Waypoints: the card over a flag, and (owner and moderators) Drop pin with its form. */
 .mm-pinbtn { position: absolute; right: 8px; bottom: 8px; z-index: 1; }
 .mm.pinning .mm-measure { display: none; }
@@ -587,7 +624,7 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm-pinhint b, .mm-said { font: 8px/1.5 var(--pix); color: #fff4dc; text-shadow: 2px 2px 0 #2b1a0c; }
 .mm-said { top: auto; bottom: 8px; pointer-events: none; }
 .mm-pop { position: absolute; left: 4px; top: 4px; z-index: 2; box-sizing: border-box; width: max-content; max-width: min(236px, calc(100% - 8px)); display: grid; gap: 5px; padding: 9px 10px; background: #171a2b; box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #ff9be0, 0 4px 0 rgba(0,0,0,.4); }
-.mm-pop > b { font: 9px/1.5 var(--pix); color: #fff; overflow-wrap: anywhere; } .mm-pop label { font: 7px/1.4 var(--pix); color: var(--light-soft); } .mm-pop .inp { width: 200px; max-width: 100%; box-sizing: border-box; }
+.mm-pop > b { font: 8px/1.6 var(--pix); color: #fff; overflow-wrap: anywhere; } .mm-pop label { font: 8px/1.4 var(--pix); color: var(--light-soft); } .mm-pop .inp { width: 200px; max-width: 100%; box-sizing: border-box; }
 .mm-popmeta { font: 11px/1.45 var(--body); margin: 0; color: var(--light-soft); max-width: none; overflow-wrap: anywhere; } .mm-popmeta strong { color: #fff; }
 .mm-poprow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; } .mm-err { margin: 0; font: 11px/1.4 var(--body); color: #ffb4ab; max-width: 200px; }
 .mm-bar { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 6px 8px; background: #000; }
@@ -642,8 +679,19 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 /* Phone: the menu is a sheet from the bottom; the map keeps the whole screen behind it. */
 .mm.is-phone .mm-panel { display: block; position: absolute; left: 0; right: 0; bottom: 0; width: auto; max-height: 74%; z-index: 3; transform: translateY(101%); visibility: hidden; transition: transform .18s steps(4), visibility 0s .18s; }
 .mm.is-phone.menu-open .mm-panel { transform: none; visibility: visible; transition: transform .18s steps(4); box-shadow: inset 0 0 0 2px #000, inset 0 0 0 4px #4b3a2c, 0 -6px 0 rgba(0,0,0,.45); }
-.mm.is-phone .mm-stamp { bottom: 34px; font-size: 7px; } .mm.is-phone .mm-coords { font-size: 7px; }
+.mm.is-phone .mm-stamp { bottom: 54px; font-size: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .mm.is-phone .mm-coords { font-size: 8px; }
+/* Phone: a card or the New pin form is the one thing on the map; the lines and the button along the
+   bottom step aside while it is open, so nothing runs under it. */
+.mm.is-phone:has(.mm-pop:not(.hide)) :is(.mm-stamp, .mm-coords, .mm-pinbtn) { visibility: hidden; }
 .mm.is-phone .mm-measure { left: 8px; transform: none; text-align: left; max-width: calc(100% - 16px); padding: 6px 8px; } .mm.is-phone .mm-measure b { font-size: 8px; }
+/* The measurement's X: a small square in the sign's top-right corner, in a column of its own that
+   the text never reaches (the padding on the right is the X's width and its margins, on every
+   screen: this comes after the phone padding above). It looks 20 px; a finger gets 44 px around it. */
+.mm-measure, .mm.is-phone .mm-measure { padding-right: 34px; }
+.mm-mx { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; padding: 0; border: 0; cursor: pointer; pointer-events: auto;
+  font: 8px/20px var(--pix); text-align: center; color: #fff4dc; background: rgba(43,26,12,.72); box-shadow: inset 0 0 0 2px #2b1a0c; touch-action: manipulation; }
+.mm-mx::before { content: ""; position: absolute; inset: -12px; }   /* the 44 px target */
+.mm-mx:hover { color: #ffffa0; background: #5a3716; } .mm-mx:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
 /* Phone: the dimensions float over the map's top left corner, so the bar stays one row. */
 .mm.is-phone .mm-dims { position: absolute; top: 60px; left: 8px; z-index: 2; }
 .mm.is-phone .mm-measure { top: 56px; }
@@ -668,3 +716,4 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .chat-switch > span { flex: 1; font: 9px/1.4 var(--pix); }
 .chat-switch .btn { min-width: 58px; font-size: 9px; padding: 10px 12px; }
 #chatOffErr { margin: 0; } #chatOffErr:empty { display: none; }
+

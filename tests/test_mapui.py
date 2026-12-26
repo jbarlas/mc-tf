@@ -179,7 +179,7 @@ class Tools(unittest.TestCase):
         app, js = code(read("app.js")), code(read("map.js"))
         # STOP SERVER is not offered while the server rests (it has stopped itself; the map may be drawing).
         self.assertIn('stop = can("stop") && running() && !st.resting;', app)
-        self.assertIn('setDis($("stopBtn"), !running() || !!st.resting);', app)
+        self.assertIn('setDis($("stopBtn"), !running() || !!st.resting || !!sp);', app)
         # The menu is rebuilt only when it changed, and focus is put back.
         self.assertIn("if (sig === menuSig) return;", js)
         self.assertIn("const back = again && box.querySelector(again); if (back) back.focus({ preventScroll: true });", js)
@@ -812,7 +812,7 @@ class WaypointScreen(unittest.TestCase):
     def test_the_card_is_in_the_pages_style(self):
         pop = re.search(r"\.mm-pop \{(.*?)\}", self.css, re.S).group(1)
         self.assertIn("inset 0 0 0 4px #ff9be0", pop)                        # the layer's own colour frames it
-        self.assertIn(".mm-pop > b { font: 9px/1.5 var(--pix);", self.css)
+        self.assertIn(".mm-pop > b { font: 8px/1.6 var(--pix);", self.css)
         self.assertIn('"#ff9be0"', read("maptools.js"))
         hint = re.search(r"\.mm-pinhint, \.mm-said \{(.*?)\}", self.css, re.S).group(1)
         self.assertIn("var(--tex-planks)", hint)
@@ -978,9 +978,12 @@ class Screen(unittest.TestCase):
         self.assertEqual(run("[mapHitsPoint(0, null), mapHitsPoint(12, null), mapHitsPoint(12.5, null), mapHitsPoint(5, 9), mapHitsPoint(5, 5), mapHitsPoint(5, 2), mapHitsPoint(5, undefined)]"),
                          [True, True, False, True, False, False, True])
         # The X can be pressed (the sign itself lets clicks through to the map), and is finger-sized on a phone.
-        self.assertIn(".mm-mx { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px;", self.css)
+        self.assertIn(".mm-mx { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px;", self.css)
         self.assertIn("pointer-events: auto;", self.css[self.css.index(".mm-mx {"):self.css.index(".mm-mx:hover")])
-        self.assertIn(".mm.is-phone .mm-mx { width: 36px; height: 36px;", self.css)
+        self.assertIn(".mm-mx::before { content: \"\"; position: absolute; inset: -12px; }", self.css)   # 44 px to a finger
+        self.assertIn(".mm-measure, .mm.is-phone .mm-measure { padding-right: 34px; }", self.css)   # the text never runs under the X
+        self.assertGreater(self.css.index(".mm-measure, .mm.is-phone .mm-measure { padding-right: 34px; }"),
+                           self.css.index(".mm.is-phone .mm-measure { left: 8px; transform: none;"))   # after the phone padding, so it wins
         self.assertIn('setText($("mmMTitle"), m.title); setText($("mmMRoute"), m.route); setText($("mmMOther"), m.other);', self.js)
 
     def test_title_screen(self):
@@ -992,10 +995,10 @@ class Screen(unittest.TestCase):
         self.assertLess(self.html.index("/static/mapview.js"), self.html.index("/static/map.js"))
         # The server stopped by itself and the VM is still on (drawing the map): to a visitor
         # that is ASLEEP with START SERVER, never a spinner that waits for the map.
-        self.assertIn('const off = st && (st.status === "TERMINATED" || st.resting);', self.app)
+        self.assertIn('const off = st && (st.status === "TERMINATED" || st.resting) && sp !== "map";', self.app)
         self.assertIn('if (s === "TERMINATED" || st.resting) return st.budget_locked', self.app)
         self.assertIn("if (st.resting) return false;", self.app)
-        self.assertIn('if (st.status === "TERMINATED" || st.resting)', read("title.js"))
+        self.assertIn('if (st.status === "TERMINATED" || (st.resting && st.budget_locked))', read("title.js"))
 
     def test_moving_about_is_the_shared_module(self):
         view = code(read("mapview.js"))

@@ -66,7 +66,9 @@ The JSON the map screen draws (GET /api/map/waypoints, and the answer to add and
                                   # "home" for someone who may not see who made it
         "icon": "pin",            # one of ICONS
         "display": "normal",      # or "prominent"
-        "by": "mossy_fox",        # the player; for a pin "the owner" or "a moderator"; null
+        "by": "mossy_fox",        # the player; for a pin the owner's Minecraft name
+                                  # (OWNER_MINECRAFT_NAME) or the one linked to the moderator who
+                                  # dropped it, else "the owner" or "a moderator" (pin_by); null
                                   # for a friend when show_online_names_to_friends is off
         "via": "game",            # or "page"
         "role": null,             # for a pin: "owner" or "moderator" (never an address)
@@ -75,7 +77,8 @@ The JSON the map screen draws (GET /api/map/waypoints, and the answer to add and
         "ysrc": null,             # "surface": a pin's y, read from the drawn map's heights
         "at": 1798000000,         # when it was made
         "removable": false,       # may this caller remove it on the page
-        "editable": false}]}      # may this caller change its icon and display on the page
+        "editable": false}],      # may this caller change its icon and display on the page
+     "pin_as": "OwnerName"}       # what a pin this caller drops is shown as (null: may not drop)
 
   A friend who may not see player names (show_online_names_to_friends off) is sent no waypoint
   whose icon is "home", whoever made it: a home says where somebody lives.
@@ -268,10 +271,13 @@ def clean_page(v, most=HARD_PER_WORLD):
         return out
     ids, names = set(), set()
     for row in (v.get("pins") if isinstance(v.get("pins"), list) else [])[:most * 2]:
-        if not isinstance(row, list) or len(row) not in (8, 10) or len(out["pins"]) >= most:
+        if not isinstance(row, list) or len(row) not in (8, 10, 11) or len(out["pins"]) >= most:
             continue
         wid, name, role, dim, x, y, z, made = row[:8]
-        icon, display = row[8:] or ["pin", "normal"]
+        icon, display = row[8:10] or ["pin", "normal"]
+        mc = row[10] if len(row) == 11 else None   # a moderator's linked Minecraft name when they dropped it
+        if mc is not None and not (role == "moderator" and isinstance(mc, str) and PLAYER_RE.fullmatch(mc)):
+            continue
         if not (isinstance(wid, str) and ID_RE.fullmatch(wid) and wid[0] == "p" and wid not in ids
                 and isinstance(name, str) and clean_name(name) == name and isinstance(role, str) and role in STAFF_NAMES
                 and clean_place(dim, x, y, z, need_y=False) and _int(made, 1, 2**40) is not None
@@ -283,7 +289,7 @@ def clean_page(v, most=HARD_PER_WORLD):
         ids.add(wid)
         names.add(key)
         out["pins"].append({"id": wid, "name": name, "role": role, "dim": dim, "x": x, "y": y, "z": z, "at": made,
-                            "icon": icon, "display": display})
+                            "icon": icon, "display": display, **({"mc": mc} if mc else {})})
     gone = v.get("gone") if isinstance(v.get("gone"), dict) else {}
     for wid, when in list(gone.items())[:most * 2]:
         if isinstance(wid, str) and ID_RE.fullmatch(wid) and wid[0] == "g" and _int(when, 1, 2**40) is not None:
@@ -314,7 +320,7 @@ def pending(edit, row):
 def page_wire(world, doc):
     return {"v": 1, "world": world,
             "pins": [[p["id"], p["name"], p["role"], p["dim"], p["x"], p["y"], p["z"], p["at"], p["icon"], p["display"]]
-                     for p in doc["pins"]],
+                     + ([p["mc"]] if p.get("mc") else []) for p in doc["pins"]],
             "gone": doc["gone"], "edits": doc["edits"]}
 
 
@@ -367,10 +373,23 @@ def looks(w, page):
     return (e[0], e[1]) if pending(e, w) else (w["icon"], w["display"])
 
 
-def merged(game, page, removable, names=True, editable=False):
+def pin_by(p, owner_name=None, names=True):
+    """Who a pin is shown as: the owner's Minecraft name (OWNER_MINECRAFT_NAME, so every pin of
+    theirs, old ones too, follows the setting), the Minecraft name a moderator had linked when they
+    dropped it, else "the owner" / "a moderator" (no name linked, a pin from before names were
+    kept, or a caller who may not see player names)."""
+    if names and p["role"] == "owner" and owner_name:
+        return owner_name
+    if names and p["role"] == "moderator" and p.get("mc"):
+        return p["mc"]
+    return STAFF_NAMES[p["role"]]
+
+
+def merged(game, page, removable, names=True, editable=False, owner_name=None):
     """One list for the map: the game's waypoints that weren't removed on the page, then the pins.
     names=False: the caller may not see player names, so who saved a waypoint is left out, a
-    name made from the maker is only its plain part, and nothing with the home icon is sent."""
+    name made from the maker is only its plain part, and nothing with the home icon is sent.
+    owner_name: the owner's Minecraft name, shown for the owner's pins (pin_by)."""
     out = []
     for w in game:
         icon, display = looks(w, page)
@@ -384,7 +403,7 @@ def merged(game, page, removable, names=True, editable=False):
         if p["icon"] == HIDDEN_ICON and not names:
             continue
         out.append({"id": p["id"], "name": p["name"], "icon": p["icon"], "display": p["display"],
-                    "by": STAFF_NAMES[p["role"]], "via": "page", "role": p["role"], "dim": p["dim"],
+                    "by": pin_by(p, owner_name, names), "via": "page", "role": p["role"], "dim": p["dim"],
                     "x": p["x"], "y": p["y"], "z": p["z"], "ysrc": None if p["y"] is None else "surface", "at": p["at"],
                     "removable": removable, "editable": editable})
     return sorted(out, key=lambda w: w["at"])   # oldest first; the sort keeps the order within one second
@@ -515,7 +534,27 @@ class Page:
         created = (cfg["worlds"].get(world) or {}).get("created") or 0
         return inst, cfg, gs, world, created
 
-    def _view(self, role, world, created, game, live, page):
+    def owner_name(self, cfg):
+        """OWNER_MINECRAFT_NAME as the allowlist spells it (the setting is kept lowercased), or None."""
+        own = self.m.OWNER_MC_NAME
+        return next((p["name"] for p in cfg["players"] if p["name"].lower() == own), own) if own else None
+
+    def linked_name(self, role, cfg):
+        """The Minecraft name the caller's new pins carry: the owner's setting, or the name the owner
+        linked to this moderator's account (Server settings > Roles, the web chat's link). None if none."""
+        m = self.m
+        if role == "owner":
+            return self.owner_name(cfg)
+        account = m.caller_account()
+        if role != "moderator" or not account:
+            return None
+        key = m.email_key
+        name = next((n for e, n in m.page_roles()["names"].items() if key(e) == key(account)), None)
+        if not name:
+            return None
+        return next((p["name"] for p in cfg["players"] if p["name"].lower() == name.lower()), name)
+
+    def _view(self, role, world, created, game, live, page, cfg):
         m = self.m
         rows = since(game["list"], created) if game else []
         page = dict(page, pins=since(page["pins"], created))
@@ -526,18 +565,21 @@ class Page:
                 # Player names follow the rule for who is online: friends see them only if the
                 # owner's setting says so (main.describe does the same).
                 "waypoints": merged(rows, page, can["remove"], editable=can["edit"],
-                                    names=m.may(role, "online.names") or m.SHOW_ONLINE_NAMES)}
+                                    names=m.may(role, "online.names") or m.SHOW_ONLINE_NAMES,
+                                    owner_name=self.owner_name(cfg)),
+                # What a pin this caller drops is shown as (the New pin card says it); null for a friend.
+                "pin_as": (self.linked_name(role, cfg) or STAFF_NAMES[role]) if can["add"] and role in STAFF_NAMES else None}
 
     def list(self, role, asked=None):
         """GET /api/map/waypoints: everyone who may open the page (the role is never None here)."""
         where = self._where(role, asked)
         if len(where) == 2:
             return where
-        inst, _, gs, world, created = where
+        inst, cfg, gs, world, created = where
         game, live = self.game_list(world, inst, gs)
         page = self.page_file(world)
         self._catch_up(world, created, inst, game, page)
-        return 200, self._view(role, world, created, game, live, page)
+        return 200, self._view(role, world, created, game, live, page, cfg)
 
     def _entry(self, page, created):
         """What the agent should know about one world: the oldest removals it hasn't carried out
@@ -612,6 +654,7 @@ class Page:
         inst, cfg, gs, world, created = where
         dim, x, _, z = place
         y = self._height(world, dim, x, z)      # a read of the bucket: not while the lock is held
+        mc = self.linked_name(role, cfg) if role == "moderator" else None
         with self.lock:
             page = self.page_file(world, fresh=True)
             game, live = self.game_list(world, inst, gs)
@@ -625,10 +668,12 @@ class Page:
             wid = next(i for i in iter(lambda: "p" + secrets.token_hex(4), None) if i not in used)
             pin = {"id": wid, "name": name, "role": role, "dim": dim, "x": x, "y": y, "z": z,
                    "at": int(time.time()), "icon": icon, "display": display}
+            if role == "moderator" and mc:
+                pin["mc"] = mc   # which moderator it was, as a public Minecraft name (never an address)
             page = self._tidy(dict(page, pins=pins + [pin]), game)
             self._save(world, page)
             synced = self._tell_agent(world, page, created)
-        out = self._view(role, world, created, game, live, page)
+        out = self._view(role, world, created, game, live, page, cfg)
         return 200, {"message": "Saved." + ("" if synced else self.LATER),
                      "waypoint": next(w for w in out["waypoints"] if w["id"] == wid), **out}
 
@@ -704,12 +749,12 @@ class Page:
                 stamp = max(int(time.time()), row["edited"] + 1, (edits.get(wid) or [0, 0, 0])[2] + 1)
                 edits[wid] = [now[0], now[1], stamp]
             if same:
-                return 200, {"message": "No change.", **self._view(role, world, created, game, live, page)}
+                return 200, {"message": "No change.", **self._view(role, world, created, game, live, page, cfg)}
             page = self._tidy(dict(page, pins=pins, edits=edits), game, keep=wid)
             self._save(world, page)
             synced = self._tell_agent(world, page, created)
         return 200, {"message": "Changed." + ("" if synced or wid[0] == "p" else self.LATER),
-                     **self._view(role, world, created, game, live, page)}
+                     **self._view(role, world, created, game, live, page, cfg)}
 
     def remove(self, role, body):
         """POST /api/map/waypoints/remove: any waypoint, as moderation. A pin is deleted; a game
@@ -745,7 +790,7 @@ class Page:
             self._save(world, page)
             synced = self._tell_agent(world, page, created)
         return 200, {"message": "Removed." + ("" if synced else self.LATER),
-                     **self._view(role, world, created, game, live, page)}
+                     **self._view(role, world, created, game, live, page, cfg)}
 
     def _tidy(self, page, game, keep=None):
         """Forget what the agent has carried out: removals its newer list no longer has, and
