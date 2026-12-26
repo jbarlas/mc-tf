@@ -82,7 +82,7 @@ async function open(size, who, extra) {
   };
   // The pointer off to a corner, so nothing is "pointed at" (that would name it).
   page.away = async () => { if (!page.phone) { const p = await page.spot(page.v.cx, page.v.cz); await page.mouse("mouseMoved", p.sx - p.x + 3, p.sy + p.y - 3); await sleep(150); } };
-  page.zoom = async (dir) => { ok(await page.press(dir > 0 ? "#mmIn" : "#mmOut"), page.size + ": the zoom button works"); page.v.s = Math.max(0.125, Math.min(16, page.v.s * (dir > 0 ? 2 : 0.5))); await page.still(); };
+  page.zoom = async (dir) => { ok(await page.press(dir > 0 ? "#mmIn" : "#mmOut"), page.size + ": the zoom button works"); page.v.s = Math.max(0.125, Math.min(64, page.v.s * (dir > 0 ? 2 : 0.5))); await page.still(); };
   page.zoomTo = async (s) => { while (page.v.s > s) await page.zoom(-1); while (page.v.s < s) await page.zoom(1); };
   // The phone's Layers sheet, open or closed (a tap on the map with it open only closes it).
   page.sheet = async (want) => {

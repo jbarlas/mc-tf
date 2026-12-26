@@ -37,6 +37,9 @@
   const tiles = new Map(), waiting = [];                       // key -> {bmp, state}
   const land = document.createElement("canvas"), lg = land.getContext("2d");   // the explored land of this frame
   const fogs = {};                                             // dimension -> the fog pattern
+  // The textures of the closest zooms (mapdetail.js); null where the browser cannot read their files.
+  const bytes = (url, head) => fetch(url, head).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer(); });
+  const detail = mapDetailLayer({ get: (url) => bytes(url, { headers: { "X-Key": KEY } }), sheet: (url) => bytes(url), redraw: () => draw() });
   let keys = false;                                            // keys: the keyboard is moving the map (the middle is marked)
   // measuring: the Measure button is pressed. Only then does a press on the map measure; without
   // it a press picks a marker (`target` is then just the one picked) and nothing else.
@@ -332,6 +335,9 @@
           lg.drawImage(b, x0, z0, sx((tx + 1) * v.size) - x0, sz((tz + 1) * v.size) - z0);
         }
       }
+      // Zoomed right in: the blocks' textures over the colour map, for what is on screen.
+      const fade = mapDetailFade(s), blocks = map.dims[dim].blocks;
+      if (fade > 0 && detail && blocks) detail.paint(lg, { world, dim, blocks, cx, cz, s, W, H, fade, sx, sz });
       // One picture of the land, with a soft dark edge where it meets the fog.
       g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.shadowColor = "rgba(0,0,0,.85)"; g.shadowBlur = 14 * dpr;
       g.drawImage(land, 0, 0); g.restore();
@@ -758,7 +764,7 @@
     if (loading) { again = true; return; } loading = true;
     try {
       const a = await call("GET", "/api/map");
-      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff.clear(); over = null; wpAdd = false; world = a.world; toldText = ""; went = null; }
+      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; if (detail) detail.clear(); placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff.clear(); over = null; wpAdd = false; world = a.world; toldText = ""; went = null; }
       map = a.map; why = a.why || ""; loadedAt = Date.now();
       if (map && !map.dims[dim]) dim = MAP_DIMS.find((d) => map.dims[d]) || "over";
       if (!placed[dim]) setDim(dim); else { paintDims(); paintMenu(); draw(); }

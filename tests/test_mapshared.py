@@ -332,8 +332,10 @@ class BothScreensUseIt(unittest.TestCase):
         for banned in (r"MAP_LAYERS", r"MAP_ICON", r"MAP_WP", r"MAP_DIM", r"mapPrefs", r"\bKEY\b", r"\bcall\(", r"\bcan\(", r"\$\("):
             self.assertIsNone(re.search(banned, self.view), banned)
         self.assertNotRegex(read("mapview.js"), r"Storage|/api/|cookie")
-        # The pages load it where they did: no new file, no new address, nothing new to cache or to allow.
-        self.assertEqual(sorted(n for n in os.listdir(STATIC) if n.startswith("map") and n.endswith(".js")), ["map.js", "maptools.js", "mapview.js"])
+        # The pages load it where they did. The one map script added since is the world map's own
+        # (mapdetail.js, the textured zoom): the seed viewer does not load it.
+        self.assertEqual(sorted(n for n in os.listdir(STATIC) if n.startswith("map") and n.endswith(".js")), ["map.js", "mapdetail.js", "maptools.js", "mapview.js"])
+        self.assertNotIn("mapdetail", read("seed.html") + read("seed.js"))
         self.assertEqual(read("seed.html").count("<script"), 5)
 
 

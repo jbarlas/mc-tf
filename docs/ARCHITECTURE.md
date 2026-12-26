@@ -244,7 +244,10 @@ deleted under that name.
 `http://localhost:8803/__preview` has the switches: who you are (friend, moderator, a second
 moderator, owner), server off / on / stopping, players online, the budget stop, "the VM ran and
 stopped unseen" and "the next new world's folder was copied in by hand". A pretend VM starts in
-about 8 seconds, makes queued worlds and zips when asked.
+about 8 seconds, makes queued worlds and zips when asked. `--sample` gives it a made-up world
+drawn by the real renderer (a village among hills, woods and water; `tests/sampleworld.py`; needs
+numpy), which is the way to see the map's textured zoom; `node tests/browser/detail.mjs` checks
+that zoom against such a preview in a headless browser.
 
 ## Backups
 
@@ -328,7 +331,7 @@ every request and always backs the current disk up before replacing it.
 **WORLD MAP** on the title screen shows the current world from above: the terrain people have
 explored, world spawn, the Nether portals people built, and (if you allow it) where the online
 players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
-scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 16 pixels a block in; one
+scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 64 pixels a block in, with the blocks' [textures](#world-map) from 5 pixels a block; one
 handling shared with the seed viewer, `functions/static/mapview.js`, which also holds the two maps' Layers panel, icon frames, hit test, Go to, Find nearest and distance numbers; each screen passes in its own layers and data); press Measure, then click a marker or any point to measure to it (until Measure is pressed a click only picks a marker). The distance sign also
 says how far that is through the Nether (or, from the Nether, in the Overworld).
 
@@ -511,8 +514,7 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   so beside a live tile they can be one pass apart from it.
 - **Which block.** Beside each most-detailed tile of all three dimensions the renderer also
   keeps which block is on top of every column: `maptiles/<world>/<dim>/b/<x>_<z>.png`. It is
-  what the page paints textures from when the map is zoomed right in (the page side is a
-  separate change; until it is there nothing asks for these files). Like the heights it is a
+  what the page paints textures from when the map is zoomed right in (next point). Like the heights it is a
   PNG of the same shape as a tile, so the same upload policy covers it and nothing new is
   granted, and it is written before its tile and removed with it. Its four bytes a column are
   numbers, not a colour: the top block (a place in the file's own list), the block under it
@@ -559,6 +561,41 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   the whole map (with its zoomed-out levels and heights) grows by nearly half: an estimated
   12 to 20 MB more for a world of 200 regions, a small fraction of a cent a month of storage. A viewer downloads one only for a region on screen once
   they zoom to 5 pixels a block or closer, and keeps it until it is redrawn.
+- **Textures up close.** From 5 screen pixels a block the page draws each block's top with a
+  texture over the colour map, fading in; from 8 pixels a block the textures are the map, and
+  the map zooms in to 64 pixels a block (it stopped at 16). Everyone who may see the map sees
+  this; nothing about who sees what changes. `functions/static/mapdetail.js` does it, for what
+  is on screen only: it fetches the which-block tile of each region in view and paints one
+  chunk (16 by 16 blocks) at a time, a few each frame, keeping the most recently used.
+  **The textures** are the Pixel Perfection pack's (CC BY-SA 4.0, the pack the start page
+  already uses; credits in `functions/static/textures/CREDITS.md`): its block pictures that can
+  be seen from above, 544 of them, packed into one file, `textures/detail.png` (102 kB,
+  fetched once, the first time someone zooms in, and then kept by the browser for good under
+  its content's address). `scripts/make-detail-sheet.py` builds it from the pack's public
+  repository at the commit the credits name (`--check` fetches it again and compares; that
+  needs the network, so the unit tests only check that the file names that commit). Nothing of
+  Mojang's is used or read anywhere, the game's jar included.
+  **A block the pack has no picture for** (it stops at Minecraft 1.16, so copper, deepslate,
+  cherry, mud and the like, and every mod's blocks) is drawn in its map colour with a fine
+  grain that is always the same for the same block.
+  **How a block is drawn.** Its top face only: a slab, stairs or a carpet is the top of what it
+  is made of. Grass, leaves, plants and water are recoloured with the block's own map colour
+  (the pack draws them in one shade, the game tints them by biome; the map has one colour for
+  each). Water lies over the block under it and hides more of it the deeper it is; glass shows
+  the floor under it with a wash of its colour; a flower, a crop or a rail is drawn over the
+  block it stands on; leaves have a dark backing; fences, walls, panes and bars are posts that
+  join their neighbours; torches and lanterns are dots. Height shows as it does on the colour
+  map: a block higher than the one north of it is lighter, a lower one darker, and under a wall
+  two or more blocks high there is a strip of shadow.
+  **Reading the files.** Both are PNGs read as bytes (`DecompressionStream`), never through a
+  canvas: a canvas would change a tile's numbers. A browser without it (before 2023) keeps the
+  colour map at every zoom. A tile that is not exactly what the renderer writes gives no
+  textures for its region, and a block's name is only looked up in the page's own tables.
+  **What a viewer downloads:** nothing until they zoom in; then the sheet once and one
+  which-block tile (36 to 73 kB on the sample world) for each region on screen, usually one to
+  four, again only when a live pass has redrawn it. A viewer who stays zoomed in on a busy
+  place through an evening downloads an estimated 1 to 4 MB an hour more, a few hundredths of
+  a cent of network egress; each tile is one more request to the page's function.
 
 Map tiles are small (a few MB for a well-travelled world; the live folder can hold a second
 copy of the tiles that changed) and are not expired by a lifecycle rule; deleting a world leaves its tiles under `maptiles/<world>/` until you remove them by hand.
