@@ -510,7 +510,8 @@ class Matrix(Base):
                    "/api/world/create/cancel", "/api/backups/export/cancel",   # see tests/test_queue.py
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout",  # any valid key; see test_signin.Redirect
-                   "/api/map", "/api/map/tile"}  # any valid key; see test_mappage
+                   "/api/map", "/api/map/tile",  # any valid key; see test_mappage
+                   "/api/map/seed"}  # any valid key, and only while the world's owner allows spoilers; see test_mapseed
         self.assertEqual({p for _, p in self.main.ROUTES}, covered,
                          "a route was added: give it a row in MATRIX (and a permission in PERMS)")
 

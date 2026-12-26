@@ -324,5 +324,152 @@ class Hostile(unittest.TestCase):
         self.assertNotIn("signal.signal(", src)         # SIGALRM is not caught: it ends the process
 
 
+@NEEDS_NUMPY
+class HostileSeed(unittest.TestCase):
+    """The files the seed is read from are the save's own, so untrusted: whatever is in them, the
+    answer is "no seed" (no seed.json), never an error, and the map is still drawn."""
+
+    def setUp(self):
+        self.m = load_map()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data, self.out = os.path.join(self.tmp.name, "data"), os.path.join(self.tmp.name, "out")
+        self.world = mapworld.make_world(self.data, new=True)
+        self.gen = os.path.join(self.world, *mapworld.GEN_SETTINGS)
+        self.level = os.path.join(self.world, "level.dat")
+
+    def no_seed(self, why):
+        self.assertIsNone(self.m.read_seed(self.world), why)
+        s = self.m.render(self.data, "world", self.out, log=lambda *a: None, seed=True)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "seed.json")), why)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "map.json")), why)     # the map is drawn all the same
+        self.assertEqual(s["bad"], 0, why)
+
+    def docs(self):
+        """Documents that hold no seed a reader should take, by what is wrong with them."""
+        B, I, L, LA, IA, nbt = mapworld.B, mapworld.I, mapworld.L, mapworld.LA, mapworld.IA, mapworld.nbt
+        deep = {"seed": L(5)}
+        for _ in range(80):
+            deep = {"data": deep}
+        return {
+            "no tag": nbt({"data": {"bonus_chest": B(0)}}),
+            "no compound": nbt({"DataVersion": I(1)}),
+            "an int": nbt({"data": {"seed": I(5)}}),
+            "a byte": nbt({"data": {"seed": B(5)}}),
+            "text": nbt({"data": {"seed": "1234567890123"}}),
+            "a compound": nbt({"data": {"seed": {"seed": L(5)}}}),
+            "a list": nbt({"data": {"seed": [L(5)]}}),
+            "a long array": nbt({"data": {"seed": LA([5])}}),
+            "an int array": nbt({"data": {"seed": IA([5, 6])}}),
+            "data is a list": nbt({"data": [{"seed": L(5)}]}),
+            "data is text": nbt({"data": "seed"}),
+            "elsewhere": nbt({"seed": L(5), "Data": {"seed": L(5)}, "data2": {"seed": L(5)}}),
+            "too deep": nbt(deep),
+            "not a compound": b"\x08\0\0\0\x04seed",
+            "empty": b"",
+            "cut short": nbt({"data": {"seed": L(5)}})[:-6],
+            "a tag that is not one": b"\x0a\0\0\x0a\0\x04data\x63\0\x04seed" + bytes(16),
+            "a huge list": b"\x0a\0\0\x09" + name("data") + b"\x0a" + struct.pack(">i", 2**31 - 1),
+        }
+
+    def test_the_real_shape_is_read(self):
+        self.assertEqual(self.m.read_seed(self.world), {"seed": 1234567890123, "version": "26.4.1"})
+
+    def test_a_missing_tag_or_one_of_another_type_is_no_seed(self):
+        os.remove(self.level)        # so nothing else could supply one
+        for why, doc in self.docs().items():
+            mapworld.write(self.gen, mapworld.gz(doc))
+            self.no_seed(why)
+
+    def test_the_same_in_an_old_level_dat(self):
+        B, I, L, LA, nbt = mapworld.B, mapworld.I, mapworld.L, mapworld.LA, mapworld.nbt
+        os.remove(self.gen)
+        for why, gen in (("no tag", {"dimensions": {}}), ("an int", {"seed": I(5)}), ("text", {"seed": "5"}),
+                         ("a compound", {"seed": {"seed": L(5)}}), ("a long array", {"seed": LA([5])}),
+                         ("a byte", {"seed": B(1)})):
+            mapworld.write(self.level, mapworld.gz(nbt({"Data": {"WorldGenSettings": gen, "seed": I(9)}})))
+            self.no_seed(why)
+        for why, doc in (("settings are a list", {"Data": {"WorldGenSettings": [{"seed": L(5)}]}}),
+                         ("Data is a list", {"Data": [{"WorldGenSettings": {"seed": L(5)}}]}),
+                         ("at the top", {"WorldGenSettings": {"seed": L(5)}, "seed": L(5)})):
+            mapworld.write(self.level, mapworld.gz(nbt(doc)))
+            self.no_seed(why)
+        mapworld.write(self.level, mapworld.gz(nbt({"Data": {"WorldGenSettings": {"seed": L(-42)}}})))
+        self.assertEqual(self.m.read_seed(self.world), {"seed": -42, "version": ""})
+
+    def test_not_gzip_or_cut_short(self):
+        os.remove(self.level)
+        good = mapworld.gen_settings()
+        for why, raw in (("plain NBT", mapworld.nbt({"data": {"seed": mapworld.L(5)}})), ("noise", os.urandom(300)),
+                         ("half a file", good[:len(good) // 2]), ("no trailer", good[:-8]),
+                         ("zlib, not gzip", zlib.compress(b"x" * 100)), ("nothing", b"")):
+            mapworld.write(self.gen, raw)
+            self.no_seed(why)
+
+    def test_an_oversized_file_is_not_read(self):
+        os.remove(self.level)
+        with open(self.gen, "wb") as f:            # larger than the limit on disk: not opened at all
+            f.write(mapworld.gen_settings())
+            f.truncate(self.m.MAX_SEED_FILE_BYTES + 1)
+        self.no_seed("too large on disk")
+        # Small on disk, enormous once inflated: read up to the limit and refused, quickly.
+        pad = {"pad" + str(i): mapworld.LA([0] * 200_000) for i in range(12)}
+        bomb = mapworld.gz(mapworld.nbt(dict(pad, data={"seed": mapworld.L(5)})))
+        self.assertLess(len(bomb), self.m.MAX_SEED_FILE_BYTES)
+        self.assertGreater(12 * 200_000 * 8, self.m.MAX_CHUNK_BYTES)
+        mapworld.write(self.gen, bomb)
+        began = time.monotonic()
+        self.no_seed("a bomb")
+        self.assertLess(time.monotonic() - began, 20)
+
+    def test_an_oversized_level_dat_gives_no_seed_either(self):
+        os.remove(self.gen)
+        pad = {"pad" + str(i): mapworld.LA([0] * 200_000) for i in range(12)}
+        doc = mapworld.nbt({"Data": dict(pad, WorldGenSettings={"seed": mapworld.L(5)})})
+        mapworld.write(self.level, mapworld.gz(doc))
+        self.no_seed("level.dat inflates past the limit")
+
+    def test_links_are_not_followed(self):
+        os.remove(self.level)
+        real = os.path.join(self.tmp.name, "elsewhere.dat")
+        mapworld.write(real, mapworld.gen_settings(99))
+        os.remove(self.gen)
+        os.symlink(real, self.gen)
+        self.no_seed("the file is a link")
+        os.remove(self.gen)
+        folder = os.path.dirname(self.gen)
+        os.rmdir(folder)
+        away = os.path.join(self.tmp.name, "away")
+        mapworld.write(os.path.join(away, "world_gen_settings.dat"), mapworld.gen_settings(99))
+        os.symlink(away, folder)
+        self.no_seed("the folder is a link")
+        os.remove(folder)
+        os.makedirs(self.gen)                       # a folder where the file should be
+        self.no_seed("a folder, not a file")
+
+    def test_the_version_is_a_short_plain_string_or_nothing(self):
+        I, nbt = mapworld.I, mapworld.nbt
+        for bad in ("<script>alert(1)</script>", "26.4.1\n", " 26.4.1", "", "x" * 33, "26.4.1\u202e", "../../etc", "a\0b",
+                    I(26), {"Name": "26.4.1"}, ["26.4.1"]):
+            mapworld.write(self.level, mapworld.gz(nbt({"Data": {"Version": {"Name": bad}}})))
+            self.assertEqual(self.m.read_seed(self.world), {"seed": 1234567890123, "version": ""}, repr(bad))
+        for bad in ({"Data": {"Version": "26.4.1"}}, {"Data": {"Version": [{"Name": "26.4.1"}]}}, {"Version": {"Name": "26.4.1"}}):
+            mapworld.write(self.level, mapworld.gz(nbt(bad)))
+            self.assertEqual(self.m.read_seed(self.world)["version"], "")
+        for good in ("26.4.1", "1.20.1", "26.1-snapshot-3", "1.21.11 Pre-Release 2", "25w14craftmine"):
+            mapworld.write(self.level, mapworld.gz(nbt({"Data": {"Version": {"Name": good}}})))
+            self.assertEqual(self.m.read_seed(self.world)["version"], good)
+        mapworld.write(self.level, b"not a level.dat")        # a level.dat that cannot be read: the seed still, no version
+        self.assertEqual(self.m.read_seed(self.world), {"seed": 1234567890123, "version": ""})
+
+    def test_what_is_written_is_built_here_not_copied(self):
+        mapworld.write(self.level, mapworld.gz(mapworld.nbt({"Data": {"Version": {"Name": "26.4.1", "Series": "<b>main</b>"},
+                                                                      "LevelName": "<i>w</i>"}})))
+        self.m.render(self.data, "world", self.out, log=lambda *a: None, seed=True)
+        with open(os.path.join(self.out, "seed.json"), "rb") as f:
+            raw = f.read()
+        self.assertEqual(raw, b'{"v":1,"world":"world","seed":"1234567890123","version":"26.4.1"}')
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,9 +29,13 @@ const PRESET_START = [["home", "home", "prominent", "{player}'s home"], ["base",
 // What is wrong with a list of presets, in the owner's words ("" if nothing). The server decides;
 // this only answers before the round trip.
 // Server settings > Map: the one line under each switch.
-function mapSpoilSay(on) {
-  return on ? "Allowed. Predicted layers are not on the map yet; when they are, everyone with the link can get this world's seed."
-            : "The map shows only what players have explored.";
+// seed: "yes" if the server has this world's seed to give, "no" if not yet (it is read at the
+// next map update, and only the current world's is given out), "" while that is not known.
+function mapSpoilSay(on, seed) {
+  if (!on) return "The map shows only what players have explored.";
+  if (seed === "no") return "Allowed. Predictions appear after the next map update.";
+  if (seed === "yes") return "Allowed. Everyone with the link can get this world's seed. Predicted layers are not on the map yet.";
+  return "Allowed.";
 }
 // names: whether friends are shown who is online at all (show_online_names_to_friends).
 function mapPosSay(on, names) {

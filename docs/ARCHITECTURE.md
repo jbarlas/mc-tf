@@ -336,7 +336,9 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   drawn from the chunks that exist in the save; land nobody has been to is shown as a dark
   fog ("Unexplored" in the menu), never guessed at. Portals come
   from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
-  is worked out from the world's seed, and the seed is never read, stored or sent for the map.
+  is worked out from the world's seed. The seed itself is read only for a world whose owner has
+  switched on **Allow spoilers on the map**, and leaves by one endpoint ([The seed](#the-seed)
+  below); for every other world it is not read, stored or sent.
 - **Which saves it reads.** Both ways a world is kept on disk, picked for each dimension by
   itself: Minecraft 26.x keeps every dimension in `<world>/dimensions/minecraft/<name>/`
   (`overworld`, `the_nether`, `the_end`; there is no `<world>/region`), earlier versions keep
@@ -577,8 +579,44 @@ without a state bucket) and written like every other setting, so a change made f
 have moved on is refused (409) and changes nothing. *This world*: **Allow spoilers on the map**
 (`map_spoilers` with the world, there only while it is on; a new, adopted or migrated world is
 off), and the world's waypoint presets. *All worlds*: **Show player positions to friends**
-(`positions_to_friends`, above). Allowing spoilers changes nothing a viewer gets yet: nothing reads
-or sends a seed for the map.
+(`positions_to_friends`, above). Allowing spoilers draws nothing new on the map yet; what it
+does is let that world's seed out, as follows.
+
+<a id="the-seed"></a>**The seed** has one way out, and only while the owner allows spoilers for
+the world.
+
+- **Reading it (the VM).** `mc-agent` keeps `map_spoilers` from its copy of the settings and
+  looks at it at every turn of its loop. Only while it is on for the world that is running does it
+  pass `--seed` to `mc-map`, in the pass after a session and in the live passes alike. Then, and
+  only then, `mc-map` reads the seed: in a 26.x save from
+  `<world>/data/minecraft/world_gen_settings.dat` (`data.seed`; checked against worlds made by
+  vanilla 26.4.1, where `level.dat` no longer holds it), in an older save from `level.dat`
+  (`Data.WorldGenSettings.seed`), and the game's version from `level.dat` (`Data.Version.Name`).
+  It writes `seed.json` beside the map's files: the world's name, the seed as text (a 64-bit whole
+  number; a browser's numbers stop at 2^53) and the version. Without `--seed` no spec names the
+  seed, so it is stepped over like any other tag, and a `seed.json` from an earlier run is removed
+  before anything else is done. A save's files are untrusted: a missing file, a link, a tag that
+  is not a long, a file that is too large or inflates past the limit all end in "no seed", never
+  an error, and the map is drawn all the same.
+- **Uploading it.** The agent looks at the setting again when it uploads. If it is off, the local
+  file is removed and nothing is sent. If it is on, the file is built again from a checked number
+  and version and sent to `maptiles/<world>/seed.json` with the same signed policy as the map
+  (the folder of the world that was started, and no other). It is sent at every pass and no note
+  of it is kept, because the page may have deleted it meanwhile; it is not counted as a change to
+  the map and is never written to a log.
+- **Giving it out (the page).** `GET /api/map/seed` needs the key (`map.view`), reads the current
+  world's setting from the record **on every request** (not from the copy the page keeps for a
+  few seconds; if the record cannot be read the answer is no), and only then reads the file. It
+  answers `{"seed", "version"}` with `Cache-Control: no-store`, built again from a checked number
+  and version, the same for the owner, a moderator and a friend. It is a 404 while the setting is
+  off, when there is no file yet, and when the file is not for this world. No argument picks a
+  world, so another world's seed is never returned. The seed is in no other answer: not
+  `/api/map`, the markers, a tile, or the status.
+- **Taking it back.** Switching the setting off saves the setting first and then deletes
+  `seed.json` from the bucket at once (also when a world is deleted). A file the VM sent in the
+  moment it was being switched off is deleted when the map is next looked at; it is never served
+  meanwhile, because the setting is read first. A seed someone already fetched cannot be taken
+  back, which is why switching on asks first.
 
 ## Endpoints
 
@@ -599,6 +637,7 @@ which Firebase Hosting keeps for itself.
 | `GET /api/backups`, `POST /api/backups/now`, `/restore`, `/export`, `/download` | key + role | Backups (through the backup function) |
 | `POST /api/world/switch`, `/create`, `/delete`, `/rename` | key + role | Worlds (written to `mc-config`) |
 | `POST /api/world/presets` | key + owner | A world's [waypoint presets](#waypoints) (written to `mc-config` with the world's settings) |
+| `GET /api/map/seed` | key | The current world's [seed](#the-seed) and game version, only while its owner allows spoilers; 404 otherwise. Never stored |
 | `POST /api/world/spoilers`, `POST /api/map/positions` | key + owner | The [map's settings](#world-map): a world's "Allow spoilers on the map", and "Show player positions to friends" |
 | `POST /api/players` | key + role | Allowlist and operators |
 | `POST /api/roles` | key + owner | Add or remove moderators; with web chat, link a Minecraft name to one (`roles.json`) |

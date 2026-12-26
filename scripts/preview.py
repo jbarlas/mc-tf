@@ -26,7 +26,10 @@ What is faked, and how it differs from the real thing:
     three dimensions). The owner and a moderator can drop and remove pins and change any
     waypoint's icon and display; what they change lasts until "Reset everything" or until this
     stops. A pin gets its Y from made-up heights (none in the Nether, none on the fog). The
-    owner edits a world's presets in Server settings > Map. "Player names to friends: hidden" is the
+    owner edits a world's presets in Server settings > Map. A world's seed (made up) is "read" only
+    when "A map update happens" is pressed while that world is the current one and allows
+    spoilers, as the VM does at its next pass; switching spoilers off deletes it, as the page
+    does. "Player names to friends: hidden" is the
     show_online_names_to_friends setting turned off: a friend then sees the waypoints without
     who saved them, in one colour.
 """
@@ -218,8 +221,30 @@ def invented_map():
 INVENTED = None if MAP_DIR else invented_map()
 
 
+SEEDS = {}      # world -> its made-up seed.json, once "a map update" has read it (see flip)
+
+
+def map_update():
+    """What the VM does at its next pass: the current world's seed is read and uploaded only if
+    its settings allow spoilers (made up here: a number from the world's name)."""
+    cfg = main.load_config(main.get_instance())[0]
+    world = cfg["world"]
+    if cfg["worlds"].get(world, {}).get("map_spoilers") is True:
+        seed = zlib.crc32(world.encode()) * 2_000_003 - 2**40
+        SEEDS[world] = json.dumps({"v": 1, "world": world, "seed": str(seed), "version": "26.4.1"}).encode()
+    else:
+        SEEDS.pop(world, None)
+
+
+def bucket_delete(name):
+    if name.startswith("maptiles/") and name.endswith("/seed.json"):
+        SEEDS.pop(name[len("maptiles/"):-len("/seed.json")], None)
+
+
 def bucket(name, limit):
     """The map's files, as the page reads them from the bucket (the one world that has a map: "world")."""
+    if name.startswith("maptiles/") and name.endswith("/seed.json"):
+        return SEEDS.get(name[len("maptiles/"):-len("/seed.json")])
     rel = name[len("maptiles/world/"):] if name.startswith("maptiles/world/") else None
     if rel is None or ".." in rel or S["nomap"]:
         return None
@@ -233,6 +258,7 @@ def bucket(name, limit):
 
 
 main._gcs_bytes = bucket
+main._gcs_delete = bucket_delete
 
 
 def reset(status="TERMINATED"):
@@ -362,6 +388,8 @@ def switches():
         row("Player names to friends:", "names", [("shown", "shown", main.SHOW_ONLINE_NAMES), ("hidden", "hidden (waypoints then say nobody's name)", not main.SHOW_ONLINE_NAMES)]),
         row("Next new world's folder was copied in by hand:", "copied", [("0", "no", not S["copied"]), ("1", "yes (the server refuses it)", S["copied"])]),
         row("World map:", "nomap", [("0", "drawn", not S["nomap"]), ("1", "none yet (a new world)", S["nomap"])]),
+        '<p><b>The seed:</b> <a href="/__preview?mapupdate=1">A map update happens</a> (the VM reads the current world\'s seed '
+        f'if its owner allows spoilers; has now: {html.escape(", ".join(sorted(SEEDS)) or "no world\'s")})</p>',
         row("Budget stop:", "budget", [("0", "off", fake.inst["labels"].get("mc-budget-lock") != "true"), ("1", "on", fake.inst["labels"].get("mc-budget-lock") == "true")]),
         '<p><a href="/__preview?cold=1">The page function restarts</a> (it forgets what it kept in memory; the settings stay). '
         '<a href="/__preview?unseen=1">The VM ran and stopped with no page open</a> (server off; nobody saw what it did)</p>',
@@ -376,7 +404,10 @@ def switches():
 def flip(q):
     if "reset" in q:
         S.update(who="owner", rest=False, nomap=False, online=0, copied=False)
+        SEEDS.clear()
         reset()
+    if "mapupdate" in q:
+        map_update()
     if "cold" in q or "unseen" in q:
         main._world_report[0] = None
         main._dropped.clear()

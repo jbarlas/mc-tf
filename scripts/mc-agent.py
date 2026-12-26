@@ -81,7 +81,14 @@ Security notes
     in size, to the one bucket and prefix in the page's signed policy (mc-map).
     The page checks every tile and number again. Positions: the console's answer
     is matched whole against POS_RE / DIM_RE and only numbers and one of three
-    fixed dimension names are passed on. The seed is never read or sent.
+    fixed dimension names are passed on.
+  * The seed: mc-map is told to read it (--seed) only while the settings (the
+    copy in mc-config) say the owner allows spoilers for the world that is
+    running; otherwise it is not read and seed.json is removed from the map
+    folder. What is uploaded is built again here from a whole number and a
+    version string of a fixed shape (clean_seed), to the same folder of the
+    bucket as the map; the page serves it only while the setting is on, and
+    deletes it when the setting is switched off. It is never logged.
   * Log viewer: lines leave the VM only as text that has had escape sequences
     and control characters removed and IP addresses replaced with [ip], cut to
     MAX_LOG_TEXT characters, and at most MAX_LOG_DOC bytes in total. The page
@@ -222,6 +229,8 @@ def clean_world(w):
         out["title"] = title
     if w.get("new") is True:   # made on the page without the VM's word that the folder name is free
         out["new"] = True
+    if w.get("map_spoilers") is True:   # the owner allows spoilers on this world's map (see "the seed")
+        out["map_spoilers"] = True
     presets = wp_clean_presets(w.get("presets")) if "presets" in w else None   # the world's +words for !save
     if presets is not None:
         out["presets"] = presets
@@ -3036,6 +3045,53 @@ MAP_DIMS = ("over", "nether", "end")
 MAP_FILE_RE = re.compile(r"^(?:(?:over|nether|end)/[0-3]/-?[0-9]{1,6}_-?[0-9]{1,6}\.png"
                          r"|(?:over|end)/h/-?[0-9]{1,6}_-?[0-9]{1,6}\.png"
                          r"|(?:over|nether|end)/b/-?[0-9]{1,6}_-?[0-9]{1,6}\.png|markers\.json|map\.json)\Z")
+# ---- the seed ---------------------------------------------------------------------------
+# Read (by mc-map) and uploaded only while the settings allow spoilers for the running world.
+SEED_NAME = "seed.json"
+SEED_MAX = 4096                            # bytes of seed.json; a real one is under a hundred
+SEED_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._ -]{0,31}\Z")
+SEED_TEXT_RE = re.compile(r"^(?:0|-?[1-9][0-9]{0,18})\Z")
+_seed = {"world": None}                    # the world whose seed may be read now (None: no world's)
+
+
+def seed_allowed(world):
+    return bool(world) and _seed["world"] == world
+
+
+def seed_sync(cfg, applied):
+    """From the settings loop, every look: note whether the running world allows spoilers, and
+    if it does not, take a seed.json from an earlier pass out of its map folder at once."""
+    world = applied.get("world")
+    w = cfg["worlds"].get(world) if isinstance(world, str) else None
+    on = bool(w) and w.get("map_spoilers") is True and NAME_RE.fullmatch(world) is not None
+    _seed["world"] = world if on else None
+    if not on and isinstance(world, str) and NAME_RE.fullmatch(world):
+        forget_seed(world)
+
+
+def forget_seed(world):
+    path = os.path.join(MAPS, world, SEED_NAME)
+    try:
+        if os.path.lexists(path):
+            os.remove(path)
+    except OSError as exc:
+        log(f"map: the seed file could not be removed: {exc}")
+
+
+def clean_seed(raw, world):
+    """seed.json as it is uploaded, built again from what mc-map wrote: this world's name, a
+    64-bit whole number as text and the game's version (or ""). None if it is anything else."""
+    try:
+        d = json.loads(raw)
+    except (ValueError, RecursionError, TypeError):
+        return None
+    if not isinstance(d, dict) or d.get("v") != 1 or d.get("world") != world:
+        return None
+    seed, version = d.get("seed"), d.get("version")
+    if not isinstance(seed, str) or not SEED_TEXT_RE.fullmatch(seed) or not -2**63 <= int(seed) < 2**63:
+        return None
+    version = version if isinstance(version, str) and SEED_VERSION_RE.fullmatch(version) else ""
+    return json.dumps({"v": 1, "world": world, "seed": seed, "version": version}, separators=(",", ":")).encode()
 MAP_TILE_NAME_RE = re.compile(r"^-?[0-9]{1,6}_-?[0-9]{1,6}\.png\Z")
 MAP_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]\Z")
 MAP_FIELDS = {
@@ -3341,6 +3397,35 @@ def _upload_map(world, policy, out, stop, seconds, connect, count, most, live=Fa
     deadline, conn, ok, n, total = time.monotonic() + seconds, None, True, 0, 0
     most_files, most_bytes = most if most else (MAP_JOB_FILES, MAP_JOB_BYTES)
     try:
+        # The seed first, and only while the settings allow it (looked at again now, not when
+        # the pass began). One place for both kinds of pass (maptiles/<world>/seed.json), and
+        # sent every pass: the page deletes it when spoilers are switched off, so "sent before"
+        # says nothing. It is not counted: it does not make the map newer. If it does not go
+        # up, the map still does.
+        if not seed_allowed(world):
+            forget_seed(world)
+        elif not stop.is_set():
+            raw = read_small(os.path.join(out, SEED_NAME), SEED_MAX)
+            data = clean_seed(raw, world) if raw else None
+            if data:
+                kind = policy["json"]
+                boundary = "mcmap" + os.urandom(12).hex()
+                body = post_body(kind["fields"], f"maptiles/{world}/{SEED_NAME}", kind["type"], data, boundary)
+                try:
+                    conn = connect()
+                    conn.request("POST", "/" + policy["bucket"] + "/", body=body,
+                                 headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
+                    r = conn.getresponse()
+                    r.read(4000)
+                    if r.status not in (200, 201, 204):
+                        log(f"map upload: the seed file was refused (HTTP {r.status})")
+                except (OSError, http.client.HTTPException) as exc:
+                    log(f"map upload: {exc}")
+                    try:
+                        conn.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    conn = None
         for name in map_files(out):
             if stop.is_set() or time.monotonic() > deadline:
                 ok = False
@@ -3448,6 +3533,8 @@ def draw_map(world, out, stop, seconds=MAP_DRAW_SECONDS, live=False):
         args += ["-v", f"{cache}:/data/usercache.json:ro"]
     args += [tag, "python", "-I", "/mc-map.py", "render", "--data", "/data", "--world", world, "--out", "/out",
              "--seconds", str(seconds)]
+    if seed_allowed(world):
+        args += ["--seed"]       # the settings allow spoilers for this world: without this the seed is not read
     if live:
         args += ["--live", "--settle", str(MAP_LIVE_SETTLE), "--regions", str(MAP_LIVE_REGIONS),
                  "--max-bytes", str(MAP_LIVE_REGION_BYTES), "--pass-bytes", str(MAP_LIVE_PASS_BYTES)]
@@ -3966,6 +4053,7 @@ def do_run():
             etag = None
             continue
         cfg = load_cfg(attrs)
+        seed_sync(cfg, applied)
         try:
             if map_step(applied, attrs, starting=starting):
                 report(applied, "error" if error else "idle", error=error, rescan=False)

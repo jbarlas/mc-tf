@@ -4,8 +4,8 @@ Per world: "map_spoilers" (Allow spoilers on the map), off for a new, adopted or
 For every world: "positions_to_friends" (Show player positions to friends); the Terraform value
 only fills it in until the owner has set it. Only the owner changes either (tests/test_roles.py has
 the rows for moderator and friend). A write made from settings that have changed is a 409 and
-changes nothing. The map itself shows no setting, lock or hint. Nothing here reads or sends a seed:
-turning spoilers on changes nothing a viewer can see yet. Tests never call real GCP."""
+changes nothing. The map itself shows no setting, lock or hint. Turning spoilers on draws nothing
+new for a viewer; what it lets out (the seed, by one endpoint) is in tests/test_mapseed.py. Tests never call real GCP."""
 
 import json
 import os
@@ -171,12 +171,16 @@ class Spoilers(Base):
         for role in ("moderator", "friend"):
             after = self.status(role)
             self.assertEqual(self.same(after), self.same(before[role]), role)
-        # No seed leaves for it, and the map's own code knows nothing of the setting.
+        # The write itself reads no seed (all it does with one is delete the file when switched off),
+        # and the map's own rules know nothing of the setting. tests/test_mapseed.py has the seed's one way out.
         src = open(os.path.join(ROOT, "functions", "main.py"), encoding="utf-8").read()
         fn = src.split("def world_spoilers(role, body):")[1].split("\ndef ")[0]
-        self.assertNotRegex(re.sub(r'"""(?:.|\n)*?"""', "", fn), r"seed|level\.dat")
+        code = re.sub(r'"""(?:.|\n)*?"""', "", fn)
+        self.assertEqual(re.findall(r"\w*seed\w*", code), ["forget_seed", "forget_seed"])
+        self.assertNotIn("level.dat", code)
         self.assertNotIn("map_spoilers", open(os.path.join(ROOT, "functions", "maps.py"), encoding="utf-8").read())
-        self.assertEqual(src.count("map_spoilers"), 6)       # clean_world (2), the owner's list of worlds (2), the write (2)
+        # clean_world (2), the owner's list of worlds (2), the write (2), map_seed's check (1), map_details' sweep (1)
+        self.assertEqual(len(re.findall(r'"map_spoilers"', src)), 8)
 
 
 class Positions(Base):
@@ -331,7 +335,11 @@ class Page(unittest.TestCase):
     def test_the_lines(self):
         self.assertEqual(js("[mapSpoilSay(false), mapPosSay(true, true), mapPosSay(false, true)]"),
                          ["The map shows only what players have explored.", "Friends see where online players are.", "Friends see no players on the map."])
-        self.assertIn("not on the map yet", js("mapSpoilSay(true)"))              # true to what this version does
+        # On: what is true in this version. The seed can be had once the server has read it; nothing is drawn from it yet.
+        self.assertEqual(js('[mapSpoilSay(true), mapSpoilSay(true, ""), mapSpoilSay(true, "no"), mapSpoilSay(true, "yes"), mapSpoilSay(false, "yes")]'),
+                         ["Allowed.", "Allowed.", "Allowed. Predictions appear after the next map update.",
+                          "Allowed. Everyone with the link can get this world's seed. Predicted layers are not on the map yet.",
+                          "The map shows only what players have explored."])
         self.assertEqual(js("[mapPosSay(true, false), mapPosSay(false, false)]"),
                          ["Friends are not shown who is online (show_online_names_to_friends is off), so they see no players on the map even with this on.",
                           "Friends are not shown who is online (show_online_names_to_friends is off), so they see no players on the map."])
