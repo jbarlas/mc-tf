@@ -535,8 +535,12 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   that wool: the same name and the same place in the list (blocks whose lines are the same
   always share a place). A respawn anchor has a colour and no name, as on the colour map.
   Neither is ever written as the block under glass or water, where the colour map shows
-  nothing: there the tile has no block at all. The page's server refuses a tile that names a
-  bed or a respawn anchor. What the tiles do add to the colour map, for every viewer, is the
+  nothing: the tile has the block the bed stands on there, the same floor as beside it, so
+  there is no bed-shaped patch and no bed-shaped gap. The page's server refuses a tile that
+  names a bed or a respawn anchor. The index says which format its tiles are (`bv`, now 2;
+  format 1 named beds): the page lists no which-block tile from an index of another format,
+  and the renderer draws every such tile again in its first pass after an update (24 regions
+  a live pass), so a tile written by an earlier version is never served. What the tiles do add to the colour map, for every viewer, is the
   kind of block under water, glass and small things (the sea floor, the floor under a glass
   roof), which is what the textured zoom draws there.
   **Versions and the two sets.** The index lists these tiles under `blocks` for each

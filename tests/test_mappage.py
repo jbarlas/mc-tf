@@ -702,7 +702,7 @@ class BlockNames(unittest.TestCase):
         side = 64
         keys = [(x + 20000, z - 20000) for x in range(side) for z in range(side)][:4000]
         tiles = {str(lv): {f"{x >> lv}_{z >> lv}": 4294967295 for x, z in keys} for lv in range(4)}
-        doc = {"v": 1, "at": 1800000000, "left": 0, "dims": {d: {"at": 1800000000, "tiles": tiles, "blocks": tiles["0"]} for d in ("over", "nether", "end")}}
+        doc = {"v": 1, "at": 1800000000, "left": 0, "dims": {d: {"at": 1800000000, "tiles": tiles, "bv": 2, "blocks": tiles["0"]} for d in ("over", "nether", "end")}}
         size = len(json.dumps(doc, separators=(",", ":")))
         self.assertLess(size, maps.MAX_JSON_BYTES * 0.75, size)
         cleaned = maps.clean_index(doc)
@@ -751,16 +751,22 @@ class BlockNames(unittest.TestCase):
         self.assertEqual(ask(d="nether", x="-3", z="4", v="x"), ("nether", "b", -3, 4, None))
         for lv in ("B", "bb", "b ", "b0", "0b", "h", "block", ""):
             self.assertIsNone(ask(l=lv), lv)
-        dims = {"over": {"at": 5, "tiles": {"0": {"0_0": 7, "-1_2": 9}}, "blocks": {
+        dims = {"over": {"at": 5, "tiles": {"0": {"0_0": 7, "-1_2": 9}}, "bv": 2, "blocks": {
             "0_0": 11, "-1_2": 2**32, "9_9": 3, "0_0 ": 4, "x": 5, 1: 6}},
-            "nether": {"at": 5, "tiles": {"0": {"0_0": 4}}, "blocks": {"0_0": "12"}},
-            "end": {"at": 5, "tiles": {"0": {"0_0": 4}}, "blocks": [1, 2]}}
+            "nether": {"at": 5, "tiles": {"0": {"0_0": 4}}, "bv": 2, "blocks": {"0_0": "12"}},
+            "end": {"at": 5, "tiles": {"0": {"0_0": 4}}, "bv": 2, "blocks": [1, 2]}}
         got = maps.clean_index(index(dims))
         self.assertEqual(got["dims"]["over"]["blocks"], {"0_0": 11, "-1_2": 2**32})     # only beside a level-0 tile that is there
         self.assertNotIn("blocks", got["dims"]["nether"])                                 # a version is a whole number
         self.assertNotIn("blocks", got["dims"]["end"])
+        # tiles of another format (an earlier renderer's, which named beds) are not listed at all
+        for bv in (None, 1, 3, "2", True, 2.5):
+            doc = {"over": {"at": 5, "tiles": {"0": {"0_0": 7}}, "blocks": {"0_0": 11}}}
+            if bv is not None:
+                doc["over"]["bv"] = bv
+            self.assertNotIn("blocks", maps.clean_index(index(doc))["dims"]["over"], bv)
         for bad in (-1, 2**32 + 1, 1.5, True, None, "7", [7]):
-            self.assertNotIn("blocks", maps.clean_index(index({"over": {"at": 5, "tiles": {"0": {"0_0": 7}}, "blocks": {"0_0": bad}}}))["dims"]["over"])
+            self.assertNotIn("blocks", maps.clean_index(index({"over": {"at": 5, "tiles": {"0": {"0_0": 7}}, "bv": 2, "blocks": {"0_0": bad}}}))["dims"]["over"])
         self.assertEqual(maps.tile_version(got, "over", maps.BLOCKS, 0, 0), 11)
         self.assertEqual(maps.tile_version(got, "over", 0, 0, 0), 7)
         self.assertIsNone(maps.tile_version(got, "over", maps.BLOCKS, 9, 9))
@@ -974,7 +980,7 @@ class BlockTiles(PageBase):
     def setUp(self):
         super().setUp()
         dims = {"over": {"at": 1700000000, "tiles": {"0": {"0_0": 7, "-1_2": 9, "5_5": 1}, "1": {"0_0": 8}},
-                         "blocks": {"0_0": 21, "-1_2": 22, "5_5": 23, "8_8": 24}},
+                         "bv": 2, "blocks": {"0_0": 21, "-1_2": 22, "5_5": 23, "8_8": 24}},
                 "nether": {"at": 1699999999, "tiles": {"0": {"0_0": 4}}}}
         self.bucket.update({"maptiles/world/map.json": json.dumps(index(dims)).encode(),
                             "maptiles/world/over/b/0_0.png": BLOCK_TILE,
@@ -1012,7 +1018,7 @@ class BlockTiles(PageBase):
 
     def test_a_live_pass_tile_is_served_only_as_the_version_the_index_names(self):
         newer = block_png(b"000000\n7d7d7d stone")
-        dims = {"over": {"at": 1700000900, "tiles": {"0": {"0_0": 7}}, "blocks": {"0_0": zlib.crc32(newer)}}}
+        dims = {"over": {"at": 1700000900, "tiles": {"0": {"0_0": 7}}, "bv": 2, "blocks": {"0_0": zlib.crc32(newer)}}}
         self.bucket["maptiles/world/live/map.json"] = json.dumps(index(dims, at=1700000900)).encode()
         self.bucket["maptiles/world/live/over/b/0_0.png"] = newer
         out, code, _ = self.tile(l="b", v=str(zlib.crc32(newer)))

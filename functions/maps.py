@@ -137,6 +137,7 @@ def tile_version(index, dim, level, x, z):
 BLOCKS = "b"                        # the "level" of a which-block tile, in a request and in tile_version
 BLOCK_CHUNK = b"mcBk"
 BLOCK_NAMES = 4096
+BLOCK_FORMAT = 2                    # the renderer's BLOCK_FORMAT: an index whose tiles are of another format lists none
 BLOCK_LINE_RE = re.compile(rb"[0-9a-f]{6}(?: [a-z0-9_]{1,48})?\Z")
 BLOCK_PRIVATE_RE = re.compile(rb" (?:(?:[a-z0-9_]*_)?bed|respawn_anchor)\Z")
 
@@ -213,7 +214,8 @@ def height_at(data, px, pz):
 def clean_index(v):
     """map.json as the page uses it, or None:
     {"at", "left", "dims": {dim: {"at", "tiles": {level: {"x_z": version}}, "blocks": {"x_z": version}}}}.
-    ("blocks", the "which block" tiles, only where there are some.)"""
+    ("blocks", the "which block" tiles, only where there are some and only if the index says
+    they are of this format: "bv" == BLOCK_FORMAT.)"""
     if not isinstance(v, dict) or v.get("v") != 1 or not isinstance(v.get("dims"), dict):
         return None
     dims = {}
@@ -230,7 +232,7 @@ def clean_index(v):
             tiles[str(level)] = out
         if tiles["0"]:
             # "which block" tiles: only beside a level-0 tile that is there
-            src = d.get("blocks")
+            src = d.get("blocks") if d.get("bv") == BLOCK_FORMAT and d.get("bv") is not True else None
             blocks = {key: ver for key, ver in (src.items() if isinstance(src, dict) else ())
                       if key in tiles["0"] and _int(ver, 0, 2**32) is not None}
             dims[dim] = {"at": _int(d.get("at"), 0, 2**40) or 0, "tiles": tiles}

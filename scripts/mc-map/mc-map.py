@@ -487,7 +487,8 @@ def block_colour(name):
 # on the colour map a bed is the colour of wool of its dye, not to be told from it. So here a
 # bed IS that wool: the same name, and (block_image) the same place in the list. A respawn
 # anchor has no name. Neither is ever the block "under" something (block_private): the colour
-# map shows nothing under glass or water, so a bed under a skylight is not in the tile at all.
+# map shows nothing under glass or water, so a bed under a skylight is not in the tile at all,
+# and nor is a gap where it is: the block the bed stands on is written there (chunk_under).
 
 _TAG_RE = re.compile(r"[a-z0-9_]{1,48}\Z")
 _UNDER = frozenset(_PLANTS + (
@@ -537,14 +538,21 @@ class Palette:
 
     def __init__(self):
         self.ids, self.rgb, self.kind, self.tag, self.under, self.private = {}, [], [], [], [], []
-        self._arrays = (0, None, None)
+        self._arrays = (0, None, None, None)
         self.id("minecraft:air")
 
     def arrays(self):
         """(kind, under) as arrays, one entry a number handed out so far."""
         if self._arrays[0] != len(self.kind):
-            self._arrays = (len(self.kind), np.asarray(self.kind, np.uint8), np.asarray(self.under, bool))
+            self._arrays = (len(self.kind), np.asarray(self.kind, np.uint8), np.asarray(self.under, bool),
+                            np.asarray(self.under, bool) | np.asarray(self.private, bool))
         return self._arrays[1], self._arrays[2]
+
+    def through(self):
+        """Which blocks chunk_under goes on down through: what the map looks under, and a bed or
+        a respawn anchor, which leaves no trace (the block below it is written, as if it were air)."""
+        self.arrays()
+        return self._arrays[3]
 
     def id(self, name):
         i = self.ids.get(name)
@@ -639,7 +647,9 @@ UNDER_STEPS = 12                # how far down the block under a see-through or 
 
 def chunk_under(chunk, pal, ids, heights, depth):
     """For each column whose top block the map looks under: the id of the first block below it
-    that is neither air nor another such block, 0 if there is none within UNDER_STEPS. Water:
+    that is neither air nor another such block, 0 if there is none within UNDER_STEPS. A bed or
+    a respawn anchor on the way is passed like air (block_private): the floor it stands on is
+    written, so there is no hole in the floor where it is. Water:
     the sea floor the chunk's own heightmap names. Glass, and small things (looks_under): the
     block they sit on or show. 16x16, 0 for every other column."""
     out = np.zeros((16, 16), np.uint16)
@@ -656,9 +666,9 @@ def chunk_under(chunk, pal, ids, heights, depth):
         if not m.any():
             break
         got = _blocks_at(chunk, pal, y, m, ypos)
-        kind, under = pal.arrays()              # a block met for the first time has just been numbered
+        kind, _ = pal.arrays()                  # a block met for the first time has just been numbered
         k = kind[got]
-        stop = m & (k != AIR) & ~under[got] & ~(water & (k == WATER))
+        stop = m & (k != AIR) & ~pal.through()[got] & ~(water & (k == WATER))
         out[stop] = got[stop]
         look = m & ~stop
         y = y - 1
@@ -762,6 +772,8 @@ def height_image(ids, heights, pal):
 # and its name (block_tag). The page paints a texture where its own table has one for the name
 # and the colour with a grain where it has none; it reads the file as bytes, never as a picture.
 BLOCK_CHUNK = b"mcBk"
+BLOCK_FORMAT = 2                # what a which-block tile may say (1 named beds). The index says which (dims.<dim>.bv):
+                                # tiles of another format are not listed, here or by the page, and are drawn again
 BLOCK_NAMES = 4096              # places in one tile's list, the first being "nothing"
 BLOCK_DEPTHS = (2, 3, 5, 7, 10, 15, 23)     # water this deep or deeper is the next of eight bands
 
@@ -1217,7 +1229,8 @@ def render(data, world, out, seconds=600, log=print, live=None):
         old = old_dims.get(dim) if isinstance(old_dims.get(dim), dict) else {}
         tiles = {str(L): dict(old.get("tiles", {}).get(str(L), {})) if isinstance(old.get("tiles"), dict) else {}
                  for L in range(MAX_LEVEL + 1)}
-        blocks = dict(old["blocks"]) if isinstance(old.get("blocks"), dict) else {}     # "which block" tiles: key -> version
+        # "which block" tiles: key -> version. Those of an earlier format count as not there: each is drawn again.
+        blocks = dict(old["blocks"]) if isinstance(old.get("blocks"), dict) and old.get("bv") == BLOCK_FORMAT else {}
         regions = list_regions(os.path.join(dims[dim], "region"))[:MAX_TILES]
         # Where people are comes first: the spawn point and, in a live pass, the players. A pass
         # that runs out of time or regions has then drawn what is looked at.
@@ -1379,7 +1392,8 @@ def render(data, world, out, seconds=600, log=print, live=None):
                         os.remove(_tile_path(out, dim, L, x, z))
                     except OSError:
                         pass
-        new_index["dims"][dim] = {"at": newest, "tiles": tiles, "blocks": {k: v for k, v in blocks.items() if k in tiles["0"]}}
+        new_index["dims"][dim] = {"at": newest, "tiles": tiles, "bv": BLOCK_FORMAT,
+                                  "blocks": {k: v for k, v in blocks.items() if k in tiles["0"]}}
         poi_stats = {}
         found = read_markers(os.path.join(dims[dim], "poi"), deadline + 30, log, poi_stats)
         beds, allbeds = split_beds(found["homes"], respawns, names) if dim == "over" else ([], [])

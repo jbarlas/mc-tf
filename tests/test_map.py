@@ -809,7 +809,8 @@ class Rendered(unittest.TestCase):
         self.assertTrue(self.before <= doc["at"] <= time.time() + 1)
         self.assertEqual(sorted(doc["dims"]), ["end", "nether", "over"])
         for dim, d in doc["dims"].items():
-            self.assertEqual(sorted(d), ["at", "blocks", "tiles"])
+            self.assertEqual(sorted(d), ["at", "blocks", "bv", "tiles"])
+            self.assertEqual(d["bv"], maps.BLOCK_FORMAT)
             self.assertIsInstance(d["at"], int)
             self.assertEqual(sorted(d["blocks"]), sorted(d["tiles"]["0"]))     # a which-block tile beside each level-0 tile
             for key, version in d["blocks"].items():
@@ -987,6 +988,7 @@ class WhichBlock(unittest.TestCase):
         m = self.m
         under_glass = ("minecraft:red_bed", "minecraft:respawn_anchor", "minecraft:oak_planks", "somemod:camp_bed")
         extra = {(x, 63, 8): under_glass[x % 4] for x in range(16)}      # a skylight over row 8
+        extra.update({(x, 62, 8): "minecraft:stone" for x in range(16)})  # and the floor those stand on
 
         def top(x, z):
             if z == 8:
@@ -998,7 +1000,7 @@ class WhichBlock(unittest.TestCase):
             self.assertNotIn(word, data[data.index(b"mcBk"):] + b"\n")
         self.assertEqual([line for line in lines if re.search(r"(^| |_)bed$|respawn", line)], [])
         named = sorted(line.partition(" ")[2] for line in lines if " " in line)
-        self.assertEqual(named, ["bedrock", "blue_wool", "glass", "oak_planks", "red_wool", "white_wool"])
+        self.assertEqual(named, ["bedrock", "blue_wool", "glass", "oak_planks", "red_wool", "stone", "white_wool"])
         self.assertEqual(len(lines), len(set(lines)))                # one place a line: nothing to count
         row = [int(topi[0, x]) for x in range(8)]
         self.assertEqual(row[0], row[1])                             # the red bed and the red wool: one and the same place
@@ -1006,14 +1008,24 @@ class WhichBlock(unittest.TestCase):
         self.assertEqual(lines[row[0]], "%02x%02x%02x red_wool" % m.block_colour("minecraft:red_wool")[1])
         self.assertEqual(lines[row[3]], "%02x%02x%02x" % m.block_colour("minecraft:respawn_anchor")[1])      # a colour, as on the colour map
         self.assertEqual(row[4], row[0])                             # another mod's bed is red on the colour map: red wool here
-        # under the glass: the planks are there, the beds and the anchor are not (nothing at all)
-        self.assertEqual([name_of(lines, int(under[8, x])) if under[8, x] else None for x in range(4)], [None, None, "oak_planks", None])
+        # under the glass there is one unbroken floor: where a bed or the anchor stands, the block
+        # it stands on (the same stone as under the planks' neighbours), never a gap and never wool
+        self.assertEqual([name_of(lines, int(under[8, x])) for x in range(16)], ["stone", "stone", "oak_planks", "stone"] * 4)
+        self.assertNotIn(0, [int(under[8, x]) for x in range(16)])
         self.assertEqual({name_of(lines, int(topi[8, x])) for x in range(16)}, {"glass"})
         for name, want in (("minecraft:red_bed", True), ("minecraft:bed", True), ("mod:big_bed", True), ("minecraft:respawn_anchor", True),
                            ("minecraft:bedrock", False), ("minecraft:red_wool", False), ("minecraft:seabed", False)):
             self.assertEqual(m.block_private(name), want, name)
         self.assertEqual([m.block_tag(n) for n in ("minecraft:lime_bed", "minecraft:light_blue_bed", "minecraft:odd_bed", "minecraft:respawn_anchor", "minecraft:bedrock")],
                          ["lime_wool", "light_blue_wool", "red_wool", "", "bedrock"])
+
+    def test_a_bed_under_water_leaves_the_sea_floor_whole(self):
+        extra = {(x, 60, z): "minecraft:sand" for x in range(16) for z in range(16)}
+        extra.update({(4, 61, 4): "minecraft:red_bed", (5, 61, 4): "minecraft:red_bed", (9, 61, 9): "minecraft:respawn_anchor"})
+        topi, under, flags, lines, data = self.draw(lambda x, z: (63, "minecraft:water"), extra=extra,
+                                                    floor=lambda x, z: 61 if (x, z) in ((4, 4), (5, 4), (9, 9)) else 60)
+        self.assertEqual({name_of(lines, int(under[z, x])) for z in range(16) for x in range(16)}, {"sand"})
+        self.assertEqual(sorted(line.partition(" ")[2] for line in lines[1:]), ["sand", "water"])
 
     def test_two_blocks_with_one_line_share_a_place(self):
         topi, _, _, lines, _ = self.draw(lambda x, z: (63, "moda:thing" if x < 8 else "minecraft:stone"))
@@ -1434,6 +1446,7 @@ class Incremental(World):
 
     def test_a_tile_drawn_before_which_block_was_kept_is_drawn_once_more(self):
         """What a map drawn by the version before looks like: every tile, no b folder, no "blocks" in the index."""
+        # (test_tiles_of_an_earlier_format_are_drawn_again: the same for which-block tiles that named beds)
         self.render()
         first = all_files(self.out)
         for name in [k for k in first if "/b/" in k]:
@@ -1452,6 +1465,29 @@ class Incremental(World):
         for n in range(2):                                                        # and then never again
             seen["read"].clear()
             self.assertEqual((self.render()["drawn"], seen["read"]), (0, []), n)
+
+    def test_tiles_of_an_earlier_format_are_drawn_again(self):
+        """Format 1 named beds. Its tiles are still on disk and in the index after an update: every one
+        is replaced by the first pass, and until then the page lists none (tests/test_mappage.py)."""
+        self.render()
+        first = all_files(self.out)
+        old = b"an earlier format's tile"
+        for name in [k for k in first if "/b/" in k]:
+            mapworld.write(os.path.join(self.out, name), old)
+        for bv in (1, None):
+            index = self.json("map.json")
+            for d in index["dims"].values():
+                d["bv"] = bv
+                if bv is None:
+                    del d["bv"]
+            mapworld.write(os.path.join(self.out, "map.json"), json.dumps(index).encode())
+            s = self.render()
+            self.assertEqual((s["drawn"], s["left"], s["bad"]), (4, 0, 0), bv)
+            again = all_files(self.out)
+            self.assertEqual({k: v for k, v in again.items() if k.endswith(".png")}, {k: v for k, v in first.items() if k.endswith(".png")})
+            self.assertEqual({d["bv"] for d in json.loads(again["map.json"])["dims"].values()}, {self.m.BLOCK_FORMAT})
+            self.assertEqual(self.render()["drawn"], 0)
+        self.assertEqual(self.m.BLOCK_FORMAT, maps.BLOCK_FORMAT)
 
     def test_one_missing_which_block_file_redraws_only_its_own_tile(self):
         self.render()
