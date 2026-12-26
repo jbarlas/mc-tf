@@ -100,6 +100,7 @@
     on: new Set(["biomes", "spawn", "village", "stronghold", "temple", "monument", "outpost", "rportal", "fortress", "bastion", "endcity", "ship"]),
     open: { pred: true, ocean: false, under: false, tool: true }, menu: !PHONE.matches,
     origin: "zero", point: null, target: null, hover: null,
+    measure: false,                // the Measure button is pressed: only then does a press on the map measure
     hi: null,                      // a biome id to pick out: the rest of the map is dimmed
     engine: "loading"              // loading, ready, failed
   };
@@ -412,7 +413,10 @@
     let tp = null;
     if (t && (t.found || marks.some(function (m) { return m.id === t.id; }))) tp = t;
     else if (S.origin !== "point" && S.point) tp = { x: S.point.x, z: S.point.z, name: S.point.name || "Clicked point" };
-    if (o && tp) {
+    // A marker that was only picked (Measure is off) is named, not measured to. What Go to and
+    // Find nearest answer with is measured either way: they were asked for.
+    const measured = !!tp && !tp.look;
+    if (o && measured) {
       const a = toScreen(o.x, o.z), b = toScreen(tp.x, tp.z), far = Math.hypot(b[0] - a[0], b[1] - a[1]);
       // only the dots that are on the screen: the other end can be a long way off
       const n = Math.max(2, Math.floor(far / 8));
@@ -457,14 +461,16 @@
     else if (S.engine === "loading") lines.push(["span", "Loading the map engine..."]);
     else if (S.flash) lines.push(["span", S.flash]);
     else if (S.seed === null) lines.push(["span", "Type a seed to see its map."]);
-    else if (o && tp) {
+    else if (o && measured) {
       const m = mapDistance(o, tp, S.dim);                  // the sign's numbers (mapview.js)
       lines.push(["b", m.title]);
       lines.push(["span", o.name + " to " + tp.name + " at " + tp.x + ", " + tp.z, tp.layer ? "predicted" : ""]);
       if (m.other) lines.push(["span", m.other]);
     }
+    else if (tp && tp.look) lines.push(["span", tp.name + " at " + tp.x + ", " + tp.z, "predicted"]);
     else if (far) lines.push(["span", "Zoom in to see " + far.label.toLowerCase() + "."]);
-    else lines.push(["span", o ? CLICK + " a marker or the map to measure." : CLICK + " the map to pick a starting point."]);
+    else if (S.measure) lines.push(["span", mapMeasureHint(CLICK === "Tap", o ? o.name : "")]);
+    else lines.push(["span", CLICK + " a marker to name it. Press Measure to measure."]);
     const sig = JSON.stringify(lines);
     if (ms.dataset.sig !== sig) {           // only when the words change, so a screen reader is not told the same thing twice
       ms.dataset.sig = sig; ms.textContent = "";
@@ -507,6 +513,7 @@
     $("menuBtn").setAttribute("aria-expanded", S.menu ? "true" : "false");
     root.querySelectorAll("[data-dim]").forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.dim === S.dim ? "true" : "false"); });
     $("zoomIn").disabled = S.s >= MAX_S; $("zoomOut").disabled = S.s <= MIN_S;
+    $("measBtn").setAttribute("aria-pressed", S.measure ? "true" : "false");
   }
 
   // ---------- moving about ----------
@@ -524,7 +531,7 @@
     else if (S.dim === "nether" && dim === "over") moveTo(S.cx * 8, S.cz * 8);
     else moveTo(0, 0);
     S.dim = dim; S.s = dim === "nether" ? (PHONE.matches ? 0.5 : 1) : (PHONE.matches ? 0.25 : 0.5);
-    S.point = null; S.target = null; S.hover = null;
+    S.point = null; S.target = null; S.hover = null; S.measure = false;      // another dimension ends a measurement
     if (S.hi !== null) { S.hi = null; repaint(); }
     buildGroups(); buildFinders(); syncChrome(); replan();
   }
@@ -606,11 +613,20 @@
   // ---------- measuring: a click, a tap, or the keyboard ----------
   function pickAt(px, py) {
     const hit = mapMarkHit(shownMarks, function (m) { return toScreen(m.x, m.z); }, px, py, 16, true);
+    if (!S.measure) {               // not measuring: a press picks the marker under it, or lets go of the one picked
+      if (hit) S.target = looked(hit.m); else if (S.target && S.target.look) S.target = null;
+      invalidate(); return;
+    }
     if (hit) S.target = hit.m;
     else { const w = toWorld(px, py); S.point = { x: Math.round(w[0]), z: Math.round(w[1]) }; if (S.origin !== "point") S.target = null; }
     invalidate();
   }
-  /* The markers in view, nearest the middle first; each press of M measures to the next one. */
+  function looked(m) { return { layer: m.layer, x: m.x, z: m.z, name: m.name, id: m.id, look: true }; }
+  /* Measuring is a mode: on with the button, off with the button again, Escape or another dimension.
+     It starts with nothing measured and ends with nothing left of it. */
+  function setMeasure(want) { S.measure = want; S.point = null; S.target = null; syncChrome(); invalidate(); }
+  /* The markers in view, nearest the middle first; each press of M goes to the next one (and
+     measures to it while measuring). */
   function stepMarker(dir) {
     const list = shownMarks.map(function (m) { const q = toScreen(m.x, m.z); return { m: m, x: q[0], y: q[1], d: Math.hypot(q[0] - S.W / 2, q[1] - S.H / 2) }; })
       .filter(function (e) { return e.x >= 0 && e.y >= 0 && e.x <= S.W && e.y <= S.H; })
@@ -618,7 +634,8 @@
     if (!list.length) { flash("No markers in view."); return; }
     let i = -1;
     if (S.target) list.forEach(function (e, n) { if (e.m.id === S.target.id) i = n; });
-    S.target = list[(i + dir + list.length + (i < 0 && dir < 0 ? 1 : 0)) % list.length].m;
+    const next = list[(i + dir + list.length + (i < 0 && dir < 0 ? 1 : 0)) % list.length].m;
+    S.target = S.measure ? next : looked(next);
     invalidate();
   }
   let flashTimer = 0;
@@ -673,6 +690,13 @@
     });
     $("fromSel").addEventListener("change", function () { S.origin = $("fromSel").value === "point" ? "point" : "zero"; invalidate(); });
     $("menuBtn").addEventListener("click", function () { S.menu = !S.menu; syncChrome(); invalidate(); });
+    $("measBtn").addEventListener("click", function () { setMeasure(!S.measure); });
+    // Escape ends measuring wherever on the page the keyboard is, except in a box being typed in
+    // or a dropdown (there it belongs to the box). On the map itself it is mapview.js's key.
+    document.addEventListener("keyup", function (e) {
+      if (e.key !== "Escape" || !S.measure || (e.target.closest && e.target.closest("input, select, textarea, .tsel"))) return;
+      setMeasure(false);
+    });
     $("zoomIn").addEventListener("click", function () { zoomStep(1); });
     $("zoomOut").addEventListener("click", function () { zoomStep(-1); });
     root.addEventListener("click", function (e) {
@@ -697,7 +721,7 @@
       keys: function (on, left) { S.keys = on; if (on) S.hover = null; if (left) invalidate(); },
       key: function (e) {
         if (e.key === "m" || e.key === "M") { stepMarker(e.shiftKey ? -1 : 1); return true; }
-        if (e.key === "Escape") { S.point = null; S.target = null; }
+        if (e.key === "Escape") { S.point = null; S.target = null; S.measure = false; syncChrome(); }
         invalidate(); return false;
       },
     });

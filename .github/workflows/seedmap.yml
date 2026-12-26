@@ -43,3 +43,11 @@ jobs:
           for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8823/seed && break; sleep 0.2; done
           CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/seed.mjs 8823
           kill "$SERVER"
+      - name: World map tools (Go to, Find nearest, Measure) in headless Chrome
+        run: |
+          # The page with the cloud faked (scripts/preview.py): made-up data, nothing leaves the runner.
+          python3 scripts/preview.py 8807 &
+          SERVER=$!
+          for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8807/__preview && break; sleep 0.2; done
+          CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/worldtools.mjs 8807
+          kill "$SERVER"

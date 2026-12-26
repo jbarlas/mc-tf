@@ -40,6 +40,8 @@ jobs:
           node --check functions/static/maptools.js
           node --check functions/static/mapview.js
           node --check functions/static/map.js
+          node --check tests/browser/waypoints.mjs
+          node --check tests/browser/worldtools.mjs
           node --check functions/static/chat.js
           node --check functions/static/chat-push.js
           # The vendored Firebase bundle (functions/static/chatpush/firebase.js) is built by

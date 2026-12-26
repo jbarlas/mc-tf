@@ -63,7 +63,7 @@ async function open(opts) {
   ok(colours > 8, "several biomes on screen", colours);
   ok(await page.text("stamp") === "Seed viewer · not your world", "labelled as not the server's world");
   ok(await page.text("seedNumberText") === "601361555", "the seed as a number", await page.text("seedNumberText"));
-  ok(await page.text("measure") === "Click a marker or the map to measure.", "the sign's first line", await page.text("measure"));
+  ok(await page.text("measure") === "Click a marker to name it. Press Measure to measure.", "the sign's first line", await page.text("measure"));
   if (SHOTS) await page.shot(join(SHOTS, "seed-desktop.png"));
 
   // predictions on the page are the engine's own (asked again here through the same client)
@@ -78,13 +78,32 @@ async function open(opts) {
   ok((await page.text("coords")).startsWith("X 200 · Z -120"), "coordinates under the pointer", await page.text("coords"));
   ok(/Nether 25, -15chunk 12, -8$/.test(await page.text("coords")), "Nether and chunk coordinates too", await page.text("coords"));
 
-  // click a marker: distance on the sign, marked as a prediction
+  // Measuring is a mode. Off (as the screen starts): a click on a marker names it and measures nothing.
+  const pressed = () => page.eval("document.getElementById('measBtn').getAttribute('aria-pressed')");
+  const measureBtn = async () => { await page.eval("document.getElementById('measBtn').click()"); await sleep(150); };
   if (inView.length) {
     const v = inView[0];
+    ok(await pressed() === "false", "Measure starts off", await pressed());
+    await page.click(box.x + v[2], box.y + v[3]); await sleep(150);
+    ok(await page.text("measure") === "Village at " + v[0] + ", " + v[1] + " predicted", "not measuring: a click on a village only names it", await page.text("measure"));
+    await page.click(box.x + 6, box.y + box.h - 60); await sleep(150);
+    ok(await page.text("measure") === "Click a marker to name it. Press Measure to measure.", "not measuring: a click on the map measures nothing and lets go of the village", await page.text("measure"));
+    // on: the button is pressed in, a hint says what to do, and now a click measures
+    await measureBtn();
+    ok(await pressed() === "true" && await page.text("measure") === "Click a place to measure from X 0, Z 0 \u00b7 Esc to finish", "Measure pressed: the button says so and a hint says what to do", [await pressed(), await page.text("measure")]);
+    if (SHOTS) await page.shot(join(SHOTS, "seed-measure-on.png"));
     await page.click(box.x + v[2], box.y + v[3]); await sleep(150);
     const sign = await page.text("measure"), dist = Math.round(Math.hypot(v[0], v[1])).toLocaleString("en-US");
     ok(sign.startsWith(dist + " blocks ") && sign.includes("X 0, Z 0 to Village at " + v[0] + ", " + v[1]) && sign.includes("predicted") && sign.includes("through the Nether"), "measuring to a village", sign);
     if (SHOTS) await page.shot(join(SHOTS, "seed-measure.png"));
+    // Escape ends it from anywhere on the page but a box being typed in
+    await page.eval("document.getElementById('goX').focus()"); await page.tapKey("Escape"); await sleep(120);
+    ok(await pressed() === "true", "Escape in the Go to box leaves measuring on", await pressed());
+    await page.eval("document.getElementById('menuBtn').focus()"); await page.tapKey("Escape"); await sleep(120);
+    ok(await pressed() === "false", "Escape with the keyboard on a button ends measuring", await pressed());
+    await measureBtn(); await page.click(box.x + v[2], box.y + v[3]); await sleep(150);
+    await measureBtn();
+    ok(await pressed() === "false" && await page.text("measure") === "Click a marker to name it. Press Measure to measure.", "Measure pressed again: measuring ends and nothing of it is left", [await pressed(), await page.text("measure")]);
   } else ok(false, "a village to click on");
 
   // drag, keys, wheel, buttons
@@ -252,7 +271,12 @@ async function open(opts) {
   ok(await page.eval("document.documentElement.scrollWidth <= innerWidth && document.getElementById('seedIn').getBoundingClientRect().right <= innerWidth"), "phone: nothing wider than the screen");
   ok(await page.eval("Array.from(document.querySelectorAll('.mm-bar .btn, .mm-float .btn')).every((b) => b.getBoundingClientRect().height >= 40)"), "phone: buttons are big enough to tap");
   ok(await page.eval("['seedIn', 'verSel', 'fromSel'].every((id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize) >= 16)"), "phone: text boxes are 16 px, so an iPhone does not zoom in on them");
-  ok(await page.text("measure") === "Tap a marker or the map to measure.", "phone: the sign says tap", await page.text("measure"));
+  ok(await page.text("measure") === "Tap a marker to name it. Press Measure to measure.", "phone: the sign says tap", await page.text("measure"));
+  await page.eval("document.getElementById('measBtn').click()"); await sleep(150);
+  ok(await page.text("measure") === "Tap a place to measure from X 0, Z 0 \u00b7 Measure again to finish", "phone: the hint says tap, and how to finish without a keyboard", await page.text("measure"));
+  ok(await page.eval("(() => { const b = document.getElementById('measBtn').getBoundingClientRect(); return b.height >= 40 && b.left >= 0 && b.right <= innerWidth; })()"), "phone: the Measure button is finger-sized and on the screen");
+  if (SHOTS) await page.shot(join(SHOTS, "seed-phone-measure.png"));
+  await page.eval("document.getElementById('measBtn').click()"); await sleep(150);
   if (SHOTS) await page.shot(join(SHOTS, "seed-phone.png"));
   const box = await page.box();
   // one finger drags
@@ -286,6 +310,10 @@ async function open(opts) {
   const box = await page.box(), mid = [box.w / 2, box.h / 2];
   await page.eval("document.getElementById('map').focus()");
   await page.tapKey("m"); await sleep(120);
+  ok(/^.+ at -?\d+, -?\d+ predicted$/.test(await page.text("measure")) && !/ blocks /.test(await page.text("measure")), "keys, not measuring: M names the nearest marker", await page.text("measure"));
+  await page.tapKey("Escape"); await sleep(80);
+  await page.eval("document.getElementById('measBtn').click(); document.getElementById('map').focus()"); await sleep(120);
+  await page.tapKey("m"); await sleep(120);
   const one = await page.text("measure");
   ok(/^[\d,]+ blocks [NESW]{1,2}X 0, Z 0 to .+ at -?\d+, -?\d+ predicted/.test(one), "keys: M measures to the nearest marker", one);
   ok(JSON.stringify(await page.pixel(mid[0], mid[1])) === "[255,255,160]", "keys: the middle of the view is marked", await page.pixel(mid[0], mid[1]));
@@ -295,12 +323,16 @@ async function open(opts) {
   await page.eval("document.getElementById('map').dispatchEvent(new KeyboardEvent('keydown', { key: 'M', shiftKey: true, bubbles: true }))"); await sleep(120);
   ok(await page.text("measure") === one, "keys: Shift+M steps back", await page.text("measure"));
   await page.tapKey("Escape"); await sleep(120);
-  ok(await page.text("measure") === "Click a marker or the map to measure.", "keys: Escape clears", await page.text("measure"));
+  ok(await page.text("measure") === "Click a marker to name it. Press Measure to measure.", "keys: Escape clears", await page.text("measure"));
+  ok(await page.eval("document.getElementById('measBtn').getAttribute('aria-pressed')") === "false", "keys: and Escape ends measuring");
   await page.tapKey("ArrowRight"); await page.tapKey("ArrowRight"); await page.tapKey("ArrowDown"); await sleep(120);
   ok((await page.text("coords")).startsWith("X 192 · Z 96"), "keys: the readout follows the middle", await page.text("coords"));
   await page.mouse("mouseMoved", box.x + 40, box.y + 300); await sleep(120);
   ok(JSON.stringify(await page.pixel(mid[0], mid[1])) !== "[255,255,160]", "keys: the mark goes when the mouse takes over", await page.pixel(mid[0], mid[1]));
   await page.eval("document.querySelector('[data-layer=village]').click(); document.querySelector('[data-layer=temple]').click(); document.querySelector('[data-layer=rportal]').click(); document.getElementById('map').focus()");
+  await page.tapKey("Enter"); await sleep(120);
+  ok(await page.text("measure") === "Click a marker to name it. Press Measure to measure.", "keys, not measuring: Enter measures nothing", await page.text("measure"));
+  await page.eval("document.getElementById('measBtn').click(); document.getElementById('map').focus()"); await sleep(120);
   await page.tapKey("Enter"); await sleep(120);
   ok((await page.text("measure")).startsWith("215 blocks SEX 0, Z 0 to Clicked point at 192, 96"), "keys: Enter measures to the middle", await page.text("measure"));
   ok(await page.eval("Array.from(document.querySelectorAll('.mm-tw')).length === 4 && Array.from(document.querySelectorAll('.mm-tw')).every((n) => n.getAttribute('aria-hidden') === 'true')"), "the fold arrows are not read aloud");
@@ -370,7 +402,7 @@ async function open(opts) {
   ok(await count("spawn") === 1 && await count("outpost") >= 0, "the world spawn is marked", [spawn, await count("spawn")]);
   const groups = await page.eval("Array.from(document.querySelectorAll('[data-group]')).map((g) => [g.dataset.group, g.getAttribute('aria-expanded'), g.textContent])");
   ok(JSON.stringify(groups.map((g) => g.slice(0, 2))) === '[["pred","true"],["ocean","false"],["under","false"],["tool","true"]]' && groups[1][2].endsWith("0 on") && groups[2][2].endsWith("0 on"), "Ocean and Underground start folded, with nothing on", groups);
-  await page.eval("document.getElementById('map').focus()");
+  await page.eval("(() => { const b = document.getElementById('measBtn'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); document.getElementById('map').focus(); })()"); await sleep(120);   // measuring (this is a fresh page)
   await page.mouse("mouseMoved", box.x + mid[0] + spawn[0] * 0.5, box.y + mid[1] + spawn[1] * 0.5);
   await page.click(box.x + mid[0] + spawn[0] * 0.5, box.y + mid[1] + spawn[1] * 0.5); await sleep(150);
   ok((await page.text("measure")).includes("X 0, Z 0 to World spawn at " + spawn[0] + ", " + spawn[1]), "measuring to the spawn point", await page.text("measure"));
@@ -505,7 +537,7 @@ async function open(opts) {
   await find("s:village"); await sleep(60);
   ok((await state())[1] === "Looking for the nearest village...", "slow search: it says it is looking", await state());
   await page.eval("document.querySelector('[data-dim=nether]').click()"); await sleep(120);
-  ok(JSON.stringify(await state()) === JSON.stringify(["0", "Click a marker or the map to measure."]), "a search dropped by a dimension switch leaves no message", await state());
+  ok(JSON.stringify(await state()) === JSON.stringify(["0", "Click a marker to name it. Press Measure to measure."]), "a search dropped by a dimension switch leaves no message", await state());
   // 2. and a new search there: the old one's answer must never be shown as its result
   await page.eval("window.__signs.length = 0");
   ok(await find("s:fortress") === "s:fortress", "the Nether offers fortresses");

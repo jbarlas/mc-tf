@@ -604,6 +604,13 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm-ph { font: 9px/1 var(--pix); color: #fff; text-shadow: 2px 2px 0 #000; margin: 0 0 4px; }
 .mm-fromrow { display: grid; gap: 4px; } .mm-from span { font: 7px/1.4 var(--pix); color: var(--light-soft); }
 .mm-fromrow select.inp { font-size: 12px; padding: 6px 8px; }
+/* Tools: Go to and Find nearest, under the Tools group's rows (and folded away with it). */
+.mm-find { display: grid; gap: 4px; margin: 0 0 2px; }
+.mm-findrow { display: grid; grid-template-columns: 1fr auto; gap: 4px; align-items: stretch; }
+.mm-findrow.xz { grid-template-columns: 1fr 1fr auto; }
+.mm-findrow label { grid-column: 1 / -1; font: 7px/1.4 var(--pix); color: var(--light-soft); margin-top: 2px; }
+.mm-findrow .inp, .mm-findrow select.inp { width: 100%; min-width: 0; box-sizing: border-box; font-size: 12px; padding: 6px 8px; }
+.mm-found { color: #ffe98a; }
 #mmGroups { display: grid; gap: 4px; }
 .mm-gh { display: grid; grid-template-columns: 8px 1fr auto; gap: 6px; align-items: center; width: 100%; margin: 6px 0 0; padding: 7px 6px; border: 0; cursor: pointer; text-align: left; background: rgba(0,0,0,.62); font: 7px/1.5 var(--pix); color: #ffd36b; }
 .mm-gh:hover, .mm-row:hover { box-shadow: inset 0 0 0 2px #9a9a9a; }
@@ -650,6 +657,9 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm.is-phone .mm-pinhint { top: 56px; left: 8px; transform: none; }
 .mm.is-phone .mm-said { bottom: 60px; left: 8px; transform: none; }
 .mm.is-phone .mm-row, .mm.is-phone .mm-gh, .mm.is-phone .mm-mh { min-height: 40px; }
+.mm.is-phone .mm-findrow .inp { min-height: 40px; }
+/* The narrowest phones: Layers, Measure, the zoom and DONE still share one row. */
+@media (max-width: 359px) { .mm.is-phone .mm-bar { gap: 6px 4px; padding: 6px 4px; } .mm.is-phone .mm-bar .btn.mm-btn { padding-left: 6px; padding-right: 6px; } .mm.is-phone .mm-zoom .btn.mm-btn { padding: 9px 0; min-width: 36px; } }
 .mm.is-phone .btn.mm-btn { min-height: 40px; } .mm.is-phone .mm-zoom .btn.mm-btn { min-width: 40px; }
 @media (prefers-reduced-motion: reduce) { .mm.is-phone .mm-panel, .mm.is-phone.menu-open .mm-panel { transition: none; } }
 /* ---------- Roles: web chat ----------

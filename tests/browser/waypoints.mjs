@@ -49,6 +49,8 @@ async function open(size, who, extra) {
     else { outside.push(url); page.send("Fetch.failRequest", { requestId: m.params.requestId, errorReason: "BlockedByClient" }).catch(() => {}); }
   });
   await page.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  // The chat panel starts open for the owner and a moderator and would lie over the map: these tests are about the map.
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.setItem('mc-chat-open', '0'); } catch (e) { /* no storage */ }" });
   Object.assign(page, { outside, phone: !!size.mobile, size: size.name, v: Object.assign({}, SPAWN) });
   // A request this test makes on purpose to be refused is logged by the browser too: named here before it is made.
   page.refusals = [];
@@ -273,8 +275,9 @@ for (const size of SIZES) {
     }
     ok(await page.eval("document.getElementById('mmIn').disabled === false && document.getElementById('mmOut').disabled === true"), at + ": that is as far out as it goes");
 
-    // The measure tool from "A point I click": a start alone shows a sign with an X, and there are
-    // three ways to take a measurement away (the start again, the X, Escape). Taps on a phone.
+    // Measuring is a mode: nothing is measured until Measure is pressed. Then, from "A point I
+    // click": a start alone shows a sign with an X; the start again takes the measurement away,
+    // and the X or Escape end measuring. Taps on a phone.
     await page.zoomTo(1); await page.away(); await page.still();
     if (page.phone) await page.sheet(true);
     await page.put("#mmFrom", "point", "change");
@@ -282,8 +285,17 @@ for (const size of SIZES) {
     const A = [-150, -60], Z = [-150, 20];                                  // two places with nothing on them
     const sign = () => page.eval("(() => { const e = document.getElementById('mmMeasure'); return e.classList.contains('hide') ? null : [document.getElementById('mmMTitle').textContent, document.getElementById('mmMRoute').textContent]; })()");
     const startDrawn = async () => same((await page.pixels([[(await page.spot(...A)).x, (await page.spot(...A)).y]]))[0], [255, 255, 160]);
-    ok(await sign() === null, at + ", measure: nothing is up before the first click");
+    const measuring = () => page.q("#mmMeasBtn", "getAttribute('aria-pressed')");
+    const hint = () => page.eval("(() => { const e = document.getElementById('mmMeasHint'); return e.classList.contains('hide') ? null : e.textContent; })()");
+    const measure = async () => { await page.press("#mmMeasBtn"); await sleep(200); };
+    ok(await sign() === null && await measuring() === "false" && await hint() === null, at + ", measure: nothing is up before the first click");
     await page.poke(...A);
+    ok(await sign() === null && !(await startDrawn()) && await measuring() === "false", at + ", measure: a click on the map measures nothing until Measure is pressed", await sign());
+    await measure();
+    ok(await measuring() === "true" && await hint() === (page.phone ? "Tap two points \u00b7 Measure again to finish" : "Click two points \u00b7 Esc to finish"), at + ", measure: the button is pressed in and a hint says what to do", [await measuring(), await hint()]);
+    await page.snap("8-measure-on");
+    await page.poke(...A);
+    ok(await hint() === null, at + ", measure: the hint makes way for the sign", await hint());
     ok(J(await sign()) === J(["Start set", (page.phone ? "Tap" : "Click") + " where to measure to"]) && await startDrawn(), at + ", measure: the first click sets the start and says so", await sign());
     ok(await page.eval("(() => { const b = document.getElementById('mmMClear').getBoundingClientRect(), hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return hit && hit.id === 'mmMClear' && b.width >= " + (page.phone ? 36 : 24) + " && b.left >= 0 && b.right <= innerWidth; })()"), at + ", measure: the sign has an X that can be pressed");
     await page.poke(...A);
@@ -291,16 +303,25 @@ for (const size of SIZES) {
     await page.poke(...A); await page.poke(...Z);
     ok((await sign() || [""])[0].startsWith("80 blocks"), at + ", measure: a second click measures", await sign());
     await page.press("#mmMClear");
-    ok(await sign() === null && !(await startDrawn()), at + ", measure: the X clears the measurement and its start", await sign());
+    ok(await sign() === null && !(await startDrawn()) && await measuring() === "false" && await hint() === null, at + ", measure: the X clears the measurement and its start, and ends measuring", [await sign(), await measuring()]);
     await page.poke(...A);
-    ok((await sign() || [""])[0] === "Start set", at + ", measure: and the next click starts again", await sign());
+    ok(await sign() === null && !(await startDrawn()), at + ", measure: and the next click measures nothing", await sign());
+    await measure(); await page.poke(...A);
+    ok((await sign() || [""])[0] === "Start set", at + ", measure: pressed again, the next click starts again", await sign());
     await page.eval("document.getElementById('mmCanvas').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"); await sleep(200);
     ok(await sign() === null && !(await startDrawn()) && await page.eval("document.getElementById('mm').classList.contains('on') || getComputedStyle(document.getElementById('mm')).display !== 'none'"), at + ", measure: Escape cancels it and the map stays open", await sign());
-    await page.poke(...A); await page.poke(...Z);
+    ok(await measuring() === "false", at + ", measure: and Escape ends measuring", await measuring());
+    await measure(); await page.poke(...A); await page.poke(...Z);
     await page.eval("document.getElementById('mmIn').focus(); document.getElementById('mmIn').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"); await sleep(200);
-    ok(await sign() === null, at + ", measure: Escape works wherever in the map the focus is", await sign());
-    await page.poke(...A); await page.poke(...Z); await page.poke(...A);
-    ok(await sign() === null, at + ", measure: the start again clears a finished measurement too", await sign());
+    ok(await sign() === null && await measuring() === "false", at + ", measure: Escape works wherever in the map the focus is", await sign());
+    await measure(); await page.poke(...A); await page.poke(...Z); await page.poke(...A);
+    ok(await sign() === null && await measuring() === "true", at + ", measure: the start again clears a finished measurement too, and measuring goes on", await sign());
+    await measure();
+    ok(await measuring() === "false" && await hint() === null, at + ", measure: the button again ends it", await measuring());
+    await measure(); await page.press('#mmDims [data-dim="nether"]'); await sleep(300);
+    ok(await measuring() === "false", at + ", measure: another dimension ends it", await measuring());
+    await page.press('#mmDims [data-dim="over"]'); await sleep(300); await page.still();
+    await measure(); await page.poke(...A); await page.poke(...Z); await page.poke(...A);
     await page.snap("8-measure-cleared");
     await page.poke(...A); await page.snap("8-measure-start");
     await page.press("#mmMClear");

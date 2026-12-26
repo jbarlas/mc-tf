@@ -190,6 +190,38 @@ function mapEmptyText(why, job, dim, hasDim, live) {
   return "";
 }
 
+// ---- tools: Go to and Find nearest (the typed point, the search's own words and where the map
+// looks afterwards are mapview.js, shared with the seed viewer)
+// How far from 0 the map goes: just past the world border.
+const MAP_EDGE = 30000000;
+// What Find nearest can look for: real things only, each a layer this visitor is offered. Nothing
+// here is worked out from a seed.
+const MAP_FIND_KINDS = { players: "Player", spawn: "World spawn", portals: "Portal built", waypoints: "Waypoint", beds: "Player's bed", allbeds: "Other bed" };
+const MAP_FIND_HINT = "Measured from \u201cMeasure from\u201d above, or from the middle of the map.";
+const MAP_FIND_NONE = "None of those in this dimension.";
+const MAP_MIDDLE = "the middle of the map";
+// The kinds for the layers offered here (mapLayersFor): [{id, label}]. A layer someone may not
+// see (players without map.positions, either kind of bed for a friend) is not in `layers`, so neither is its kind.
+function mapFindKinds(layers) { return layers.filter((l) => MAP_FIND_KINDS[l.id]).map((l) => ({ id: l.id, label: MAP_FIND_KINDS[l.id] })); }
+// The marker nearest to `o`, as {m, d}, or null. One standing on `o` itself (within half a block)
+// is not an answer: from a player, the nearest player is somebody else.
+function mapNearestOf(marks, o) {
+  let best = null;
+  marks.forEach((m) => { const d = Math.hypot(m.x - o.x, m.z - o.z); if (d > 0.5 && (!best || d < best.d)) best = { m, d }; });
+  return best;
+}
+// What Find nearest says of what it found, `d` blocks from the start `o`.
+function mapFoundText(m, o, d) {
+  return m.name + ": " + mapFmt(d) + " blocks " + mapBearing(m.x - o.x, m.z - o.z) + " of " + o.name + ", at X " + m.x + ", Z " + m.z + ".";
+}
+// Go to: the typed X and Z as {p, clamped} (clamped: it was past the edge of the map and was
+// brought back to it), or null if they are not whole numbers.
+function mapGoTo(xText, zText) {
+  const raw = mapTypedPoint(xText, zText, Infinity), p = mapTypedPoint(xText, zText, MAP_EDGE);
+  return p ? { p, clamped: raw.x !== p.x || raw.z !== p.z } : null;
+}
+function mapGoText(go) { return "At X " + go.p.x + ", Z " + go.p.z + (go.clamped ? ". The map ends there." : "."); }
+
 // ---- waypoints
 // The server names dimensions as the game does; the map has its own three short ones.
 const MAP_WP_DIM = { overworld: "over", the_nether: "nether", the_end: "end" };
