@@ -147,7 +147,7 @@ class Tools(unittest.TestCase):
         self.assertEqual(run("[MAPVIEW_ASK, MAPVIEW_ASK_PINCH, MAPVIEW_ASK_MOST, MAPVIEW_OWED_MOST, MAPVIEW_FRAME, MAPVIEW_KEY_PAN, MAPVIEW_DRAG]"),
                          [0.0016, 0.008, 0.2, 0.7, 0.07, 48, 4])
         # Zooming in goes well past one pixel a block; out as far as before.
-        self.assertEqual(run("[MAP_MIN_S, MAP_MAX_S]"), [0.125, 16])
+        self.assertEqual(run("[MAP_MIN_S, MAP_MAX_S]"), [0.125, 64])
 
     def test_both_maps_use_the_one_module(self):
         seed, html = code(read("seed.js")), read("seed.html")

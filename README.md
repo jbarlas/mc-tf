@@ -96,7 +96,7 @@ moderators, cost and troubleshooting.
 | `functions/` | The Cloud Functions: `main.py` (start page and API), `backups.py`, `skin.py`, and `static/` (the page's HTML, JS, CSS, textures, font) |
 | `scripts/` | `tf.sh` (the Terraform wrapper), `session-key.sh` (the sign-in session key), the VM's `startup.sh.tftpl`, `shutdown.sh`, `autooff.sh` and `mc-agent.py`, and generators (`make-*.py`, `make-error-dog.mjs`) |
 | `tests/` | Unit tests, all offline: `python3 -m unittest discover -s tests` |
-| `scripts/preview.py` | The real page on `http://localhost:8803` with the cloud faked, to click through a change (switches at `/__preview`) |
+| `scripts/preview.py` | The real page on `http://localhost:8803` with the cloud faked, to click through a change (switches at `/__preview`); `--sample` draws a made-up world for the map |
 | `design/v2-character/` | Prototype of the walkable character scene; `scripts/make-character.py` builds it into the page. See its own README |
 | `docs/` | The documentation below |
 | `firestore.rules` | What browsers may read of the web chat (deployed by `chat.tf`) |
