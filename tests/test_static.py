@@ -515,6 +515,44 @@ console.log(JSON.stringify([{ status: 504 }, new Error("Failed to fetch"), null,
         self.assertEqual(stop.count("stGen++"), 1)
         self.assertIn("stGen++", app[app.index("async function startServer"):app.index('$("startBtn").onclick')])
 
+    def test_a_start_under_way_when_the_page_opens_gets_the_loading_screen(self):
+        # startUnderWay: a plain start this page didn't press (a reload mid-start, another tab).
+        cases = [
+            ({"status": "PROVISIONING"}, True), ({"status": "STAGING"}, True),
+            ({"status": "RUNNING", "ready": False, "world": "w", "running_world": "w"}, True),
+            ({"status": "RUNNING", "ready": False, "phase": {"name": "starting"}}, True),
+            ({"status": "RUNNING", "ready": True}, False),                       # up
+            ({"status": "TERMINATED"}, False), ({"status": "STOPPING"}, False),
+            ({"status": "RUNNING", "ready": False, "resting": True}, False),     # the map being drawn
+            ({"status": "RUNNING", "ready": True, "halting": True}, False),      # a stop
+            ({"status": "RUNNING", "ready": False, "halting": True}, False),
+            ({"status": "RUNNING", "ready": False, "pending": True}, False),     # a switch asked for
+            ({"status": "RUNNING", "ready": False, "world": "two", "running_world": "w"}, False),
+            ({"status": "RUNNING", "ready": False, "phase": {"name": "warn"}}, False),
+            ({"status": "RUNNING", "ready": False, "agent_error": "x"}, False),
+            ({"status": "STAGING", "restoring": True}, False), (None, False),
+        ]
+        script = """
+const vm = require("vm"), fs = require("fs");
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+console.log(JSON.stringify(JSON.parse(process.argv[2]).map(vm.runInContext("startUnderWay", ctx))));
+"""
+        out = subprocess.run(["node", "-e", script, os.path.join(STATIC, "title.js"), json.dumps([c[0] for c in cases])],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        for (st, want), got in zip(cases, json.loads(out)):
+            self.assertEqual(got, want, st)
+        app = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
+        refresh = app[app.index("async function refresh"):app.index("// The server doesn't know this link")]
+        # Every status answer that is kept (not one dropped as older than a Stop or Start press).
+        self.assertIn("if (gen === stGen) { st = got;", refresh)
+        self.assertIn("if (seq) followSeq(); adoptStart(); }", refresh)
+        adopt = app[app.index("function adoptStart"):app.index("function seqDone")]
+        self.assertIn('if (adopted || !$("titleScreen").classList.contains("on")) return;', adopt)   # once, never over another screen
+        self.assertIn("if (seq || starting || stopAsked) { adopted = true; return; }", adopt)    # never after a Stop pressed here
+        # BACK holds until the server has settled: a status that flips for a moment mid-boot doesn't re-arm it.
+        self.assertIn('if (st && (st.status === "TERMINATED" || (st.status === "RUNNING" && st.ready))) adopted = false;', adopt)
+
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class Hearts(unittest.TestCase):

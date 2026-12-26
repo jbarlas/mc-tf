@@ -48,6 +48,7 @@ const STOP_NOT = "The server didn't stop. Try STOP SERVER again.";
 let wasRestoring = false;   // this page saw a restore running (to say when it ends)
 let wasStaff = false;       // the last status said owner or moderator (to notice a removal)
 let seq = null;         // the action the loading screen is following
+let adopted = false;    // the start under way has had its loading screen (adoptStart): BACK keeps the title
 let pollTimer = 0, selected = null, titleFor = null;
 let bk = null, bkSel = null, bkTimer = 0, zipId = null;   // backups (owner)
 
@@ -125,7 +126,7 @@ async function refresh() {
     const got = await call("GET", "/api/status");
     // Sent before Stop or Start was pressed, and back after: older than what the sign shows, so dropped
     // (it would put READY and an enabled STOP back for a moment).
-    if (gen === stGen) { st = got; stAt = Date.now(); KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); }
+    if (gen === stGen) { st = got; stAt = Date.now(); KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); adoptStart(); }
   }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
@@ -581,6 +582,24 @@ function beginSeq(kind, world, generate, title) {
   backButton(HIDE_WHY[kind] || "Back to the title screen. It keeps going in the background.");
   showScreen("loadingScreen"); paintSeq();
   $("loadBack").focus({ preventScroll: true });   // the button that opened it is hidden now
+}
+// A start this page didn't press (a reload while it starts, another tab or device): the loading
+// screen opens for it once, from the title screen, as for a start pressed here; its timer counts
+// from the VM's own boot report when there is one. BACK returns to the title and it stays there.
+// It opens again only once the server has settled (up and ready, or off): a status that flips for a
+// moment mid-boot can't undo BACK, and a Stop pressed here is never followed by a loading screen.
+function adoptStart() {
+  if (seq || starting || stopAsked) { adopted = true; return; }
+  if (!startUnderWay(st)) {
+    if (st && (st.status === "TERMINATED" || (st.status === "RUNNING" && st.ready))) adopted = false;
+    return;
+  }
+  if (adopted || !$("titleScreen").classList.contains("on")) return;
+  adopted = true;
+  beginSeq("start", st.world, false);
+  const el = st.boot && Number.isFinite(st.boot.elapsed) ? st.boot.elapsed : 0;
+  if (el > 0) seq.began = Date.now() - Math.min(el, 900) * 1000;
+  followSeq();
 }
 function seqDone() {
   const s = st;
