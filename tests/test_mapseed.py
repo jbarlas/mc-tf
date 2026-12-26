@@ -595,6 +595,10 @@ class Docs(unittest.TestCase):
         arch = re.sub(r"\s+", " ", self.read("docs", "ARCHITECTURE.md"))
         for word in ("/api/map/seed", "world_gen_settings.dat", "maptiles/<world>/seed.json", "Allow spoilers"):
             self.assertIn(word, arch)
+        viewer = re.sub(r"\s+", " ", self.read("docs", "SEED-VIEWER.md"))
+        self.assertNotIn("There is no seed endpoint", viewer)
+        self.assertIn("`GET /api/map/seed`", viewer)
+        self.assertIn("is never called from this page", viewer)
         ops = re.sub(r"\s+", " ", self.read("docs", "OPERATIONS.md"))
         self.assertIn("Predictions appear after the next map update.", ops)
 
