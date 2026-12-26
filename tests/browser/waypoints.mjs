@@ -102,7 +102,13 @@ async function open(size, who, extra) {
     + "iconHead: head('icon'), makerHead: head('maker'), icons: Array.from(g.querySelectorAll('[data-wicon]')).map(row), makers: Array.from(g.querySelectorAll('[data-maker]')).map(row) }; })()");
   // What the server sends this visitor, asked the way the page asks.
   page.sent = () => page.eval("fetch('/api/map/waypoints', { headers: { 'X-Key': " + J(KEY) + " } }).then((r) => r.text())");
-  page.load = async () => { await page.goto(START, "typeof st !== 'undefined' && !!st"); };
+  // The chat panel opens by itself for the owner and moderators (chat.js, chatOpenAtFirst) and
+  // stands over the bottom right of the map, where some of the places looked at here are: it is
+  // closed with its X, as a person does, and the browser remembers that for page.again.
+  page.load = async () => {
+    await page.goto(START, "typeof st !== 'undefined' && !!st");
+    if (await page.shown("#chatPanel")) { await page.press("#chatClose"); ok(!(await page.shown("#chatPanel")), page.size + ": the chat panel closes, out of the map's way"); }
+  };
   page.enter = async () => {
     await page.press("#mapBtn");
     await page.waitFor("document.getElementById('mapScreen').classList.contains('on') && !!document.querySelector('#mmGroups [data-prom]') && +document.querySelector('#mmGroups [data-layer=waypoints] .mm-rn').textContent > 0");   // the waypoints have arrived
