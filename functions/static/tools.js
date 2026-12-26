@@ -28,6 +28,16 @@ const PRESET_START = [["home", "home", "prominent", "{player}'s home"], ["base",
   ["farm", "farm", "normal", "farm"], ["mine", "mine", "normal", "mine"], ["village", "village", "normal", "village"], ["loot", "loot", "normal", "loot"]];
 // What is wrong with a list of presets, in the owner's words ("" if nothing). The server decides;
 // this only answers before the round trip.
+// Server settings > Map: the one line under each switch.
+function mapSpoilSay(on) {
+  return on ? "Allowed. Predicted layers are not on the map yet; when they are, everyone with the link can get this world's seed."
+            : "The map shows only what players have explored.";
+}
+// names: whether friends are shown who is online at all (show_online_names_to_friends).
+function mapPosSay(on, names) {
+  if (!names) return "Friends are not shown who is online (show_online_names_to_friends is off), so they see no players on the map" + (on ? " even with this on." : ".");
+  return on ? "Friends see where online players are." : "Friends see no players on the map.";
+}
 function presetProblem(list, icons) {
   if (list.length > PRESET_MAX) return "At most " + PRESET_MAX + " presets.";
   const seen = new Set();

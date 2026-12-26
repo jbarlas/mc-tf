@@ -114,9 +114,8 @@
 <!-- ================= MENU SCREENS ================= -->
 <!-- The world map (map.js). Everything on it by default is something a player could already
      know by having been there, or a place someone chose to share (waypoints: the card in #mmPop;
-     Drop pin and Remove are added by map.js, only for the owner and moderators). Stage 2 (not
-     built): the per-world "Allow spoilers on the map" setting with its Spoilers group, and the
-     seed viewer; nothing here reads a seed. -->
+     Drop pin and Remove are added by map.js, only for the owner and moderators). Nothing here
+     reads a seed, and no setting is shown here: those are in Server settings, on the Map tab. -->
 <section class="screen map-screen" id="mapScreen" role="dialog" aria-modal="true" aria-labelledby="mapTitle">
   <div class="mm" id="mm">
     <div class="mm-bar">
@@ -261,6 +260,7 @@
       <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="activity" data-can="activity">ACTIVITY</button>
       <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="logs" data-can="logs">LOGS</button>
       <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="roles" data-can="roles.view">ROLES</button>
+      <button class="btn" role="tab" aria-selected="false" tabindex="-1" data-tab="map" data-can="map.spoilers.set">MAP</button>
     </div>
 
     <div class="pane on" id="pane-worlds">
@@ -274,7 +274,6 @@
       <div class="row-actions">
         <button class="btn go" id="switchBtn" type="button">PLAY THIS WORLD</button>
         <button class="btn" id="renBtn" type="button" data-can="world.rename">RENAME...</button>
-        <button class="btn" id="preBtn" type="button" data-can="waypoints.presets.set">WAYPOINT PRESETS...</button>
         <button class="btn stop" id="delBtn" type="button" data-can="world.delete">DELETE...</button>
       </div>
       <p class="small hide" id="delNote" data-can="world.delete">Switch to another world before deleting this one.</p>
@@ -285,15 +284,6 @@
         <p class="small draft-note hide" id="renDraft">Restored what you were typing. CANCEL discards it.</p>
         <p class="small" id="renHint">Shown on the title, the tab and in chat. Up to 32 characters; emoji are fine. Each world needs its own name.</p>
         <div class="row-actions gap-above"><button class="btn go" id="renSave" type="submit">SAVE NAME</button><button class="btn" id="renCancel" type="button">CANCEL</button></div>
-      </form>
-      <form class="warnbox calm" id="preBox" novalidate data-can="waypoints.presets.set">
-        <p><b id="preName"></b>: the words players can add to <code>!save</code>, like <code>!save +home</code>. A preset fills in a waypoint's icon and display when it is made, and names it if no name was typed. Changing or removing one changes no waypoint that exists.</p>
-        <div class="presets" id="preList"></div>
-        <div class="row-actions"><button class="btn" id="preAdd" type="button">ADD A PRESET</button><span class="small" id="preCount"></span></div>
-        <p class="err" id="preErr" role="status"></p>
-        <p class="pre-try" id="preTry"></p>
-        <p class="small" id="preHint">A word is 1 to 12 small letters or numbers. A name is up to 20 letters, numbers, spaces, - _ or ', and may start with {player}'s, which stands for whoever saves it. Players can also use any icon's name (+star) and +big or +normal.</p>
-        <div class="row-actions gap-above"><button class="btn go" id="preSave" type="submit">SAVE PRESETS</button><button class="btn" id="preReset" type="button">THE STARTING SEVEN</button><button class="btn" id="preCancel" type="button">CANCEL</button></div>
       </form>
       <div class="warnbox" id="delBox">
         <p>Delete <b id="delName"></b> for good? Type its name to confirm. (All worlds are backed up first; see Backups.)</p>
@@ -307,6 +297,37 @@
       </div>
       <p class="load-err" id="agentErr" role="status"></p>
       <p class="small" id="friendsNote" data-can="worlds.detail"></p>
+    </div>
+
+    <!-- Server settings > Map (owner). Every setting of the map is here; the map itself shows none. -->
+    <div class="pane" id="pane-map">
+      <div id="msMain">
+        <h3 class="set-h">THIS WORLD</h3>
+        <label class="field"><span>WORLD</span><select class="inp" id="msWorld"></select></label>
+        <button class="btn setsw" id="msSpoil" type="button" role="switch" aria-checked="false" aria-describedby="msSpoilSay"><span>ALLOW SPOILERS ON THE MAP</span><b>OFF</b></button>
+        <p class="small set-say" id="msSpoilSay"></p>
+        <div class="warnbox" id="msAsk" role="group" aria-labelledby="msAskTitle">
+          <p><b id="msAskTitle">Give everyone this world's seed?</b></p>
+          <p>With this on, anyone who has the link can get the seed of <b id="msAskName"></b> and keeps it for good. Switching it off later only stops new requests.</p>
+          <div class="row-actions"><button class="btn warn" id="msAskYes" type="button">ALLOW SPOILERS</button><button class="btn" id="msAskNo" type="button">CANCEL</button></div>
+        </div>
+        <div class="row-actions"><button class="btn" id="preBtn" type="button" data-can="waypoints.presets.set">WAYPOINT PRESETS...</button></div>
+        <p class="small set-say">The words players can type after <code>!save +</code>.</p>
+        <h3 class="set-h">ALL WORLDS <button class="btn set-help" id="msHelp" type="button" aria-expanded="false" aria-controls="msTip" aria-label="Who this switch applies to">?</button></h3>
+        <p class="small set-tip hide" id="msTip">This is about friends only. The owner and moderators always see players. It also needs names shown to friends.</p>
+        <button class="btn setsw" id="msPos" type="button" role="switch" aria-checked="false" aria-describedby="msPosSay"><span>SHOW PLAYER POSITIONS TO FRIENDS</span><b>OFF</b></button>
+        <p class="small set-say" id="msPosSay"></p>
+        <p class="toast pane-say" id="msToast" role="status"></p>
+      </div>
+      <form class="warnbox calm" id="preBox" novalidate data-can="waypoints.presets.set">
+        <p><b id="preName"></b>: the words players can add to <code>!save</code>, like <code>!save +home</code>. A preset fills in a waypoint's icon and display when it is made, and names it if no name was typed. Changing or removing one changes no waypoint that exists.</p>
+        <div class="presets" id="preList"></div>
+        <div class="row-actions"><button class="btn" id="preAdd" type="button">ADD A PRESET</button><span class="small" id="preCount"></span></div>
+        <p class="err" id="preErr" role="status"></p>
+        <p class="pre-try" id="preTry"></p>
+        <p class="small" id="preHint">A word is 1 to 12 small letters or numbers. A name is up to 20 letters, numbers, spaces, - _ or ', and may start with {player}'s, which stands for whoever saves it. Players can also use any icon's name (+star) and +big or +normal.</p>
+        <div class="row-actions gap-above"><button class="btn go" id="preSave" type="submit">SAVE PRESETS</button><button class="btn" id="preReset" type="button">THE STARTING SEVEN</button><button class="btn" id="preCancel" type="button">CANCEL</button></div>
+      </form>
     </div>
 
     <div class="pane" id="pane-create">
@@ -475,6 +496,7 @@
             <li>restore a backup</li>
             <li>cancel what someone else queued</li>
             <li>change a world's waypoint presets</li>
+            <li>change the map's settings</li>
             <li>see the budget, or start past the budget limit</li>
             <li>see or change this list</li>
           </ul>

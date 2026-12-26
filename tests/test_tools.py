@@ -310,7 +310,8 @@ class RolesPane(unittest.TestCase):
             "backup.restore": "restore a backup", "budget.view": "see the budget",
             "budget.override": "start past the budget limit", "roles.view": "see or change this list",
             "roles.manage": "change this list", "queue.cancel.any": "cancel what someone else queued",
-            "waypoints.presets.set": "change a world's waypoint presets"}
+            "waypoints.presets.set": "change a world's waypoint presets",
+            "map.spoilers.set": "change the map's settings", "map.positions.set": "change the map's settings"}
 
     def test_two_lists_that_match_what_the_server_allows(self):
         pane = section(read("index.html"), 'id="pane-roles"', "</section>")
@@ -570,7 +571,7 @@ class Keyboard(unittest.TestCase):
     def test_tools_tabs_are_tabs(self):
         html, app, css = read("index.html"), read("app.js"), read("app.css")
         bar = section(html, '<div class="tabs" role="tablist" aria-label="Tools">', "</div>")
-        self.assertEqual((bar.count('role="tab"'), bar.count('aria-selected="true"'), bar.count('aria-selected="false" tabindex="-1"')), (8, 1, 7))
+        self.assertEqual((bar.count('role="tab"'), bar.count('aria-selected="true"'), bar.count('aria-selected="false" tabindex="-1"')), (9, 1, 8))
         self.assertNotIn("aria-pressed", bar)
         self.assertIn('x.setAttribute("aria-selected", x === t ? "true" : "false"); x.tabIndex = x === t ? 0 : -1;', app)
         self.assertIn('pane.setAttribute("role", "tabpanel"); pane.setAttribute("aria-labelledby", t.id);', app)
@@ -886,7 +887,7 @@ def server_waypoints():
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class WaypointPresets(unittest.TestCase):
-    """Server settings > Worlds > WAYPOINT PRESETS (owner): the +words of a world. The rules are
+    """Server settings > Map > WAYPOINT PRESETS (owner): the +words of a world. The rules are
     the server's (functions/waypoints.py); the page only answers before the round trip."""
     OWNED = "{player}'s "
 
@@ -973,7 +974,10 @@ class WaypointPresets(unittest.TestCase):
         self.assertIn("[data-can]:not(.can) { display: none !important; }", css)          # what hides both from everyone else
         self.assertIn('document.querySelectorAll("[data-can]").forEach((el) => setCls(el, "can", can(el.dataset.can)));', app)
         # Offered for a world of the settings whose presets the server sent (it sends them to the owner only).
-        self.assertIn('setDis($("preBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk && Array.isArray(w.presets)));', app)
+        # (On the Map tab, for the world chosen there: tests/test_mapsettings.py.)
+        self.assertIn('function msWorlds() { return ((st && st.worlds) || []).filter((w) => !w.found_on_disk); }', app)
+        self.assertIn('const n = w && Array.isArray(w.presets) ? w.presets.length : -1;', app)
+        self.assertIn('setDis($("preBtn"), n < 0);', app)
         form = section(html, '<form class="warnbox calm" id="preBox"', "</form>")
         for part in ('id="preList"', 'id="preAdd" type="button"', 'id="preCount"', 'id="preTry"', '<p class="err" id="preErr" role="status"></p>',
                      'id="preSave" type="submit"', 'id="preReset" type="button"', 'id="preCancel" type="button"'):
@@ -991,7 +995,7 @@ class WaypointPresets(unittest.TestCase):
         self.assertIn('const e = document.createElement("input"); e.className = "inp " + cls; e.value = val; e.maxLength = max;', block)
         self.assertIn('const o = document.createElement("option"); o.value = v; o.textContent = text; e.append(o);', block)
         self.assertIn('e.setAttribute("aria-label", label); e.dataset.pre = i + ":" + at;', block)       # a row's number and a field's: never a word
-        self.assertIn('setText($("preName"), worldTitle(st, selected));', block)
+        self.assertIn('setText($("preName"), worldTitle(st, preWorld));', block)
         self.assertIn('setText($("preErr"), bad);', block)
         self.assertIn('setText($("preTry"),', block)
         self.assertIn('} catch (ex) { setText($("preErr"), ex.message); }', block)                       # what the server refuses, in its words, as text
@@ -1006,16 +1010,16 @@ class WaypointPresets(unittest.TestCase):
     def test_saving_sends_the_whole_list_to_the_one_route(self):
         app = read("app.js")
         block = section(app, "// Waypoint presets (owner)", '$("delConfirm").onclick')
-        self.assertIn('st = await call("POST", "/api/world/presets", { name: selected, presets: preEdit.map((p) => [p[0], p[1], p[2], presetName(p[3])]) });', block)
+        self.assertIn('st = await call("POST", "/api/world/presets", { name: preWorld, presets: preEdit.map((p) => [p[0], p[1], p[2], presetName(p[3])]) });', block)
         self.assertEqual(app.count("/api/world/presets"), 1)
         self.assertEqual(block.count('call("'), 1)                                # nothing is sent until SAVE PRESETS
         save = section(block, '$("preBox").onsubmit', "\n};")
         # A list with something wrong is not sent, and the box stays with what was typed.
         self.assertLess(save.index("if (presetProblem(preEdit)) { presetsSay(); return; }"), save.index('call("POST"'))
-        self.assertLess(save.index('call("POST"'), save.index('$("preBox").classList.remove("on"); render(); wSay(st.message || "Presets saved.");'))
+        self.assertLess(save.index('call("POST"'), save.index('$("preBox").classList.remove("on"); render(); msSay(st.message || "Presets saved.");'))
         self.assertIn('$("preReset").onclick = () => { preEdit = PRESET_START.map((p) => p.slice()); paintPresets(); };', block)
         self.assertIn('setDis($("preAdd"), preEdit.length >= PRESET_MAX);', block)
-        self.assertIn('$("preCancel").onclick = () => $("preBox").classList.remove("on");', block)
+        self.assertIn('$("preCancel").onclick = presetsShut;', block)
         # The page's scripts load in this order, and the editor draws with the map's own icons only when it is opened.
         html = read("index.html")
         self.assertLess(html.index("/static/tools.js"), html.index("/static/app.js"))

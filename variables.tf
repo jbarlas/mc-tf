@@ -170,7 +170,7 @@ variable "show_online_names_to_friends" {
 }
 
 variable "show_positions_to_friends" {
-  description = "World map: show friends (start link) WHERE the online players are. Off (the default): only the owner and moderators see player markers. Needs show_online_names_to_friends too; with that off this does nothing."
+  description = "World map: show friends (start link) WHERE the online players are. This only fills in the setting until the owner sets it on the page (Server settings > Map > Show player positions to friends); from then on the page's setting is the one used and this value is ignored. Off (the default): only the owner and moderators see player markers. Needs show_online_names_to_friends too; with that off neither does anything."
   type        = bool
   default     = false
 }

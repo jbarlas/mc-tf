@@ -206,12 +206,11 @@ class Tools(unittest.TestCase):
         # Escape on a phone closes the sheet first.
         self.assertIn('if (e.key !== "Escape" || !isOpen() || !PHONE_MAP.matches || !prefs.menu) return;', js)
 
-    def test_unexplored_and_the_locked_group(self):
+    def test_unexplored_and_no_locked_group(self):
         self.assertEqual(sorted(run("MAP_FOG")), ["end", "nether", "over"])
-        locked = run("MAP_LOCKED")
-        self.assertEqual((locked["title"], locked["state"]), ("Spoilers", "off for this world"))
-        self.assertIn("Nobody is sent any of it", locked["note"])
-        self.assertNotIn("spoil", [l["group"] for l in run("MAP_LAYERS")])   # a placeholder: no layer is in it
+        # The map has no group for something that is switched off: no lock, no hint (tests/test_mapsettings.py).
+        self.assertEqual(run("typeof MAP_LOCKED"), "undefined")
+        self.assertEqual(sorted(set(l["group"] for l in run("MAP_LAYERS"))), ["real", "tool"])
 
     def test_where_the_map_opens(self):
         self.assertEqual(run("mapCenter(%s, 'over')" % json.dumps(MAP)), {"x": 8, "z": -24})          # world spawn
@@ -1051,13 +1050,13 @@ class Screen(unittest.TestCase):
         self.assertIn('el("span", "", "Unexplored: nobody has been there")', self.js)
         self.assertIn(".mm-legend canvas {", self.css)
         self.assertFalse("MAP_VOID" in self.js + self.tools)
-        # The locked group is a fold with a note and nothing else: no switch, no request.
-        self.assertIn('el("p", "mm-note spoil", MAP_LOCKED.note)', self.js)
+        # Under it there is no locked group: nothing on the map stands for a setting.
+        self.assertNotIn("MAP_LOCKED", self.js)
         # The details and the tiles, as before; the waypoints and their three changes; a pin's height.
         self.assertEqual(self.js.count("/api/"), 7)
         self.assertEqual(sorted(set(re.findall(r'"(/api/[a-z/]+)', self.js))), ["/api/map", "/api/map/height", "/api/map/tile", "/api/map/waypoints",
                          "/api/map/waypoints/add", "/api/map/waypoints/edit", "/api/map/waypoints/remove"])
-        self.assertIn(".mm-gh.spoil { color: #cdb4ff; }", self.css)
+        self.assertNotIn(".spoil", self.css)
 
     def test_escape_and_done_leave_the_map(self):
         self.assertIn('document.querySelector(".menu-screen.on, .map-screen.on")) closeScreen();', self.app)

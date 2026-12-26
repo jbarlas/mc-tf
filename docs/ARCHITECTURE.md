@@ -362,9 +362,11 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   - *All beds* (off by default): every other bed in the world, from the game's record of beds
     (villages, other structures, spare beds), as small unnamed dots. A `markers.json` written
     before beds had names lists all beds unnamed: the page shows those under *All beds*.
-- **Player positions** go to the owner and moderators. Friends see them only with
-  `show_positions_to_friends = true` (default `false`), and only while
-  `show_online_names_to_friends` is on too. Positions are whole block coordinates of players on
+- **Player positions** go to the owner and moderators. Friends see them only with **Show player
+  positions to friends** on (Server settings › Map, owner only; `positions_to_friends` in the
+  settings record), and only while `show_online_names_to_friends` is on too. Until the owner has
+  set it, `show_positions_to_friends` (default `false`) fills it in; once it is saved, the saved
+  value is the only one used. Positions are whole block coordinates of players on
   the allowlist who are online right now, about 20 seconds old; nothing is kept.
 - **When it is drawn.** Two ways, both drawing only the region files that changed:
   - *While the server runs*, every `map_live_minutes` (5 by default; 0 switches this off), as
@@ -490,7 +492,7 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   A tile from the live folder is served only if its bytes are the version the index names (the
   version is their checksum); otherwise the session's tile is served if it is that version,
   and else none. Everyone who may see the map sees it update: fresh tiles show roughly where
-  people are building and exploring, whatever `show_positions_to_friends` says. Set
+  people are building and exploring, whatever the positions setting says. Set
   `map_live_minutes = 0` if that is not wanted.
 - **Heights.** Beside each most-detailed tile of the Overworld and the End the renderer keeps the
   height of the top block of every column: `maptiles/<world>/<over|end>/h/<x>_<z>.png`. It is a
@@ -516,8 +518,17 @@ reading of the server's answer in `maptools.js`): the browser treats the list as
 everything else, and builds the Drop pin and Remove buttons and the Icon and Display boxes only
 for someone the server says may use them. A waypoint's icon is one of 14 bitmaps of our own, 7 by
 7 like the map's other icons (`MAP_WP_ICONS` in `maptools.js`): nothing of Mojang's, and nothing
-can be uploaded, so there is no picture to check. Not built yet (stage 2): an "Allow spoilers on the map" setting kept with each world,
-and a seed-based viewer.
+can be uploaded, so there is no picture to check. 
+
+**The map's settings** are in Server settings › Map, which only the owner gets
+(`map.spoilers.set`, `map.positions.set`), and nowhere on the map: the map shows no setting, no
+lock and no hint about one. Both are kept in the settings record (`settings.json`, or `mc-config`
+without a state bucket) and written like every other setting, so a change made from settings that
+have moved on is refused (409) and changes nothing. *This world*: **Allow spoilers on the map**
+(`map_spoilers` with the world, there only while it is on; a new, adopted or migrated world is
+off), and the world's waypoint presets. *All worlds*: **Show player positions to friends**
+(`positions_to_friends`, above). Allowing spoilers changes nothing a viewer gets yet: nothing reads
+or sends a seed for the map.
 
 ## Endpoints
 
@@ -538,6 +549,7 @@ which Firebase Hosting keeps for itself.
 | `GET /api/backups`, `POST /api/backups/now`, `/restore`, `/export`, `/download` | key + role | Backups (through the backup function) |
 | `POST /api/world/switch`, `/create`, `/delete`, `/rename` | key + role | Worlds (written to `mc-config`) |
 | `POST /api/world/presets` | key + owner | A world's [waypoint presets](#waypoints) (written to `mc-config` with the world's settings) |
+| `POST /api/world/spoilers`, `POST /api/map/positions` | key + owner | The [map's settings](#world-map): a world's "Allow spoilers on the map", and "Show player positions to friends" |
 | `POST /api/players` | key + role | Allowlist and operators |
 | `POST /api/roles` | key + owner | Add or remove moderators; with web chat, link a Minecraft name to one (`roles.json`) |
 | `GET /api/chat/token` | key + owner or moderator | [Web chat](#web-chat): a 20-minute sign-in token for the live connection to Firestore |

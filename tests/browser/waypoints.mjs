@@ -480,7 +480,7 @@ for (const size of SIZES) {
     await page.enter();
     await page.press("#mmDone");
     ok(!(await page.eval("document.getElementById('mapScreen').classList.contains('on')")), at + ": Done leaves the map");
-    await page.press("#ownerBtn"); await sleep(300);
+    await page.press("#ownerBtn"); await sleep(300); await page.press('.tabs .btn[data-tab="map"]');      // Server settings > Map
     ok(await page.shown("#preBtn") && !(await page.q("#preBtn", "disabled")), at + ": the owner has WAYPOINT PRESETS");
     await page.press("#preBtn"); await sleep(250);
     const rows = () => page.eval("Array.from(document.querySelectorAll('#preList .preset')).map((r, i) => [0, 1, 2, 3].map((f) => r.querySelector('[data-pre=\"' + i + ':' + f + '\"]').value))");
@@ -499,11 +499,11 @@ for (const size of SIZES) {
     ok(/word is 1 to 12 small letters or numbers/.test(await page.q("#preErr")), at + ": a word that is not allowed is said so", await page.q("#preErr"));
     await page.snap("5-presets-refused");
     await page.press("#preSave"); await sleep(400);
-    ok(await boxOpen() && /word is 1 to 12/.test(await page.q("#preErr")) && (await page.q("#wToast")) === "", at + ": SAVE PRESETS with a bad word leaves the box open and saves nothing", [await page.q("#preErr"), await page.q("#wToast")]);
+    ok(await boxOpen() && /word is 1 to 12/.test(await page.q("#preErr")) && (await page.q("#msToast")) === "", at + ": SAVE PRESETS with a bad word leaves the box open and saves nothing", [await page.q("#preErr"), await page.q("#msToast")]);
     for (const [name, wrong, says] of [["big", "0", /\+big already sets the display/], ["home", "0", /two presets with the word home/], ["<b>x</b>", "3", /a name is 1 to 20 letters/]]) {
       await page.put('[data-pre="7:' + wrong + '"]', name, "input");
       await page.press("#preSave"); await sleep(250);
-      ok(await boxOpen() && says.test(await page.q("#preErr")) && (await page.q("#wToast")) === "", at + ": \"" + name + "\" is refused too", await page.q("#preErr"));
+      ok(await boxOpen() && says.test(await page.q("#preErr")) && (await page.q("#msToast")) === "", at + ": \"" + name + "\" is refused too", await page.q("#preErr"));
       if (wrong === "0") await page.put('[data-pre="7:0"]', "camp", "input");
     }
     ok(await page.eval("document.querySelectorAll('#preBox b').length === 1 && document.querySelectorAll('#preList b, #preErr *, #preTry *').length === 0"), at + ": markup typed as a name stays text");
@@ -513,13 +513,13 @@ for (const size of SIZES) {
     ok(await page.q("#preErr") === "" && (await page.q("#preTry")).endsWith('!save +camp makes "mossy_fox\'s camp": tree icon, prominent.') && J((await rows())[7]) === J(["camp", "tree", "prominent", "{player}'s camp"]), at + ": put right, the line says what +camp makes", [await page.q("#preErr"), await page.q("#preTry")]);
     await page.press("#preSave");
     await page.waitFor("!document.getElementById('preBox').classList.contains('on')");
-    ok(/presets/i.test(await page.q("#wToast")), at + ": saved: the box closes and the page says so", await page.q("#wToast"));
+    ok(/presets/i.test(await page.q("#msToast")), at + ": saved: the box closes and the page says so", await page.q("#msToast"));
     await page.press("#preBtn"); await sleep(250);
     ok(await boxOpen() && (await rows()).length === 8 && J((await rows())[7]) === J(["camp", "tree", "prominent", "{player}'s camp"]) && J((await rows()).slice(0, 7)) === J(SEVEN), at + ": opened again, the new preset is there", await rows());
     await page.press("#preCancel");
     // from the server again, not from what this page kept
     await page.send("Page.navigate", { url: "about:blank" }); await sleep(150); await page.load();
-    await page.press("#ownerBtn"); await sleep(300); await page.press("#preBtn"); await sleep(250);
+    await page.press("#ownerBtn"); await sleep(300); await page.press('.tabs .btn[data-tab="map"]'); await page.press("#preBtn"); await sleep(250);
     ok((await rows()).length === 8 && J((await rows())[7]) === J(["camp", "tree", "prominent", "{player}'s camp"]), at + ": and after loading the page again (the server kept it)", await rows());
     await page.eval("document.getElementById('preBox').scrollIntoView({ block: 'center' })"); await sleep(200);
     await page.snap("5-presets-eight");
@@ -527,7 +527,7 @@ for (const size of SIZES) {
     ok(J(await rows()) === J(SEVEN) && await boxOpen(), at + ": THE STARTING SEVEN puts the seven in the form", await rows());
     await page.press("#preSave");
     await page.waitFor("!document.getElementById('preBox').classList.contains('on')");
-    ok(/presets/i.test(await page.q("#wToast")), at + ": and saving says so", await page.q("#wToast"));
+    ok(/presets/i.test(await page.q("#msToast")), at + ": and saving says so", await page.q("#msToast"));
     await page.press("#preBtn"); await sleep(250);
     ok(J(await rows()) === J(SEVEN), at + ": the seven are back", await rows());
 

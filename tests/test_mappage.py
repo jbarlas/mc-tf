@@ -1642,19 +1642,20 @@ class StatusPositions(PageBase):
 
     def test_friends_get_positions_only_with_the_setting(self):
         self.running(SHOW_POSITIONS_TO_FRIENDS="true")
-        self.assertTrue(self.main.SHOW_POSITIONS)
+        self.assertTrue(self.main.positions_shown({"v": 1}))
         for role in ROLES:
             got, st = self.positions(role)
             self.assertEqual(got, POS[:2], role)
             self.assertIn("map.positions", st["can"])
         for value in ("false", "", "1", "yes"):
             self.running(SHOW_POSITIONS_TO_FRIENDS=value)
-            self.assertFalse(self.main.SHOW_POSITIONS, value)
+            self.assertFalse(self.main.positions_shown({"v": 1}), value)
             self.assertEqual(self.positions("friend")[0], "absent", value)
 
     def test_never_when_names_are_hidden_from_friends(self):
         self.running(SHOW_POSITIONS_TO_FRIENDS="true", SHOW_ONLINE_NAMES_TO_FRIENDS="false")
-        self.assertFalse(self.main.SHOW_POSITIONS)
+        self.assertFalse(self.main.positions_shown({"v": 1}))
+        self.assertFalse(self.main.positions_shown({"v": 1, "positions_to_friends": True}))
         got, st = self.positions("friend")
         self.assertEqual((got, st["online_players"]), ("absent", []))
         for name in ("Friend_1", "Steve_2"):
@@ -2730,7 +2731,9 @@ class TwoSets(PageBase):
         for name in ("functions/static/index.html", "functions/static/app.js", "functions/static/map.js", "vm.tf"):
             with open(os.path.join(root, name)) as f:
                 src = f.read()
-            for word in ("friends_live", "mapFriendsLive", "mc-map-set", "map.settings", 'data-tab="map"'):
+            # (Server settings has a Map tab since: a world's spoilers and positions to friends,
+            # tests/test_mapsettings.py. It has no switch for the live map.)
+            for word in ("friends_live", "mapFriendsLive", "mc-map-set", "map.settings"):
                 self.assertNotIn(word, src, (name, word))
 
     def test_a_live_tile_is_served_only_if_it_is_the_version_the_index_names(self):
@@ -2879,7 +2882,7 @@ class NoSeed(PageBase):
         for fn in ("clean_positions", "map_ready", "parse_wake"):
             body = main_src.split(f"def {fn}(", 1)[1].split("\ndef ", 1)[0]
             self.assertNotRegex(code_of(body), r"(?i)seed", fn)
-        status_part = main_src.split('out["resting"] = ', 1)[1].split('out["can"] = permissions(role)', 1)[0]
+        status_part = main_src.split('out["resting"] = ', 1)[1].split('out["can"] = permissions(role, cfg)', 1)[0]
         self.assertNotRegex(code_of(status_part), r"(?i)seed")
         # And maps.py stays pure: no network, no Google modules.
         self.assertEqual(sorted(re.findall(r"^(?:import|from) (\S+)", maps_src, re.M)),

@@ -57,7 +57,8 @@ class WhatCanBeLookedFor(unittest.TestCase):
         self.assertEqual(run("MAP_LAYERS.filter((l) => l.perm).map((l) => [l.id, l.perm])"), [["players", "map.positions"], ["beds", "map.beds"], ["allbeds", "map.beds"]])
         for perm in ("map.positions", "map.beds"):
             self.assertIn(perm, main.PERMS)
-            self.assertFalse(main.may("friend", perm) and not (perm == "map.positions" and main.SHOW_POSITIONS), perm)
+            self.assertFalse(main.may("friend", perm), perm)
+        self.assertTrue(main.may("friend", "map.positions", {"v": 1, "positions_to_friends": True}))      # Server settings > Map
 
     def test_real_things_only(self):
         # Every kind is a layer of the Explored group; none is a tool, and nothing is predicted.

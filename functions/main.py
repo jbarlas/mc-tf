@@ -317,6 +317,10 @@ def clean_world(w):
     presets = waypoints.clean_presets(w.get("presets")) if "presets" in w else None
     if presets is not None:
         out["presets"] = presets
+    # "Allow spoilers on the map" (Server settings > Map; map.spoilers.set). Kept only while it is
+    # on: a new, adopted or migrated world has no such key, which is off. Anything but true is off.
+    if w.get("map_spoilers") is True:
+        out["map_spoilers"] = True
     # "new": made on the page under a folder name the page chose, without the VM's word that
     # the name is free. The VM then only ever uses a folder it made itself for this world
     # (mc-agent.py, usable_target): a folder someone copied in by hand is never taken over.
@@ -405,6 +409,13 @@ def parse_defaults(raw):
     return {"world": world, "difficulty": diff, "players": clean_players(d.get("players"))}
 
 
+# "Show player positions to friends" (Server settings > Map) is a value in the settings
+# ("positions_to_friends"), there once the owner has set it. The Terraform value
+# (show_positions_to_friends) only fills it in until then: once saved, the saved value is the
+# only one used.
+POSITIONS_FIRST = os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false").lower() == "true"
+
+
 def effective_config(raw, defaults):
     """The validated config: mc-config if present and valid, else built from defaults."""
     base_world = {"seed": "", "mode": "survival", "difficulty": defaults["difficulty"],
@@ -436,6 +447,8 @@ def effective_config(raw, defaults):
         cfg["world"] = sorted(cfg["worlds"])[0]
     if "players" in c:
         cfg["players"] = clean_players(c.get("players"))
+    if isinstance(c.get("positions_to_friends"), bool):
+        cfg["positions_to_friends"] = c["positions_to_friends"]
     if isinstance(c.get("delete"), list):
         cfg["delete"] = [n for n in c["delete"][:MAX_DELETE]
                          if valid_world_name(n) and n != cfg["world"] and n not in cfg["worlds"]]
@@ -1233,8 +1246,19 @@ START_COOLDOWN = int(os.environ.get("START_COOLDOWN_SECONDS", "300"))
 MAX_STARTS_PER_HOUR = int(os.environ.get("MAX_STARTS_PER_HOUR", "4"))
 FRIENDS_CAN_SWITCH = os.environ.get("FRIENDS_CAN_SWITCH", "false").lower() == "true"
 SHOW_ONLINE_NAMES = os.environ.get("SHOW_ONLINE_NAMES_TO_FRIENDS", "true").lower() == "true"
-# Where online players are, on the map. Friends get it only if they are shown the names too.
-SHOW_POSITIONS = os.environ.get("SHOW_POSITIONS_TO_FRIENDS", "false").lower() == "true" and SHOW_ONLINE_NAMES
+
+
+def positions_to_friends(cfg):
+    """The setting "Show player positions to friends": the saved value, or what Terraform says while none is saved."""
+    return cfg.get("positions_to_friends", POSITIONS_FIRST) is True
+
+
+def positions_shown(cfg):
+    """Are friends sent where online players are? The setting, and only if they are shown the
+    names too. Without the settings at hand: no."""
+    return SHOW_ONLINE_NAMES and bool(cfg) and positions_to_friends(cfg)
+
+
 PROFILE = " ".join(x for x in (os.environ.get("MC_TYPE", "").title(), os.environ.get("MC_VERSION", "")) if x)
 # What a friend has to install, from the configuration (so it reads the same asleep or running):
 # the server type (FORGE, VANILLA, ...) and the pinned version. Anything unexpected is sent as "".
@@ -2100,11 +2124,12 @@ PERMS = {
     # know by having been there: explored terrain, world spawn, portals people built.
     "map.view": _ALL,               # the map of the current world
     "map.beds": _STAFF,             # beds point at people's bases: never sent to friends
-    "map.positions": _STAFF,        # where online players are; friends too if SHOW_POSITIONS (see may())
-    # Stage 2 hook, not built yet (the design: design/map-layers):
-    #   "map.spoilers.set": _OWNER  -- "Allow spoilers on the map" is stored with each WORLD (a new
-    #       world starts off; see clean_world), and the seed leaves only through one endpoint that
-    #       checks that world's setting. Nothing in stage 1 reads or sends a seed for the map.
+    "map.positions": _STAFF,        # where online players are; friends too if the setting says so (positions_shown, may())
+    # The map's settings (Server settings > Map). Never on the map itself.
+    "map.spoilers.set": _OWNER,     # a world's "Allow spoilers on the map" (stored with the world; a new world starts off).
+    #                                 Nothing reads or sends a seed for the map yet: that is one endpoint, later,
+    #                                 which checks that world's setting on every request.
+    "map.positions.set": _OWNER,    # "Show player positions to friends", for every world
     # Waypoints on the map. Seeing them needs no line: whoever may open the page sees them.
     "waypoints.add": _STAFF,        # drop a pin on the page; friends add in the game with !save
     "waypoints.remove": _STAFF,     # remove any waypoint on the page (moderation)
@@ -2117,10 +2142,11 @@ PERMS = {
 }
 
 
-def may(role, perm):
-    """May `role` do `perm`? Unknown permissions raise; unknown roles may do nothing."""
+def may(role, perm, cfg=None):
+    """May `role` do `perm`? Unknown permissions raise; unknown roles may do nothing. `cfg`: the
+    settings, which one answer depends on (map.positions for a friend); without them it is no."""
     allowed = PERMS[perm]
-    if (perm == "world.switch" and FRIENDS_CAN_SWITCH) or (perm == "map.positions" and SHOW_POSITIONS):
+    if (perm == "world.switch" and FRIENDS_CAN_SWITCH) or (perm == "map.positions" and positions_shown(cfg)):
         allowed = _ALL
     return role in allowed
 
@@ -2161,8 +2187,8 @@ def may_cancel(role, by):
     return may(role, "queue.cancel.any") or (by is not None and by == caller_id())
 
 
-def permissions(role):
-    return sorted(p for p in PERMS if may(role, p))
+def permissions(role, cfg=None):
+    return sorted(p for p in PERMS if may(role, p, cfg))
 
 
 # The owner's own Minecraft account (terraform: owner_minecraft_name). An
@@ -2462,7 +2488,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
     # when it stops.
     out["map"] = {"on": map_ready(), "job": gs["map"]["state"] if fresh and gs["map"] else None,
                   "v": mapv, "live": MAP_LIVE_MINUTES}
-    if may(role, "map.positions"):
+    if may(role, "map.positions", cfg):
         # Where the online players are, for the map: only names on the allowlist that are shown
         # as online above, only while the report is from this boot and less than a minute old.
         pos = _pos_cache[0]
@@ -2470,7 +2496,11 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
         out["positions"] = ([p for p in pos["players"] if p["name"].lower() in shown]
                             if pos and live and time.time() - pos["at"] < 90
                             and pos["at"] >= _parse_ts(inst.get("lastStartTimestamp")) else [])
-    out["can"] = permissions(role)
+    out["can"] = permissions(role, cfg)
+    if may(role, "map.positions.set"):
+        # For Server settings > Map. "names": whether friends are shown who is online at all
+        # (show_online_names_to_friends); without that the switch changes nothing for them.
+        out["friends_positions"] = {"on": positions_to_friends(cfg), "names": SHOW_ONLINE_NAMES}
     out["chat"] = CHAT.status(inst, role, cfg, page_roles(inst), tick=dns)   # None: web chat isn't set up
     # Sizes and last-played come from the VM. With no report from this boot, the last one
     # seen is shown with its time: only for those figures, never to list or act on a world.
@@ -2486,6 +2516,7 @@ def describe(inst, role, gs=None, cfg=None, dns=False):
             worlds.append({"name": name, "title": world_title(cfg, name),
                            **{k: w[k] for k in ("seed", "mode", "difficulty", "level_type", "hardcore")},
                            "presets": waypoints.presets_of(w), "presets_own": "presets" in w,
+                           "map_spoilers": w.get("map_spoilers") is True,
                            "mb": d.get("mb"), "played": d.get("played")})
         for name, d in ({} if kept else on_disk).items():
             if name not in cfg["worlds"] and name not in cfg["delete"]:
@@ -3165,6 +3196,51 @@ def world_presets(role, body):
         cfg = save_config(inst, dict(cfg, worlds=dict(cfg["worlds"], **{name: w})))
         return 200, {"message": "Presets saved. Waypoints that exist keep their icon and display.",
                      **describe(get_instance(), role, cfg=cfg)}
+
+
+def world_spoilers(role, body):
+    """Set a world's "Allow spoilers on the map": {"name", "on": true or false}. Only the setting
+    changes: no restart. (Nothing on the map uses it yet.)"""
+    no = denied(role, "map.spoilers.set", "change a world's map settings")
+    if no:
+        return no
+    name, on = body.get("name"), body.get("on")
+    if not valid_world_name(name):
+        return _bad("That's not a valid world name.")
+    if not isinstance(on, bool):
+        return _bad("Say on or off.")
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        if name not in cfg["worlds"]:
+            return _bad("There's no world with that name.", 404)
+        w = {k: v for k, v in cfg["worlds"][name].items() if k != "map_spoilers"}
+        if on:
+            w["map_spoilers"] = True
+        if w == cfg["worlds"][name]:
+            return 200, {"message": "No change.", **describe(inst, role, cfg=cfg)}
+        cfg = save_config(inst, dict(cfg, worlds=dict(cfg["worlds"], **{name: w})))
+        log_event("info", f"map: spoilers {'allowed' if on else 'no longer allowed'} for the world {name}")
+        return 200, {"message": f"Spoilers {'allowed' if on else 'off'} for {world_title(cfg, name)}.",
+                     **describe(get_instance(), role, cfg=cfg)}
+
+
+def map_positions_set(role, body):
+    """Set "Show player positions to friends", for every world: {"on": true or false}."""
+    no = denied(role, "map.positions.set", "change the map's settings")
+    if no:
+        return no
+    on = body.get("on")
+    if not isinstance(on, bool):
+        return _bad("Say on or off.")
+    with _action_lock:
+        inst = get_instance()
+        cfg, _ = load_config(inst)
+        if cfg.get("positions_to_friends") is on:     # (not saved yet: saved now, even if it is what Terraform says)
+            return 200, {"message": "No change.", **describe(inst, role, cfg=cfg)}
+        cfg = save_config(inst, dict(cfg, positions_to_friends=on))
+        log_event("info", f"map: player positions {'shown to' if on else 'hidden from'} friends")
+        return 200, {"message": "Saved.", **describe(get_instance(), role, cfg=cfg)}
 
 
 def world_delete(role, body):
@@ -4094,6 +4170,8 @@ ACTIONS = {
     "/api/world/delete": world_delete,
     "/api/world/rename": world_rename,
     "/api/world/presets": world_presets,
+    "/api/world/spoilers": world_spoilers,
+    "/api/map/positions": map_positions_set,
     "/api/players": players_change,
     "/api/backups/now": backup_now,
     "/api/backups/restore": backup_restore,
