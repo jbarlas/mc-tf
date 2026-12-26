@@ -8,6 +8,7 @@ import io
 import json
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -588,6 +589,7 @@ class Rendered(unittest.TestCase):
         for level in range(4):
             want |= {f"over/{level}/0_0.png", f"over/{level}/-1_-1.png", f"nether/{level}/0_0.png", f"end/{level}/0_0.png"}
         want |= {"over/h/0_0.png", "over/h/-1_-1.png", "end/h/0_0.png"}    # heights: beside each level-0 tile, not the Nether's
+        want |= {"over/b/0_0.png", "over/b/-1_-1.png", "nether/b/0_0.png", "end/b/0_0.png"}    # which block: beside every one
         self.assertEqual(set(self.files), want)                     # and no tile for the empty region 5,5; no .tmp
 
     # -- heights: the y of the top block, kept beside each level-0 tile for the page's pins --
@@ -649,6 +651,9 @@ class Rendered(unittest.TestCase):
                     self.assertEqual(png_check(data), (512, 512, 8, 6, 512 * (1 + 512 * 4)))    # RGBA, 8 bit
                     arr = self.m.png_read(data)
                     self.assertEqual((arr.shape, str(arr.dtype)), ((512, 512, 4), "uint8"))
+                    if "/b/" in name:                                  # numbers, not a colour (WhichBlock below)
+                        self.assertGreater(int(arr[..., :2].max()), 0)
+                        continue
                     self.assertEqual(sorted(set(arr[..., 3].reshape(-1).tolist()) - {0, 255}), [])   # drawn or not
                     self.assertGreater(int(arr[..., 3].max()), 0)
                     self.assertLess(len(data), 100_000)
@@ -804,8 +809,12 @@ class Rendered(unittest.TestCase):
         self.assertTrue(self.before <= doc["at"] <= time.time() + 1)
         self.assertEqual(sorted(doc["dims"]), ["end", "nether", "over"])
         for dim, d in doc["dims"].items():
-            self.assertEqual(sorted(d), ["at", "tiles"])
+            self.assertEqual(sorted(d), ["at", "blocks", "bv", "tiles"])
+            self.assertEqual(d["bv"], maps.BLOCK_FORMAT)
             self.assertIsInstance(d["at"], int)
+            self.assertEqual(sorted(d["blocks"]), sorted(d["tiles"]["0"]))     # a which-block tile beside each level-0 tile
+            for key, version in d["blocks"].items():
+                self.assertEqual(version, zlib.crc32(self.files[f"{dim}/b/{key}.png"]))
             self.assertEqual(sorted(d["tiles"]), ["0", "1", "2", "3"])
             for level, tiles in d["tiles"].items():
                 self.assertEqual(sorted(tiles), ["-1_-1", "0_0"] if dim == "over" else ["0_0"])
@@ -930,6 +939,254 @@ class HeightImage(unittest.TestCase):
             for empty in (bytes(8192), b"", mapworld.region({(0, 0): mapworld.chunk(0, 0, mapworld.grass, status="minecraft:features")})):
                 self.assertIsNone(m.region_arrays(empty, dim, m.Palette(), {}))
                 self.assertIsNone(m.draw_region(empty, dim, m.Palette(), {}))
+
+
+def cells(m, data):
+    """A "which block" tile as the page reads it: (top, under, flags) as arrays of numbers and
+    the tile's own list, a line a block (what functions/maps.py lets through)."""
+    arr = m.png_read(data).astype(int)
+    lines = [line.decode() for line in maps.block_names(data)]
+    return (arr[..., 0] << 8) | arr[..., 1], arr[..., 2] | ((arr[..., 3] & 15) << 8), arr[..., 3] >> 4, lines
+
+
+def name_of(lines, place):
+    return lines[place].partition(" ")[2]
+
+
+@NEEDS_NUMPY
+class WhichBlock(unittest.TestCase):
+    """block_image and chunk_under: what is written to <dim>/b/<x>_<z>.png for the page's textures."""
+
+    def setUp(self):
+        self.m = load_map()
+
+    def draw(self, top, dim="over", **kw):
+        import numpy as np
+        m, pal = self.m, self.m.Palette()
+        under = np.zeros((512, 512), np.uint16)
+        got = m.region_arrays(mapworld.region({(0, 0): mapworld.chunk(0, 0, top, **kw)}), dim, pal, {}, None, under)
+        data = m.png_bytes(*m.block_image(*got, under, pal))
+        self.assertTrue(maps.is_tile(data))                       # a tile like any other: the same upload policy
+        self.assertTrue(maps.is_block_tile(data))
+        self.assertTrue(zlib.crc32(data[-12 + 4:-4]) == struct.unpack(">I", data[-4:])[0])
+        return cells(m, data) + (data,)
+
+    def test_the_top_block_of_every_column_by_name_and_colour(self):
+        top, under, flags, lines, _ = self.draw(lambda x, z: (63, "minecraft:grass_block" if x < 8 else "minecraft:oak_planks"))
+        self.assertEqual(lines[0], "000000")                         # place 0: nothing drawn
+        self.assertEqual(sorted(lines[1:]), ["6fa544 grass_block", "a2824e oak_planks"])
+        self.assertEqual({name_of(lines, int(top[z, x])) for z in range(16) for x in range(8)}, {"grass_block"})
+        self.assertEqual({name_of(lines, int(top[z, x])) for z in range(16) for x in range(8, 16)}, {"oak_planks"})
+        self.assertEqual((int(under[:16, :16].max()), int(flags[:16, :16].max())), (0, 0))     # flat, nothing to look under
+        for arr in (top, under, flags):                              # outside the one chunk: nothing, in every byte
+            self.assertEqual(int(arr[16:].max()), 0)
+            self.assertEqual(int(arr[:, 16:].max()), 0)
+
+    def test_a_bed_cannot_be_told_from_wool_and_is_never_under_anything(self):
+        # Everyone who may see the map gets these tiles; where people sleep is for staff only.
+        # On the colour map a bed is the colour of its dye's wool, and here it is that wool.
+        m = self.m
+        under_glass = ("minecraft:red_bed", "minecraft:respawn_anchor", "minecraft:oak_planks", "somemod:camp_bed")
+        extra = {(x, 63, 8): under_glass[x % 4] for x in range(16)}      # a skylight over row 8
+        extra.update({(x, 62, 8): "minecraft:stone" for x in range(16)})  # and the floor those stand on
+
+        def top(x, z):
+            if z == 8:
+                return 64, "minecraft:glass"
+            return 63, ("minecraft:red_bed", "minecraft:red_wool", "minecraft:blue_bed", "minecraft:respawn_anchor", "somemod:camp_bed",
+                        "minecraft:bed", "minecraft:bedrock", "minecraft:white_bed")[x % 8]
+        topi, under, flags, lines, data = self.draw(top, extra=extra)
+        for word in (b"_bed", b" bed\n", b"respawn", b"anchor", b"camp"):
+            self.assertNotIn(word, data[data.index(b"mcBk"):] + b"\n")
+        self.assertEqual([line for line in lines if re.search(r"(^| |_)bed$|respawn", line)], [])
+        named = sorted(line.partition(" ")[2] for line in lines if " " in line)
+        self.assertEqual(named, ["bedrock", "blue_wool", "glass", "oak_planks", "red_wool", "stone", "white_wool"])
+        self.assertEqual(len(lines), len(set(lines)))                # one place a line: nothing to count
+        row = [int(topi[0, x]) for x in range(8)]
+        self.assertEqual(row[0], row[1])                             # the red bed and the red wool: one and the same place
+        self.assertEqual(row[0], row[5])                             # so is a bed with the old name
+        self.assertEqual(lines[row[0]], "%02x%02x%02x red_wool" % m.block_colour("minecraft:red_wool")[1])
+        self.assertEqual(lines[row[3]], "%02x%02x%02x" % m.block_colour("minecraft:respawn_anchor")[1])      # a colour, as on the colour map
+        self.assertEqual(row[4], row[0])                             # another mod's bed is red on the colour map: red wool here
+        # under the glass there is one unbroken floor: where a bed or the anchor stands, the block
+        # it stands on (the same stone as under the planks' neighbours), never a gap and never wool
+        self.assertEqual([name_of(lines, int(under[8, x])) for x in range(16)], ["stone", "stone", "oak_planks", "stone"] * 4)
+        self.assertNotIn(0, [int(under[8, x]) for x in range(16)])
+        self.assertEqual({name_of(lines, int(topi[8, x])) for x in range(16)}, {"glass"})
+        for name, want in (("minecraft:red_bed", True), ("minecraft:bed", True), ("mod:big_bed", True), ("minecraft:respawn_anchor", True),
+                           ("minecraft:bedrock", False), ("minecraft:red_wool", False), ("minecraft:seabed", False)):
+            self.assertEqual(m.block_private(name), want, name)
+        self.assertEqual([m.block_tag(n) for n in ("minecraft:lime_bed", "minecraft:light_blue_bed", "minecraft:odd_bed", "minecraft:respawn_anchor", "minecraft:bedrock")],
+                         ["lime_wool", "light_blue_wool", "red_wool", "", "bedrock"])
+
+    def test_a_bed_under_water_leaves_the_sea_floor_whole(self):
+        extra = {(x, 60, z): "minecraft:sand" for x in range(16) for z in range(16)}
+        extra.update({(4, 61, 4): "minecraft:red_bed", (5, 61, 4): "minecraft:red_bed", (9, 61, 9): "minecraft:respawn_anchor"})
+        topi, under, flags, lines, data = self.draw(lambda x, z: (63, "minecraft:water"), extra=extra,
+                                                    floor=lambda x, z: 61 if (x, z) in ((4, 4), (5, 4), (9, 9)) else 60)
+        self.assertEqual({name_of(lines, int(under[z, x])) for z in range(16) for x in range(16)}, {"sand"})
+        self.assertEqual(sorted(line.partition(" ")[2] for line in lines[1:]), ["sand", "water"])
+
+    def test_two_blocks_with_one_line_share_a_place(self):
+        topi, _, _, lines, _ = self.draw(lambda x, z: (63, "moda:thing" if x < 8 else "minecraft:stone"))
+        import numpy as np
+        m, pal = self.m, self.m.Palette()
+        a, b = pal.id("moda:one"), pal.id("modb:two")
+        pal.rgb[b] = pal.rgb[a]
+        ids = np.full((512, 512), a, np.uint16)
+        ids[:, 256:] = b
+        zero = np.zeros((512, 512), np.int32)
+        img, names = m.block_image(ids, zero, zero, np.zeros((512, 512), np.uint16), pal)
+        self.assertEqual(len(names.split(b"\n")), 2)
+        self.assertEqual(set(((img[..., 0].astype(int) << 8) | img[..., 1]).ravel().tolist()), {1})
+
+    def test_small_things_newer_than_the_first_list_are_looked_under(self):
+        for name in ("open_eyeblossom", "closed_eyeblossom", "torchflower_crop", "pitcher_crop", "cocoa", "lightning_rod",
+                     "exposed_lightning_rod", "waxed_oxidized_lightning_rod", "wheat", "carrots", "copper_bars", "pale_hanging_moss"):
+            self.assertTrue(self.m.looks_under(name), name)
+        for name in ("sea_lantern", "jack_o_lantern", "stone", "red_bed", "copper_block", ""):
+            self.assertFalse(self.m.looks_under(name), name)
+
+    def test_the_block_under_glass_and_under_small_things(self):
+        extra = {}
+        for z in range(16):
+            extra[(0, 63, z)] = "minecraft:grass_block"              # a poppy on grass
+            extra[(1, 66, z)] = "minecraft:oak_planks"               # a glass roof three blocks of air over a floor
+            extra[(2, 65, z)] = "minecraft:oak_fence"                # a torch on a fence on cobblestone
+            extra[(2, 64, z)] = "minecraft:cobblestone"
+            extra[(3, 70, z)] = "minecraft:stone"                    # glass too far above anything
+            extra[(4, 62, z)] = "minecraft:water"                    # a lily pad: it sits on the water
+            extra[(5, 64, z)] = "minecraft:white_stained_glass"      # glass on glass on a bed
+            extra[(5, 63, z)] = "minecraft:red_bed"
+            extra[(6, 63, z)] = "somemod:machine"                    # a carpet is a whole block: nothing is looked for
+            extra[(7, 63, z)] = "somemod:machine"                    # a door on a block of another mod's
+        tops = {0: (64, "poppy"), 1: (70, "glass"), 2: (66, "torch"), 3: (90, "glass"), 4: (63, "lily_pad"),
+                5: (65, "glass_pane"), 6: (64, "red_carpet"), 7: (64, "oak_door")}
+        top, under, flags, lines, _ = self.draw(lambda x, z: (tops[x][0], "minecraft:" + tops[x][1]) if x in tops else (64, "minecraft:stone"),
+                                                extra=extra)
+        got = {x: (name_of(lines, int(top[5, x])), name_of(lines, int(under[5, x])) if under[5, x] else None) for x in range(9)}
+        self.assertEqual(got, {0: ("poppy", "grass_block"), 1: ("glass", "oak_planks"), 2: ("torch", "cobblestone"),
+                               3: ("glass", None), 4: ("lily_pad", "water"), 5: ("glass_pane", None),      # a bed is never shown under anything
+                               6: ("red_carpet", None), 7: ("oak_door", ""), 8: ("stone", None)})
+        self.assertEqual(lines[int(under[5, 7])], "%02x%02x%02x" % self.m.block_colour("somemod:machine")[1])   # a colour, no name
+        self.assertTrue((under[:16, 0] == under[0, 0]).all())        # every column of the row the same
+
+    def test_under_water_is_the_sea_floor_and_how_deep_it_is(self):
+        depths = [1, 2, 3, 4, 5, 6, 7, 9, 10, 14, 15, 22, 23, 40, 0, 0]
+        extra = {(x, 62 - d, z): "minecraft:sand" if x % 2 else "minecraft:gravel" for x, d in enumerate(depths) if d for z in range(16)}
+        top, under, flags, lines, _ = self.draw(lambda x, z: (62, "minecraft:water") if depths[x] else (63, "minecraft:sand"),
+                                                floor=lambda x, z: 62 - depths[x] if depths[x] else 63, extra=extra)
+        self.assertEqual([int(flags[3, x]) for x in range(16)],
+                         [8 | b for b in (0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7)] + [0, 0])     # 8: water; then one of eight bands
+        self.assertEqual([name_of(lines, int(under[3, x])) for x in range(14)], ["gravel", "sand"] * 7)
+        self.assertEqual({name_of(lines, int(top[3, x])) for x in range(14)}, {"water"})
+        self.assertEqual((int(under[3, 14]), int(under[3, 15])), (0, 0))
+
+    def test_water_whose_floor_the_heightmap_does_not_give_is_looked_under_step_by_step(self):
+        extra = {(x, y, z): "minecraft:water" for x in range(16) for z in range(16) for y in (60, 61)}
+        extra.update({(x, 59, z): "minecraft:clay" for x in range(16) for z in range(16)})
+        top, under, flags, lines, _ = self.draw(lambda x, z: (62, "minecraft:water"), extra=extra)      # no floor given: depth 0
+        self.assertEqual({name_of(lines, int(v)) for v in under[:16, :16].reshape(-1)}, {"clay"})
+        self.assertEqual({int(v) for v in flags[:16, :16].reshape(-1)}, {8})
+
+    def test_the_shading_of_the_colour_tile_and_a_walls_shadow(self):
+        def top(x, z):
+            return (64 if z < 4 else 65 if z < 8 else 62 if z < 12 else 61), "minecraft:stone"
+        _, _, flags, _, _ = self.draw(top)
+        self.assertEqual([int(flags[z, 3]) for z in range(16)],
+                         [0, 0, 0, 0, 1, 0, 0, 0, 2 | 4, 0, 0, 0, 2, 0, 0, 0])   # 1 higher than north, 2 lower, 4: two or more lower
+        # The same reading as the colour tile's own shading.
+        pal = self.m.Palette()
+        img = self.m.draw_region(mapworld.region({(0, 0): mapworld.chunk(0, 0, top)}), "over", pal)
+        self.assertEqual([int(img[z, 3, 0]) for z in (3, 4, 8, 12)], [125, int(125 * 1.14), int(125 * 0.84), int(125 * 0.84)])
+
+    def test_lava_has_no_shading(self):
+        _, _, flags, lines, _ = self.draw(lambda x, z: (64 - z, "minecraft:lava"))
+        self.assertEqual(int(flags.max()), 0)
+        self.assertEqual(lines[1], "d9702a lava")
+
+    def test_only_the_games_own_plain_names_are_carried(self):
+        m = self.m
+        for name, want in (("minecraft:oak_planks", "oak_planks"), ("oak_planks", "oak_planks"), ("minecraft:a", "a"),
+                           ("minecraft:" + "a" * 48, "a" * 48), ("minecraft:" + "a" * 49, ""), ("minecraft:", ""),
+                           ("somemod:oak_planks", ""), ("minecraft:Oak_Planks", ""), ("minecraft:oak planks", ""),
+                           ("minecraft:oak\nplanks", ""), ("minecraft:oak-planks", ""), ("minecraft:oak.planks", ""),
+                           ("minecraft:oak/planks", ""), ("minecraft:<b>", ""), ("minecraft:x\x00", ""), ("minecraft:é", ""),
+                           ("a:b:minecraft:stone", ""), ("minecraft:minecraft:stone", ""), (":stone", "stone"), ("", "")):
+            self.assertEqual(m.block_tag(name), want, repr(name))
+        hostile = ["somemod:odd_block", "minecraft:Bad Name", "minecraft:x\ny", "evil:<script>alert(1)</script>", "minecraft:" + "q" * 60]
+        _, _, _, lines, data = self.draw(lambda x, z: (64, hostile[x % len(hostile)]))
+        self.assertEqual(len(lines), 1 + len(hostile))
+        for line in lines:
+            self.assertRegex(line, r"^[0-9a-f]{6}\Z")                 # each a colour, none a name
+        for word in (b"somemod", b"odd_block", b"Bad", b"script", b"qqqq"):
+            self.assertNotIn(word, data)
+
+    def test_what_the_map_looks_under(self):
+        m = self.m
+        yes = ("glass", "glass_pane", "red_stained_glass", "red_stained_glass_pane", "tinted_glass", "iron_bars", "poppy", "dandelion",
+               "short_grass", "grass", "tall_grass", "fern", "torch", "wall_torch", "redstone_torch", "soul_lantern", "lantern",
+               "oak_sapling", "oak_fence", "oak_fence_gate", "cobblestone_wall", "oak_sign", "oak_wall_sign", "white_banner",
+               "stone_button", "oak_pressure_plate", "rail", "powered_rail", "oak_door", "candle", "red_candle", "wheat", "carrots",
+               "sugar_cane", "lily_pad", "ladder", "vine", "redstone_wire", "lever", "potted_poppy", "flower_pot", "chain",
+               "iron_chain", "pointed_dripstone", "amethyst_cluster", "small_amethyst_bud", "tube_coral", "tube_coral_fan",
+               "crimson_fungus", "skeleton_skull", "player_head", "scaffolding", "fire", "end_rod")
+        no = ("", "stone", "grass_block", "oak_planks", "oak_stairs", "oak_slab", "red_carpet", "oak_trapdoor", "oak_leaves", "water",
+              "lava", "ice", "snow", "sea_lantern", "jack_o_lantern", "tube_coral_block", "mushroom_stem", "red_mushroom_block",
+              "crimson_stem", "bamboo_block", "bamboo_planks", "rooted_dirt", "mangrove_roots", "nether_wart_block", "red_bed",
+              "chest", "farmland", "dirt_path", "campfire", "hay_block", "amethyst_block", "budding_amethyst", "azalea")
+        for tag in yes:
+            self.assertTrue(m.looks_under(tag), tag)
+        for tag in no:
+            self.assertFalse(m.looks_under(tag), tag)
+        pal = m.Palette()
+        self.assertFalse(pal.under[pal.id("somemod:glass")])         # another mod's: never
+        self.assertFalse(pal.under[pal.id("minecraft:water")])       # water is looked under in its own way (the sea floor)
+        self.assertTrue(pal.under[pal.id("minecraft:glass")])
+        self.assertEqual((pal.tag[pal.id("minecraft:air")], pal.tag[pal.id("minecraft:cave_air")]), ("", ""))
+
+    def test_a_list_never_grows_past_its_limit(self):
+        import numpy as np
+        m, pal = self.m, self.m.Palette()
+        n = m.BLOCK_NAMES + 300
+        first = pal.id("mod:b0")
+        for i in range(1, n):
+            pal.id(f"mod:b{i}")
+        ids = (first + np.arange(512 * 512) % n).reshape(512, 512).astype(np.uint16)
+        zero = np.zeros((512, 512), np.int32)
+        img, names = m.block_image(ids, zero, zero, np.zeros((512, 512), np.uint16), pal)
+        self.assertEqual(len(names.split(b"\n")), m.BLOCK_NAMES)
+        self.assertEqual(m.BLOCK_NAMES, maps.BLOCK_NAMES)
+        data = m.png_bytes(img, names)
+        top, _, _, lines = cells(m, data)
+        self.assertEqual(int(top.max()), m.BLOCK_NAMES - 1)
+        self.assertEqual(int((top == 0).sum()), int((ids >= first + m.BLOCK_NAMES - 1).sum()))    # past the limit: nothing, not another block
+        self.assertLess(len(data), maps.MAX_TILE_BYTES)
+
+    def test_the_nether_under_its_roof(self):
+        extra = {(x, 40, z): "minecraft:netherrack" for x in range(16) for z in range(16)}
+        extra.update({(x, 127, z): "minecraft:bedrock" for x in range(16) for z in range(16)})
+        extra.update({(x, 41, z): "minecraft:crimson_fungus" for x in range(4) for z in range(16)})
+        top, under, flags, lines, _ = self.draw(lambda x, z: (127, "minecraft:bedrock"), dim="nether", extra=extra, ypos=0)
+        self.assertEqual((name_of(lines, int(top[0, 0])), name_of(lines, int(under[0, 0]))), ("crimson_fungus", "netherrack"))
+        self.assertEqual((name_of(lines, int(top[0, 9])), int(under[0, 9])), ("netherrack", 0))
+
+    def test_the_rendered_world(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data, out = os.path.join(tmp, "data"), os.path.join(tmp, "out")
+            mapworld.make_world(data, new=True)
+            self.m.render(data, "world", out, log=quiet)
+            files = all_files(out)
+        top, under, flags, lines = cells(self.m, files["over/b/0_0.png"])
+        self.assertEqual(sorted(lines), ["000000", "3a5ebe water", "6fa544 grass_block", "%02x%02x%02x" % self.m.block_colour("somemod:odd_block")[1]])
+        self.assertEqual((name_of(lines, int(top[0, 0])), name_of(lines, int(top[3, 3])), int(flags[3, 3]) & 8), ("grass_block", "water", 8))
+        self.assertEqual(int(flags[8, 0]), 1)                         # the step up at z = 8
+        self.assertEqual(int(top[0, 16]), 0)                          # the unfinished chunk: nothing
+        self.assertEqual(cells(self.m, files["nether/b/0_0.png"])[3][1:], ["d9702a lava", "6e2a2a netherrack"])
+        self.assertEqual(cells(self.m, files["end/b/0_0.png"])[3][1:], ["dbde9e end_stone"])
+        for name, data in files.items():                              # only a which-block file is one
+            if name.endswith(".png"):
+                self.assertEqual(maps.is_block_tile(data), "/b/" in name, name)
 
 
 @NEEDS_NUMPY
@@ -1151,7 +1408,9 @@ class Incremental(World):
             self.assertEqual(after["over"]["tiles"][level]["-1_-1"], zlib.crc32(now[f"over/{level}/-1_-1.png"]))
         self.assertEqual((after["nether"]["tiles"], after["end"]["tiles"]), (before["nether"]["tiles"], before["end"]["tiles"]))
         self.assertEqual({k for k in now if now[k] != files.get(k) and k.endswith(".png")},
-                         {f"over/{level}/-1_-1.png" for level in "0123"})
+                         {f"over/{level}/-1_-1.png" for level in "0123b"})
+        self.assertNotEqual(after["over"]["blocks"]["-1_-1"], before["over"]["blocks"]["-1_-1"])
+        self.assertEqual(after["over"]["blocks"]["0_0"], before["over"]["blocks"]["0_0"])
         self.assertEqual(tuple(self.tile("over/0/-1_-1.png")[500, 500]), (125, 125, 125, 255))
         self.assertEqual(self.render()["drawn"], 0)
 
@@ -1170,7 +1429,8 @@ class Incremental(World):
         tiles = self.json("map.json")["dims"]["over"]["tiles"]
         self.assertEqual({level: sorted(t) for level, t in tiles.items()}, {level: ["0_0"] for level in "0123"})
         self.assertEqual(sorted(k for k in all_files(self.out) if k.startswith("over/")),
-                         [f"over/{level}/0_0.png" for level in "0123h"])     # its heights went with it
+                         [f"over/{level}/0_0.png" for level in "0123bh"])    # its heights and its blocks went with it
+        self.assertEqual(sorted(self.json("map.json")["dims"]["over"]["blocks"]), ["0_0"])
 
     def test_a_region_that_became_unreadable_loses_its_tile(self):
         self.render()
@@ -1181,6 +1441,78 @@ class Incremental(World):
         self.assertNotIn("-1_-1", self.json("map.json")["dims"]["over"]["tiles"]["0"])
         self.assertFalse(os.path.exists(os.path.join(self.out, "over", "0", "-1_-1.png")))
         self.assertFalse(os.path.exists(os.path.join(self.out, "over", "h", "-1_-1.png")))     # nor its heights
+
+    # -- which block (b/): beside every level-0 tile, in all three dimensions --
+
+    def test_a_tile_drawn_before_which_block_was_kept_is_drawn_once_more(self):
+        """What a map drawn by the version before looks like: every tile, no b folder, no "blocks" in the index."""
+        # (test_tiles_of_an_earlier_format_are_drawn_again: the same for which-block tiles that named beds)
+        self.render()
+        first = all_files(self.out)
+        for name in [k for k in first if "/b/" in k]:
+            os.remove(os.path.join(self.out, name))
+        index = self.json("map.json")
+        for d in index["dims"].values():
+            del d["blocks"]
+        mapworld.write(os.path.join(self.out, "map.json"), json.dumps(index).encode())
+        seen = self.watch()
+        s = self.render()
+        self.assertEqual((s["drawn"], s["left"], s["bad"]), (4, 0, 0))            # every region of every dimension, once
+        again = all_files(self.out)
+        self.assertEqual({k: v for k, v in again.items() if k.endswith(".png")},
+                         {k: v for k, v in first.items() if k.endswith(".png")})
+        self.assertEqual(json.loads(again["map.json"])["dims"], json.loads(first["map.json"])["dims"])
+        for n in range(2):                                                        # and then never again
+            seen["read"].clear()
+            self.assertEqual((self.render()["drawn"], seen["read"]), (0, []), n)
+
+    def test_tiles_of_an_earlier_format_are_drawn_again(self):
+        """Format 1 named beds. Its tiles are still on disk and in the index after an update: every one
+        is replaced by the first pass, and until then the page lists none (tests/test_mappage.py)."""
+        self.render()
+        first = all_files(self.out)
+        old = b"an earlier format's tile"
+        for name in [k for k in first if "/b/" in k]:
+            mapworld.write(os.path.join(self.out, name), old)
+        for bv in (1, None):
+            index = self.json("map.json")
+            for d in index["dims"].values():
+                d["bv"] = bv
+                if bv is None:
+                    del d["bv"]
+            mapworld.write(os.path.join(self.out, "map.json"), json.dumps(index).encode())
+            s = self.render()
+            self.assertEqual((s["drawn"], s["left"], s["bad"]), (4, 0, 0), bv)
+            again = all_files(self.out)
+            self.assertEqual({k: v for k, v in again.items() if k.endswith(".png")}, {k: v for k, v in first.items() if k.endswith(".png")})
+            self.assertEqual({d["bv"] for d in json.loads(again["map.json"])["dims"].values()}, {self.m.BLOCK_FORMAT})
+            self.assertEqual(self.render()["drawn"], 0)
+        self.assertEqual(self.m.BLOCK_FORMAT, maps.BLOCK_FORMAT)
+
+    def test_one_missing_which_block_file_redraws_only_its_own_tile(self):
+        self.render()
+        first = all_files(self.out)
+        os.remove(os.path.join(self.out, "nether", "b", "0_0.png"))
+        seen = self.watch()
+        self.assertEqual(self.render()["drawn"], 1)
+        self.assertEqual(seen["read"], [os.path.join("world", "DIM-1", "region", "r.0.0.mca")])
+        self.assertEqual(all_files(self.out)["nether/b/0_0.png"], first["nether/b/0_0.png"])
+        seen["read"].clear()
+        self.assertEqual((self.render()["drawn"], seen["read"]), (0, []))
+
+    def test_which_block_follows_a_changed_region_and_goes_when_its_tile_goes(self):
+        self.render()
+        path = os.path.join(self.world, "region", "r.-1.-1.mca")
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, lambda x, z: (63, "minecraft:stone"))}))
+        os.utime(path, ns=(time.time_ns() + 5_000_000_000,) * 2)
+        self.render()
+        with open(os.path.join(self.out, "over", "b", "-1_-1.png"), "rb") as f:
+            self.assertEqual(maps.block_names(f.read()), [b"000000", b"7d7d7d stone"])
+        mapworld.write(path, mapworld.region({(31, 31): mapworld.chunk(-1, -1, mapworld.grass, status="minecraft:features")}))
+        os.utime(path, ns=(time.time_ns() + 9_000_000_000,) * 2)
+        self.render()
+        self.assertFalse(os.path.exists(os.path.join(self.out, "over", "b", "-1_-1.png")))
+        self.assertEqual(sorted(self.json("map.json")["dims"]["over"]["blocks"]), ["0_0"])
 
     # -- heights (over/h, end/h): they follow their tile --
 
@@ -2295,7 +2627,7 @@ class PaperLayout(World):
         self.assertEqual({k: v for k, v in a.items() if k.endswith(".png")},
                          {k: v for k, v in b.items() if k.endswith(".png")})
         self.assertEqual(sorted(k for k in a if k.startswith(("nether/", "end/"))),
-                         sorted([f"{dim}/{level}/0_0.png" for dim in ("nether", "end") for level in "0123"] + ["end/h/0_0.png"]))
+                         sorted([f"{dim}/{level}/0_0.png" for dim in ("nether", "end") for level in "0123b"] + ["end/h/0_0.png"]))
         self.assertEqual(self.json("markers.json")["nether"], {"portals": [[12, 41, 25]], "beds": [], "allbeds": []})
 
     def test_another_worlds_dimensions_are_not_borrowed(self):
@@ -2342,7 +2674,7 @@ class NewLayout(World):
         self.m.render(old, "world", other, log=quiet)
         a, b = all_files(self.out), all_files(other)
         self.assertEqual(sorted(a), sorted(b))
-        self.assertEqual(len([k for k in a if k.endswith(".png")]), 19)   # tiles of 3 dimensions, heights of 2
+        self.assertEqual(len([k for k in a if k.endswith(".png")]), 23)   # tiles of 3 dimensions, heights of 2, blocks of 3
         self.assertEqual({k: v for k, v in a.items() if k.endswith(".png")},
                          {k: v for k, v in b.items() if k.endswith(".png")})
         m = self.json("markers.json")
@@ -2454,7 +2786,7 @@ class CommandLine(World):
         summary = json.loads(r.stdout.splitlines()[-1])
         self.assertEqual((summary["drawn"], summary["left"], summary["bad"]), (4, 0, 0))
         files = all_files(self.out)
-        self.assertEqual(len(files), 22)                            # 16 tiles, 3 heights files, 3 JSON files
+        self.assertEqual(len(files), 26)                            # 16 tiles, 3 heights files, 4 which-block files, 3 JSON files
         for name, data in list(files.items()) + [("stdout", r.stdout)]:
             self.assertNotIn(SEED, data, name)
             self.assertNotIn(SEED_BIN, data, name)

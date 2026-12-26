@@ -3002,7 +3002,8 @@ WAKE_FRESH = 900                           # a wake request older than this is i
 MAP_STATES = ("drawing", "uploading", "done", "kept", "failed", "stopped")
 MAP_DIMS = ("over", "nether", "end")
 MAP_FILE_RE = re.compile(r"^(?:(?:over|nether|end)/[0-3]/-?[0-9]{1,6}_-?[0-9]{1,6}\.png"
-                         r"|(?:over|end)/h/-?[0-9]{1,6}_-?[0-9]{1,6}\.png|markers\.json|map\.json)\Z")
+                         r"|(?:over|end)/h/-?[0-9]{1,6}_-?[0-9]{1,6}\.png"
+                         r"|(?:over|nether|end)/b/-?[0-9]{1,6}_-?[0-9]{1,6}\.png|markers\.json|map\.json)\Z")
 MAP_TILE_NAME_RE = re.compile(r"^-?[0-9]{1,6}_-?[0-9]{1,6}\.png\Z")
 MAP_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]\Z")
 MAP_FIELDS = {
@@ -3243,11 +3244,12 @@ def read_small(path, limit):
 
 def map_files(out):
     """Names (relative to out) of what may be uploaded: tiles (and the heights kept beside the
-    Overworld's and the End's, in h/), then markers.json, then map.json last, so the index never
-    names a tile that isn't there yet. Only real folders are entered."""
+    Overworld's and the End's, in h/, and the "which block" tiles of all three, in b/), then
+    markers.json, then map.json last, so the index never names a tile that isn't there yet.
+    Only real folders are entered."""
     names = []
     for dim in MAP_DIMS:
-        for level in "0123h" if dim != "nether" else "0123":
+        for level in "0123hb" if dim != "nether" else "0123b":
             folder = os.path.join(out, dim, level)
             if os.path.islink(os.path.join(out, dim)) or os.path.islink(folder) or not os.path.isdir(folder):
                 continue

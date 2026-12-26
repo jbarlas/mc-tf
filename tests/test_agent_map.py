@@ -327,6 +327,35 @@ class MapFiles(MapCase):
         self.assertEqual(names[-2:], ["markers.json", "map.json"])   # the index still last: it never names what isn't up yet
         self.assertEqual([n for n in names if n.startswith("nether/h")], [])
 
+    # -- which block: <dim>/b/<x>_<z>.png beside every level-0 tile, the Nether's too --
+
+    def test_the_name_pattern_takes_which_block_tiles_for_all_three_dimensions(self):
+        ok = ("over/b/0_0.png", "nether/b/-12_7.png", "end/b/999999_-999999.png", "over/b/-999999_999999.png")
+        bad = ("over/b/0_0.json", "over/b/map.json", "over/bb/0_0.png", "over/B/0_0.png", "over/b/../0/0_0.png", "over/b/../../map.json",
+               "over/b/", "over/b", "b/0_0.png", "over/b/b/0_0.png", "over/b/0/0_0.png", "over/b/0_0.png\n", "over/b/0_0.png\x00",
+               "over/b/0_0.PNG", "over/b/0_0.png.tmp", "over/b/1234567_0.png", "over/b/evil.png", "over/b//0_0.png",
+               "the_nether/b/0_0.png", "other/b/0_0.png", "maptiles/world/over/b/0_0.png", "/over/b/0_0.png", "over/c/0_0.png",
+               "over/[0-3hb]/0_0.png", "over/hb/0_0.png")
+        for n in ok:
+            self.assertTrue(self.a.MAP_FILE_RE.fullmatch(n), n)
+        for n in bad:
+            self.assertFalse(self.a.MAP_FILE_RE.fullmatch(n), repr(n))
+
+    def test_which_block_tiles_are_listed_with_the_tiles_and_before_the_two_json_files(self):
+        for n in ("over/0/0_0.png", "over/h/0_0.png", "over/b/0_0.png", "over/b/-1_12.png", "nether/0/0_0.png", "nether/b/0_0.png",
+                  "end/b/3_3.png", "over/b/evil.png", "over/b/0_0.json", "over/b/sub/0_0.png", "over/bb/0_0.png", "b/0_0.png"):
+            self.tile(n)
+        names = self.a.map_files(self.out)
+        self.assertEqual(names, ["over/0/0_0.png", "over/h/0_0.png", "over/b/-1_12.png", "over/b/0_0.png", "nether/0/0_0.png",
+                                 "nether/b/0_0.png", "end/b/3_3.png", "markers.json", "map.json"])
+        self.assertTrue(all(self.a.MAP_FILE_RE.fullmatch(n) for n in names))
+        elsewhere = os.path.join(self.tmp.name, "elsewhere")
+        write(os.path.join(elsewhere, "7_7.png"))
+        os.makedirs(os.path.join(self.out, "end"), exist_ok=True)
+        os.rename(os.path.join(self.out, "end", "b"), os.path.join(self.out, "end", "was"))
+        os.symlink(elsewhere, os.path.join(self.out, "end", "b"))                # a link is not entered
+        self.assertNotIn("end/b/7_7.png", self.a.map_files(self.out))
+
     def test_a_symlinked_heights_folder_is_not_entered(self):
         elsewhere = os.path.join(self.tmp.name, "elsewhere")
         write(os.path.join(elsewhere, "7_7.png"))
@@ -491,6 +520,22 @@ class Upload(MapCase):
         self.assertEqual(self.gcs.requests[2]["parts"][7][1], b"heights one")
         self.assertNotIn(b"never", b"".join(r["body"] for r in self.gcs.requests))
         self.assertEqual(self.a.MAP_TYPES["png"], "image/png")
+
+    def test_which_block_tiles_go_up_as_tiles_under_the_same_prefix(self):
+        self.tile("over/b/0_0.png", b"blocks one")
+        self.tile("nether/b/-1_-1.png", b"blocks two")
+        self.assertTrue(self.upload())
+        keys = self.gcs.keys()
+        self.assertEqual(keys, ["maptiles/world/over/0/0_0.png", "maptiles/world/over/1/0_0.png", "maptiles/world/over/b/0_0.png",
+                                "maptiles/world/nether/0/-1_-1.png", "maptiles/world/nether/b/-1_-1.png",
+                                "maptiles/world/markers.json", "maptiles/world/map.json"])
+        prefix = policy_doc()["prefix"]
+        for r in self.gcs.requests:
+            key = r["parts"][0][1].decode()
+            self.assertTrue(key.startswith(prefix), key)             # what the signed policy allows: nothing new was needed
+            if "/b/" in key:
+                self.assertEqual(r["parts"][1], ("Content-Type", b"image/png"), key)
+                self.assertEqual({n: v.decode() for n, v in r["parts"][2:7]}, FIELDS, key)
 
     def test_a_policy_for_another_world_sends_nothing(self):
         other = self.a.parse_map_policy(json.dumps(policy_doc("two")), NOW)

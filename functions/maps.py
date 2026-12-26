@@ -8,6 +8,9 @@ exports bucket:
                                              level 0 is one pixel a block, each level above halves it
     maptiles/<world>/<dim>/h/<x>_<z>.png         the height of the top block of every column of a
                                              level-0 tile (over and end only; see height_at)
+    maptiles/<world>/<dim>/b/<x>_<z>.png         which block is on top of every column of a level-0
+                                             tile, for the textures of the closest zooms (see
+                                             block_names)
     maptiles/<world>/markers.json                world spawn, portals people built, beds (each
                                              player's own, named, and every other bed)
     maptiles/<world>/map.json                    which tiles exist, and a version for each
@@ -16,7 +19,9 @@ The VM has no service account. It uploads with one signed POST policy the page m
 someone presses Start (upload_policy below): PNG and JSON objects in the started world's own
 folder under maptiles/, a size limit on each, two days. Nothing the VM uploads is trusted: the index and the markers are rebuilt here from whole
 numbers inside fixed limits (clean_index, clean_markers), and a tile is served only if it is
-named in the cleaned index and is a PNG of the one expected size (is_tile).
+named in the cleaned index and is a PNG of the one expected size (is_tile). A "which block"
+tile also carries a list of block names: it is served only if every line of that list is a
+colour and at most one name of a-z, 0-9 and _ (is_block_tile).
 
 The prefix is the VM's alone. The page's own files (the waypoints, functions/waypoints.py) live
 under maps/, which this policy cannot write to.
@@ -112,8 +117,61 @@ def tile_object(world, dim, level, x, z, live=False):
 
 
 def tile_version(index, dim, level, x, z):
-    """The version an index gives a tile, or None."""
-    return ((index or {}).get("dims", {}).get(dim, {}).get("tiles", {}).get(str(level), {})).get(f"{x}_{z}")
+    """The version an index gives a tile, or None. level: 0 to MAX_LEVEL, or BLOCKS for the
+    "which block" tile beside a level-0 one."""
+    d = (index or {}).get("dims", {}).get(dim, {})
+    return (d.get("blocks", {}) if level == BLOCKS else d.get("tiles", {}).get(str(level), {})).get(f"{x}_{z}")
+
+
+# "Which block": beside each level-0 tile the renderer keeps one more image of the same size and
+# kind (so the same upload policy covers it) that says which block is on top of each column, and
+# which is under it where the top one is water, glass or something small. The page paints
+# textures from it at the closest zooms. Its bytes are numbers, not a colour, and it ends in a
+# chunk of its own with the list those numbers point into (scripts/mc-map/mc-map.py, block_image):
+# one line a block, "rrggbb" and, for a block of the game's own, a space and its name.
+# The browser reads the file as bytes and uses a name only as a key into the page's own table
+# of textures; a name is never shown.
+# Everyone who may see the map is served these, so a tile that names a bed or a respawn anchor
+# is not one of ours and is not served: where people sleep is for the owner and moderators (the
+# renderer names a bed as the wool it is coloured like; mc-map.py, block_tag).
+BLOCKS = "b"                        # the "level" of a which-block tile, in a request and in tile_version
+BLOCK_CHUNK = b"mcBk"
+BLOCK_NAMES = 4096
+BLOCK_FORMAT = 2                    # the renderer's BLOCK_FORMAT: an index whose tiles are of another format lists none
+BLOCK_LINE_RE = re.compile(rb"[0-9a-f]{6}(?: [a-z0-9_]{1,48})?\Z")
+BLOCK_PRIVATE_RE = re.compile(rb" (?:(?:[a-z0-9_]*_)?bed|respawn_anchor)\Z")
+
+
+def block_object(world, dim, x, z, live=False):
+    assert NAME_RE.fullmatch(world) and dim in DIMS
+    assert isinstance(x, int) and isinstance(z, int) and abs(x) < 10**6 and abs(z) < 10**6
+    return f"{PREFIX}{world}/{LIVE_FOLDER if live else ''}{dim}/b/{x}_{z}.png"
+
+
+def block_names(data):
+    """The list a "which block" tile carries, a line (bytes) for each block, or None if the file
+    is not exactly what our renderer writes: a tile (is_tile) made of the header, one chunk of
+    pixels, the list and the end, and nothing else; at most BLOCK_NAMES lines, each a colour
+    and at most one name of a-z, 0-9 and _, none of them a bed or a respawn anchor
+    (BLOCK_PRIVATE_RE). The file came from the VM: nothing else is served."""
+    if not is_tile(data):
+        return None
+    try:
+        n, kind = struct.unpack_from(">I4s", data, 33)
+        at = 33 + 12 + n
+        m, kind2 = struct.unpack_from(">I4s", data, at)
+    except struct.error:
+        return None
+    if kind != b"IDAT" or kind2 != BLOCK_CHUNK or at + 12 + m + 12 != len(data):
+        return None
+    lines = bytes(data[at + 8:at + 8 + m]).split(b"\n")
+    if len(lines) > BLOCK_NAMES or not all(BLOCK_LINE_RE.match(line) and not BLOCK_PRIVATE_RE.search(line) for line in lines):
+        return None
+    return lines
+
+
+def is_block_tile(data):
+    return block_names(data) is not None
 
 
 # Heights: beside each level-0 tile of the Overworld and the End the renderer keeps the y of the
@@ -154,7 +212,10 @@ def height_at(data, px, pz):
 
 
 def clean_index(v):
-    """map.json as the page uses it, or None: {"at", "left", "dims": {dim: {"at", "tiles": {level: {"x_z": version}}}}}."""
+    """map.json as the page uses it, or None:
+    {"at", "left", "dims": {dim: {"at", "tiles": {level: {"x_z": version}}, "blocks": {"x_z": version}}}}.
+    ("blocks", the "which block" tiles, only where there are some and only if the index says
+    they are of this format: "bv" == BLOCK_FORMAT.)"""
     if not isinstance(v, dict) or v.get("v") != 1 or not isinstance(v.get("dims"), dict):
         return None
     dims = {}
@@ -170,7 +231,13 @@ def clean_index(v):
                     out[key] = ver
             tiles[str(level)] = out
         if tiles["0"]:
+            # "which block" tiles: only beside a level-0 tile that is there
+            src = d.get("blocks") if d.get("bv") == BLOCK_FORMAT and d.get("bv") is not True else None
+            blocks = {key: ver for key, ver in (src.items() if isinstance(src, dict) else ())
+                      if key in tiles["0"] and _int(ver, 0, 2**32) is not None}
             dims[dim] = {"at": _int(d.get("at"), 0, 2**40) or 0, "tiles": tiles}
+            if blocks:
+                dims[dim]["blocks"] = blocks
     if not dims:
         return None
     return {"at": _int(v.get("at"), 0, 2**40) or 0, "left": _int(v.get("left"), 0, 10**6) or 0, "dims": dims}
@@ -240,20 +307,21 @@ def is_tile(data):
 
 
 def tile_request(args):
-    """(dim, level, x, z, version) from a tile request's query string, or None."""
+    """(dim, level, x, z, version) from a tile request's query string, or None. level is a
+    number, or BLOCKS for l=b (the "which block" tile beside a level-0 one)."""
     d, lv, x, z, ver = (args.get(k) for k in ("d", "l", "x", "z", "v"))
-    if d not in DIMS or lv not in ("0", "1", "2", "3"):
+    if d not in DIMS or lv not in ("0", "1", "2", "3", BLOCKS):
         return None
     if not (isinstance(x, str) and INT_RE.fullmatch(x) and isinstance(z, str) and INT_RE.fullmatch(z)):
         return None
-    return d, int(lv), int(x), int(z), int(ver) if isinstance(ver, str) and re.fullmatch(r"[0-9]{1,10}", ver) else None
+    return d, (BLOCKS if lv == BLOCKS else int(lv)), int(x), int(z), int(ver) if isinstance(ver, str) and re.fullmatch(r"[0-9]{1,10}", ver) else None
 
 
 def view(index, markers, beds):
     """What GET /api/map answers with, from a cleaned index and cleaned markers. `beds`: may this
     caller see beds, players' and the rest (staff only)? Friends are never sent either."""
     out = {"at": index["at"], "left": index["left"], "tile": TILE, "levels": MAX_LEVEL,
-           "dims": {dim: {"at": d["at"], "tiles": d["tiles"]} for dim, d in index["dims"].items()},
+           "dims": {dim: {k: d[k] for k in ("at", "tiles", "blocks") if k in d} for dim, d in index["dims"].items()},
            "spawn": None, "markers": {}}
     if markers:
         out["spawn"] = markers["spawn"]
