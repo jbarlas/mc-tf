@@ -440,7 +440,7 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   scheduler honours it, hence the cap on what a pass reads. **The image** is never built
   beside the game: the startup script builds it before the server starts when it is missing,
   and a live pass without it is skipped. **The upload policy** is signed at Start for two
-  days; on a longer session the page replaces it when under half a day is left. There is no pass while the server's log says "Can't keep up!" in the last 10 minutes,
+  days; on a longer session the page replaces it when under half a day is left. There is no pass while the server's log says "Can't keep up!" in the last 10 minutes (what it says while starting, up to 3 minutes after "Done", is not counted),
   with more than `map_live_max_players` online (8), or when nobody has played since the last
   one. The limits for damaged or hostile files below apply as in the full pass.
 - **What it costs.** Measured with the renderer's own container limits on a generated world of

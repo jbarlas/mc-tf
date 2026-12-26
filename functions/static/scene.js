@@ -616,20 +616,22 @@ function applyScene(rebuildOnly) {
 // the colour of the sky's top edge (--sky-top), worked out from the same numbers the sky is drawn
 // with (no reading back from the canvas). The visible scene says it: this one, or the character's.
 function sceneTopPx() { return parseFloat(document.documentElement.style.getPropertyValue("--scene-top")) || 0; }
+// ...and ends above the closed chat bar (--scene-end): what is left for the scene is the window less both.
+function sceneCutPx() { return sceneTopPx() + (parseFloat(document.documentElement.style.getPropertyValue("--scene-end")) || 0); }
 function setSkyTop(c, who) {
   if (!sceneTopPx() || (document.body.classList.contains("character") ? "character" : "scene") !== who) return;
   const v = "rgb(" + c.map((x) => Math.max(0, Math.min(255, Math.round(x)))).join(", ") + ")", root = document.documentElement.style;
   if (root.getPropertyValue("--sky-top") !== v) root.setProperty("--sky-top", v);
 }
 function resizeCanvas() {
-  W = Math.max(160, Math.round(H * innerWidth / Math.max(1, innerHeight - sceneTopPx())));
+  W = Math.max(160, Math.round(H * innerWidth / Math.max(1, innerHeight - sceneCutPx())));
   bgc.width = fgc.width = W; bgc.height = fgc.height = H;
   bx.imageSmoothingEnabled = false; fx.imageSmoothingEnabled = false;
   resetWeather(); if (layer) { placeDog(); paint(0); }
 }
 document.addEventListener("visibilitychange", restartLoop);
 addEventListener("resize", resizeCanvas);
-addEventListener("scenebox", resizeCanvas);   // --scene-top changed (app.js)
+addEventListener("scenebox", resizeCanvas);   // --scene-top or --scene-end changed (app.js)
 
 // ---------------------------------------------------------------- touch + the dog
 // Tapping the dog only makes the dog react (hop, hearts, a fast wag, a toast).

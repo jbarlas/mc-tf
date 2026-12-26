@@ -1799,6 +1799,44 @@ class Lagging(MapCase):
                          (None, None)):
             self.assertIs(self.answer(out=out, err=err), False, (out, err))
 
+    # The live server (vanilla 26.4.1) at 16:40:54, as the world finished loading. The "Done" line is
+    # the game's own wording, with the time put just before it; only the complaint is from the live log.
+    DONE26 = '[16:40:52] [Server thread/INFO]: Done (21.508s)! For help, type "help"\n'
+    LIVE = "[16:40:54] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2185ms or 43 ticks behind\n"
+
+    def test_what_every_start_says_is_not_lag(self):
+        self.a._lag_said[0] = None
+        self.assertIs(self.answer(out=self.DONE26 + self.LIVE), False)
+        self.assertEqual(self.logs, ['live map: 1 "Can\'t keep up!" from the server\'s start not counted (before "Done" or within 180 s of it)'])
+        self.assertIs(self.answer(out=self.DONE26 + self.LIVE), False)           # said once for that start
+        self.assertEqual(len(self.logs), 1)
+        # before "Done" (the world still loading), on the other stream, and 1.20's line with its logger tag
+        self.assertIs(self.answer(out=self.DONE26, err=self.LIVE.replace("16:40:54", "16:40:31")), False)
+        forge = '[16:40:52] [Server thread/INFO] [minecraft/DedicatedServer]: Done (21.508s)! For help, type "help"\n'
+        self.assertIs(self.answer(out=self.LIVE + forge + self.LIVE.replace(":54", ":59")), False)
+        self.assertIs(self.answer(out=self.DONE26 + self.LIVE.replace("16:40:54", "16:43:52")), False)   # 180 s: the last second of it
+        self.assertEqual(self.a.MAP_LAG_SETTLE, 180)
+        # a start over midnight
+        late = self.DONE26.replace("16:40:52", "23:59:30")
+        self.assertIs(self.answer(out=late + self.LIVE.replace("16:40:54", "00:00:10")), False)
+        self.assertIs(self.answer(out=late + self.LIVE.replace("16:40:54", "00:02:31")), True)
+        self.assertEqual(len(self.logs), 2)                                      # another start: said again
+
+    def test_real_overload_still_stops_the_pass(self):
+        self.a._lag_said[0] = None
+        self.assertIs(self.answer(out=self.DONE26 + self.LIVE.replace("16:40:54", "16:43:53")), True)    # 181 s after Done
+        self.assertIs(self.answer(out=self.DONE26 + self.LIVE + self.LIVE.replace("16:40:54", "16:46:00")), True)   # at the start, and again later
+        self.assertIs(self.answer(out=self.LIVE), True)                          # "Done" is more than ten minutes back
+        self.assertIs(self.answer(out=self.DONE26 + "Can't keep up! Is the server overloaded?\n"), True)   # no time on the line
+        self.assertEqual(self.logs, [])
+        # Nobody's chat line is the server's "Done": theirs has the name after the colon.
+        said = '[16:45:00] [Server thread/INFO]: <Steve> Done (1s)! For help, type "help"\n'
+        self.assertIs(self.answer(out=said + self.LIVE.replace("16:40:54", "16:45:05")), True)
+        self.assertIs(self.answer(out=said.replace("]: <", "]: [Not Secure] <") + self.LIVE.replace("16:40:54", "16:45:05")), True)
+        # two starts in the ten minutes: the newer one counts
+        again = self.DONE26.replace("16:40:52", "16:47:00")
+        self.assertIs(self.answer(out=self.DONE26 + self.LIVE.replace("16:40:54", "16:46:00") + again), False)
+
     def test_no_answer_from_docker_means_wait(self):
         self.assertIs(self.answer(code=1, out="", err="Error: No such container: mc"), True)
         self.assertIs(self.answer(code=125), True)

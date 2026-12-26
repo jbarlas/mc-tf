@@ -282,6 +282,41 @@ async function start(who, server = "on") {
   await page.close();
 }
 
+// ---------------------------------------------------------------- a phone: the scene ends above the closed bar
+{
+  await start("owner");
+  const page = await open({ width: 390, height: 844, dpr: 3, mobile: true, touch: true });
+  await page.load();
+  await page.waitFor("CHAT.push === 'live'", 8000);
+  if (await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'true'")) { await page.press("chatClose"); await sleep(300); }
+  await sleep(400);
+  const CANVASES = "Array.from(document.querySelectorAll('canvas#bg, canvas#fg, canvas#scene')).filter((c) => c.getClientRects().length).map((c) => { const r = c.getBoundingClientRect(); return { id: c.id, t: r.top, b: r.bottom, h: r.height, w: r.width, pw: c.width, ph: c.height }; })";
+  const bar = await page.eval(box("chat")), cvs = await page.eval(CANVASES);
+  ok(Math.round(bar.b) === 844 && bar.h >= 64, "phone: the closed bar is on the bottom edge", bar);
+  ok(cvs.length > 0 && cvs.every((c) => Math.abs(c.b - bar.t) <= 1), "the scene ends where the bar begins: no ground behind it, no gap above it", [cvs, bar]);
+  ok(cvs.every((c) => c.h >= 200), "and keeps at least 200 px", cvs);
+  ok(cvs.every((c) => Math.abs(c.pw / c.ph - c.w / c.h) < 0.02), "drawn for the box it has (not stretched)", cvs);
+  ok(await page.eval("document.documentElement.style.getPropertyValue('--scene-end')") === Math.round(bar.h) + "px", "--scene-end is the bar's height", bar.h);
+  const under = await page.eval("Array.from(document.querySelectorAll('#titleScreen .plaque, #titleScreen .menu-stack, #footLinks, .corner')).filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return { id: e.id || e.className, l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; })");
+  ok(under.every((e) => apart(e, bar)), "nothing else is behind the bar", under.filter((e) => !apart(e, bar)));
+  await page.snap("phone-scene-above-bar");
+  // no chat on the page: the scene has the whole height again
+  await flip("who=out"); await page.eval("refresh()"); await sleep(900);
+  if (!(await page.eval("document.body.classList.contains('has-chat')"))) {
+    const free = await page.eval(CANVASES);
+    ok(free.length > 0 && free.every((c) => Math.round(c.b) === 844) && await page.eval("document.documentElement.style.getPropertyValue('--scene-end')") === "", "no bar: the scene reaches the bottom edge", free);
+  }
+  ok(real(page.errors).length === 0 && page.outside.length === 0, "clean (scene above the bar)", [page.errors, page.outside]);
+  await page.close();
+}
+{
+  await start("owner");
+  const page = await open({ width: 1280, height: 800 });
+  await page.load();
+  ok(await page.eval("document.documentElement.style.getPropertyValue('--scene-end') === '' && Array.from(document.querySelectorAll('canvas#bg, canvas#fg, canvas#scene')).filter((c) => c.getClientRects().length).every((c) => Math.round(c.getBoundingClientRect().bottom) === 800)"), "desktop: the scene fills the window as before");
+  await page.close();
+}
+
 // ---------------------------------------------------------------- a phone: the × and SEND, and the on-screen keyboard
 {
   await start("owner");
