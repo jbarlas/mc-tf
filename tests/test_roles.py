@@ -143,7 +143,7 @@ class WhoIsWho(Base):
         self.assertNotIn("START_TOKEN", fn)
         self.assertEqual(src.count("caller_role(request)\n"), 1)    # page(): once per request
         # No action or field compares roles itself: everything asks may()/denied().
-        body = src.split("def permissions(role):")[1]
+        body = src.split("def permissions(role, cfg=None):")[1]
         self.assertNotRegex(body, r"role\s*(==|!=|in|not in)\s")
         self.assertNotRegex(src.split("def caller_role(request):")[0], r"\brole\s*(==|!=)\s*\"")
 
@@ -222,6 +222,10 @@ MATRIX = [
     ("ask a pin's height",          "N", "Y", "Y"),
     ("set a world's presets",       "N", "N", "Y"),
     ("reset a world's presets",     "N", "N", "Y"),
+    ("allow spoilers for a world",  "N", "N", "Y"),
+    ("stop allowing spoilers",      "N", "N", "Y"),
+    ("show positions to friends",   "N", "N", "Y"),
+    ("hide positions from friends", "N", "N", "Y"),
 ]
 MAP_PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0) + b"\0" * 48 + b"IEND\xaeB`\x82"
 MAP_BUCKET = {
@@ -364,6 +368,28 @@ class Matrix(Base):
                                        "signin": {"state": "ok" if role == "moderator" else "needed"}})
             return code, self.did("/setMetadata") and self.api.config()["worlds"]["second"].get("presets") == (
                 None if action.startswith("reset") else own)
+        if action in ("allow spoilers for a world", "stop allowing spoilers"):
+            on = action.startswith("allow")
+            if not on:
+                cfg = json.loads(json.dumps(SECOND))
+                cfg["worlds"]["second"]["map_spoilers"] = True
+                self.api.inst["metadata"]["items"][-1]["value"] = json.dumps(cfg)
+            code, out = self.as_role(role, "POST", "/api/world/spoilers", {"name": "second", "on": on})
+            if code != 200:
+                self.assertEqual(out, {"error": "Only the owner can change a world's map settings.",
+                                       "signin": {"state": "ok" if role == "moderator" else "needed"}})
+            return code, self.did("/setMetadata") and self.api.config()["worlds"]["second"].get("map_spoilers") == (True if on else None)
+        if action in ("show positions to friends", "hide positions from friends"):
+            on = action.startswith("show")
+            if not on:
+                cfg = json.loads(json.dumps(SECOND))
+                cfg["positions_to_friends"] = True
+                self.api.inst["metadata"]["items"][-1]["value"] = json.dumps(cfg)
+            code, out = self.as_role(role, "POST", "/api/map/positions", {"on": on})
+            if code != 200:
+                self.assertEqual(out, {"error": "Only the owner can change the map's settings.",
+                                       "signin": {"state": "ok" if role == "moderator" else "needed"}})
+            return code, self.did("/setMetadata") and self.api.config().get("positions_to_friends") is on
         if action == "ask a pin's height":
             key, email = self.WHO[role]
             out, code, _ = self.main.page(FakeRequest("GET", "/api/map/height", key, gtoken=id_token(email=email) if email else None,
@@ -480,6 +506,7 @@ class Matrix(Base):
                    "/api/backups/restore", "/api/backups/export", "/api/backups/download", "/api/roles",
                    "/api/map/waypoints", "/api/map/waypoints/add", "/api/map/waypoints/remove",
                    "/api/map/waypoints/edit", "/api/map/height", "/api/world/presets",
+                   "/api/world/spoilers", "/api/map/positions",
                    "/api/world/create/cancel", "/api/backups/export/cancel",   # see tests/test_queue.py
                    "/api/skin",  # any valid key; see test_signin.SkinRoute
                    "/api/signin/start", "/api/signout",  # any valid key; see test_signin.Redirect
@@ -644,7 +671,8 @@ class Fields(Base):
             self.main = load_main(**self.env, **env)
             self.main.ping_cached = lambda host, port: None
             self.main._api = FakeCompute(self.main)
-            self.assertEqual(self.main.may("friend", "map.positions"), friend, env)
+            self.assertEqual(self.main.may("friend", "map.positions", {"v": 1}), friend, env)
+            self.assertFalse(self.main.may("friend", "map.positions"), env)       # without the settings at hand: no
             self.assertEqual("positions" in self.as_role("friend", "GET", "/api/status")[1], friend, env)
             self.assertEqual("map.positions" in self.as_role("friend", "GET", "/api/status")[1]["can"], friend, env)
             # The setting gives a friend nothing else: beds stay with the staff.

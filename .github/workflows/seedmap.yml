@@ -51,3 +51,10 @@ jobs:
           for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8807/__preview && break; sleep 0.2; done
           CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/worldtools.mjs 8807
           kill "$SERVER"
+      - name: Server settings, Map tab (spoilers per world, positions to friends) in headless Chrome
+        run: |
+          python3 scripts/preview.py 8808 &
+          SERVER=$!
+          for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8808/__preview && break; sleep 0.2; done
+          CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/mapsettings.mjs 8808
+          kill "$SERVER"

@@ -26,7 +26,7 @@ What is faked, and how it differs from the real thing:
     three dimensions). The owner and a moderator can drop and remove pins and change any
     waypoint's icon and display; what they change lasts until "Reset everything" or until this
     stops. A pin gets its Y from made-up heights (none in the Nether, none on the fog). The
-    owner edits a world's presets in Server settings > Worlds. "Player names to friends: hidden" is the
+    owner edits a world's presets in Server settings > Map. "Player names to friends: hidden" is the
     show_online_names_to_friends setting turned off: a friend then sees the waypoints without
     who saved them, in one colour.
 """

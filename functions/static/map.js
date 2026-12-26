@@ -19,8 +19,8 @@
 // The Layers panel, the icons' frames, the hit test and moving about are mapview.js, shared with
 // the seed viewer.
 //
-// Stage 2 hooks (not built): the per-world "Allow spoilers on the map" setting with its Spoilers
-// group, and the seed viewer. Nothing here asks for, holds or draws from a seed.
+// Nothing here asks for, holds or draws from a seed, and no setting is shown or changed here:
+// the map's settings are in Server settings > Map (app.js), for the owner.
 
 (() => {
   const mm = $("mm"), canvas = $("mmCanvas"), g = canvas.getContext("2d");
@@ -37,7 +37,7 @@
   const tiles = new Map(), waiting = [];                       // key -> {bmp, state}
   const land = document.createElement("canvas"), lg = land.getContext("2d");   // the explored land of this frame
   const fogs = {};                                             // dimension -> the fog pattern
-  let keys = false, spoilOpen = false;                         // keys: the keyboard is moving the map (the middle is marked)
+  let keys = false;                                            // keys: the keyboard is moving the map (the middle is marked)
   // measuring: the Measure button is pressed. Only then does a press on the map measure; without
   // it a press picks a marker (`target` is then just the one picked) and nothing else.
   // went: where Go to last went, marked with a cross.
@@ -114,7 +114,7 @@
     const all = layers(), box = $("mmGroups");
     $("mmCount").textContent = String(all.filter((l) => on.has(l.id)).length);
     paintFrom(); paintTools();
-    const sig = JSON.stringify([dim, spoilOpen, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)]),
+    const sig = JSON.stringify([dim, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)]),
                                 mapMakers(wps, dim).map((m) => [m.key, m.n, makersOff.has(m.key)]),
                                 prefs.prom, prefs.groups.icon, prefs.groups.maker, wps.filter((w) => w.dim === dim && w.display === "prominent").length,
                                 mapIconsInUse(wps, dim, iconsOff).map((r) => [r.icon, r.n, iconsOff.has(r.icon)])]);
@@ -149,13 +149,6 @@
         if (gid !== "real") return;         // the one thing on the map that is not a layer: what blank means
         const key = el("p", "mm-legend"); key.append(fogSwatch(), el("span", "", "Unexplored: nobody has been there"));
         box.append(key);
-        // Stage 2's group, closed and locked (design: layout A). A placeholder: it holds nothing.
-        const lock = el("button", "mm-gh spoil"); lock.type = "button"; lock.dataset.group = MAP_LOCKED.id;
-        lock.setAttribute("aria-expanded", spoilOpen ? "true" : "false");
-        lock.append(el("span", "mm-tw", spoilOpen ? "v" : ">"), el("span", "", MAP_LOCKED.title), el("span", "mm-gn", MAP_LOCKED.state));
-        lock.onclick = () => { spoilOpen = !spoilOpen; paintMenu(); };
-        box.append(lock);
-        if (spoilOpen) box.append(el("p", "mm-note spoil", MAP_LOCKED.note));
       },
     });
   }

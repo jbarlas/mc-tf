@@ -6,7 +6,7 @@ whitelist               = ["YourMinecraftName", "AFriend"] # first allowlist; th
 # ops                     = ["YourMinecraftName"]
 # friends_can_switch_worlds = false
 # show_online_names_to_friends = true   # false: friends see only how many are online, not who
-# show_positions_to_friends = false     # true: friends also see WHERE online players are on the world map
+# show_positions_to_friends = false     # true: friends also see WHERE online players are on the world map. Only until the owner sets it on the page (Server settings > Map)
 # map_live_minutes          = 5         # the world map is updated this often while the server runs; 0 = only when it stops
 # map_live_max_players      = 8         # ...but not with more players than this online
 # duckdns_domains         = ["myserver", "my-server"]  # first is shown: myserver.duckdns.org (README, Fixed server name)

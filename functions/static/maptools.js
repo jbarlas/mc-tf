@@ -12,17 +12,12 @@ const MAP_DIM_NAME = { over: "Overworld", nether: "Nether", end: "The End" };
 const MAP_DIM_SHORT = { over: "Over", nether: "Nether", end: "End" };
 // Unexplored land (no chunk in the save, so nothing was drawn): a dark fog, two tones and a speck.
 const MAP_FOG = { over: ["#151826", "#1b1f30", "#262b40"], nether: ["#1a0c0c", "#221010", "#301818"], end: ["#0b0a14", "#110f1d", "#1c1930"] };
-// The group the design keeps for stage 2, shown closed and locked: nothing in it exists yet, and
-// nothing about it is asked of the server.
-const MAP_LOCKED = { id: "spoil", title: "Spoilers", state: "off for this world",
-  note: "Switched off for this world. Spoilers would show what nobody has found yet: places not visited, and caves no one has entered. Nobody is sent any of it." };
 // group: real = read from the save or reported by the server; tool = drawn by the page.
 // perm: the server sends the data only to who may see it (PERMS in main.py); this just hides the row.
 // "waypoints": places saved with !save in the game, and pins dropped on this page by the owner or
 // a moderator (GET /api/map/waypoints; the contract is at the top of functions/waypoints.py).
 // Each has an icon (MAP_WP_ICONS) and a display (prominent or normal) of its own.
-// Stage 2 adds a "spoil" group here (unvisited caves, and what is worked out from the seed).
-// It is not built: nothing on this map comes from a seed.
+// Nothing on this map comes from a seed, and no group stands for something that is switched off.
 const MAP_LAYERS = [
   { id: "terrain", group: "real", label: "Terrain", col: "#6fa544", dims: MAP_DIMS },
   { id: "players", group: "real", label: "Players", col: "#ffd36b", dims: MAP_DIMS, live: true, perm: "map.positions" },

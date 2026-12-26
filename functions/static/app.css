@@ -272,6 +272,17 @@ body.owner .owner-only { display: grid; }
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .toast.err { color: #ffb4a8; }
 .toast.pane-say { margin: 6px 0 10px; }
+/* Server settings > Map: two titled groups, a switch and one line under it. */
+.set-h { display: flex; align-items: center; gap: 8px; font: 10px/1.5 var(--pix); color: #ffffa0; margin: 18px 0 8px; }
+.set-h:first-child { margin-top: 0; }
+.set-help { min-width: 0; padding: 6px 9px; font-size: 9px; }
+.setsw { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
+.setsw span { line-height: 1.6; }
+.setsw b { flex: none; min-width: 46px; padding: 4px 6px; text-align: center; font-weight: normal; background: #000; color: #ff9c8f; box-shadow: inset 0 0 0 1px #5a5a5a; }
+.setsw[aria-checked="true"] b { color: #b6ff8f; }
+.setsw:disabled b { color: #9a9a9a; }
+.small.set-say { margin: 6px 0 12px; } .small.set-tip { margin: 0 0 8px; }
+#msAsk .row-actions { margin: 0; } #pane-map #preBox { margin-top: 0; }
 /* Asked for while the server was off (Server settings, above the tabs): one line each, with its CANCEL. */
 .queue { list-style: none; margin: 0 0 10px; padding: 0; }
 .queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; margin: 0 0 6px;
@@ -654,9 +665,7 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm-gh:focus-visible, .mm-row:focus-visible { outline: 3px solid #fff3b0; outline-offset: 1px; }
 .mm-gn { color: var(--light-soft); } .mm-tw { color: #fff; }
 .mm-rows { display: grid; gap: 4px; }
-.mm-gh.spoil { color: #cdb4ff; }
 .mm-note { font: 11px/1.45 var(--body); color: var(--light-soft); margin: 2px; max-width: none; }
-.mm-note.spoil { color: #e7dcff; background: rgba(62,42,96,.6); padding: 6px 8px; margin: 0; }
 .mm-legend { display: grid; grid-template-columns: 16px 1fr; gap: 8px; align-items: center; margin: 2px 6px 0; font: 11px/1.4 var(--body); color: var(--light-soft); max-width: none; }
 .mm-legend canvas { width: 16px; height: 16px; image-rendering: pixelated; box-shadow: 0 0 0 1px #777; }
 .mm-row { display: grid; grid-template-columns: 10px 22px 1fr auto; gap: 8px; align-items: center; width: 100%; text-align: left; padding: 4px 6px; border: 0; cursor: pointer; color: var(--light); background: rgba(0,0,0,.45); font: 12px/1.3 var(--body); }

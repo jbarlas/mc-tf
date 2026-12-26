@@ -28,6 +28,26 @@ Running the server day to day. Setup is in [the README](../README.md) and [CONFI
 | Sign everybody out of the page | `$(./scripts/tf.sh output -raw session_key_cmd)`: a new session key ([Signing in and out](#signing-in-and-out)) |
 | Delete everything | snapshot first, remove `prevent_destroy` from `google_compute_disk.world`, then `./scripts/tf.sh destroy`. Custom IAM role IDs stay reserved for about 7–37 days after deletion |
 
+## Map settings
+
+Every setting of the world map is in **Server settings › Map**, which only the owner sees. The map
+itself shows no setting.
+
+- **This world.** Pick a world in the dropdown (it starts on the current one).
+  - **Allow spoilers on the map**, off for every new world. Turning it on asks first ("Give
+    everyone this world's seed?"), because a seed that has been given out cannot be taken back.
+    Each world has its own switch. For now the switch only records the choice: the map does not
+    use it yet, and nobody is sent a seed.
+  - **WAYPOINT PRESETS...** opens that world's presets (see [Waypoints](#waypoints)).
+- **All worlds.** **Show player positions to friends**: whether friends see where online players
+  are. The owner and moderators always do. It also needs `show_online_names_to_friends`; with that
+  off, the line under the switch says friends see no players either way. `show_positions_to_friends`
+  in `terraform.tfvars` only decides this until you first press the switch; after that the page's
+  setting is the one used.
+
+A change is saved at once and needs no restart. If the settings were changed somewhere else at the
+same moment, the page says so and changes nothing: look and press again.
+
 ## Waypoints
 
 A waypoint is a named place somebody chose to mark for the world map. Each world has its own: a new
@@ -101,8 +121,8 @@ starts with these seven:
 | `+village` | village | normal | village |
 | `+loot` | loot | normal | loot |
 
-The owner changes them for each world in Server settings › Worlds: pick the world, then
-**WAYPOINT PRESETS...**. A word is 1 to 12 small letters or numbers, not `big` or `normal`, and no
+The owner changes them for each world in Server settings › Map: pick the world under This world,
+then **WAYPOINT PRESETS...**. A word is 1 to 12 small letters or numbers, not `big` or `normal`, and no
 word twice. A name is 1 to 20 of the characters a waypoint's name may have, and may start with
 `{player}'s`, which stands for whoever saves it. A world has at most 12 presets and may have none
 (players can still use any icon's name). **THE STARTING SEVEN** puts the list above back. Saving
@@ -313,6 +333,7 @@ A moderator is a helper who signs in with their own Google account, on the same 
 | [Waypoints](#waypoints): see the waypoints of the current world | yes (who saved it, and any with the home icon: only if `show_online_names_to_friends`) | yes | yes (any world) |
 | Waypoints: drop a pin on the page, change anyone's waypoint's icon and display there, remove anyone's waypoint there | | yes | yes |
 | Waypoints: change a world's presets (the `+` words) | | | yes |
+| The map's settings (Server settings › Map): allow spoilers for a world, show player positions to friends | | | yes |
 | [Web chat](./WEB-CHAT.md) (`web_chat`): read the game chat on the page (`chat.read`) | | yes | yes |
 | Web chat: send a message into the game (`chat.send`) | | yes, with a linked Minecraft name | yes, as `owner_minecraft_name` |
 | Web chat: link a Minecraft name to a moderator; turn web sending off for everyone (`chat.off`) | | | yes |

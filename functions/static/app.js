@@ -347,7 +347,7 @@ function render() {
   // One tab (a friend who may switch worlds sees only Worlds): no tab bar under the same word as the heading.
   const tabs = Array.from(document.querySelectorAll(".tabs .btn")).filter((t) => (!t.dataset.can || can(t.dataset.can)) && !t.classList.contains("hide"));
   setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
-  syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); chatRender(); paintZip(); followZip();
+  syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderMapSet(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); chatRender(); paintZip(); followZip();
   layoutScene();
   document.dispatchEvent(new Event("mcstatus"));   // map.js: players move, the map may have been redrawn
 }
@@ -960,7 +960,7 @@ function renderWorlds() {
     const m = document.createElement("span"); m.className = "wm";
     m.textContent = worldMeta(w, can("worlds.detail"), known);
     li.append(n, b, m);
-    const choose = () => { selected = w.name; wSay(""); ["switchWarn", "delBox", "renBox", "preBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
+    const choose = () => { selected = w.name; wSay(""); ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on")); renderWorlds(); };
     li.onclick = choose; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
     ul.appendChild(li);
   });
@@ -972,7 +972,6 @@ function renderWorlds() {
   setDis($("delBtn"), !st || isCur);
   setCls($("delNote"), "hide", !(st && isCur));
   setDis($("renBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk));
-  setDis($("preBtn"), !st || !list.some((w) => w.name === selected && !w.found_on_disk && Array.isArray(w.presets)));
   const disk = st && st.disk;
   setText($("diskText"), diskText(disk));
   setText($("worldsNote"), st ? worldsNote(report) : "");
@@ -995,13 +994,13 @@ $("switchConfirm").onclick = doSwitch;
 $("switchCancel").onclick = () => $("switchWarn").classList.remove("on");
 // A world is known by its name (what the title shows): that is what is typed to confirm a delete.
 const delTyped = () => typedName($("delInput").value, worldTitle(st, selected));
-$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("preBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
+$("delBtn").onclick = () => { wSay(""); $("renBox").classList.remove("on"); $("delName").textContent = worldTitle(st, selected); $("delInput").value = ""; $("delConfirm").disabled = true; $("delBox").classList.add("on"); $("delInput").focus(); };
 $("delInput").oninput = () => { $("delConfirm").disabled = !delTyped(); };
 $("delCancel").onclick = () => $("delBox").classList.remove("on");
 // Rename: the world's name. What is typed is kept (a draft, per world) until it is saved or cancelled.
 function openRename(draft) {
   wSay("");
-  $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on"); $("preBox").classList.remove("on");
+  $("delBox").classList.remove("on"); $("switchWarn").classList.remove("on");
   const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w) return false;
   $("renInput").value = draft || worldTitle(st, selected); $("renErr").textContent = "";
   setCls($("renDraft"), "hide", !draft);
@@ -1029,7 +1028,58 @@ $("renBox").onsubmit = async (e) => {
   } catch (ex) { $("renErr").textContent = ex.message; }   // the box and what was typed stay
   $("renSave").disabled = false;
 };
-// Waypoint presets (owner): the +words of the selected world. A copy is edited here and sent
+// ---------------------------------------------------------------- Server settings > Map (owner)
+// Every setting of the map: a world's "Allow spoilers on the map" and its waypoint presets, and
+// "Show player positions to friends" for all worlds. The map itself shows no setting.
+let msPick = "", msBusy = false, msTimer = 0;      // msPick: the world chosen in the dropdown (none yet: the current world)
+function msWorlds() { return ((st && st.worlds) || []).filter((w) => !w.found_on_disk); }   // worlds in the settings
+function msWorld() { const l = msWorlds(); return l.find((w) => w.name === msPick) || l.find((w) => w.name === st.world) || l[0] || null; }
+function msSay(msg, isErr) {
+  clearTimeout(msTimer);
+  const t = $("msToast"); setText(t, msg || ""); setCls(t, "err", !!msg && !!isErr);
+  if (msg && !isErr) msTimer = setTimeout(() => msSay(""), 8000);
+}
+function msSwitch(btn, on, off) { setAttr(btn, "aria-checked", on ? "true" : "false"); setText(btn.querySelector("b"), on ? "ON" : "OFF"); setDis(btn, !!off); }
+function renderMapSet() {
+  if (!st || !can("map.spoilers.set")) return;
+  const list = msWorlds(), w = msWorld(), sel = $("msWorld");
+  const have = list.map((x) => x.name + "\n" + worldTitle(st, x.name) + (x.name === st.world ? " (current)" : "")).join("\n\n");
+  if (sel.dataset.have !== have) {
+    sel.textContent = "";
+    list.forEach((x) => { const o = document.createElement("option"); o.value = x.name; o.textContent = worldTitle(st, x.name) + (x.name === st.world ? " (current)" : ""); sel.append(o); });
+    sel.dataset.have = have;
+  }
+  if (w && sel.value !== w.name) sel.value = w.name;
+  const on = !!(w && w.map_spoilers);
+  msSwitch($("msSpoil"), on, !w || msBusy); setText($("msSpoilSay"), w ? mapSpoilSay(on) : "");
+  if (on || !w) $("msAsk").classList.remove("on");
+  setText($("msAskName"), w ? worldTitle(st, w.name) : "");
+  const n = w && Array.isArray(w.presets) ? w.presets.length : -1;
+  setText($("preBtn"), "WAYPOINT PRESETS" + (n < 0 ? "" : " (" + n + ")") + "..."); setDis($("preBtn"), n < 0);
+  const fp = st.friends_positions || {};
+  msSwitch($("msPos"), !!fp.on, msBusy || !st.friends_positions); setText($("msPosSay"), st.friends_positions ? mapPosSay(!!fp.on, !!fp.names) : "");
+  setCls($("msMain"), "hide", $("preBox").classList.contains("on"));       // the presets editor is a panel of its own
+}
+async function msSend(path, body, back) {
+  msBusy = true; msSay(""); renderMapSet();
+  try { st = await call("POST", path, body); msBusy = false; render(); msSay(st.message || "Saved."); }
+  catch (e) { msBusy = false; renderMapSet(); msSay(errText(e), true); }
+  back.focus();
+}
+$("msWorld").onchange = () => { msPick = $("msWorld").value; $("msAsk").classList.remove("on"); msSay(""); renderMapSet(); };
+$("msSpoil").onclick = () => {
+  const w = msWorld(); if (!w) return;
+  if (w.map_spoilers) { msSend("/api/world/spoilers", { name: w.name, on: false }, $("msSpoil")); return; }
+  // Turning it on asks first: a seed that has been handed out can't be taken back.
+  const open = $("msAsk").classList.toggle("on");
+  if (open) $("msAskNo").focus();
+};
+$("msAskYes").onclick = () => { const w = msWorld(); $("msAsk").classList.remove("on"); if (w) msSend("/api/world/spoilers", { name: w.name, on: true }, $("msSpoil")); };
+$("msAskNo").onclick = () => { $("msAsk").classList.remove("on"); $("msSpoil").focus(); };
+$("msPos").onclick = () => msSend("/api/map/positions", { on: $("msPos").getAttribute("aria-checked") !== "true" }, $("msPos"));
+$("msHelp").onclick = () => { const shut = $("msTip").classList.toggle("hide"); setAttr($("msHelp"), "aria-expanded", shut ? "false" : "true"); };
+
+// Waypoint presets (owner): the +words of the world chosen on the Map tab. A copy is edited here and sent
 // whole; nothing changes until SAVE PRESETS. Words and names go on the page as input values and
 // textContent only. The icons are the map's own 14 (maptools.js).
 let preEdit = [];
@@ -1080,12 +1130,14 @@ function presetsSay() {
   setText($("preErr"), bad);
   setText($("preTry"), bad || !preEdit.length ? (preEdit.length ? "" : "No presets: players can still use any icon's name, like !save +star.") : preEdit.map((p) => presetTry(p, "mossy_fox")).join("\n"));
 }
+let preWorld = "";          // the world whose presets are open
+function presetsShut() { $("preBox").classList.remove("on"); renderMapSet(); $("preBtn").focus(); }
 $("preBtn").onclick = () => {
-  const w = ((st && st.worlds) || []).find((x) => x.name === selected); if (!w || !Array.isArray(w.presets)) return;
-  wSay(""); ["switchWarn", "delBox", "renBox"].forEach((id) => $(id).classList.remove("on"));
+  const w = st && msWorld(); if (!w || !Array.isArray(w.presets)) return;
+  msSay(""); $("msAsk").classList.remove("on"); preWorld = w.name;
   preEdit = w.presets.filter((p) => Array.isArray(p) && p.length === 4 && p.every((f) => typeof f === "string")).map((p) => p.slice());
-  setText($("preName"), worldTitle(st, selected));
-  paintPresets(); $("preBox").classList.add("on");
+  setText($("preName"), worldTitle(st, preWorld));
+  paintPresets(); $("preBox").classList.add("on"); renderMapSet();
   const first = $("preList").querySelector("input") || $("preAdd"); first.focus();
 };
 $("preAdd").onclick = () => {
@@ -1093,14 +1145,14 @@ $("preAdd").onclick = () => {
   preEdit.push([spare, "star", "normal", spare]); paintPresets((preEdit.length - 1) + ":0");
 };
 $("preReset").onclick = () => { preEdit = PRESET_START.map((p) => p.slice()); paintPresets(); };
-$("preCancel").onclick = () => $("preBox").classList.remove("on");
+$("preCancel").onclick = presetsShut;
 $("preBox").onsubmit = async (e) => {
   e.preventDefault();
   if (presetProblem(preEdit)) { presetsSay(); return; }
   $("preSave").disabled = true;
   try {
-    st = await call("POST", "/api/world/presets", { name: selected, presets: preEdit.map((p) => [p[0], p[1], p[2], presetName(p[3])]) });
-    $("preBox").classList.remove("on"); render(); wSay(st.message || "Presets saved.");
+    st = await call("POST", "/api/world/presets", { name: preWorld, presets: preEdit.map((p) => [p[0], p[1], p[2], presetName(p[3])]) });
+    $("preBox").classList.remove("on"); render(); msSay(st.message || "Presets saved."); $("preBtn").focus();
   } catch (ex) { setText($("preErr"), ex.message); }   // the box and what was typed stay
   $("preSave").disabled = false;
 };
