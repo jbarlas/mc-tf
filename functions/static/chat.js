@@ -373,7 +373,9 @@ const chatVm = () => (st.resting ? "TERMINATED" : st.status);
 function chatRender() {
   const box = chatEl("chat"); if (!box) return;
   const c = st && st.chat && typeof st.chat === "object" ? st.chat : null;
+  const had = document.body.classList.contains("has-chat");
   setCls(box, "hide", !c); setCls(document.body, "has-chat", !!c);
+  if (had !== !!c && typeof layoutScene === "function") layoutScene();   // phones: the scene ends above the bar
   if (!c) { chatForget(); return; }
   if (!CHAT.ready) chatSetup();
   if (!c.read) { chatForget(); chatPaint(); return; }

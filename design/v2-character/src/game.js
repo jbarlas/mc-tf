@@ -353,7 +353,7 @@ function applyScene(keepPlace) {
 function resizeCanvas() {
   // Live page, phones: the canvas starts at --scene-top, below the title's sign and buttons (scene.js
   // has sceneTopPx and the sky-colour strip above it; the prototype has neither).
-  const top = typeof sceneTopPx === "function" ? sceneTopPx() : 0;
+  const top = typeof sceneCutPx === "function" ? sceneCutPx() : 0;   // what the title's controls and the chat bar take
   const cssW = Math.max(1, innerWidth), cssH = Math.max(1, innerHeight - top);
   const dpr = Math.min(devicePixelRatio || 1, Math.sqrt(4.2e6 / (cssW * cssH)));   // cap the backing store at about 4 megapixels
   const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);

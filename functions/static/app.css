@@ -550,9 +550,10 @@ body.loading canvas#scene { visibility: hidden; }
 }
 
 /* Phones: the scene (ground, character, dog) starts below the title's sign and buttons, never behind
-   them. app.js sets --scene-top where they end; above it, the sky's own colour (--sky-top). */
+   them. app.js sets --scene-top where they end; above it, the sky's own colour (--sky-top). It ends
+   above the closed chat bar when there is one (--scene-end), so the ground is never behind the bar. */
 html, body { background: var(--sky-top, #0d1020); }
-canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px)); }
+canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(100% - var(--scene-top, 0px) - var(--scene-end, 0px)); }
 
 /* "Playing now: name, name +2 more" on the READY sign: the names in words, each head before its name. */
 .heads { align-items: center; gap: 4px 10px; font: 12px/1.4 var(--body); color: #fff4dc; text-shadow: 1px 1px 0 #2b1a0c; }
