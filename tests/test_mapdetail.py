@@ -57,7 +57,7 @@ def run(body, files=None):
            + "\nfor (const k in B) F[k] = new Uint8Array(Buffer.from(B[k], 'base64'));"
            + "\n(async () => { const sheet = await mapDetailSheet(require('fs').readFileSync(" + json.dumps(SHEET) + "));\n" + body
            + "\n})().then((v) => process.stdout.write(JSON.stringify(v === undefined ? null : v)), (e) => { console.error(e); process.exit(1); });")
-    out = subprocess.run([NODE, "-e", src], capture_output=True, text=True, timeout=60)
+    out = subprocess.run([NODE, "-"], input=src, capture_output=True, text=True, timeout=60)     # on stdin: a file here is too long for an argument
     if out.returncode:
         raise AssertionError(out.stderr)
     return json.loads(out.stdout)
