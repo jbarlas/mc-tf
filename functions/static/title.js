@@ -30,6 +30,18 @@ function stopUnsure(e) {
   return !code || code === 504;
 }
 
+// A plain start already under way when this page sees it: begun before a reload, in another tab or
+// on another device, or by the game's own wake. The loading screen (the dirt one) follows it then,
+// as it does a start pressed here. Not a world switch, a stop, the map being drawn or a restore.
+function startUnderWay(st) {
+  if (!st || st.restoring || st.agent_error) return false;
+  if (st.status === "PROVISIONING" || st.status === "STAGING") return true;
+  const phase = st.phase && st.phase.name;
+  return st.status === "RUNNING" && !st.ready && !st.resting && !st.halting && !st.pending
+    && !["warn", "stopping", "error"].includes(phase)
+    && !(st.running_world && st.world && st.running_world !== st.world);
+}
+
 function tabStatus(st) {
   const phase = st.phase && st.phase.name;
   if (st.status === "TERMINATED" || (st.resting && st.budget_locked)) return st.budget_locked ? "Resting" : "Asleep";

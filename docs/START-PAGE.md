@@ -64,6 +64,10 @@ from the prototype in [`design/v2-character/`](../design/v2-character/) (edit th
   minutes does it go back and say the server didn't stop. A status check sent just before the press
   that comes back after it is dropped, so READY can't flash back. START SERVER (and START AGAIN) turn the sign to WAKING UP at once the
   same way. The sign is a polite live region, so a screen reader hears each step.
+- **A start already under way gets the loading screen too.** A page opened (or reloaded) while the
+  server is starting, or that sees a start pressed in another tab or on another device, opens the
+  dirt loading screen as if Start had been pressed there, once: BACK returns to the title and it
+  stays there. Not for a world switch, a stop, the map being drawn or a restore.
 - **Type:** the pixel font for labels, headings and buttons; the plain monospace for values (text
   boxes, a dropdown's value and options) and helper text. Values are 14 px, and 16 px on touch
   screens and phones, where iPhone Safari would otherwise zoom the page in on a text box. Pixel
