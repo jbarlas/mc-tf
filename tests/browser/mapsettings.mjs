@@ -1,8 +1,10 @@
 // Server settings > Map in a real (headless) browser, under the page's real Content-Security-Policy:
 // the owner's tab with its two groups, the question before spoilers are allowed, each world keeping
 // its own value, the positions switch reaching a friend, the presets editor as a panel of the tab,
-// and that a moderator, a friend and the map itself see nothing of it. Each part runs at 1280x800
-// and at 390x844 (a phone, touch).
+// and that a moderator, a friend and the map itself see nothing of it. And the seed: nobody is given
+// it while spoilers are off, everybody the same one once the server has read it, nobody again after
+// it is switched off; the map never asks for it. Each part runs at 1280x800 and at 390x844 (a phone,
+// touch).
 //
 //   python3 scripts/preview.py 8807 &                  # the page with the cloud faked; nothing leaves this machine
 //   node tests/browser/mapsettings.mjs [port] [folder for screenshots]
@@ -25,24 +27,38 @@ function ok(cond, what, detail) { if (cond) { passed++; } else { failed++; conso
 const J = JSON.stringify;
 const set = async (q) => { const r = await fetch(BASE + "/__preview?" + q, { redirect: "manual" }); if (r.status !== 303) throw new Error("the preview did not take " + q + ": " + r.status); };
 const KNOWN = /^log: Failed to load resource: the server responded with a status of 404 \(Not Found\) http:\/\/127\.0\.0\.1:\d+\/api\/skin$/;
+// The owner's Map tab asks whether the current world's seed has arrived; "not yet" is a 404, which the browser notes.
+const NO_SEED_YET = /^log: Failed to load resource: the server responded with a status of 404 \(Not Found\) http:\/\/127\.0\.0\.1:\d+\/api\/map\/seed$/;
 const SIZES = [{ name: "desktop", width: 1280, height: 800 }, { name: "phone", width: 390, height: 844, mobile: true, touch: true }];
 // What the page is sent as whoever the preview says we are (the same request the page makes).
 const status = async () => (await fetch(BASE + "/api/status", { headers: { "X-Key": KEY } })).json();
+// GET /api/map/seed as each of the three, one after another: [[status, seed, version, Cache-Control], ...]
+async function seeds() {
+  const out = [];
+  for (const who of ["owner", "moderator", "friend"]) {
+    await set("who=" + who);
+    const r = await fetch(BASE + "/api/map/seed", { headers: { "X-Key": KEY } }), j = await r.json().catch(() => ({}));
+    out.push([r.status, j.seed || null, j.version || null, r.headers.get("cache-control")]);
+  }
+  await set("who=owner");
+  return out;
+}
 
 async function open(size, who, ...switches) {
   await set("who=" + who); for (const q of switches) await set(q);
   const page = await launch(size);
-  const outside = [], posts = [];
+  const outside = [], posts = [], gets = [];
   page.on((m) => {
     if (m.method !== "Fetch.requestPaused") return;
     const r = m.params.request;
     if (r.method === "POST") posts.push(r.url.slice(BASE.length) + " " + (r.postData || ""));
+    else gets.push(r.url.slice(BASE.length));
     if (r.url.startsWith(BASE + "/") || r.url.startsWith("data:") || r.url === "about:blank") page.send("Fetch.continueRequest", { requestId: m.params.requestId }).catch(() => {});
     else { outside.push(r.url); page.send("Fetch.failRequest", { requestId: m.params.requestId, errorReason: "BlockedByClient" }).catch(() => {}); }
   });
   await page.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.setItem('mc-chat-open', '0'); } catch (e) { /* no storage */ }" });
-  Object.assign(page, { outside, posts, phone: !!size.mobile, size: size.name });
+  Object.assign(page, { outside, posts, gets, phone: !!size.mobile, size: size.name });
   page.q = (sel, what = "textContent") => page.eval("(() => { const e = document.querySelector(" + J(sel) + "); return e ? e." + what + " : null; })()");
   page.press = async (sel) => { const hit = await page.eval("(() => { const e = document.querySelector(" + J(sel) + "); if (!e || e.disabled) return false; e.click(); return true; })()"); await sleep(350); return hit; };
   page.shown = (sel) => page.eval("(() => { const e = document.querySelector(" + J(sel) + "); return !!e && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' && e.getClientRects().length > 0; })()");
@@ -89,8 +105,20 @@ for (const size of SIZES) {
   await page.press("#msSpoil"); await page.press("#msAskYes"); await sleep(400);
   ok(J(await page.sw("msSpoil")) === J(["true", "ON"]) && !(await page.shown("#msAsk")), at + ": ALLOW SPOILERS turns it on", await page.sw("msSpoil"));
   ok(page.posts.filter((p) => p.startsWith("/api/world/spoilers")).length === 1 && J(JSON.parse(page.posts.find((p) => p.startsWith("/api/world/spoilers")).split(" ").slice(1).join(" "))) === J({ name: st0.world, on: true }), at + ": one request, for that world", page.posts);
-  ok(/^Spoilers allowed for /.test(await page.q("#msToast")) && (await page.q("#msSpoilSay")).startsWith("Allowed. Predicted layers are not on the map yet"), at + ": it says so, and that the map does not use it yet", [await page.q("#msToast"), await page.q("#msSpoilSay")]);
+  await sleep(500);
+  ok(/^Spoilers allowed for /.test(await page.q("#msToast")) && await page.q("#msSpoilSay") === "Allowed. Predictions appear after the next map update.", at + ": it says so, and that the seed comes with the next map update", [await page.q("#msToast"), await page.q("#msSpoilSay")]);
   await page.snap("3-spoilers-on");
+  // the seed: nobody has it until the server has read it; then everyone the same one
+  let got = await seeds();
+  ok(got.every((g) => g[0] === 404 && g[1] === null), at + ": allowed, but no map update yet: no seed for anyone", got);
+  await set("mapupdate=1");
+  got = await seeds();
+  ok(got.every((g) => g[0] === 200 && /^-?[0-9]{1,19}$/.test(g[1]) && g[1] === got[0][1] && g[2] === "26.4.1" && /no-store/.test(g[3])), at + ": after a map update the owner, a moderator and a friend get the same seed and version, never stored", got);
+  const theSeed = got[0][1];
+  await page.pick(worlds.find((w) => w[0] !== st0.world)[0]); await page.pick(st0.world); await sleep(700);     // (looked at again: the tab asks again)
+  ok(await page.q("#msSpoilSay") === "Allowed. Everyone with the link can get this world's seed. Predicted layers are not on the map yet.", at + ": the line says the seed can now be had", await page.q("#msSpoilSay"));
+  ok(await page.eval("!document.documentElement.innerHTML.includes(" + J(theSeed) + ") && !JSON.stringify(Object.assign({}, localStorage, sessionStorage)).includes(" + J(theSeed) + ") && !location.href.includes(" + J(theSeed) + ")"), at + ": the settings tab asked whether there is one, and kept or showed nothing of it");
+  await page.snap("3b-seed-there");
   // each world has its own
   const other = worlds.find((w) => w[0] !== st0.world)[0];
   await page.pick(other);
@@ -105,6 +133,10 @@ for (const size of SIZES) {
   ok(J(await page.sw("msSpoil")) === J(["true", "ON"]), at + ": after a reload it is still on");
   await page.press("#msSpoil"); await sleep(400);
   ok(J(await page.sw("msSpoil")) === J(["false", "OFF"]) && !(await page.shown("#msAsk")) && /^Spoilers off for /.test(await page.q("#msToast")), at + ": turning it off asks nothing", await page.q("#msToast"));
+  got = await seeds();
+  ok(got.every((g) => g[0] === 404 && g[1] === null), at + ": switched off, nobody is given the seed any more", got);
+  await set("mapupdate=1"); got = await seeds();
+  ok(got.every((g) => g[0] === 404 && g[1] === null), at + ": and a map update while it is off reads no seed", got);
 
   // the "?" on All worlds
   ok(!(await page.shown("#msTip")) && await page.q("#msHelp", "getAttribute('aria-expanded')") === "false", at + ": the tip starts closed");
@@ -146,9 +178,11 @@ for (const size of SIZES) {
   const menu = await page.eval("document.getElementById('mm').textContent");
   ok(!/spoiler|setting|locked|allowed/i.test(menu) && await page.eval("!document.querySelector('#mm [data-group=spoil], #mm .spoil')"), at + ", owner: the map says nothing of a setting", menu.match(/.{0,30}(spoiler|setting|locked|allowed).{0,30}/i));
   ok(J(await page.eval("Array.from(document.querySelectorAll('#mmGroups [data-group]')).map((g) => g.dataset.group)")) === J(["real", "tool"]), at + ": its groups are Explored and Tools");
+  await set("mapupdate=1"); await sleep(600);
+  ok(page.gets.includes("/api/map") && !page.gets.slice(page.gets.lastIndexOf("/api/map")).some((u) => u.startsWith("/api/map/seed")), at + ", owner: the map itself does not ask for the seed", page.gets.filter((u) => u.includes("seed")));
   await page.snap("6-map");
   ok(page.outside.length === 0, at + ", owner: nothing was asked of another host", page.outside);
-  ok(page.errors.filter((e) => !KNOWN.test(e)).length === 0, at + ", owner: nothing in the console", page.errors.filter((e) => !KNOWN.test(e)));
+  ok(page.errors.filter((e) => !KNOWN.test(e) && !NO_SEED_YET.test(e)).length === 0, at + ", owner: nothing in the console", page.errors.filter((e) => !KNOWN.test(e)));
   await page.close();
 
   // ---- a moderator and a friend: no tab, and the writes are refused
@@ -159,6 +193,7 @@ for (const size of SIZES) {
     ok(J(tries) === J([403, 403]), at + ", " + who + ": both writes are refused", tries);
     await page.eval("document.getElementById('mapBtn').click()"); await sleep(1200);
     ok(!/spoiler|setting|locked/i.test(await page.eval("document.getElementById('mm').textContent")), at + ", " + who + ": the map says nothing of a setting");
+    ok(page.gets.includes("/api/map") && !page.gets.some((u) => u.startsWith("/api/map/seed")), at + ", " + who + ": the page never asked for the seed", page.gets.filter((u) => u.includes("seed")));
     await page.close();
   }
   await set("who=owner"); st = await status();

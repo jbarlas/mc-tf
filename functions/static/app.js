@@ -1039,6 +1039,25 @@ function msSay(msg, isErr) {
   const t = $("msToast"); setText(t, msg || ""); setCls(t, "err", !!msg && !!isErr);
   if (msg && !isErr) msTimer = setTimeout(() => msSay(""), 8000);
 }
+// Whether the server has the seed of a world that allows spoilers, for the line under the switch.
+// Only the current world's can be asked for (GET /api/map/seed: 404 until the next map update has
+// sent it). The answer's seed is not kept or shown here: only whether there was one. Asked when
+// the Map tab shows such a world, again after it was switched or another world was looked at, and once a minute while open.
+const msSeed = { key: "", has: "", at: 0, busy: false };
+const msOpen = () => $("ownerScreen").classList.contains("on") && $("pane-map").classList.contains("on") && !document.hidden;
+function msSeedSay(w) {
+  if (!w || !w.map_spoilers || w.name !== st.world) { msSeed.key = ""; return w && w.map_spoilers ? "no" : ""; }
+  const key = w.name;
+  if (msSeed.key !== key) { msSeed.key = key; msSeed.has = ""; msSeed.at = 0; }
+  if (!msSeed.busy && msOpen() && Date.now() - msSeed.at > 60000) {
+    msSeed.busy = true; msSeed.at = Date.now();
+    call("GET", "/api/map/seed").then(() => "yes", (e) => (e.status === 404 ? "no" : "")).then((has) => {
+      msSeed.busy = false;
+      if (msSeed.key === key && msSeed.has !== has) { msSeed.has = has; renderMapSet(); }
+    });
+  }
+  return msSeed.has;
+}
 function msSwitch(btn, on, off) { setAttr(btn, "aria-checked", on ? "true" : "false"); setText(btn.querySelector("b"), on ? "ON" : "OFF"); setDis(btn, !!off); }
 function renderMapSet() {
   if (!st || !can("map.spoilers.set")) return;
@@ -1051,7 +1070,7 @@ function renderMapSet() {
   }
   if (w && sel.value !== w.name) sel.value = w.name;
   const on = !!(w && w.map_spoilers);
-  msSwitch($("msSpoil"), on, !w || msBusy); setText($("msSpoilSay"), w ? mapSpoilSay(on) : "");
+  msSwitch($("msSpoil"), on, !w || msBusy); setText($("msSpoilSay"), w ? mapSpoilSay(on, msSeedSay(w)) : "");
   if (on || !w) $("msAsk").classList.remove("on");
   setText($("msAskName"), w ? worldTitle(st, w.name) : "");
   const n = w && Array.isArray(w.presets) ? w.presets.length : -1;
@@ -1077,6 +1096,7 @@ $("msSpoil").onclick = () => {
 $("msAskYes").onclick = () => { const w = msWorld(); $("msAsk").classList.remove("on"); if (w) msSend("/api/world/spoilers", { name: w.name, on: true }, $("msSpoil")); };
 $("msAskNo").onclick = () => { $("msAsk").classList.remove("on"); $("msSpoil").focus(); };
 $("msPos").onclick = () => msSend("/api/map/positions", { on: $("msPos").getAttribute("aria-checked") !== "true" }, $("msPos"));
+document.querySelector('.tabs .btn[data-tab="map"]').addEventListener("click", () => setTimeout(renderMapSet, 0));   // (asks about the seed once the tab is open)
 $("msHelp").onclick = () => { const shut = $("msTip").classList.toggle("hide"); setAttr($("msHelp"), "aria-expanded", shut ? "false" : "true"); };
 
 // Waypoint presets (owner): the +words of the world chosen on the Map tab. A copy is edited here and sent

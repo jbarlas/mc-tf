@@ -2954,7 +2954,9 @@ class TwoSets(PageBase):
 
 
 class NoSeed(PageBase):
-    """Stage 1 of the map never reads, stores or sends a world's seed."""
+    """The map's own answers (the index, the markers, tiles, the status, the upload policy) never
+    hold a world's seed. Its one way out, for a world whose owner allows spoilers, is
+    GET /api/map/seed (tests/test_mapseed.py)."""
 
     SEEDED = dict(SECOND, worlds={"world": dict(SECOND["worlds"]["world"], seed="-4172144997902289642"),
                                   "second": dict(SECOND["worlds"]["second"], seed="glacier")})
@@ -3042,6 +3044,18 @@ class NoSeed(PageBase):
             src = re.sub(r'"""(?:.|\n)*?"""', "", src)
             return "\n".join(line.split("#", 1)[0] if '"' not in line.split("#", 1)[0] or line.count('"') % 2 == 0
                              else line for line in src.splitlines())
+        # The seed's own functions aside (its one way out, tests/test_mapseed.py), no map code names a seed.
+        for fn in ("seed_object", "clean_seed"):
+            self.assertIn(f"def {fn}(", maps_src)
+            maps_src = maps_src.split(f"def {fn}(", 1)[0] + "def " + maps_src.split(f"def {fn}(", 1)[1].split("\ndef ", 1)[1]
+        maps_src = re.sub(r"(?m)^(MAX_SEED_BYTES|SEED_TEXT_RE|GAME_VERSION_RE) = .*\n", "", maps_src)
+        for fn in ("forget_seed", "seed_world", "map_seed"):
+            self.assertIn(f"def {fn}(", section)
+            section = section.split(f"def {fn}(", 1)[0] + "def " + section.split(f"def {fn}(", 1)[1].split("\ndef ", 1)[1]
+        section = re.sub(r"(?m)^(SEED_SWEEP_SECONDS|_seed_swept) = .*\n", "", section)
+        sweep = section.split("def map_details(role):", 1)[1].split("    if not map_ready():", 1)[0]
+        self.assertEqual(sorted(set(re.findall(r"\w*seed\w*", code_of(sweep), re.I))), ["SEED_SWEEP_SECONDS", "_seed_swept", "forget_seed"])
+        section = section.replace(sweep, "\n")
         for name, src in (("maps.py", maps_src), ("main.py World map", section)):
             code = code_of(src)
             self.assertNotRegex(code, r"(?i)seed", name)

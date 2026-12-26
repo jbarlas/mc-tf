@@ -14,6 +14,10 @@ exports bucket:
     maptiles/<world>/markers.json                world spawn, portals people built, beds (each
                                              player's own, named, and every other bed)
     maptiles/<world>/map.json                    which tiles exist, and a version for each
+    maptiles/<world>/seed.json                   the world's seed and the game's version: there only
+                                             while the owner allows spoilers for that world (the
+                                             VM reads and uploads it only then; the page deletes
+                                             it when the setting is switched off, see clean_seed)
 
 The VM has no service account. It uploads with one signed POST policy the page makes when
 someone presses Start (upload_policy below): PNG and JSON objects in the started world's own
@@ -27,7 +31,8 @@ The prefix is the VM's alone. The page's own files (the waypoints, functions/way
 under maps/, which this policy cannot write to.
 
 Stage 2 hooks (not built): the underground slices would be more levels of tiles under
-<dim>/y<depth>/; everything computed from the seed stays in the browser and is never stored here.
+<dim>/y<depth>/. Everything computed from a seed is computed in the browser and never stored
+here; the seed itself is in seed.json and nowhere else (not in map.json, the markers or a tile).
 """
 
 import base64
@@ -108,6 +113,29 @@ LIVE_FOLDER = "live/"
 def object_name(world, name, live=False):
     assert NAME_RE.fullmatch(world) and name in ("map.json", "markers.json")
     return f"{PREFIX}{world}/{LIVE_FOLDER if live else ''}{name}"
+
+
+# The seed (see the top of this file). One object for a world, whichever kind of pass sent it.
+MAX_SEED_BYTES = 4096
+SEED_TEXT_RE = re.compile(r"^(?:0|-?[1-9][0-9]{0,18})\Z")          # a whole number, as text
+GAME_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._ -]{0,31}\Z")
+
+
+def seed_object(world):
+    assert NAME_RE.fullmatch(world)
+    return f"{PREFIX}{world}/seed.json"
+
+
+def clean_seed(v, world):
+    """{"seed", "version"} from a seed.json the VM uploaded, or None: it must be for this world
+    and hold a 64-bit whole number as text (text, because a browser's numbers stop at 2^53).
+    The version is the game's ("26.4.1"), or "" if it is not a short plain string."""
+    if not isinstance(v, dict) or v.get("v") != 1 or v.get("world") != world:
+        return None
+    seed, version = v.get("seed"), v.get("version")
+    if not isinstance(seed, str) or not SEED_TEXT_RE.fullmatch(seed) or not -2**63 <= int(seed) < 2**63:
+        return None
+    return {"seed": seed, "version": version if isinstance(version, str) and GAME_VERSION_RE.fullmatch(version) else ""}
 
 
 def tile_object(world, dim, level, x, z, live=False):

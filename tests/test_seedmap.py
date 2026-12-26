@@ -553,7 +553,12 @@ class Page(unittest.TestCase):
             main_py = f.read()
         self.assertIn('    if get and path == "/seed":      # public: the same for everyone, no key, and it asks the server nothing\n'
                       "        return SEED_HTML, 200, dict(SEED_HEADERS)\n", main_py)
-        self.assertNotIn("seed", json.dumps(sorted(p for _, p in self.main.ROUTES)))     # no seed endpoint exists
+        # The one seed endpoint is the World map's (a world whose owner allows spoilers, tests/test_mapseed.py):
+        # nothing of this screen names it, and it takes nothing in, so a seed typed here has nowhere to go.
+        self.assertEqual([p for _, p in self.main.ROUTES if "seed" in p], ["/api/map/seed"])
+        self.assertNotIn(("POST", "/api/map/seed"), self.main.ROUTES)
+        for name in list(OURS) + ["seed.html"]:
+            self.assertNotIn("/api/", read(*name.split("/")), name)
 
     def test_what_is_not_built_is_written_down(self):
         with open(os.path.join(ROOT, "docs", "ROADMAP.md"), encoding="utf-8") as f:
