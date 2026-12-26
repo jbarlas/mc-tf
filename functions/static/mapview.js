@@ -222,6 +222,12 @@ function mapDistance(o, t, dim) {
   return { d, title: mapFmt(d) + " blocks " + mapBearing(t.x - o.x, t.z - o.z),
            other: dim === "over" ? mapFmt(d / 8) + " blocks through the Nether" : dim === "nether" ? mapFmt(d * 8) + " blocks in the Overworld" : "" };
 }
+// Measuring is a mode, switched on with the Measure button: until then a press on the map only
+// picks a marker. The hint while it is on and nothing is measured yet. `from`: the name of the
+// start, or "" when the start is a point still to be picked (two presses).
+function mapMeasureHint(touch, from) {
+  return (touch ? "Tap" : "Click") + (from ? " a place to measure from " + from : " two points") + " \u00b7 " + (touch ? "Measure again" : "Esc") + " to finish";
+}
 // Go to: X and Z as typed, or null. Whole numbers and nothing else, kept within `edge` of 0.
 const MAP_GO_RULE = "Type whole numbers for X and Z.";
 function mapTypedPoint(xText, zText, edge) {

@@ -110,6 +110,7 @@
     <div class="mm-bar">
       <h2 class="mm-title" id="mapTitle">WORLD MAP</h2>
       <button class="btn mm-btn mm-menubtn" id="mmMenuBtn" type="button" aria-expanded="false" aria-controls="mmPanel">Layers <i id="mmCount">0</i></button>
+      <button class="btn mm-btn" id="mmMeasBtn" type="button" aria-pressed="false">Measure</button>
       <div class="mm-dims" id="mmDims" role="tablist" aria-label="Dimension"></div>
       <div class="mm-zoom">
         <button class="btn mm-btn" id="mmOut" type="button" aria-label="Zoom out">-</button>
@@ -125,13 +126,24 @@
             <select class="inp" id="mmFrom"></select>
           </label>
           <div id="mmGroups"></div>
-          <p class="mm-key">Solid frame: read from the world or reported by the server. Click a marker, or anywhere, to measure to it. A waypoint is a place someone saved with !save in the game, or a pin from the owner or a moderator. Each has its own icon; a prominent one is large and always named, the others are dots from far away and get their icon and name as you zoom in. Point at one to see whose it is. Drag to move, scroll or +/- to zoom.</p>
+          <div class="mm-find hide" id="mmTools">
+            <div class="mm-findrow xz"><label for="mmGoX">Go to</label>
+              <input class="inp" id="mmGoX" maxlength="9" inputmode="text" autocomplete="off" spellcheck="false" placeholder="X" aria-label="X">
+              <input class="inp" id="mmGoZ" maxlength="9" inputmode="text" autocomplete="off" spellcheck="false" placeholder="Z" aria-label="Z">
+              <button class="btn mm-btn" id="mmGoBtn" type="button">Go</button></div>
+            <div class="mm-findrow"><label for="mmFindSel">Find nearest</label>
+              <select class="inp" id="mmFindSel" aria-label="Find nearest"></select>
+              <button class="btn mm-btn" id="mmFindBtn" type="button">Find</button></div>
+            <p class="mm-note mm-found" id="mmFound" role="status"></p>
+          </div>
+          <p class="mm-key">Solid frame: read from the world or reported by the server. Click a marker to pick it. To measure, press Measure, then click a marker or anywhere. A waypoint is a place someone saved with !save in the game, or a pin from the owner or a moderator. Each has its own icon; a prominent one is large and always named, the others are dots from far away and get their icon and name as you zoom in. Point at one to see whose it is. Drag to move, scroll or +/- to zoom.</p>
         </div>
       </aside>
       <div class="mm-map" id="mmMap">
         <canvas id="mmCanvas" tabindex="0" role="img" aria-label="Map of the world. Arrow keys move it, plus and minus zoom."></canvas>
         <p class="mm-empty hide" id="mmEmpty" role="status"></p>
         <div class="mm-measure hide" id="mmMeasure" role="status"><b id="mmMTitle"></b><span id="mmMRoute"></span><span id="mmMOther"></span><button type="button" class="mm-mx" id="mmMClear" aria-label="Clear the measurement">X</button></div>
+        <div class="mm-pinhint hide" id="mmMeasHint" role="status"><b id="mmMeasWords"></b></div>
         <p class="mm-said hide" id="mmSaid" role="status"></p>
         <div class="mm-pin" id="mmPin"></div>
         <div class="mm-pop hide" id="mmPop" role="group" aria-label="Waypoint"></div>

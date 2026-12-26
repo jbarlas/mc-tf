@@ -53,7 +53,8 @@ make them, each with its exit. End ships are the End cities that have one, at th
 
 What the screen adds on top: **Go to** coordinates, **Find nearest** structure or biome (from the
 typed X and Z, or the middle of the view; the answer goes on the distance sign with its bearing),
-and **Highlight biome**, which dims every other biome. What is not built yet is listed in
+and **Highlight biome**, which dims every other biome. A click on a marker only names it; to
+measure by clicking, press **Measure** first (again, or Escape, to finish), as on the world map. What is not built yet is listed in
 [ROADMAP.md](ROADMAP.md).
 
 ## The engine: cubiomes, built to WebAssembly here

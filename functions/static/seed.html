@@ -68,13 +68,14 @@
       </div>
     </div></aside>
     <div class="mm-map">
-      <canvas id="map" tabindex="0" aria-label="Predicted map for the seed you typed. Drag or use the arrow keys to move, plus and minus to zoom. Click a marker to measure to it, or press M to step through the markers in view, Enter to measure to the middle of the view, Escape to clear."></canvas>
+      <canvas id="map" tabindex="0" aria-label="Predicted map for the seed you typed. Drag or use the arrow keys to move, plus and minus to zoom. Click a marker to name it. To measure, press the Measure button, then click a marker or the map, or press M to step through the markers in view, Enter for the middle of the view, Escape to finish."></canvas>
       <div class="mm-float tl">
         <div class="mm-dims" role="group" aria-label="Dimension">
           <button class="btn sm" type="button" data-dim="over" aria-pressed="true"><span class="long">Overworld</span><span class="short">Over</span></button>
           <button class="btn sm" type="button" data-dim="nether" aria-pressed="false">Nether</button>
           <button class="btn sm" type="button" data-dim="end" aria-pressed="false"><span class="long">The End</span><span class="short">End</span></button>
         </div>
+        <button class="btn sm" id="measBtn" type="button" aria-pressed="false">Measure</button>
       </div>
       <p class="mm-stamp" id="stamp">Seed viewer · not your world</p>
       <div class="mm-measure" id="measure" role="status"></div>

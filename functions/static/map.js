@@ -38,7 +38,11 @@
   const land = document.createElement("canvas"), lg = land.getContext("2d");   // the explored land of this frame
   const fogs = {};                                             // dimension -> the fog pattern
   let keys = false, spoilOpen = false;                         // keys: the keyboard is moving the map (the middle is marked)
-  let fetching = 0, shownFor = "";
+  // measuring: the Measure button is pressed. Only then does a press on the map measure; without
+  // it a press picks a marker (`target` is then just the one picked) and nothing else.
+  // went: where Go to last went, marked with a cross.
+  let measuring = false, went = null;
+  let fetching = 0, shownFor = "", toldText = "";               // toldText: what Go to or Find nearest last said
   // Waypoints: the list as the server last gave it; `pop` is the marker whose card is open;
   // `pin` is a pin being dropped ({stage: "place"}, then {stage: "name", x, z}).
   let wps = [], makersOff = new Set(), over = null, wpMax = 24, wpAdd = false, wpAsk = 0, pop = null, pin = null, sure = null, busy = false, popSig = "", saidTimer = 0;
@@ -109,7 +113,7 @@
   function paintMenu() {
     const all = layers(), box = $("mmGroups");
     $("mmCount").textContent = String(all.filter((l) => on.has(l.id)).length);
-    paintFrom();
+    paintFrom(); paintTools();
     const sig = JSON.stringify([dim, spoilOpen, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)]),
                                 mapMakers(wps, dim).map((m) => [m.key, m.n, makersOff.has(m.key)]),
                                 prefs.prom, prefs.groups.icon, prefs.groups.maker, wps.filter((w) => w.dim === dim && w.display === "prominent").length,
@@ -198,6 +202,54 @@
     }
     sel.value = origin;
   }
+  // ---- tools: Go to and Find nearest, under the Tools group (index.html has the boxes). Only
+  // real things: what this visitor is already shown. The words and the search are maptools.js.
+  function paintTools() {
+    setCls($("mmTools"), "hide", !map || prefs.groups.tool === false);
+    const sel = $("mmFindSel"), list = mapFindKinds(layers()), sig = list.map((k) => k.id).join(" ");
+    if (sel.dataset.sig !== sig) {
+      const was = sel.value; sel.textContent = "";
+      list.forEach((k) => { const opt = el("option", "", k.label); opt.value = k.id; sel.append(opt); });
+      sel.dataset.sig = sig; if (list.some((k) => k.id === was)) sel.value = was;
+    }
+    setDis($("mmFindBtn"), !list.length);
+    setText($("mmFound"), toldText || MAP_FIND_HINT);
+  }
+  // An answer is in the menu; on a phone the menu is a sheet over the map, so it is put away
+  // and the answer is said over the map instead.
+  function told(text, answer) {
+    toldText = text; setText($("mmFound"), text);
+    if (answer && PHONE_MAP.matches && prefs.menu) { setMenu(false); said(text); }
+  }
+  function goTo() {
+    const go = map && mapGoTo($("mmGoX").value, $("mmGoZ").value);
+    if (!map) return;
+    if (!go) { told(MAP_GO_RULE); return; }
+    if (view) view.stop();
+    cx = go.p.x; cz = go.p.z; remember(); pop = null; sure = null;
+    // The place is marked with a cross. While measuring it is also measured: as the start when
+    // measuring is from a clicked point, else as where to.
+    went = { x: cx, z: cz };
+    if (!measuring) target = null;
+    else if (origin === "point") { point = { x: cx, z: cz }; target = null; }
+    else target = { x: cx, z: cz, name: mapPointName(go.p), id: "pt" };
+    told(mapGoText(go), true); chrome(); draw();
+  }
+  function findNearest() {
+    const kind = $("mmFindSel").value;
+    if (!map || !mapFindKinds(layers()).some((k) => k.id === kind)) return;
+    const o = mapOriginPos(origin, dim, players(), map.spawn, point) || { x: Math.round(cx), z: Math.round(cz), name: MAP_MIDDLE };
+    const hit = mapNearestOf(mapMarkers(map, dim, new Set([kind]), players(), wps.filter(seen)), o);
+    if (!hit) { told(MAP_FIND_NONE); return; }
+    if (!on.has(kind)) { on.add(kind); savePrefs(); }          // its layer comes on: the answer never points at nothing
+    const m = hit.m;
+    target = { x: m.x, z: m.z, name: m.name, id: m.id }; pop = kind === "waypoints" ? m.id : null; pin = null; sure = null;
+    if (view) view.stop();
+    const c = mapFindCentre(o, m, s, W, H); cx = c.x; cz = c.z; remember();
+    told(mapFoundText(m, o, hit.d), true); paintMenu(); chrome(); draw();
+  }
+  $("mmGoBtn").onclick = goTo; $("mmFindBtn").onclick = findNearest;
+  [$("mmGoX"), $("mmGoZ")].forEach((box) => box.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); goTo(); } }));
   function paintDims() {
     const box = $("mmDims");
     if (!box.children.length) MAP_DIMS.forEach((d) => {
@@ -211,6 +263,7 @@
   }
   function setDim(d) {
     dim = d; target = null; point = null; hover = null; pop = null; pin = null; if (view) view.stop();
+    toldText = ""; went = null; measuring = false;           // another dimension ends a measurement
     if (!placed[d]) { const c = mapCenter(map, d); cx = c.x; cz = c.z; s = 1; remember(); }
     else { cx = placed[d].cx; cz = placed[d].cz; s = placed[d].s; }
     paintDims(); paintMenu(); chrome(); draw();
@@ -292,7 +345,7 @@
     }
     if (on.has("grid")) paintGrid();
     const o = mapOriginPos(origin, dim, players(), map && map.spawn, point);
-    if (o && target) {
+    if (measuring && o && target) {
       g.strokeStyle = "#000"; g.lineWidth = 4; g.setLineDash([]); g.beginPath(); g.moveTo(sx(o.x), sz(o.z)); g.lineTo(sx(target.x), sz(target.z)); g.stroke();
       g.strokeStyle = "#ffffa0"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.moveTo(sx(o.x), sz(o.z)); g.lineTo(sx(target.x), sz(target.z)); g.stroke(); g.setLineDash([]);
     }
@@ -310,13 +363,14 @@
     spots = new Map(marks.map((q, i) => [q.m.id, { small: room[i].small, name: room[i].name < 0 ? null : q.box.names[room[i].name] }]));
     all.forEach((m) => { if (m !== top) paintMarker(m, target && target.id === m.id); });
     if (top) paintMarker(top, target && target.id === top.id);
-    [origin === "point" && point, target && target.id === "pt" && target].forEach((p) => {
+    if (went) mapCross(g, sx(went.x), sz(went.z), 7);                  // where Go to went
+    [measuring && origin === "point" && point, measuring && target && target.id === "pt" && target].forEach((p) => {
       if (!p) return;
       const x = sx(p.x), z = sz(p.z); g.fillStyle = "#000"; g.fillRect(x - 5, z - 5, 10, 10); g.fillStyle = "#ffffa0"; g.fillRect(x - 3, z - 3, 6, 6);
     });
     if (keys) mapCross(g, W / 2, H / 2, 8);       // moved by keyboard: mark the middle, which is what Enter measures to
     if (pin && pin.stage === "name") drawIcon(g, "wp:" + pin.icon, "#ffffa0", 2, sx(pin.x) - 9, sz(pin.z) - 9, 1);   // where the new pin will be
-    paintSign(o);
+    paintSign(o); paintMode(o);
     paintPin(); paintPop();
     const d = map && map.dims[dim];
     const stamp = d ? mapStamp(d.at, Date.now() / 1000, on.has("players") && players().length > 0) : "";
@@ -438,6 +492,7 @@
         b.onclick = () => {
           if (!pin) canvas.focus({ preventScroll: true });          // arrows and Enter now go to the map
           pin = pin ? null : { stage: "place" }; pop = null; sure = null;
+          if (pin && measuring) { measuring = false; target = null; point = null; }      // one thing at a time: a press now places the pin
           if (pin && !on.has("waypoints")) { on.add("waypoints"); savePrefs(); paintMenu(); }   // a pin nobody could see: the layer comes back on
           draw();
         };
@@ -504,6 +559,10 @@
       del.onclick = () => { if (sure === w.id) removeWaypoint(w, del); else { sure = w.id; paintPop(); $("mmPopRemove").focus({ preventScroll: true }); } };
       row.append(del);
     }
+    // Measuring from this place: the mode comes on with the start already set here.
+    const from = el("button", "btn mm-btn", "Measure from here"); from.type = "button"; from.id = "mmPopMeasure";
+    from.onclick = () => measureFrom(w);
+    row.append(from);
     const close = el("button", "btn mm-btn", "Close"); close.type = "button"; close.id = "mmPopClose";
     close.onclick = () => { pop = null; sure = null; draw(); canvas.focus({ preventScroll: true }); };
     row.append(close); box.append(row);
@@ -579,12 +638,34 @@
     busy = false; draw();
   }
   function paintSign(o) {
-    const start = origin === "point" && !!point && !target, show = !!(o && target) || start;
+    const start = measuring && origin === "point" && !!point && !target, show = (measuring && !!(o && target)) || start;
     setCls($("mmMeasure"), "hide", !show);
     if (!show) return;
     const m = start ? mapMeasureStart(PHONE_MAP.matches) : mapMeasure(o, target, dim);
     setText($("mmMTitle"), m.title); setText($("mmMRoute"), m.route); setText($("mmMOther"), m.other);
   }
+  // The Measure button, and its hint while it is on and nothing is measured yet (then the sign
+  // takes over). The button is pressed in while measuring, like Layers while the menu is open.
+  function paintMode(o) {
+    $("mmMeasBtn").setAttribute("aria-pressed", measuring ? "true" : "false");
+    setDis($("mmMeasBtn"), !map);
+    setCls(mm, "measuring", measuring);
+    const hint = measuring && $("mmMeasure").classList.contains("hide") && !(pin && pin.stage === "place");
+    setCls($("mmMeasHint"), "hide", !hint);
+    if (hint) setText($("mmMeasWords"), mapMeasureHint(PHONE_MAP.matches, o ? o.name : ""));
+  }
+  // Measuring starts with nothing measured and ends with nothing left of it. Ways out: the button
+  // again, Escape, the X on the sign, another dimension.
+  function setMeasure(want) {
+    measuring = want && !!map; target = null; point = null;
+    if (measuring) { pin = null; pop = null; sure = null; }
+    draw();
+  }
+  function measureFrom(w) {
+    setMeasure(true); chose = true; origin = "point"; paintFrom(); point = { x: w.x, z: w.z };
+    draw(); canvas.focus({ preventScroll: true });
+  }
+  $("mmMeasBtn").onclick = () => setMeasure(!measuring);
   function paintCoords() {
     const p = hover || { x: Math.round(cx), z: Math.round(cz) }, box = $("mmCoords");
     const parts = ["X " + p.x + "  Z " + p.z];
@@ -602,7 +683,7 @@
   const blockAt = (q) => ({ x: Math.floor(cx + (q.px - W / 2) / s), z: Math.floor(cz + (q.pz - H / 2) / s) });
   function chrome() { setDis($("mmIn"), s >= MAP_MAX_S); setDis($("mmOut"), s <= MAP_MIN_S); }
   view = mapView(canvas, {
-    v: V, min: MAP_MIN_S, max: MAP_MAX_S, edge: 30000000,
+    v: V, min: MAP_MIN_S, max: MAP_MAX_S, edge: MAP_EDGE,
     changed() { remember(); chrome(); draw(); },
     hover(p) {
       hover = p; paintCoords();
@@ -612,11 +693,12 @@
     },
     pick(px, pz) { click({ px, pz }); },
     keys(on) { if (keys !== on) { keys = on; if (on) hover = null; draw(); } },
-    // Escape puts the distance sign away first; with nothing measured it closes the map (app.js).
-    key(e) { if (e.key !== "Escape" || !(target || point)) return false; target = null; point = null; e.stopPropagation(); draw(); return true; },
+    // Escape ends measuring first; when not measuring it closes the map (app.js).
+    key(e) { if (e.key !== "Escape" || !measuring) return false; e.stopPropagation(); setMeasure(false); return true; },
   });
-  // A click measures: to the marker under it, else to that point. With "A point I click" chosen,
-  // the first click is where measuring starts.
+  // A click picks the marker under it. While measuring (the Measure button) it measures: to the
+  // marker under it, else to that point; with "A point I click" chosen, the first click is where
+  // measuring starts.
   function click(q) {
     if (PHONE_MAP.matches && prefs.menu) { setMenu(false); return; }   // a tap beside the sheet closes it
     if (!map) return;
@@ -626,6 +708,11 @@
     }
     sure = null;
     const near = mapMarkHit(markers(), (m) => [sx(m.x), sz(m.z)], q.px, q.pz, 16);     // the marker under the press (mapview.js)
+    if (!measuring) {                 // not measuring: a press picks the marker under it (a flag's card opens), or lets go of the one picked
+      target = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id } : null;
+      pop = near && near.m.layer === "waypoints" ? near.m.id : null;
+      draw(); return;
+    }
     const hits = (p) => !!p && mapHitsPoint(Math.hypot(sx(p.x) - q.px, sz(p.z) - q.pz), near ? near.d : null);
     // The start point again takes the measurement away; the clicked end point again, just the end.
     if (origin === "point" && hits(point)) { clearMeasure(); return; }
@@ -639,14 +726,15 @@
     pop = flag && target && target.id === near.m.id ? near.m.id : null;
     draw();
   }
-  // Three ways to take a measurement away: its start point again (click), the X on the sign, Escape.
+  // The start point clicked again takes the measurement away and measuring goes on; the X on the
+  // sign and Escape end measuring (setMeasure).
   function clearMeasure() { target = null; point = null; draw(); }
-  $("mmMClear").onclick = () => { clearMeasure(); canvas.focus({ preventScroll: true }); };
-  // Escape with a measurement up (a start alone counts) puts it away, wherever in the map the
-  // focus is; a card, a pin being dropped, the phone's sheet or an open dropdown goes first.
+  $("mmMClear").onclick = () => { setMeasure(false); canvas.focus({ preventScroll: true }); };
+  // Escape while measuring ends it, wherever in the map the focus is; a card, a pin being
+  // dropped, the phone's sheet or an open dropdown goes first.
   mm.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || pin || pop || !(target || point) || (PHONE_MAP.matches && prefs.menu) || (e.target.closest && e.target.closest(".tsel.open"))) return;
-    e.stopPropagation(); clearMeasure();
+    if (e.key !== "Escape" || pin || pop || !measuring || (PHONE_MAP.matches && prefs.menu) || (e.target.closest && e.target.closest(".tsel.open"))) return;
+    e.stopPropagation(); setMeasure(false);
   }, true);
   // Escape puts away a pin being dropped or an open card (and the sign to it) first; only then
   // does it leave the map.
@@ -677,7 +765,7 @@
     if (loading) { again = true; return; } loading = true;
     try {
       const a = await call("GET", "/api/map");
-      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff.clear(); over = null; wpAdd = false; world = a.world; }
+      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff.clear(); over = null; wpAdd = false; world = a.world; toldText = ""; went = null; }
       map = a.map; why = a.why || ""; loadedAt = Date.now();
       if (map && !map.dims[dim]) dim = MAP_DIMS.find((d) => map.dims[d]) || "over";
       if (!placed[dim]) setDim(dim); else { paintDims(); paintMenu(); draw(); }
@@ -690,6 +778,7 @@
   PHONE_MAP.addEventListener("change", phone);
   new ResizeObserver(() => { if (isOpen()) resize(); }).observe($("mmMap"));
   $("mapBtn").onclick = () => {
+    measuring = false; target = null; point = null;        // each visit to the map starts with Measure off
     openScreen("mapScreen"); phone(); setMenu(prefs.menu); paintMenu(); load();
     (PHONE_MAP.matches ? $("mmMenuBtn") : canvas).focus({ preventScroll: true });
   };

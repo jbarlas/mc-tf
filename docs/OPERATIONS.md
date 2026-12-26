@@ -153,12 +153,25 @@ portals and the world spawn.
 Every waypoint is still there as an icon or a dot: point at one, or zoom in, for its name.
 
 Click a waypoint for its card: the name, the icon and the display, who made it, and X, Y and Z (a
-pin with no height says "Y not recorded"); the distance sign measures to it like to any marker.
+pin with no height says "Y not recorded"). **Measure from here** on the card starts measuring
+from that waypoint.
 
-To measure between two places of your own, pick "A point I click" under Measure from: the first
-click sets the start, the next ones measure to wherever you click. To take a measurement (or
-just its start) away, click the start point again, press the X on the distance sign, or press
-Escape. On a phone, tap instead of click.
+Measuring is something you switch on: press **Measure** in the bar at the top (it stays pressed
+in while it is on). Until then a click only picks a marker or opens a waypoint's card, so moving
+about never starts a measurement. While it is on, a click on a marker or anywhere measures to it
+from whatever **Measure from** says (a player, world spawn). To measure between two places of your
+own, pick "A point I click" under Measure from: the first click sets the start, the next ones
+measure to wherever you click; click the start again to take that measurement away. To finish,
+press Measure again, the X on the distance sign, or Escape; changing dimension ends it too. On a
+phone, tap instead of click. The seed viewer works the same way.
+
+The **Tools** group at the foot of the Layers menu has the chunk grid, **Go to** (type X and Z;
+it stops at the edge of the map) and **Find nearest**. Find nearest looks only through real
+things you are already shown, in the dimension you are looking at: waypoints, portals built,
+world spawn, players (only if you are shown where players are), and players' beds and other beds (the owner
+and moderators only). It measures from Measure from, or from the middle of the map, moves the map to what
+it found, switches that layer on if it was off, and says how far and which way. Nothing in it is
+worked out from the world's seed.
 The owner and moderators also get:
 
 - **Icon** and **Display** on every card. A change is saved when it is picked (looking down the

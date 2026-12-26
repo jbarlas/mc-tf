@@ -977,15 +977,15 @@ class Screen(unittest.TestCase):
         self.three_ways_to_clear()
 
     def three_ways_to_clear(self):
-        # A measurement (a start point alone counts) is taken away by its start point again, the X on the sign, or Escape.
+        # A measurement (a start point alone counts) is taken away by its start point again; the X on the sign and Escape end measuring (tests/test_mapfind.py, MeasureMode).
         self.assertIn('<button type="button" class="mm-mx" id="mmMClear" aria-label="Clear the measurement">X</button></div>', self.screen)
         self.assertIn("function clearMeasure() { target = null; point = null; draw(); }", self.js)
-        self.assertIn('$("mmMClear").onclick = () => { clearMeasure(); canvas.focus({ preventScroll: true }); };', self.js)
+        self.assertIn('$("mmMClear").onclick = () => { setMeasure(false); canvas.focus({ preventScroll: true }); };', self.js)
         self.assertIn('if (origin === "point" && hits(point)) { clearMeasure(); return; }', self.js)
         self.assertIn('if (target && target.id === "pt" && hits(target)) { target = null; draw(); return; }', self.js)
-        self.assertIn('if (e.key !== "Escape" || pin || pop || !(target || point) || (PHONE_MAP.matches && prefs.menu) || (e.target.closest && e.target.closest(".tsel.open"))) return;\n    e.stopPropagation(); clearMeasure();', self.js)
+        self.assertIn('if (e.key !== "Escape" || pin || pop || !measuring || (PHONE_MAP.matches && prefs.menu) || (e.target.closest && e.target.closest(".tsel.open"))) return;\n    e.stopPropagation(); setMeasure(false);', self.js)
         # With only the start set the sign is up (it carries the X) and says what the next click does.
-        self.assertIn('const start = origin === "point" && !!point && !target, show = !!(o && target) || start;', self.js)
+        self.assertIn('const start = measuring && origin === "point" && !!point && !target, show = (measuring && !!(o && target)) || start;', self.js)
         self.assertEqual(run("mapMeasureStart(false)"), {"title": "Start set", "route": "Click where to measure to", "other": "Click the start again to take it away"})
         self.assertEqual(run("mapMeasureStart(true)"), {"title": "Start set", "route": "Tap where to measure to", "other": "Tap the start again to take it away"})
         # A click on the point takes it away, unless a marker is nearer the click.
