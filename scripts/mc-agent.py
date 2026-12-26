@@ -1584,12 +1584,15 @@ def wp_apply_changes(rows, changes):
     """The rows with the page's changes [id, icon, display, when(, name)] written in: each one newer
     than the row's last. A new name drops `auto`. One that its player already uses for another
     waypoint (they saved one by that name in the game meanwhile) is left out, and the rest of the
-    change still taken, so the page stops waiting for it."""
-    change = {c[0]: c for c in changes}
+    change still taken, so the page stops waiting for it.
+    Taken in the order they were made (their times): a chain of renames (one waypoint renamed away
+    from a name, another then given it) lands whatever order the rows are in."""
     out = list(rows)
-    for i, r in enumerate(out):
-        c = change.get(r[0])
-        if not c or c[3] <= r[11]:
+    at = {r[0]: i for i, r in enumerate(out)}
+    for c in sorted(changes, key=lambda c: (c[3], c[0])):
+        i = at.get(c[0])
+        r = out[i] if i is not None else None
+        if r is None or c[3] <= r[11]:
             continue
         name, auto = r[1], r[10]
         if len(c) > 4 and not any(o is not r and o[2].lower() == r[2].lower() and o[1].lower() == c[4].lower() for o in out):

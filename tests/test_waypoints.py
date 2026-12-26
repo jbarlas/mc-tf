@@ -1430,6 +1430,29 @@ class Rename(GameBase):
         self.sync(key([wid, "gem", "normal", 7000]))
         self.assertEqual(self.looks()["Cozy cabin"], ["gem", "normal", 0, 7000])
 
+    def test_a_chain_of_renames_from_the_page_lands_whatever_the_row_order(self):
+        # Staff renamed "a" to "Mine", then "b" to "a" (the page allows it: "a" was free by then).
+        # Taken in the order they were made, not the order of the rows, so neither is lost.
+        key = lambda *sets: {"mc-waypoints": waypoints.sync_wire({"world": {"gone": [], "pins": 0, "since": 0, "set": list(sets)}})}
+        for first, second in (("b", "a"), ("a", "b")):
+            with self.subTest(saved_first=first):
+                self.book.rows = []
+                self.one("mossy_fox", "!save " + first)
+                self.one("mossy_fox", "!save " + second)
+                ids = {r[1]: r[0] for r in self.book.rows}
+                sets = [[ids["b"], "pin", "normal", 6001, "a"], [ids["a"], "pin", "normal", 6000, "Mine"]]
+                for order in (sets, sets[::-1]):
+                    self.book.rows = [r[:11] + [0] for r in self.book.rows if r[0] in ids.values()]
+                    for r in self.book.rows:
+                        r[1] = next(n for n, i in ids.items() if i == r[0])
+                    self.sync(key(*order))
+                    self.assertEqual({r[0]: r[1] for r in self.book.rows}, {ids["a"]: "Mine", ids["b"]: "a"}, order)
+        # In the agent's own helper too, with the rows in either order.
+        rows = [row("g0000000b", "b"), row("g0000000a", "a")]
+        sets = [["g0000000b", "pin", "normal", 6001, "a"], ["g0000000a", "pin", "normal", 6000, "Mine"]]
+        for rs in (rows, rows[::-1]):
+            self.assertEqual(sorted(r[1] for r in self.a.wp_apply_changes(rs, sets)), ["Mine", "a"])
+
 
 class Cloud:
     """The Compute fake, plus the bucket and the mc/waypoints guest attribute."""
