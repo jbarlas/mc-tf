@@ -170,15 +170,33 @@ def poi(records):
     return nbt({"DataVersion": I(3465), "Sections": secs})
 
 
-def level_dat(x, y, z, seed=1234567890123):
-    spawn = ({"spawn": {"dimension": "minecraft:overworld", "pos": IA([x, y, z]), "yaw": I(0)}} if NEW
-             else {"SpawnX": I(x), "SpawnY": I(y), "SpawnZ": I(z)})
-    doc = nbt({"Data": dict(spawn, LevelName="w", WorldGenSettings={"seed": L(seed), "dimensions": {}},
-                            Player={"Pos": [{"v": I(1)}]})})
+def gz(doc):
     out = io.BytesIO()
     with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as f:
         f.write(doc)
     return out.getvalue()
+
+
+def level_dat(x, y, z, seed=1234567890123, version=None, new=None):
+    """level.dat. Up to 1.21 the seed is in it (Data.WorldGenSettings.seed); 26.x keeps the
+    seed in a file of its own (gen_settings) and level.dat has no WorldGenSettings at all.
+    version: Data.Version.Name, if given."""
+    new = NEW if new is None else new
+    spawn = ({"spawn": {"dimension": "minecraft:overworld", "pos": IA([x, y, z]), "yaw": I(0)}} if new
+             else {"SpawnX": I(x), "SpawnY": I(y), "SpawnZ": I(z)})
+    more = {} if new else {"WorldGenSettings": {"seed": L(seed), "dimensions": {}}}
+    if version is not None:
+        more["Version"] = {"Name": version, "Id": I(5141), "Snapshot": B(0)}
+    return gz(nbt({"Data": dict(spawn, LevelName="w", Player={"Pos": [{"v": I(1)}]}, **more)}))
+
+
+GEN_SETTINGS = ("data", "minecraft", "world_gen_settings.dat")
+
+
+def gen_settings(seed=1234567890123):
+    """<world>/data/minecraft/world_gen_settings.dat as 26.4.1 writes it: where 26.x keeps the seed."""
+    return gz(nbt({"DataVersion": I(5141), "data": {"bonus_chest": B(0), "seed": L(seed), "generate_structures": B(1),
+                                                    "dimensions": {"minecraft:overworld": {"type": "minecraft:overworld"}}}}))
 
 
 def grass(x, z):
@@ -221,7 +239,9 @@ def _make_world(data, name, paper, new):
         if 2 <= x < 6 and 2 <= z < 6:
             return 62, "minecraft:water"
         return (64 if z >= 8 else 63), "minecraft:grass_block"
-    write(os.path.join(w, "level.dat"), level_dat(8, 64, -24))
+    write(os.path.join(w, "level.dat"), level_dat(8, 64, -24, version="26.4.1" if new else "1.20.1"))
+    if new:
+        write(os.path.join(w, *GEN_SETTINGS), gen_settings())
     write(os.path.join(over, "region", "r.0.0.mca"), region({
         (0, 0): chunk(0, 0, hills, floor=lambda x, z: 58 if 2 <= x < 6 and 2 <= z < 6 else 63, inhabited=40000),
         (1, 0): chunk(1, 0, grass, status="minecraft:features"),

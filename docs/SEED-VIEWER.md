@@ -11,8 +11,10 @@ too, once that screen exists).
   screen, three small scripts and one WebAssembly file). After that it makes no request at all:
   typing a seed, moving the map and switching layers send nothing anywhere.
 - **It never sees the server's seed.** The page is a fixed file, the same for every visitor, and it
-  calls no API. There is no seed endpoint. A seed typed into the box stays in the tab: it is not
-  stored, not put in the address and not sent to the server.
+  calls no API. The one endpoint that gives out a seed (`GET /api/map/seed`, for the World map,
+  only for a world whose owner allows spoilers; see [ARCHITECTURE.md](ARCHITECTURE.md#the-seed))
+  is never called from this page, and it takes nothing in. A seed typed into the box stays in the
+  tab: it is not stored, not put in the address and not sent to the server.
 - **A seed can be shared in a link, after the `#`.** `/seed#seed=<seed>&v=<version>` opens the
   viewer on that seed. Browsers never send the part after `#` to a server, so the server and its
   request log do not see it. The screen reads it once and takes it out of the address again; the

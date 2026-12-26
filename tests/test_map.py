@@ -269,7 +269,14 @@ class Nbt(unittest.TestCase):
                 for v in spec:
                     yield from names(v)
         specs = {k: v for k, v in vars(self.m).items() if k.endswith("_SPEC")}
-        self.assertEqual(sorted(specs), ["CHUNK_SPEC", "INHABITED_SPEC", "LEVEL_SPEC", "PLAYER_SPEC", "POI_SPEC"])
+        # The two that do name it are read_seed's own, used nowhere else (class Seed below).
+        self.assertEqual(sorted(specs), ["CHUNK_SPEC", "INHABITED_SPEC", "LEVEL_SEED_SPEC", "LEVEL_SPEC",
+                                         "LEVEL_VERSION_SPEC", "PLAYER_SPEC", "POI_SPEC", "SEED_SPEC"])
+        self.assertEqual(self.m.SEED_SPEC, {"data": {"seed": "long"}})
+        self.assertEqual(self.m.LEVEL_SEED_SPEC, {"Data": {"WorldGenSettings": {"seed": "long"}}})
+        self.assertEqual(self.m.LEVEL_VERSION_SPEC, {"Data": {"Version": {"Name": True}}})
+        for gone in ("SEED_SPEC", "LEVEL_SEED_SPEC"):
+            del specs[gone]
         # A player file gives where they respawn, and nothing else (no inventory, no position).
         self.assertEqual(sorted(names(self.m.PLAYER_SPEC)),
                          ["SpawnDimension", "SpawnX", "SpawnY", "SpawnZ", "dimension", "pos", "respawn"])
@@ -2516,8 +2523,9 @@ class Live(World):
         """main() with the renderer, the alarm and the two priority calls replaced. Returns what was asked."""
         got = {"render": [], "nice": [], "sched": []}
 
-        def render(data, world, out, seconds=600, log=print, live=None):
+        def render(data, world, out, seconds=600, log=print, live=None, seed=False):
             got["render"].append({"seconds": seconds, "live": live})
+            got.setdefault("seed", []).append(seed)
             return {"drawn": 0}
 
         def fake_nice(n):
@@ -2769,6 +2777,141 @@ class NewLayout(World):
             self.assertIsNone(spawn({"spawn": odd}), odd)
         self.assertIsNone(spawn({"spawn": I(1)}))
         self.assertIsNone(spawn({"spawn": {"pos": IA([1, 2, 3]), "dimension": LA([1])}}))
+
+
+@NEEDS_NUMPY
+class Seed(World):
+    """The seed: read only when the run is told the world allows spoilers (seed=True, --seed),
+    written to seed.json and nowhere else, and taken away again when it is not allowed."""
+
+    version = "1.20.1"
+
+    def seed_file(self):
+        return os.path.join(self.out, "seed.json")
+
+    def test_without_the_flag_the_seed_is_not_read_and_nothing_is_written(self):
+        read = []
+        self.m.read_seed = lambda *a: read.append(a)
+        self.render()
+        self.assertEqual(read, [])
+        self.assertFalse(os.path.exists(self.seed_file()))
+        for name, data in all_files(self.out).items():
+            self.assertNotIn(SEED, data, name)
+            self.assertNotIn(SEED_BIN, data, name)
+
+    def test_with_the_flag_it_is_in_seed_json_and_nowhere_else(self):
+        self.render(seed=True)
+        self.assertEqual(self.json("seed.json"), {"v": 1, "world": "world", "seed": "1234567890123", "version": self.version})
+        for name, data in all_files(self.out).items():
+            if name != "seed.json":
+                self.assertNotIn(SEED, data, name)
+                self.assertNotIn(SEED_BIN, data, name)
+        self.assertNotIn("seed", json.dumps(self.json("map.json")))
+        self.assertNotIn("seed", json.dumps(self.json("markers.json")))
+
+    def test_only_true_is_yes(self):
+        for other in (1, "true", "on", [True], {"on": True}, None, 0):
+            self.render(seed=other)
+            self.assertFalse(os.path.exists(self.seed_file()), other)
+
+    def test_switched_off_again_the_file_goes_before_anything_else_is_done(self):
+        self.render(seed=True)
+        self.assertTrue(os.path.exists(self.seed_file()))
+        seen = []
+        real = self.m.dim_dirs
+        self.m.dim_dirs = lambda *a: seen.append(os.path.exists(self.seed_file())) or real(*a)
+        self.render()
+        self.assertEqual(seen, [False])                 # gone before a region was looked at
+        self.assertFalse(os.path.exists(self.seed_file()))
+        self.render(live={"settle": 0, "regions": 4, "bytes": 1 << 30})
+        self.assertFalse(os.path.exists(self.seed_file()))
+
+    def test_a_live_pass_writes_and_removes_it_too(self):
+        live = {"settle": 0, "regions": 4, "bytes": 1 << 30}
+        self.render(live=live, seed=True)
+        self.assertEqual(self.json("seed.json")["seed"], "1234567890123")
+        self.render(live=live)
+        self.assertFalse(os.path.exists(self.seed_file()))
+
+    def test_unchanged_it_is_not_written_again(self):
+        self.render(seed=True)
+        before = os.stat(self.seed_file()).st_mtime_ns
+        os.utime(self.seed_file(), ns=(1, 1))
+        self.render(seed=True)
+        self.assertEqual(os.stat(self.seed_file()).st_mtime_ns, 1)
+        self.assertNotEqual(before, 1)
+
+    def test_a_save_without_a_seed_leaves_no_file_and_takes_an_old_one_away(self):
+        self.render(seed=True)
+        os.remove(os.path.join(self.world, "level.dat"))
+        gen = os.path.join(self.world, *mapworld.GEN_SETTINGS)
+        if os.path.exists(gen):
+            os.remove(gen)
+        self.render(seed=True)
+        self.assertFalse(os.path.exists(self.seed_file()))
+
+    def test_another_worlds_seed_is_never_the_one_written(self):
+        other = mapworld.make_world(self.data, name="other", new=self.new)
+        mapworld.write(os.path.join(other, "level.dat"), mapworld.level_dat(0, 64, 0, seed=777, new=self.new))
+        if self.new:
+            mapworld.write(os.path.join(other, *mapworld.GEN_SETTINGS), mapworld.gen_settings(777))
+        self.render(seed=True)
+        self.assertEqual(self.json("seed.json")["seed"], "1234567890123")
+        self.assertEqual(self.json("seed.json")["world"], "world")
+        self.assertEqual(self.m.read_seed(other)["seed"], 777)
+
+    def test_every_64_bit_seed_is_kept_whole(self):
+        for seed in (0, -1, 1, 2**63 - 1, -2**63, 2**53 + 1, -7689156865098473341):
+            mapworld.write(os.path.join(self.world, "level.dat"), mapworld.level_dat(8, 64, -24, seed=seed, new=self.new))
+            if self.new:
+                mapworld.write(os.path.join(self.world, *mapworld.GEN_SETTINGS), mapworld.gen_settings(seed))
+            self.assertEqual(self.m.read_seed(self.world), {"seed": seed, "version": ""})
+            self.render(seed=True)
+            self.assertEqual(self.json("seed.json")["seed"], str(seed))      # text: a browser's numbers stop at 2^53
+
+    def test_the_seed_is_read_in_one_place(self):
+        with open(SCRIPT) as f:
+            src = f.read()
+        self.assertEqual(src.count("read_seed("), 2)            # its definition, and write_seed's call
+        self.assertEqual(src.count("write_seed("), 2)           # its definition, and render's call
+        self.assertIn("write_seed(data, world, out, seed is True)", src)
+        self.assertEqual(src.count("SEED_SPEC)"), 2)            # SEED_SPEC and LEVEL_SEED_SPEC, each used once
+        self.assertIn('seed="--seed" in argv', src)
+
+    def test_the_command_line(self):
+        base = [sys.executable, "-I", SCRIPT, "render", "--data", self.data, "--world", "world", "--out", self.out, "--seconds", "60"]
+        r = subprocess.run(base + ["--seed"], capture_output=True, timeout=120, check=False)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        self.assertEqual(self.json("seed.json")["seed"], "1234567890123")
+        self.assertNotIn(SEED, r.stdout)                         # not in what the agent logs
+        r = subprocess.run(base, capture_output=True, timeout=120, check=False)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        self.assertFalse(os.path.exists(self.seed_file()))
+        self.assertNotIn(SEED, r.stdout)
+
+
+@NEEDS_NUMPY
+class SeedNewLayout(Seed):
+    """The same for a save as Minecraft 26.x keeps it: the seed is in
+    data/minecraft/world_gen_settings.dat (data.seed), and level.dat has no WorldGenSettings."""
+
+    new = True
+    version = "26.4.1"
+
+    def test_the_fixture_keeps_the_seed_where_26_does(self):
+        with open(os.path.join(self.world, "level.dat"), "rb") as f:
+            level = gzip.decompress(f.read())
+        self.assertNotIn(SEED_BIN, level)
+        self.assertNotIn(b"WorldGenSettings", level)
+        with open(os.path.join(self.world, *mapworld.GEN_SETTINGS), "rb") as f:
+            self.assertIn(SEED_BIN, gzip.decompress(f.read()))
+
+    def test_the_new_file_wins_over_a_left_over_in_level_dat(self):
+        # A world from before 26.x that the game moved: the old tag may still be in level.dat.
+        mapworld.write(os.path.join(self.world, "level.dat"), mapworld.level_dat(8, 64, -24, seed=5, new=False))
+        self.assertEqual(self.m.read_seed(self.world)["seed"], 1234567890123)
+        os.remove(os.path.join(self.world, *mapworld.GEN_SETTINGS))
+        self.assertEqual(self.m.read_seed(self.world)["seed"], 5)
 
 
 @NEEDS_NUMPY

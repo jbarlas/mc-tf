@@ -2127,8 +2127,8 @@ PERMS = {
     "map.positions": _STAFF,        # where online players are; friends too if the setting says so (positions_shown, may())
     # The map's settings (Server settings > Map). Never on the map itself.
     "map.spoilers.set": _OWNER,     # a world's "Allow spoilers on the map" (stored with the world; a new world starts off).
-    #                                 Nothing reads or sends a seed for the map yet: that is one endpoint, later,
-    #                                 which checks that world's setting on every request.
+    #                                 While it is on, whoever has map.view may ask for that world's seed
+    #                                 (map_seed: one endpoint, which checks the setting on every request).
     "map.positions.set": _OWNER,    # "Show player positions to friends", for every world
     # Waypoints on the map. Seeing them needs no line: whoever may open the page sees them.
     "waypoints.add": _STAFF,        # drop a pin on the page; friends add in the game with !save
@@ -3200,7 +3200,8 @@ def world_presets(role, body):
 
 def world_spoilers(role, body):
     """Set a world's "Allow spoilers on the map": {"name", "on": true or false}. Only the setting
-    changes: no restart. (Nothing on the map uses it yet.)"""
+    changes: no restart. Switched off, the world's seed.json is deleted from the bucket at once
+    (after the setting is saved, so it is not served in between; also when it was off already)."""
     no = denied(role, "map.spoilers.set", "change a world's map settings")
     if no:
         return no
@@ -3218,8 +3219,12 @@ def world_spoilers(role, body):
         if on:
             w["map_spoilers"] = True
         if w == cfg["worlds"][name]:
+            if not on:
+                forget_seed(name)
             return 200, {"message": "No change.", **describe(inst, role, cfg=cfg)}
         cfg = save_config(inst, dict(cfg, worlds=dict(cfg["worlds"], **{name: w})))
+        if not on:
+            forget_seed(name)
         log_event("info", f"map: spoilers {'allowed' if on else 'no longer allowed'} for the world {name}")
         return 200, {"message": f"Spoilers {'allowed' if on else 'off'} for {world_title(cfg, name)}.",
                      **describe(get_instance(), role, cfg=cfg)}
@@ -3275,6 +3280,7 @@ def world_delete(role, body):
                 # nothing on the disk is deleted under that name.
                 title = world_title(cfg, name)
                 cfg = save_config(inst, dict(cfg, worlds={k: v for k, v in cfg["worlds"].items() if k != name}))
+                forget_seed(name)
                 why = ("It was never started, so there were no files to delete." if known == "unmade" else
                        "The folder the server has under it wasn't made by this page, so it was left alone.")
                 return 200, {"message": f"Removed {title}. {why}", **describe(get_instance(), role, gs=gs, cfg=cfg)}
@@ -3288,6 +3294,7 @@ def world_delete(role, body):
         title = world_title(cfg, name)
         worlds = {k: v for k, v in cfg["worlds"].items() if k != name}
         cfg = save_config(inst, dict(cfg, worlds=worlds, delete=cfg["delete"] + [name]))
+        forget_seed(name)      # a deleted world's seed is not kept (its settings, and so its permission, are gone)
         when = "now" if inst.get("status") == "RUNNING" else "the next time the server starts"
         return 200, {"message": f"Deleted {title}. Its files are removed {when}." + note,
                      **describe(get_instance(), role, gs=gs, cfg=cfg)}
@@ -3742,7 +3749,10 @@ def export_download(role, body):
 # drawn but not uploaded until a session that starts on it.) It cannot read, list or delete, or touch exports/ or
 # logs/. What comes back is checked before anyone is shown it.
 #
-# No seed here: nothing in this section reads, stores or sends one.
+# The seed has one way out, map_seed below (GET /api/map/seed), and only while the owner allows
+# spoilers for the current world: the VM reads and uploads it only then, and it is deleted here
+# when the setting is switched off. It is in no other answer: not the index, the markers, a tile
+# or the status.
 
 MAP_CACHE_SECONDS = 30          # how long the index and markers of a world are reused
 MAP_TILE_CACHE_BYTES = 48_000_000
@@ -3816,6 +3826,17 @@ def _gcs_bytes(name, limit):
         resp.close()
 
 
+def _gcs_delete(name):
+    """Delete an object of the exports bucket. One that isn't there is fine."""
+    resp = _authed().request("DELETE", f"https://storage.googleapis.com/storage/v1/b/{EXPORT_BUCKET}/o/"
+                                      f"{quote(name, safe='')}", timeout=15)
+    try:
+        if resp.status_code >= 400 and resp.status_code != 404:
+            raise ComputeError(f"DELETE map object: HTTP {resp.status_code}")
+    finally:
+        resp.close()
+
+
 def _gcs_json(name):
     raw = _gcs_bytes(name, maps.MAX_JSON_BYTES)
     try:
@@ -3855,6 +3876,75 @@ def map_docs(world):
     return index, markers
 
 
+SEED_SWEEP_SECONDS = 600
+_seed_swept = {}                # world -> when its seed.json was last deleted "in case" (see map_details)
+
+
+def forget_seed(world):
+    """Delete a world's seed.json from the bucket. Returns False if that could not be done (it is
+    logged, never raised: the setting is what decides whether a seed is served, and map_details
+    tries again)."""
+    if not map_ready() or not valid_world_name(world):
+        return True
+    try:
+        _gcs_delete(maps.seed_object(world))
+        with _map_lock:
+            if len(_seed_swept) > 40:
+                _seed_swept.clear()
+            _seed_swept[world] = time.time()
+        return True
+    except Exception as exc:  # noqa: BLE001 - never in the way of the change that asked for it
+        log_event("error", f"map: the seed file of the world {world} could not be deleted: {type(exc).__name__}")
+        return False
+
+
+def seed_world(inst):
+    """The current world's folder name if its settings allow spoilers, else None. Read from the
+    record now, not from the copy kept a few seconds (STATE_CACHE_SECONDS): "off" counts from
+    the moment it is saved. If the record can't be read, the answer is no."""
+    items = metadata_items(inst)
+    defaults = parse_defaults(items.get(DEFAULTS_KEY))
+    if STATE_BUCKET:
+        try:
+            cfg = settings_record(items, defaults, fresh=True)[0]
+        except SettingsUnavailable as exc:
+            _note_unavailable(exc)
+            return None
+    else:
+        cfg = effective_config(items.get(CONFIG_KEY), defaults)
+    return cfg["world"] if (cfg["worlds"].get(cfg["world"]) or {}).get("map_spoilers") is True else None
+
+
+def map_seed(role):
+    """GET /api/map/seed: {"seed", "version"} of the current world, for whoever may see its map,
+    and only while the owner allows spoilers for that world: the setting is read on every
+    request, before the bucket is. 404 when it is off, and when there is no seed to give yet
+    (the VM uploads it with the next map update). The seed is text: a 64-bit whole number.
+    Nothing here is kept in memory, and the answer is never stored (Cache-Control: no-store)."""
+    no = denied(role, "map.view", "see the map")
+    if no:
+        return no
+    world = seed_world(get_instance())
+    if not world or not map_ready():
+        return 404, {"error": "Not found."}
+    with _map_lock:               # a read of the bucket: counted with the tiles'
+        now = time.time()
+        while _map_fetches and now - _map_fetches[0] > 60:
+            _map_fetches.popleft()
+        if len(_map_fetches) >= MAP_FETCHES_PER_MINUTE:
+            return 429, {"error": "The map is busy. Try again in a moment."}
+        _map_fetches.append(now)
+    raw = _gcs_bytes(maps.seed_object(world), maps.MAX_SEED_BYTES)
+    try:
+        doc = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        doc = None
+    seed = maps.clean_seed(doc, world)
+    if not seed:
+        return 404, {"error": "Not found."}
+    return 200, seed
+
+
 def map_details(role):
     """GET /api/map: the map of the current world. Friends and staff alike see only that one."""
     no = denied(role, "map.view", "see the map")
@@ -3862,6 +3952,14 @@ def map_details(role):
         return no
     cfg, _ = load_config(get_instance())
     world = cfg["world"]
+    # A seed.json that should not be there (the VM sent it as spoilers were being switched off):
+    # deleted when the map is next looked at, at most every SEED_SWEEP_SECONDS. It is never
+    # served meanwhile: map_seed reads the setting first.
+    if (map_ready() and cfg["worlds"].get(world, {}).get("map_spoilers") is not True
+            and time.time() - _seed_swept.get(world, 0) > SEED_SWEEP_SECONDS):
+        with _map_lock:
+            _seed_swept[world] = time.time()
+        forget_seed(world)
     out = {"world": world, "world_title": world_title(cfg, world), "map": None}
     if not map_ready():
         return 200, dict(out, why="off")
@@ -4193,7 +4291,7 @@ ROUTES = ({("GET", "/api/status"), ("GET", "/api/logs"), ("GET", "/api/backups")
            ("POST", "/api/start"), ("POST", "/api/stop"), ("POST", "/api/skin"),
            ("POST", "/api/signin/start"), ("POST", "/api/signout")}
           | {("POST", p) for p in ACTIONS})
-ROUTES |= {("GET", "/api/map/waypoints"), ("GET", "/api/map/height")}
+ROUTES |= {("GET", "/api/map/waypoints"), ("GET", "/api/map/height"), ("GET", "/api/map/seed")}
 # Web chat (functions/chat.py). Without CHAT_DATABASE and CHAT_API_KEY it has no routes at all.
 CHAT = chat.Page(globals(), os.environ.get("CHAT_DATABASE"), os.environ.get("CHAT_API_KEY"))
 ACTIONS.update(CHAT.actions())
@@ -4347,6 +4445,8 @@ def _dispatch(request, path, role):
             return backups_list(role)
         if path == "/api/map":
             return map_details(role)
+        if path == "/api/map/seed":
+            return map_seed(role)
         if path == "/api/map/waypoints":
             return WAYPOINTS.list(role, request.args.get("world"))
         if path == "/api/map/height":

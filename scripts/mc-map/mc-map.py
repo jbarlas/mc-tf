@@ -5,10 +5,12 @@ Run by mc-agent after the server has stopped, inside a small container that has 
 nothing else: no network, a read-only view of the world, one folder it may write to. It never
 uploads anything; mc-agent does that with the files it finds in the output folder.
 
-  mc-map render --data DIR --world NAME --out DIR [--seconds N]
+  mc-map render --data DIR --world NAME --out DIR [--seconds N] [--seed]
         Draw what changed since the last run, then the zoomed-out levels, markers.json and
         map.json. Stops starting new regions after N seconds and finishes with what it has;
-        the rest is picked up by the next run.
+        the rest is picked up by the next run. --seed: the owner allows spoilers for this
+        world, so its seed is read too and written to seed.json; without it the seed is not
+        read and a seed.json from an earlier run is removed.
   mc-map inhabited --data DIR --world NAME
         Print how long players have been near each chunk (InhabitedTime), as a histogram.
         A tool for deciding the "lived in" threshold of the underground view (stage 2).
@@ -25,6 +27,7 @@ Output, under --out:
   markers.json              world spawn, portals people built, beds: each player's own (where
                             they respawn, with their name) and the others, unnamed
   map.json                  which tiles exist and a version (CRC) for each, written last
+  seed.json                 only with --seed: the world's seed and the game's version
   state.json                what was drawn from which file (not for upload)
 dim is one of over, nether, end.
 
@@ -43,8 +46,13 @@ Security notes
     its own table of textures, never shown, and the page's server checks every one again
     (functions/maps.py, is_block_tile). A block of any other namespace has no name there.
   * Only the tags named in the specs below are read. A player file gives its respawn point and
-    nothing else (PLAYER_SPEC): no inventory, no position. In particular the seed in level.dat is
-    never read: LEVEL_SPEC asks for the spawn point and nothing else.
+    nothing else (PLAYER_SPEC): no inventory, no position. level.dat gives the spawn point and
+    nothing else (LEVEL_SPEC).
+  * The seed is read in one place (read_seed), and only when the run is given --seed, which
+    mc-agent passes only while the settings say the owner allows spoilers for this world.
+    Without it no spec names the seed, so it is stepped over like every other tag, and
+    seed.json is removed. What is written is a whole number of 64 bits and a version string of
+    a fixed shape; a missing, mistyped or oversized file is "no seed", never an error.
   * No Mojang assets: the colours are this project's own table; no texture is read.
 """
 
@@ -222,7 +230,7 @@ def _read(buf, pos, tag, spec, depth):
             want = keys.get(key) if key is not None else None
             if want is None and key is not None:
                 want = keys.get("*")         # a spec for "any name" (the sections of a POI chunk are named by number)
-            if want is None:
+            if want is None or (want == "long" and t != 4):
                 pos = _skip(buf, pos, t, depth + 1)
             else:
                 out[key], pos = _read(buf, pos, t, want, depth + 1)
@@ -261,9 +269,20 @@ def block_name(entry):
     return ""
 # Only each record's place and kind: the rest of a POI chunk is skipped, not built in memory.
 POI_SPEC = {"Sections": {"*": {"Records": [{"pos": True, "type": True}]}}}
-# level.dat: the spawn point, and nothing else. The seed (WorldGenSettings) is never read.
+# level.dat: the spawn point, and nothing else. The seed is not named here, so it is stepped over.
 # (26.x: spawn: {pos: [x, y, z], dimension})
 LEVEL_SPEC = {"Data": {"SpawnX": True, "SpawnY": True, "SpawnZ": True, "spawn": {"pos": True, "dimension": True}}}
+# The seed, read only by read_seed (a run with --seed). "long": kept only if the tag is a long.
+# 26.x keeps it in <world>/data/minecraft/world_gen_settings.dat as data.seed (seen in a world
+# made by 26.4.1); 1.16 to 1.21 in level.dat as Data.WorldGenSettings.seed. The game's version
+# is level.dat's Data.Version.Name in both.
+SEED_SPEC = {"data": {"seed": "long"}}
+LEVEL_SEED_SPEC = {"Data": {"WorldGenSettings": {"seed": "long"}}}
+LEVEL_VERSION_SPEC = {"Data": {"Version": {"Name": True}}}
+SEED_FILE = ("data", "minecraft", "world_gen_settings.dat")
+MAX_SEED_FILE_BYTES = 4_000_000     # compressed; a real one is a few hundred bytes
+MAX_LEVEL_BYTES = 64_000_000
+VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._ -]{0,31}\Z")
 
 
 # A player file: where they respawn, and nothing else. Up to 1.21.4: SpawnX/Y/Z and
@@ -927,7 +946,7 @@ def _coord(v, lim=WORLD_LIMIT):
 
 
 def read_spawn(world_dir):
-    raw = read_file(os.path.join(world_dir, "level.dat"), 64_000_000)
+    raw = read_file(os.path.join(world_dir, "level.dat"), MAX_LEVEL_BYTES)
     if not raw:
         return None
     try:
@@ -945,6 +964,53 @@ def read_spawn(world_dir):
     except NBT_ERRORS + (OSError,):
         pass
     return None
+
+
+def _gunzip(raw):
+    """A gzip file's contents, MAX_CHUNK_BYTES at most; more than that is not read as a document."""
+    data = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(MAX_CHUNK_BYTES + 1)
+    if len(data) > MAX_CHUNK_BYTES:
+        raise NbtError("too large")
+    return data
+
+
+def _long(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and -2**63 <= v < 2**63 else None
+
+
+def read_seed(world_dir):
+    """{"seed": whole number, "version": the game's version or ""} of a save, or None: no seed
+    to be had (no file, a link, too large, not NBT, no such tag, a tag of another type). Called
+    only for a world whose settings allow spoilers (render, `seed`); it never raises."""
+    seed = None
+    try:
+        path, ok = world_dir, True
+        for part in SEED_FILE[:-1]:                     # real folders only, no link followed
+            path = os.path.join(path, part)
+            ok = ok and os.path.isdir(path) and not os.path.islink(path)
+        raw = read_file(os.path.join(path, SEED_FILE[-1]), MAX_SEED_FILE_BYTES) if ok else None
+        if raw:
+            d = nbt_load(_gunzip(raw), SEED_SPEC).get("data")
+            seed = _long(d.get("seed")) if isinstance(d, dict) else None
+    except NBT_ERRORS + (OSError,):
+        seed = None
+    version = ""
+    try:
+        raw = read_file(os.path.join(world_dir, "level.dat"), MAX_LEVEL_BYTES)
+        if raw:
+            data = _gunzip(raw)
+            if seed is None:
+                d = nbt_load(data, LEVEL_SEED_SPEC).get("Data")
+                w = d.get("WorldGenSettings") if isinstance(d, dict) else None
+                seed = _long(w.get("seed")) if isinstance(w, dict) else None
+            d = nbt_load(data, LEVEL_VERSION_SPEC).get("Data")
+            v = d.get("Version") if isinstance(d, dict) else None
+            name = v.get("Name") if isinstance(v, dict) else None
+            if isinstance(name, str) and VERSION_RE.fullmatch(name):
+                version = name
+    except NBT_ERRORS + (OSError,):
+        pass
+    return None if seed is None else {"seed": seed, "version": version}
 
 
 def poi_records(buf, stats=None):
@@ -1166,8 +1232,26 @@ def _remove(path):
         pass
 
 
-def render(data, world, out, seconds=600, log=print, live=None):
+def write_seed(data, world, out, allowed):
+    """seed.json, if the settings allow spoilers for this world and the save has a seed to read;
+    removed otherwise, before anything else is done. The seed is written as text: a browser's
+    numbers do not hold 64 bits. Rewritten only if it differs, like the other documents."""
+    path = os.path.join(out, "seed.json")
+    got = read_seed(os.path.join(data, world)) if allowed else None
+    if not got:
+        _remove(path)
+        return False
+    doc = {"v": 1, "world": world, "seed": str(got["seed"]), "version": got["version"]}
+    if _load_json(path) != doc:
+        write_atomic(path, json.dumps(doc, separators=(",", ":")).encode())
+    return True
+
+
+def render(data, world, out, seconds=600, log=print, live=None, seed=False):
     """Draw what changed. Returns a small summary (numbers only).
+
+    seed: True only while the settings allow spoilers for this world (--seed): then the seed is
+    read and seed.json written. Otherwise the seed is not read and seed.json is removed.
 
     live: None for the full pass after the server has stopped, or, for a pass while the game is
     running and writing these files, {"settle": seconds, "regions": n, "bytes": n}:
@@ -1183,6 +1267,7 @@ def render(data, world, out, seconds=600, log=print, live=None):
     Nothing is asked of the game: no save command, no lock. See docs/ARCHITECTURE.md."""
     began = time.monotonic()
     deadline = began + max(5, seconds)
+    write_seed(data, world, out, seed is True)
     state = _load_json(os.path.join(out, "state.json"))
     if state.get("v") != 1:
         state = {"v": 1}
@@ -1505,7 +1590,7 @@ def main(argv):
         return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else default
     mode, data, world = (argv[1] if len(argv) > 1 else ""), opt("--data"), opt("--world")
     if mode not in ("render", "inhabited", "bench") or not data or not world or not NAME_RE.fullmatch(world):
-        sys.exit("usage: mc-map render|inhabited|bench --data DIR --world NAME [--out DIR] [--seconds N] [--regions N] [--live] [--settle N] [--max-bytes N] [--near dim:x:z;...]")
+        sys.exit("usage: mc-map render|inhabited|bench --data DIR --world NAME [--out DIR] [--seconds N] [--seed] [--regions N] [--live] [--settle N] [--max-bytes N] [--near dim:x:z;...]")
     if mode == "inhabited":
         inhabited(data, world)
     elif mode == "bench":
@@ -1534,7 +1619,7 @@ def main(argv):
         # its time (SIGALRM is not caught). What was saved after each dimension is kept.
         if hasattr(signal, "alarm"):
             signal.alarm(max(5, seconds) + 90)
-        print(json.dumps(render(data, world, opt("--out"), seconds, live=live)))
+        print(json.dumps(render(data, world, opt("--out"), seconds, live=live, seed="--seed" in argv)))
 
 
 if __name__ == "__main__":
