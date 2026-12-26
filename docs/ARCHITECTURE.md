@@ -529,6 +529,16 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
   pixels, the list and the end, every line a colour and at most one such name, or it is not
   served. The browser reads the file as bytes and uses a name only as a key into the page's
   own table of textures; a name is never shown.
+  **No more than the colour map says.** These tiles go to everyone who may see the map, and
+  where people sleep is for the owner and moderators only (the Beds layers). On the colour map
+  a bed is the colour of its dye's wool and cannot be told from it, so in these tiles a bed is
+  that wool: the same name and the same place in the list (blocks whose lines are the same
+  always share a place). A respawn anchor has a colour and no name, as on the colour map.
+  Neither is ever written as the block under glass or water, where the colour map shows
+  nothing: there the tile has no block at all. The page's server refuses a tile that names a
+  bed or a respawn anchor. What the tiles do add to the colour map, for every viewer, is the
+  kind of block under water, glass and small things (the sea floor, the floor under a glass
+  roof), which is what the textured zoom draws there.
   **Versions and the two sets.** The index lists these tiles under `blocks` for each
   dimension, with a version (the checksum of the file), beside `tiles`. The page passes on
   only entries that sit beside a level-0 tile it also lists, and serves one from

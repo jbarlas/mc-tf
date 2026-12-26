@@ -130,11 +130,15 @@ def tile_version(index, dim, level, x, z):
 # chunk of its own with the list those numbers point into (scripts/mc-map/mc-map.py, block_image):
 # one line a block, "rrggbb" and, for a block of the game's own, a space and its name.
 # The browser reads the file as bytes and uses a name only as a key into the page's own table
-# of textures (functions/static/textures); a name is never shown.
+# of textures; a name is never shown.
+# Everyone who may see the map is served these, so a tile that names a bed or a respawn anchor
+# is not one of ours and is not served: where people sleep is for the owner and moderators (the
+# renderer names a bed as the wool it is coloured like; mc-map.py, block_tag).
 BLOCKS = "b"                        # the "level" of a which-block tile, in a request and in tile_version
 BLOCK_CHUNK = b"mcBk"
 BLOCK_NAMES = 4096
 BLOCK_LINE_RE = re.compile(rb"[0-9a-f]{6}(?: [a-z0-9_]{1,48})?\Z")
+BLOCK_PRIVATE_RE = re.compile(rb" (?:(?:[a-z0-9_]*_)?bed|respawn_anchor)\Z")
 
 
 def block_object(world, dim, x, z, live=False):
@@ -147,7 +151,8 @@ def block_names(data):
     """The list a "which block" tile carries, a line (bytes) for each block, or None if the file
     is not exactly what our renderer writes: a tile (is_tile) made of the header, one chunk of
     pixels, the list and the end, and nothing else; at most BLOCK_NAMES lines, each a colour
-    and at most one name of a-z, 0-9 and _. The file came from the VM: nothing else is served."""
+    and at most one name of a-z, 0-9 and _, none of them a bed or a respawn anchor
+    (BLOCK_PRIVATE_RE). The file came from the VM: nothing else is served."""
     if not is_tile(data):
         return None
     try:
@@ -159,7 +164,7 @@ def block_names(data):
     if kind != b"IDAT" or kind2 != BLOCK_CHUNK or at + 12 + m + 12 != len(data):
         return None
     lines = bytes(data[at + 8:at + 8 + m]).split(b"\n")
-    if len(lines) > BLOCK_NAMES or not all(BLOCK_LINE_RE.match(line) for line in lines):
+    if len(lines) > BLOCK_NAMES or not all(BLOCK_LINE_RE.match(line) and not BLOCK_PRIVATE_RE.search(line) for line in lines):
         return None
     return lines
 

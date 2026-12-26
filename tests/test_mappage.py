@@ -686,6 +686,29 @@ class BlockNames(unittest.TestCase):
         self.assertTrue(maps.is_block_tile(block_png(b"ffffff " + b"a" * 48)))
         self.assertTrue(maps.is_block_tile(block_png(b"\n".join([b"00ff00 x_9"] * maps.BLOCK_NAMES))))
 
+    def test_a_tile_that_names_a_bed_or_a_respawn_anchor_is_not_served(self):
+        # Friends are served these tiles and are never told where people sleep. The renderer does
+        # not write such a name (tests/test_map.py); a file that has one is not the renderer's.
+        for name in (b"red_bed", b"bed", b"light_blue_bed", b"respawn_anchor", b"x_bed"):
+            for lines in (b"000000\na02722 " + name, b"000000\na02722 " + name + b"\n7f7f7f stone", b"a02722 " + name):
+                self.assertFalse(maps.is_block_tile(block_png(lines)), lines)
+        for name in (b"bedrock", b"red_wool", b"seabed", b"bed_frame", b"respawn_anchors", b"my_respawn_anchor"):
+            self.assertTrue(maps.is_block_tile(block_png(b"000000\na02722 " + name)), name)
+
+    def test_the_index_of_a_world_at_the_renderers_limit_fits_the_upload(self):
+        # Each level-0 tile now has two entries. Three dimensions of as many regions as the renderer
+        # draws (4,000 each, in one piece, far from the origin) must still be well under the 1 MB
+        # an uploaded index may be.
+        side = 64
+        keys = [(x + 20000, z - 20000) for x in range(side) for z in range(side)][:4000]
+        tiles = {str(lv): {f"{x >> lv}_{z >> lv}": 4294967295 for x, z in keys} for lv in range(4)}
+        doc = {"v": 1, "at": 1800000000, "left": 0, "dims": {d: {"at": 1800000000, "tiles": tiles, "blocks": tiles["0"]} for d in ("over", "nether", "end")}}
+        size = len(json.dumps(doc, separators=(",", ":")))
+        self.assertLess(size, maps.MAX_JSON_BYTES * 0.75, size)
+        cleaned = maps.clean_index(doc)
+        self.assertEqual(len(cleaned["dims"]["over"]["blocks"]), 4000)
+        self.assertLessEqual(4000, maps.MAX_TILES)
+
     def test_a_picture_tile_is_not_one(self):
         for data in (TILE, TILE_2, HEIGHTS, None, b"", b"x" * 100, "text"):
             self.assertIsNone(maps.block_names(data))

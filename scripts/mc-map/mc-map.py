@@ -38,7 +38,8 @@ Security notes
     bed: taken from the server's usercache.json only if it is a valid Minecraft name
     (1 to 16 of A-Z, a-z, 0-9, _), for a player file named by a proper UUID. And the list of
     names in a "which block" tile: the name of a block of the game's own (namespace minecraft),
-    kept only if it is 1 to 48 of a-z, 0-9 and _ (block_tag). It is a key the page looks up in
+    kept only if it is 1 to 48 of a-z, 0-9 and _ (block_tag), and never a bed's or a respawn
+    anchor's (a bed is named as the wool it is coloured like on the colour map). It is a key the page looks up in
     its own table of textures, never shown, and the page's server checks every one again
     (functions/maps.py, is_block_tile). A block of any other namespace has no name there.
   * Only the tags named in the specs below are read. A player file gives its respawn point and
@@ -480,6 +481,13 @@ def block_colour(name):
 # For the page's textures (the "which block" tiles). A name leaves this file only as block_tag
 # gives it. `looks_under`: glass and the like, and small things that sit on the block below
 # them (a flower, a torch, a fence): the page draws the block underneath first.
+#
+# A which-block tile goes to everyone who may see the map, so it must say no more than the
+# colour map does. Where people sleep is for the owner and moderators only (the Beds layers), and
+# on the colour map a bed is the colour of wool of its dye, not to be told from it. So here a
+# bed IS that wool: the same name, and (block_image) the same place in the list. A respawn
+# anchor has no name. Neither is ever the block "under" something (block_private): the colour
+# map shows nothing under glass or water, so a bed under a skylight is not in the tile at all.
 
 _TAG_RE = re.compile(r"[a-z0-9_]{1,48}\Z")
 _UNDER = frozenset(_PLANTS + (
@@ -491,17 +499,30 @@ _UNDER = frozenset(_PLANTS + (
     "nether_sprouts", "twisting_vines", "weeping_vines", "cave_vines", "big_dripleaf", "small_dripleaf",
     "pointed_dripstone", "brewing_stand", "iron_bars", "kelp", "kelp_plant", "seagrass", "tall_seagrass", "bush",
     "firefly_bush", "cactus_flower", "short_dry_grass", "tall_dry_grass", "mangrove_propagule", "wither_rose", "fire",
-    "soul_fire", "scaffolding", "glass", "tinted_glass", "tripwire_hook", "conduit", "end_rod", "lightning_rod"))
+    "soul_fire", "scaffolding", "glass", "tinted_glass", "tripwire_hook", "conduit", "end_rod", "cocoa",
+    "pale_hanging_moss", "resin_clump"))
 _UNDER_ENDS = ("torch", "lantern", "_sapling", "_tulip", "_fence", "_fence_gate", "_wall", "_sign", "_banner", "_button",
                "_pressure_plate", "rail", "_door", "candle", "_head", "_skull", "_fungus", "_bud", "_cluster", "_coral",
-               "_coral_fan", "chain", "_bars", "_glass", "_pane", "_vines_plant")
+               "_coral_fan", "chain", "_bars", "_glass", "_pane", "_vines_plant", "_eyeblossom", "_crop", "lightning_rod")
 
 
 def block_tag(name):
     """The name a "which block" tile may carry for a block: its own, without "minecraft:", if it
-    is one of the game's and made of a-z, 0-9 and _ only; "" for anything else."""
+    is one of the game's and made of a-z, 0-9 and _ only; "" for anything else. A bed (of any
+    namespace) is named as the wool it is coloured like; a respawn anchor has no name."""
+    if block_private(name):
+        # the wool of the very colour it has on the colour map, if there is one (a bed: always)
+        col = block_colour(name)[1]
+        return next((dye + "_wool" for dye, c in sorted(_DYES.items()) if tuple(c) == tuple(col)), "")
     ns, _, n = name.rpartition(":")
     return n if ns in ("", "minecraft") and _TAG_RE.match(n) else ""
+
+
+def block_private(name):
+    """Is this a block whose place only the owner and moderators are shown (a bed, a respawn
+    anchor, of any namespace)? It gets no name of its own and is never the block under another."""
+    n = name.rpartition(":")[2]
+    return n == "bed" or n.endswith("_bed") or n == "respawn_anchor"
 
 
 def looks_under(tag):
@@ -512,10 +533,10 @@ def looks_under(tag):
 
 class Palette:
     """Block name -> a small number, with that number's colour and kind (grows as names turn up).
-    tag and under: block_tag and looks_under of each."""
+    tag, under and private: block_tag, looks_under and block_private of each."""
 
     def __init__(self):
-        self.ids, self.rgb, self.kind, self.tag, self.under = {}, [], [], [], []
+        self.ids, self.rgb, self.kind, self.tag, self.under, self.private = {}, [], [], [], [], []
         self._arrays = (0, None, None)
         self.id("minecraft:air")
 
@@ -535,7 +556,8 @@ class Palette:
             self.rgb.append(rgb)
             self.kind.append(kind)
             self.tag.append(block_tag(name) if kind != AIR else "")
-            self.under.append(kind == LAND and looks_under(self.tag[-1]))
+            self.private.append(block_private(name))
+            self.under.append(kind == LAND and not self.private[-1] and looks_under(self.tag[-1]))
         return i
 
 
@@ -750,13 +772,21 @@ def block_image(ids, heights, depth, under, pal):
     kind, _ = pal.arrays()
     k = kind[ids]
     known = k != AIR
+    under = np.where(np.asarray(pal.private, bool)[under], 0, under)     # never a bed under glass: see block_private
     place = np.zeros(len(kind), np.uint16)                   # a block's number -> its place in this tile's list
-    lines = ["000000"]
+    lines, at = ["000000"], {}
     for i in np.unique(np.concatenate([ids[known], under[known]])).tolist():
-        if kind[i] == AIR or len(lines) >= BLOCK_NAMES:
+        if kind[i] == AIR:
             continue
-        place[i] = len(lines)
-        lines.append("%02x%02x%02x" % tuple(pal.rgb[i]) + (" " + pal.tag[i] if pal.tag[i] else ""))
+        # Blocks with the same line share a place, so the tile cannot tell them apart (a bed and
+        # its wool; two mods' blocks of one colour).
+        line = "%02x%02x%02x" % tuple(pal.rgb[i]) + (" " + pal.tag[i] if pal.tag[i] else "")
+        if line not in at:
+            if len(lines) >= BLOCK_NAMES:
+                continue
+            at[line] = len(lines)
+            lines.append(line)
+        place[i] = at[line]
     top, below = place[ids], place[under]
     north = np.empty_like(heights)
     north[1:] = heights[:-1]

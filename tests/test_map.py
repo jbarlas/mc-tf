@@ -8,6 +8,7 @@ import io
 import json
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -980,6 +981,60 @@ class WhichBlock(unittest.TestCase):
             self.assertEqual(int(arr[16:].max()), 0)
             self.assertEqual(int(arr[:, 16:].max()), 0)
 
+    def test_a_bed_cannot_be_told_from_wool_and_is_never_under_anything(self):
+        # Everyone who may see the map gets these tiles; where people sleep is for staff only.
+        # On the colour map a bed is the colour of its dye's wool, and here it is that wool.
+        m = self.m
+        under_glass = ("minecraft:red_bed", "minecraft:respawn_anchor", "minecraft:oak_planks", "somemod:camp_bed")
+        extra = {(x, 63, 8): under_glass[x % 4] for x in range(16)}      # a skylight over row 8
+
+        def top(x, z):
+            if z == 8:
+                return 64, "minecraft:glass"
+            return 63, ("minecraft:red_bed", "minecraft:red_wool", "minecraft:blue_bed", "minecraft:respawn_anchor", "somemod:camp_bed",
+                        "minecraft:bed", "minecraft:bedrock", "minecraft:white_bed")[x % 8]
+        topi, under, flags, lines, data = self.draw(top, extra=extra)
+        for word in (b"_bed", b" bed\n", b"respawn", b"anchor", b"camp"):
+            self.assertNotIn(word, data[data.index(b"mcBk"):] + b"\n")
+        self.assertEqual([line for line in lines if re.search(r"(^| |_)bed$|respawn", line)], [])
+        named = sorted(line.partition(" ")[2] for line in lines if " " in line)
+        self.assertEqual(named, ["bedrock", "blue_wool", "glass", "oak_planks", "red_wool", "white_wool"])
+        self.assertEqual(len(lines), len(set(lines)))                # one place a line: nothing to count
+        row = [int(topi[0, x]) for x in range(8)]
+        self.assertEqual(row[0], row[1])                             # the red bed and the red wool: one and the same place
+        self.assertEqual(row[0], row[5])                             # so is a bed with the old name
+        self.assertEqual(lines[row[0]], "%02x%02x%02x red_wool" % m.block_colour("minecraft:red_wool")[1])
+        self.assertEqual(lines[row[3]], "%02x%02x%02x" % m.block_colour("minecraft:respawn_anchor")[1])      # a colour, as on the colour map
+        self.assertEqual(row[4], row[0])                             # another mod's bed is red on the colour map: red wool here
+        # under the glass: the planks are there, the beds and the anchor are not (nothing at all)
+        self.assertEqual([name_of(lines, int(under[8, x])) if under[8, x] else None for x in range(4)], [None, None, "oak_planks", None])
+        self.assertEqual({name_of(lines, int(topi[8, x])) for x in range(16)}, {"glass"})
+        for name, want in (("minecraft:red_bed", True), ("minecraft:bed", True), ("mod:big_bed", True), ("minecraft:respawn_anchor", True),
+                           ("minecraft:bedrock", False), ("minecraft:red_wool", False), ("minecraft:seabed", False)):
+            self.assertEqual(m.block_private(name), want, name)
+        self.assertEqual([m.block_tag(n) for n in ("minecraft:lime_bed", "minecraft:light_blue_bed", "minecraft:odd_bed", "minecraft:respawn_anchor", "minecraft:bedrock")],
+                         ["lime_wool", "light_blue_wool", "red_wool", "", "bedrock"])
+
+    def test_two_blocks_with_one_line_share_a_place(self):
+        topi, _, _, lines, _ = self.draw(lambda x, z: (63, "moda:thing" if x < 8 else "minecraft:stone"))
+        import numpy as np
+        m, pal = self.m, self.m.Palette()
+        a, b = pal.id("moda:one"), pal.id("modb:two")
+        pal.rgb[b] = pal.rgb[a]
+        ids = np.full((512, 512), a, np.uint16)
+        ids[:, 256:] = b
+        zero = np.zeros((512, 512), np.int32)
+        img, names = m.block_image(ids, zero, zero, np.zeros((512, 512), np.uint16), pal)
+        self.assertEqual(len(names.split(b"\n")), 2)
+        self.assertEqual(set(((img[..., 0].astype(int) << 8) | img[..., 1]).ravel().tolist()), {1})
+
+    def test_small_things_newer_than_the_first_list_are_looked_under(self):
+        for name in ("open_eyeblossom", "closed_eyeblossom", "torchflower_crop", "pitcher_crop", "cocoa", "lightning_rod",
+                     "exposed_lightning_rod", "waxed_oxidized_lightning_rod", "wheat", "carrots", "copper_bars", "pale_hanging_moss"):
+            self.assertTrue(self.m.looks_under(name), name)
+        for name in ("sea_lantern", "jack_o_lantern", "stone", "red_bed", "copper_block", ""):
+            self.assertFalse(self.m.looks_under(name), name)
+
     def test_the_block_under_glass_and_under_small_things(self):
         extra = {}
         for z in range(16):
@@ -999,7 +1054,7 @@ class WhichBlock(unittest.TestCase):
                                                 extra=extra)
         got = {x: (name_of(lines, int(top[5, x])), name_of(lines, int(under[5, x])) if under[5, x] else None) for x in range(9)}
         self.assertEqual(got, {0: ("poppy", "grass_block"), 1: ("glass", "oak_planks"), 2: ("torch", "cobblestone"),
-                               3: ("glass", None), 4: ("lily_pad", "water"), 5: ("glass_pane", "red_bed"),
+                               3: ("glass", None), 4: ("lily_pad", "water"), 5: ("glass_pane", None),      # a bed is never shown under anything
                                6: ("red_carpet", None), 7: ("oak_door", ""), 8: ("stone", None)})
         self.assertEqual(lines[int(under[5, 7])], "%02x%02x%02x" % self.m.block_colour("somemod:machine")[1])   # a colour, no name
         self.assertTrue((under[:16, 0] == under[0, 0]).all())        # every column of the row the same
