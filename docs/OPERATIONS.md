@@ -210,7 +210,7 @@ from whatever **Measure from** says (a player, world spawn). To measure between 
 own, pick "A point I click" under Measure from: the first click sets the start, the next ones
 measure to wherever you click; click the start again to take that measurement away. To finish,
 press Measure again, the X on the distance sign, or Escape; changing dimension ends it too. On a
-phone, tap instead of click. The seed viewer works the same way.
+phone, tap instead of click. The Seed map (`/seed`, a button at the foot of the Layers menu) works the same way.
 
 The **Tools** group at the foot of the Layers menu has the chunk grid, **Go to** (type X and Z;
 it stops at the edge of the map) and **Find nearest**. Find nearest looks only through real

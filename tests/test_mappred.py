@@ -235,7 +235,10 @@ class ThePage(unittest.TestCase):
         self.assertNotIn("predSeed", self.map[self.map.index("  function predMenuSig(pl) {"):self.map.index("  function predRow(")])
         # No seed box in this mode, and no version picker: the version is the server's.
         screen = re.search(r'<section class="screen map-screen" id="mapScreen".*?</section>', self.html, re.S).group(0)
-        self.assertNotRegex(screen, r"(?i)seed|version|predict")
+        # (the one door to the Seed map is a plain link that carries nothing: tests/test_seedmap.py)
+        door = '<p class="mm-door"><a class="btn mm-btn" id="mmSeedMap" href="/seed">Seed map</a><span>Any seed you type. Not this world.</span></p>'
+        self.assertEqual(screen.count(door), 1)
+        self.assertNotRegex(screen.replace(door, ""), r"(?i)seed|version|predict|<input[^>]*id=\"(?!mmGoX|mmGoZ)")
         self.assertNotRegex(self.map, r'el\("input"[^)]*\)[^;]*;[^;]*[sS]eed')
         self.assertIn("const ver = mapPredVersion(predInfo.version, SeedEngine.VERSIONS);", self.map)
 

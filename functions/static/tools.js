@@ -26,8 +26,6 @@ function fmtAgo(ts, known, now) {
 const PRESET_MAX = 12, PRESET_OWNED = "{player}'s ";
 const PRESET_START = [["home", "home", "prominent", "{player}'s home"], ["base", "base", "normal", "base"], ["portal", "portal", "normal", "portal"],
   ["farm", "farm", "normal", "farm"], ["mine", "mine", "normal", "mine"], ["village", "village", "normal", "village"], ["loot", "loot", "normal", "loot"]];
-// What is wrong with a list of presets, in the owner's words ("" if nothing). The server decides;
-// this only answers before the round trip.
 // Server settings > Map: the one line under each switch.
 // seed: "yes" if the server has this world's seed to give, "no" if not yet (it is read at the
 // next map update, and only the current world's is given out), "" while that is not known.
@@ -42,6 +40,8 @@ function mapPosSay(on, names) {
   if (!names) return "Friends are not shown who is online (show_online_names_to_friends is off), so they see no players on the map" + (on ? " even with this on." : ".");
   return on ? "Friends see where online players are." : "Friends see no players on the map.";
 }
+// What is wrong with a list of presets, in the owner's words ("" if nothing). The server decides;
+// this only answers before the round trip.
 function presetProblem(list, icons) {
   if (list.length > PRESET_MAX) return "At most " + PRESET_MAX + " presets.";
   const seen = new Set();

@@ -1,9 +1,21 @@
-# Seed viewer
+# Seed map
 
-`/seed` is a screen of its own: type any seed, pick a game version, and see the biomes and
-structures vanilla world generation would make of it. It is reached from the small **Seed viewer**
-link in the bottom right corner of the title screen (the world map's layer menu will link to it
-too, once that screen exists).
+The page has two maps, and these are their two names. The **World map** shows this server's
+world: what players have explored, and, for a world whose owner allows spoilers, a Predicted
+group ([ARCHITECTURE.md](ARCHITECTURE.md#predicted)). The **Seed map** (`/seed`, once called the
+seed viewer; the file names keep that word) is a screen of its own for any other seed: type one,
+pick a game version, and see the biomes and structures vanilla world generation would make of it.
+
+- **The doors.** The Seed map is reached from the small **Seed map** link in the corner of the
+  title screen and from the **Seed map** button at the foot of the World map's Layers menu. Its
+  own **World map** button goes back (`/#map`: the main page opens its map once it knows the
+  visitor may see it, and takes `#map` out of the address). All three are plain links with fixed
+  addresses. None carries a seed: the Seed map opens on an empty box, also when it is opened from
+  a world whose predictions are on screen, and a seed typed into it does not come back.
+- **The seed box.** The seed and the version are the first thing in the Layers menu (on a phone
+  the menu is a sheet, open at first while the box is empty). The World map has no seed box and
+  no version picker, so a typed seed can never be drawn over explored land.
+- **The stamp** in the corner of the map reads "Seed map · <the seed as typed> · not your world".
 
 ## What it does and does not touch
 
@@ -19,7 +31,7 @@ too, once that screen exists).
   ([ARCHITECTURE.md](ARCHITECTURE.md#predicted)). What the two share is
   `functions/static/mappred.js` (the layers, their icons, what the engine has worked out) and
   the engine itself; that file asks no server for anything and does not know where a seed came
-  from. The seed viewer is handed the seed typed into it, the World map the one the server gave.
+  from. The Seed map is handed the seed typed into it, the World map the one the server gave.
 - **A seed can be shared in a link, after the `#`.** `/seed#seed=<seed>&v=<version>` opens the
   viewer on that seed. Browsers never send the part after `#` to a server, so the server and its
   request log do not see it. The screen reads it once and takes it out of the address again; the
@@ -94,7 +106,7 @@ the tests, and commit the new `.wasm`, `SHA256SUMS` and `tests/seedmap_golden.js
 | `functions/static/seedmap/engine.js` | The only code that talks to the module. Pure computation, no requests. Runs in a worker, on a page, or under node |
 | `functions/static/seedmap/worker.js` | The engine in a background worker |
 | `functions/static/seedmap/client.js` | The page's side: a few workers, a queue, one promise per question |
-| `functions/static/seed.html`, `seed.css`, `seed.js` | The seed viewer screen |
+| `functions/static/seed.html`, `seed.css`, `seed.js` | The Seed map screen |
 
 Another screen (the planned "spoilers" layers on the real map) needs only `client.js`:
 
@@ -122,7 +134,7 @@ A question dropped by `map.cancel()` rejects with `error.cancelled === true`. Pa
 
 `seed` is a BigInt (`SeedEngine.parseSeed(text)` turns typed text into one). Every call names its
 seed and version, so nothing depends on call order. The engine takes whatever seed it is handed:
-where that seed comes from is the calling screen's business, and the seed viewer only ever hands
+where that seed comes from is the calling screen's business, and the Seed map only ever hands
 it what the visitor typed.
 
 ## Content policy

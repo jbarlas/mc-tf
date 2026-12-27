@@ -2,9 +2,9 @@
 
 What is planned and not built yet. Each list says what is missing, not when it will arrive.
 
-## Seed viewer: what a full seed map has that ours does not
+## Seed map: what a full seed map has that ours does not
 
-The seed viewer (`/seed`, [SEED-VIEWER.md](SEED-VIEWER.md)) predicts biomes and most structures.
+The Seed map (`/seed`, [SEED-VIEWER.md](SEED-VIEWER.md)) predicts biomes and most structures.
 Measured against the well-known seed map sites, these are still missing. None of them is in the
 current build.
 
@@ -34,7 +34,7 @@ current build.
 | **The spawn chunks square, the world border, region-file names** | Small overlays next to the chunk grid. |
 | **Find a seed** | Searching for seeds that have given structures or biomes near spawn. A different tool, and heavy to run in a browser. |
 | **Find the nearest of several things at once** | Find nearest takes one structure or one biome. |
-| **Your own markers on the seed viewer** | The real map has waypoints; the seed viewer keeps nothing, by design. |
+| **Your own markers on the Seed map** | The real map has waypoints; the Seed map keeps nothing, by design. |
 
 ### Next for this project
 

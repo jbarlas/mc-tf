@@ -332,7 +332,7 @@ every request and always backs the current disk up before replacing it.
 explored, world spawn, the Nether portals people built, and (if you allow it) where the online
 players are. Dimension tabs switch between the Overworld, the Nether and the End; drag to move,
 scroll, pinch or `+`/`-` to zoom (from 8 blocks a pixel out to 64 pixels a block in, with the blocks' [textures](#world-map) from 5 pixels a block; one
-handling shared with the seed viewer, `functions/static/mapview.js`, which also holds the two maps' Layers panel, icon frames, hit test, Go to, Find nearest and distance numbers; each screen passes in its own layers and data); press Measure, then click a marker or any point to measure to it (until Measure is pressed a click only picks a marker). The distance sign also
+handling shared with the Seed map, `functions/static/mapview.js`, which also holds the two maps' Layers panel, icon frames, hit test, Go to, Find nearest and distance numbers; each screen passes in its own layers and data); press Measure, then click a marker or any point to measure to it (until Measure is pressed a click only picks a marker). The distance sign also
 says how far that is through the Nether (or, from the Nether, in the Overworld).
 
 - **What is on it.** Only what a player could already know by having been there. Terrain is
@@ -610,7 +610,7 @@ reading of the server's answer in `maptools.js`): the browser treats the list as
 everything else, and builds the Drop pin and Remove buttons and the Icon and Display boxes only
 for someone the server says may use them. A waypoint's icon is one of 14 bitmaps of our own, 7 by
 7 like the map's other icons (`MAP_WP_ICONS` in `maptools.js`): nothing of Mojang's, and nothing
-can be uploaded, so there is no picture to check. 
+can be uploaded, so there is no picture to check.
 
 **The map's settings** are in Server settings › Map, which only the owner gets
 (`map.spoilers.set`, `map.positions.set`), and nowhere on the map: the map shows no setting, no
@@ -663,7 +663,7 @@ the world.
 
 <a id="predicted"></a>**Predicted** is a group of the World map's Layers menu, between Explored
 and Tools, for a world whose owner allows spoilers and whose seed the server has: biomes, the
-structures the [seed viewer](SEED-VIEWER.md) shows, strongholds and slime chunks, worked out in
+structures the [Seed map](SEED-VIEWER.md) shows, strongholds and slime chunks, worked out in
 the visitor's browser by the same engine. It is the same for the owner, a moderator and a friend.
 
 - **When it is there.** Only when `/api/map` says `predicted`. Until then the page holds none of
@@ -680,6 +680,10 @@ the visitor's browser by the same engine. It is the same for the owner, a modera
   reload and each time the map is opened. If the server refuses it (spoilers were switched off
   meanwhile) everything predicted is dropped and the engine stopped; otherwise that happens
   with the next `/api/map`, at most a minute later.
+- **The other map.** At the foot of the menu a **Seed map** button leads to `/seed`
+  ([SEED-VIEWER.md](SEED-VIEWER.md)), for any seed someone types; its **World map** button
+  leads back. Both are plain links that carry no seed, and `/seed` calls no API, so it can show
+  nothing of this world.
 - **The version.** There is no version picker and no seed box: the rules are those of the
   server's game version, or the newest the engine has when the game is newer than that (a
   26.x server is predicted by the rules of 1.21.4, and the group says so). A game older than
@@ -692,7 +696,7 @@ the visitor's browser by the same engine. It is the same for the owner, a modera
   The terrain, the waypoints and the "Terrain as of" stamp are drawn as before.
 - **The engine and the page's policy.** The engine is WebAssembly, compiled in a worker. A
   worker goes by the policy its own script arrived with, and `/static/seedmap/worker.js` has
-  carried `'wasm-unsafe-eval'` since the seed viewer; the main page's policy is unchanged.
+  carried `'wasm-unsafe-eval'` since the Seed map; the main page's policy is unchanged.
   Checked in Chrome (`tests/browser/predicted.mjs`); a browser that held a worker to the page's
   policy instead would say "The predictions could not be worked out in this browser."
 

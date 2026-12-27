@@ -699,6 +699,8 @@ canvas#bg, canvas#fg, canvas#scene { top: var(--scene-top, 0px); height: calc(10
 .mm-mh { display: grid; grid-template-columns: 8px 1fr auto; gap: 6px; align-items: center; width: 100%; margin: 2px 0 0; padding: 5px 6px; border: 0; cursor: pointer; text-align: left; background: rgba(0,0,0,.45); font: 7px/1.5 var(--pix); color: var(--light-soft); }
 .mm-mh:hover { box-shadow: inset 0 0 0 2px #9a9a9a; } .mm-mh:focus-visible { outline: 3px solid #fff3b0; outline-offset: 1px; }
 .mm-row.mm-maker { padding: 3px 6px; font-size: 11px; } .mm-maker .mm-rl { overflow-wrap: anywhere; }
+.mm-door { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 0; max-width: none; font: 11px/1.45 var(--body); color: var(--light-soft); }
+.mm-door .btn { text-decoration: none; }
 .mm-key { font: 11px/1.45 var(--body); color: var(--light-soft); margin: 8px 0 0; max-width: none; }
 /* Predicted (only for a world whose owner allows spoilers): the lines under the group's rows. */
 .mm-findrow.one { grid-template-columns: 1fr; }

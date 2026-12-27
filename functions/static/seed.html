@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<title>Seed viewer</title>
+<title>Seed map</title>
 <link rel="preload" href="/static/ps2p.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="/static/controls.css">
 <link rel="stylesheet" href="/static/seed.css">
@@ -25,16 +25,10 @@
 </head>
 <body>
 <main class="mm" id="seedView">
-  <h1 class="offscreen">Seed viewer</h1>
+  <h1 class="offscreen">Seed map</h1>
   <div class="mm-bar">
-    <a class="btn sm" id="backLink" href="/">Back</a>
+    <a class="btn sm" id="backLink" href="/#map">World map</a>
     <button class="btn sm mm-menubtn" id="menuBtn" type="button" aria-controls="panel" aria-expanded="false">Layers <i id="menuCount">0</i></button>
-    <div class="mm-seedform">
-      <label for="seedIn">Seed</label>
-      <input class="inp" id="seedIn" maxlength="32" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
-      <label for="verSel">Version</label>
-      <select class="inp" id="verSel" data-size="sm"></select>
-    </div>
     <div class="mm-zoom">
       <button class="btn sm" id="copyLink" type="button"><span class="long">Copy link</span><span class="short">Link</span></button>
       <button class="btn sm sq" id="zoomIn" type="button" aria-label="Zoom in">+</button>
@@ -43,6 +37,12 @@
   </div>
   <div class="mm-body">
     <aside class="mm-panel dirt" id="panel" aria-label="Layers"><div class="mm-panel-in">
+      <div class="mm-seedform">
+        <label for="seedIn">Seed</label>
+        <input class="inp" id="seedIn" maxlength="32" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="Type any seed">
+        <label for="verSel">Version</label>
+        <select class="inp" id="verSel"></select>
+      </div>
       <div class="mm-ph"><b>Layers</b></div>
       <div class="mm-fromrow"><label class="mm-from" for="fromSel"><span>Measure from</span></label>
         <select class="inp" id="fromSel"><option value="zero">X 0, Z 0</option><option value="point">A point I pick</option></select></div>
@@ -78,12 +78,12 @@
         </div>
         <button class="btn sm" id="measBtn" type="button" aria-pressed="false">Measure</button>
       </div>
-      <p class="mm-stamp" id="stamp">Seed viewer · not your world</p>
+      <p class="mm-stamp" id="stamp">Seed map · not your world</p>
       <div class="mm-measure" id="measure" role="status"></div>
       <p class="mm-coords" id="coords"></p>
     </div>
   </div>
 </main>
-<noscript><p class="nojs">The seed viewer works the map out in your browser, so it needs JavaScript.</p></noscript>
+<noscript><p class="nojs">The seed map works the map out in your browser, so it needs JavaScript.</p></noscript>
 </body>
 </html>
