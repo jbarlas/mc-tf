@@ -795,6 +795,93 @@ class Words(unittest.TestCase):
         for gone in ("Up ", "Auto-off", "minutes", "started"):
             self.assertNotIn(gone, paint)
 
+    def test_a_join_or_leave_in_the_feed_counts_at_once(self):
+        # The status is behind the game: its count by up to about 20 s (the page's 10 s poll, the
+        # page function's 4 s, the game's own 5 s), its names by 30 to 40 s (the agent reads the
+        # log every 20 s, the page function its report every 10 s). Somebody was in the game,
+        # their join in the feed, under "ONLINE · 0". What the feed says is put on top of it.
+        T = 1_000_000
+
+        def now(online, names, moves, asked=T, at=None, allowed=None):
+            s = {"online": online, "names": names, "asked": asked, "now": asked + 500 if at is None else at, "allowed": allowed}
+            return js("chatOnlineNow(%s, %s)" % (json.dumps(s), json.dumps(moves)))
+        join = lambda name, at=T + 1000: {"name": name, "here": True, "at": at, "t": at}      # noqa: E731
+        leave = lambda name, at=T + 1000: {"name": name, "here": False, "at": at, "t": at}    # noqa: E731
+        LATER = T + 1000 + 10000          # a status asked for 10 s after the line arrived: its count has seen it
+        self.assertEqual(now(0, [], []), {"online": 0, "names": []})
+        self.assertEqual(now(0, [], [join("HallowedYves")]), {"online": 1, "names": ["HallowedYves"]})        # the bug
+        self.assertEqual(js("chatOnline(Object.assign({ ready: true }, chatOnlineNow(%s, %s)))" % (
+            json.dumps({"online": 0, "names": [], "asked": T, "now": T + 1500}), json.dumps([join("HallowedYves")])))["head"], "ONLINE \u00b7 1")
+        # the status already counts them, with or without the name: not counted twice
+        self.assertEqual(now(1, [], [join("HallowedYves")]), {"online": 1, "names": ["HallowedYves"]})
+        self.assertEqual(now(1, ["hallowedyves"], [join("HallowedYves")]), {"online": 1, "names": ["hallowedyves"]})
+        self.assertEqual(now(1, ["kitashi69"], [join("HallowedYves")]), {"online": 2, "names": ["kitashi69", "HallowedYves"]})
+        # a leave: the name goes and the count with it; never below the names still there, never below 0
+        self.assertEqual(now(1, ["HallowedYves"], [leave("HallowedYves")]), {"online": 0, "names": []})
+        self.assertEqual(now(2, ["kitashi69", "HallowedYves"], [leave("hallowedyves")]), {"online": 1, "names": ["kitashi69"]})
+        self.assertEqual(now(1, ["kitashi69", "HallowedYves"], [leave("HallowedYves")]), {"online": 1, "names": ["kitashi69"]})   # the count was newer than the names
+        self.assertEqual(now(0, [], [leave("HallowedYves")]), {"online": 0, "names": []})
+        self.assertEqual(now(1, [], [leave("HallowedYves")]), {"online": 1, "names": []})     # not known to be the one counted
+        # the newest word about a player is the one that counts
+        self.assertEqual(now(0, [], [join("HallowedYves"), leave("HallowedYves", T + 2000)]), {"online": 0, "names": []})
+        self.assertEqual(now(1, ["HallowedYves"], [leave("HallowedYves"), join("HallowedYves", T + 2000)]), {"online": 1, "names": ["HallowedYves"]})
+
+        # THE NAMES ARE SLOWER THAN THE COUNT. A status asked for 10 s after the line has the
+        # count right and the names still as they were: the feed's word about the name stands.
+        # A join: counted, not yet named. The name stays (it used to go for 20 to 30 s).
+        self.assertEqual(now(1, [], [join("HallowedYves")], asked=LATER), {"online": 1, "names": ["HallowedYves"]})
+        self.assertEqual(now(2, ["kitashi69"], [join("HallowedYves")], asked=LATER + 20000), {"online": 2, "names": ["kitashi69", "HallowedYves"]})
+        # A leave with somebody still on: the count says 1, the names still both. It stays
+        # "ONLINE · 1" without the leaver (it used to go back to 2, with them).
+        self.assertEqual(now(1, ["kitashi69", "HallowedYves"], [leave("HallowedYves")], asked=LATER), {"online": 1, "names": ["kitashi69"]})
+        self.assertEqual(now(1, ["kitashi69", "HallowedYves"], [leave("HallowedYves")], asked=LATER + 30000), {"online": 1, "names": ["kitashi69"]})
+        # ...and that count is not taken one down again: it has counted the leave already
+        self.assertEqual(now(2, ["kitashi69", "HallowedYves", "Pip_Harlow"], [leave("HallowedYves")], asked=LATER), {"online": 2, "names": ["kitashi69", "Pip_Harlow"]})
+        self.assertEqual(now(1, [], [leave("HallowedYves")], asked=LATER), {"online": 1, "names": []})
+        self.assertEqual(now(2, ["kitashi69", "HallowedYves"], [leave("HallowedYves")], asked=LATER - 1), {"online": 1, "names": ["kitashi69"]})   # one asked for sooner may not have
+        # Once the status says the same, there is nothing left to add: the status as it is.
+        self.assertEqual(now(1, ["HallowedYves"], [join("HallowedYves")], asked=LATER + 30000), {"online": 1, "names": ["HallowedYves"]})
+        self.assertEqual(now(1, ["kitashi69"], [leave("HallowedYves")], asked=LATER + 30000), {"online": 1, "names": ["kitashi69"]})
+        # A count of nobody, from after the line, is believed over a join (they left; the leave was not shown).
+        self.assertEqual(now(0, [], [join("HallowedYves")], asked=LATER), {"online": 0, "names": []})
+        self.assertEqual(now(0, [], [join("HallowedYves")], asked=LATER - 1), {"online": 1, "names": ["HallowedYves"]})
+        # The most a line is kept: 90 s by its own time. After that the status alone.
+        self.assertEqual(now(1, [], [join("HallowedYves")], asked=LATER + 60000, at=T + 1000 + 89999), {"online": 1, "names": ["HallowedYves"]})
+        self.assertEqual(now(1, [], [join("HallowedYves")], asked=LATER + 60000, at=T + 1000 + 90000), {"online": 1, "names": []})
+        self.assertEqual(now(2, ["kitashi69", "HallowedYves"], [leave("HallowedYves")], asked=LATER + 60000, at=T + 1000 + 90000),
+                         {"online": 2, "names": ["kitashi69", "HallowedYves"]})
+        old = dict(join("HallowedYves"), t=T - 80000)     # arrived now (a reconnect), said 81 s ago
+        self.assertEqual(now(1, [], [old], at=T + 1000 + 8999), {"online": 1, "names": ["HallowedYves"]})
+        self.assertEqual(now(1, [], [old], at=T + 1000 + 9001), {"online": 1, "names": []})
+        self.assertEqual(js("[CHAT_MOVE_SETTLE, CHAT_MOVE_KEEP]"), [10000, 90000])
+
+        # only a name on the allowlist is added, when this visitor is sent the allowlist (the status never lists another)
+        self.assertEqual(now(1, [], [join("HallowedYves")], allowed=["kitashi69"]), {"online": 1, "names": []})
+        self.assertEqual(now(0, [], [join("HallowedYves")], allowed=["hallowedyves"]), {"online": 1, "names": ["HallowedYves"]})
+        self.assertEqual(now(1, ["HallowedYves"], [leave("HallowedYves")], allowed=[]), {"online": 0, "names": []})
+        # the count isn't known (no answer from the game): the feed doesn't invent one
+        self.assertEqual(now(None, [], [join("HallowedYves")]), {"online": None, "names": ["HallowedYves"]})
+        self.assertEqual(now(None, ["<img>", 7], None), {"online": None, "names": []})
+        # which lines are moves: joins and leaves numbered above the newest known, under a real name;
+        # dated by the line's own time when that is in the past, by now otherwise
+        lines = [{"n": 4, "k": "join", "who": "Old_One", "text": "", "t": 50}, {"n": 5, "k": "chat", "who": "kitashi69", "text": "kitashi69 joined the game", "t": 50},
+                 {"n": 6, "k": "join", "who": "HallowedYves", "text": "", "t": 60}, {"n": 7, "k": "leave", "who": "kitashi69", "text": "", "t": 99},
+                 {"n": 8, "k": "sys", "who": "", "text": "HallowedYves left the game", "t": 60}, {"n": 9, "k": "death", "who": "HallowedYves", "text": "fell", "t": 60},
+                 {"n": 10, "k": "join", "who": "<b>", "text": "", "t": 60}, {"n": 11, "k": "join", "who": "Pip_Harlow", "text": "", "t": "x"}]
+        self.assertEqual(js("chatMoves(%s, 4, 77)" % json.dumps(lines)),
+                         [{"name": "HallowedYves", "here": True, "at": 77, "t": 60}, {"name": "kitashi69", "here": False, "at": 77, "t": 77},
+                          {"name": "Pip_Harlow", "here": True, "at": 77, "t": 77}])
+        c, app = read("chat.js"), read("app.js")
+        take = c[c.index("function chatTake("):c.index("function chatSubmit(")]
+        self.assertIn("next.sid === CHAT.fed && next.sid === CHAT.sid ? chatMoves(next.lines, top, now) : [];", take)   # a session's first answer is history
+        self.assertIn("if (next.sid !== CHAT.fed) CHAT.moves = [];", take)
+        self.assertIn("CHAT.moveTimer = setTimeout(() => { if (typeof refresh === \"function\") refresh(); }, CHAT_MOVE_SETTLE + 250);", take)
+        self.assertIn("const allowed = Array.isArray(st.players) ? st.players.map((p) => String(p && p.name).toLowerCase()) : null;", c)
+        self.assertEqual(c.count("online: chatNow().online, world: shownTitle(st)"), 2)             # the closed bar's line says the same
+        self.assertIn("const asked = Date.now();", app)
+        self.assertIn("stAsked = asked;", app)
+        self.assertIn('stale: false, fed: "", moves: [] });', c)                                   # nothing of it outlives the session
+
     def test_the_line_in_the_bar(self):
         base = {"status": "RUNNING", "ready": True, "open": False, "newest": None, "stale": 0, "online": 2, "world": "Riverbend"}
 

@@ -38,6 +38,7 @@ const RUNNING = ["PROVISIONING", "STAGING", "RUNNING", "REPAIRING"];
 
 let st = null;          // last /api/status
 let stAt = 0;           // when it arrived (ms)
+let stAsked = 0;        // when the last status the poll took was asked for (ms): chat.js weighs the feed's joins and leaves against it
 let starting = false;   // START SERVER pressed, the server hasn't answered yet
 let stopAsked = 0;      // when STOP SERVER was pressed here, until the status shows the stop (ms; 0: not waiting)
 const STOP_ASK_MS = 120000;   // after this, the status is believed again even if it never showed the stop
@@ -122,11 +123,12 @@ function loadSnap() {
 async function refresh() {
   clearTimeout(pollTimer);
   const gen = stGen;
+  const asked = Date.now();
   try {
     const got = await call("GET", "/api/status");
     // Sent before Stop or Start was pressed, and back after: older than what the sign shows, so dropped
     // (it would put READY and an enabled STOP back for a moment).
-    if (gen === stGen) { st = got; stAt = Date.now(); KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); adoptStart(); }
+    if (gen === stGen) { st = got; stAt = Date.now(); stAsked = asked; KEYS.accepted(); saveSnap(); watchSignin(); render(); resumeTools(); if (seq) followSeq(); adoptStart(); }
   }
   catch (e) {
     if (e.status === 404) { badLink(); return; }   // the status route always exists: only the key can be wrong
