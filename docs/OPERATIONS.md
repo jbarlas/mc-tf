@@ -614,7 +614,7 @@ the 2 newest builds, so storage stays within or near its free 0.5 GB.
     - A larger `machine_type` with the same heap always has room.
   - `no pass (lag)` or `(players)`: the server could not keep up in the last 10 minutes, or more
     than `map_live_max_players` are online. The map catches up afterwards. The one
-    "Can't keep up!" every start logs as the world loads (before "Done", or within 3 minutes of
+    "Can't keep up!" every start logs as the world loads (before "Done", or within a minute of
     it) is not counted; the log says so once: `... from the server's start not counted`.
   - `map_live_minutes = 0` turns live updates off.
 - **First boot check (once):** on the VM, while the server is up, run
