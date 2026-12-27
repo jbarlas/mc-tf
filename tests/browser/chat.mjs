@@ -306,6 +306,9 @@ async function start(who, server = "on") {
   ok(joined && await page.eval(HEAD) === "ONLINE \u00b7 1", "a join in the feed: ONLINE · 1 at once, before any new status", [joined, await page.eval(HEAD)]);
   ok(JSON.stringify(await page.eval(NAMES)) === JSON.stringify([joined]) && await page.eval("st.online === 0"), "with the name, while the status still says 0", await page.eval(NAMES));
   await page.snap("online-follows-feed");
+  // The names are slower than the count: a status from 20 s later that counts them and doesn't name them yet. The name stays.
+  const slow = await page.eval("(() => { const keep = [st, stAsked]; st = Object.assign({}, st, { online: 1, online_players: [] }); stAsked = Date.now() + 20000; chatPaint(); const got = { head: " + HEAD + ", names: " + NAMES + " }; st = keep[0]; stAsked = keep[1]; chatPaint(); return got; })()");
+  ok(slow.head === "ONLINE \u00b7 1" && JSON.stringify(slow.names) === JSON.stringify([joined]), "a later status that counts them without the name yet: the name stays", slow);
   // they leave again (a line of the same shape, given to the page as the feed gives them)
   await page.eval("chatTake(CHAT.sid, [{ n: CHAT.lines[CHAT.lines.length - 1].n + 1, t: Date.now(), k: 'leave', who: " + JSON.stringify(joined) + ", text: '' }], false)");
   ok(await page.eval(HEAD) === "ONLINE \u00b7 0" && (await page.eval(NAMES)).length === 0, "a leave in the feed: ONLINE · 0 at once", await page.eval(HEAD));
@@ -321,7 +324,7 @@ async function start(who, server = "on") {
   await flip("online=0");
   await page.waitFor("stAsked > " + asked0 + " && stAsked >= Math.max(...CHAT.moves.map((m) => m.at)) + 10000", 16000).catch(() => {});
   await sleep(200);
-  ok(await page.eval(HEAD) === "ONLINE \u00b7 0", "a status asked for 10 s after the last line rules again", [await page.eval(HEAD), await page.eval("st.online")]);
+  ok(await page.eval(HEAD) === "ONLINE \u00b7 0", "a status asked for 10 s after the last line that says nobody is playing is believed", [await page.eval(HEAD), await page.eval("st.online")]);
   ok(real(page.errors).length === 0 && page.outside.length === 0, "clean (online follows the feed)", [page.errors, page.outside]);
   await page.close();
 }

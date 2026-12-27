@@ -62,29 +62,40 @@ function chatMerge(have, sid, incoming, whole) {
 }
 
 // ---------------------------------------------------------------- who is online, as the feed says it
-// The page's count of players is the status answer's, and that is behind the game: the page asks
-// every 10 s, the page function keeps the server's answer 4 s, and the game refreshes its own
-// every 5 s. So somebody could be in the game, their join already in the feed, under "ONLINE · 0".
-// A join or a leave that arrives in the feed is therefore taken at once, on top of any status
-// answer asked for less than CHAT_MOVE_SETTLE after it; an answer asked for later than that has
-// seen it, and rules again.
-const CHAT_MOVE_SETTLE = 10000, CHAT_MOVE_KEEP = 60000, CHAT_MOVE_MOST = 100;
+// The page's count of players and their names are the status answer's, and that is behind the
+// game. The count (the game's status ping) by up to about 20 s: the page asks every 10 s, the
+// page function keeps the server's answer 4 s, and the game refreshes its own every 5 s. The
+// names (the VM agent's report) by more, 30 to 40 s: the agent reads the log every 20 s and the
+// page function reads its report every 10 s. So somebody could be in the game, their join
+// already in the feed, under "ONLINE · 0".
+// A join or a leave that arrives in the feed is therefore taken at once, on top of the status:
+//   - the name is added or taken out for as long as the status doesn't say so itself, CHAT_MOVE_KEEP
+//     at the most (by the line's own time), since the names are the slow part;
+//   - the count is only corrected by a leave while the status is from less than CHAT_MOVE_SETTLE
+//     after the line arrived; a later one has counted it. A later one that says nobody is
+//     playing is believed over a join.
+const CHAT_MOVE_SETTLE = 10000, CHAT_MOVE_KEEP = 90000, CHAT_MOVE_MOST = 100;
 // The joins and leaves among `lines` that are new: numbered above `top`, the newest known before.
+// `at`: when it arrived here (this browser's clock, as `asked` is). `t`: the line's own time, for
+// how long it is kept; never later than now (after a reconnect the missed lines arrive at once,
+// each as old as it is).
 function chatMoves(lines, top, now) {
   return lines.filter((l) => l.n > top && (l.k === "join" || l.k === "leave") && CHAT_NAME_RE.test(l.who))
-    .map((l) => ({ name: l.who, here: l.k === "join", at: now }));
+    .map((l) => ({ name: l.who, here: l.k === "join", at: now, t: Number.isSafeInteger(l.t) && l.t > 0 && l.t < now ? l.t : now }));
 }
 // `s`: online (the status's count, or null), names (the status's, when this visitor may see
-// them), asked (when that status was asked for, ms). The same two, with `moves` applied.
+// them), asked (when that status was asked for, ms), now, allowed (lower-case names on the
+// allowlist when this visitor is sent it, or null: a name that isn't on it is never added,
+// as the status never lists one). The count and the names, with `moves` applied.
 function chatOnlineNow(s, moves) {
   const names = (Array.isArray(s.names) ? s.names : []).filter((n) => typeof n === "string" && CHAT_NAME_RE.test(n));
   let n = Number.isSafeInteger(s.online) && s.online >= 0 ? s.online : null;
   const last = new Map();   // one answer a player: the newest
-  (moves || []).forEach((m) => { if (!(s.asked >= m.at + CHAT_MOVE_SETTLE)) last.set(m.name.toLowerCase(), m); });
+  (moves || []).forEach((m) => { if (s.now - m.t < CHAT_MOVE_KEEP) last.set(m.name.toLowerCase(), m); });
   last.forEach((m, key) => {
-    const i = names.findIndex((x) => x.toLowerCase() === key);
-    if (m.here) { if (i < 0) names.push(m.name); }
-    else if (i >= 0) { names.splice(i, 1); if (n) n -= 1; }
+    const i = names.findIndex((x) => x.toLowerCase() === key), counted = s.asked >= m.at + CHAT_MOVE_SETTLE;
+    if (m.here) { if (i < 0 && !(counted && n === 0) && (!s.allowed || s.allowed.includes(key))) names.push(m.name); }
+    else if (i >= 0) { names.splice(i, 1); if (n && !counted) n -= 1; }
   });
   return { online: n === null ? null : Math.max(n, names.length), names };
 }
@@ -551,8 +562,8 @@ function chatTake(sid, raw, whole) {
   if (next.sid !== CHAT.fed) CHAT.moves = [];
   CHAT.fed = next.sid;
   if (moved.length) {
-    CHAT.moves = CHAT.moves.filter((m) => now - m.at < CHAT_MOVE_KEEP).concat(moved).slice(-CHAT_MOVE_MOST);
-    // ...and the status is asked again once it can have seen them: from then on it rules.
+    CHAT.moves = CHAT.moves.filter((m) => now - m.t < CHAT_MOVE_KEEP).concat(moved).slice(-CHAT_MOVE_MOST);
+    // ...and the status is asked again once its count can have seen them.
     clearTimeout(CHAT.moveTimer);
     CHAT.moveTimer = setTimeout(() => { if (typeof refresh === "function") refresh(); }, CHAT_MOVE_SETTLE + 250);
   }
@@ -697,7 +708,8 @@ function chatFoot(line) {
 // corner text that said this is hidden.
 // The status's count and names, with the joins and leaves the feed has shown since.
 function chatNow() {
-  return chatOnlineNow({ online: st.online, names: st.online_players, asked: typeof stAsked === "number" ? stAsked : 0 }, CHAT.moves);
+  const allowed = Array.isArray(st.players) ? st.players.map((p) => String(p && p.name).toLowerCase()) : null;
+  return chatOnlineNow({ online: st.online, names: st.online_players, asked: typeof stAsked === "number" ? stAsked : 0, now: Date.now(), allowed }, CHAT.moves);
 }
 function chatPaintOnline() {
   const now = chatNow();
