@@ -34,7 +34,7 @@ const PRESET_START = [["home", "home", "prominent", "{player}'s home"], ["base",
 function mapSpoilSay(on, seed) {
   if (!on) return "The map shows only what players have explored.";
   if (seed === "no") return "Allowed. Predictions appear after the next map update.";
-  if (seed === "yes") return "Allowed. Everyone with the link can get this world's seed. Predicted layers are not on the map yet.";
+  if (seed === "yes") return "Allowed. Everyone with the link has a Predicted group on the map, and can get this world's seed.";
   return "Allowed.";
 }
 // names: whether friends are shown who is online at all (show_online_names_to_friends).

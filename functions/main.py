@@ -3878,6 +3878,7 @@ def map_docs(world):
 
 SEED_SWEEP_SECONDS = 600
 _seed_swept = {}                # world -> when its seed.json was last deleted "in case" (see map_details)
+_seed_there = {}                # world -> (when asked, the game version beside its seed or None); never the seed
 
 
 def forget_seed(world):
@@ -3887,11 +3888,14 @@ def forget_seed(world):
     if not map_ready() or not valid_world_name(world):
         return True
     try:
+        with _map_lock:
+            _seed_there.pop(world, None)
         _gcs_delete(maps.seed_object(world))
         with _map_lock:
             if len(_seed_swept) > 40:
                 _seed_swept.clear()
             _seed_swept[world] = time.time()
+            _seed_there.pop(world, None)
         return True
     except Exception as exc:  # noqa: BLE001 - never in the way of the change that asked for it
         log_event("error", f"map: the seed file of the world {world} could not be deleted: {type(exc).__name__}")
@@ -3913,6 +3917,31 @@ def seed_world(inst):
     else:
         cfg = effective_config(items.get(CONFIG_KEY), defaults)
     return cfg["world"] if (cfg["worlds"].get(cfg["world"]) or {}).get("map_spoilers") is True else None
+
+
+def seed_version(world):
+    """The game version beside a world's seed if there is a seed to give (GET /api/map/seed would
+    answer), else None. Only for a world whose settings allow spoilers: the caller checks. The
+    file is read at most every MAP_CACHE_SECONDS, and all that is kept of it is the version."""
+    with _map_lock:
+        had = _seed_there.get(world)
+        if had and time.time() - had[0] < MAP_CACHE_SECONDS:
+            return had[1]
+    try:
+        raw = _gcs_bytes(maps.seed_object(world), maps.MAX_SEED_BYTES)
+        doc = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        doc = None
+    except Exception as exc:  # noqa: BLE001 - the map itself is still worth showing
+        log_event("error", f"map: the seed file of the world {world} could not be read: {type(exc).__name__}")
+        return None
+    seed = maps.clean_seed(doc, world)
+    version = seed["version"] if seed else None
+    with _map_lock:
+        if len(_seed_there) > 40:
+            _seed_there.clear()
+        _seed_there[world] = (time.time(), version)
+    return version
 
 
 def map_seed(role):
@@ -3963,6 +3992,13 @@ def map_details(role):
     out = {"world": world, "world_title": world_title(cfg, world), "map": None}
     if not map_ready():
         return 200, dict(out, why="off")
+    # "predicted": the owner allows spoilers for this world and its seed has arrived, so the
+    # Predicted group may be offered (the same for every role). It says which game version the
+    # world is; the seed itself is only ever in GET /api/map/seed, asked when a layer is ticked.
+    if cfg["worlds"].get(world, {}).get("map_spoilers") is True:
+        version = seed_version(world)
+        if version:
+            out["predicted"] = {"version": version}
     index, markers = map_docs(world)
     if not index:
         return 200, dict(out, why="none")

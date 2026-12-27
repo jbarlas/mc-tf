@@ -26,7 +26,7 @@ from helpers import PAGE_KEY as KEY, ROOT, FakeRequest, load_main
 STATIC = os.path.join(ROOT, "functions", "static")
 SEEDMAP = os.path.join(STATIC, "seedmap")
 BUILD = os.path.join(ROOT, "scripts", "build-seedmap-wasm.sh")
-OURS = ("seed.js", "mapview.js", "seedmap/engine.js", "seedmap/client.js", "seedmap/worker.js")   # every script the screen runs
+OURS = ("seed.js", "mapview.js", "mappred.js", "seedmap/engine.js", "seedmap/client.js", "seedmap/worker.js")   # every script the screen runs
 
 
 def read(*parts, binary=False):
@@ -505,7 +505,7 @@ class Page(unittest.TestCase):
             self.assertNotIn(banned, html, banned)
         self.assertNotRegex(html, r"\son[a-z]+\s*=")                               # no event handler written into the markup
         self.assertEqual(re.findall(r"<script[^>]*>", html), ['<script src="/static/seedmap/engine.js" defer>', '<script src="/static/seedmap/client.js" defer>',
-                                                              '<script src="/static/mapview.js" defer>',
+                                                              '<script src="/static/mapview.js" defer>', '<script src="/static/mappred.js" defer>',
                                                               '<script src="/static/controls.js" defer>',   # the page's own dropdown
                                                               '<script src="/static/seed.js" defer>'])
         self.assertIn('<meta name="robots" content="noindex,nofollow">', html)
@@ -542,7 +542,7 @@ class Page(unittest.TestCase):
         self.assertIn('window.history.replaceState(null, "", window.location.pathname)', read("seed.js"))
         # one fetch in the whole screen: the worker loading the engine's own file, from this origin only
         self.assertEqual({n: read(*n.split("/")).count("fetch(") for n in OURS},
-                         {"seed.js": 0, "mapview.js": 0, "seedmap/engine.js": 0, "seedmap/client.js": 0, "seedmap/worker.js": 1})
+                         {"seed.js": 0, "mapview.js": 0, "mappred.js": 0, "seedmap/engine.js": 0, "seedmap/client.js": 0, "seedmap/worker.js": 1})
         worker = read("seedmap", "worker.js")
         self.assertIn('const res = await fetch(own(a.wasm), { credentials: "omit", redirect: "error" });', worker)
         self.assertIn('if (u.origin !== self.location.origin || u.pathname.indexOf("/static/seedmap/") !== 0) throw', worker)
@@ -575,22 +575,26 @@ class Page(unittest.TestCase):
             self.assertIn(">The seed viewer</h", f.read())
 
     def test_layers_and_toggles_match_the_design(self):
-        js, css = read("seed.js"), read("seed.css")
-        ids = re.findall(r'\{ id: "([a-z]+)", group: "(pred|ocean|under|tool)", label: "([^"]+)"', js)
+        js, css, pred = read("seed.js"), read("seed.css"), read("mappred.js")
+        # The predicted layers and their icons are mappred.js (the World map offers the same ones to a
+        # world that allows spoilers); the chunk grid, this screen's own tool, is added last.
+        self.assertIn('const LAYERS = MAP_PRED_LAYERS.concat([{ id: "grid", group: "tool", label: "Chunk grid", col: "#cfcfcf", dims: DIMS }]);', js)
+        self.assertIn('const ICON = Object.assign({ grid: ["..#..#.", "#######", "..#..#.", "..#..#.", "#######", "..#..#.", "..#..#."] }, MAP_PRED_ICON);', js)
+        ids = re.findall(r'\{ id: "([a-z]+)", group: "(pred|ocean|under|tool)", label: "([^"]+)"', pred + js)
         self.assertEqual([i[0] for i in ids], ["biomes", "spawn", "village", "stronghold", "temple", "monument", "mansion", "rportal", "outpost", "trail",
                                                "well", "slime", "shipwreck", "oceanruin", "treasure", "city", "trial", "mineshaft", "geode",
                                                "fortress", "bastion", "endcity", "ship", "gateway", "grid"])
         self.assertEqual(ids[-1], ("grid", "tool", "Chunk grid"))
-        self.assertEqual(len(ids), js.count("{ id: \""))
+        self.assertEqual(len(ids), (pred + js).count("{ id: \""))
         # the map is not flooded: the many small things start switched off, in their own folded groups
         on = set(re.search(r"on: new Set\(\[([^\]]*)\]\)", js).group(1).replace('"', "").split(", "))
         self.assertEqual(on, {"biomes", "spawn", "village", "stronghold", "temple", "monument", "outpost", "rportal", "fortress", "bastion", "endcity", "ship"})
         self.assertIn("open: { pred: true, ocean: false, under: false, tool: true }", js)
         for layer, group, _ in ids:                                                   # every layer has its own icon
-            self.assertRegex(js, r'\n    %s: \["[.#]{7}"(, "[.#]{7}"){6}\]' % layer)
+            self.assertRegex(pred + js, r'(\n  |\{ )%s: \["[.#]{7}"(, "[.#]{7}"){6}\]' % layer)
         # every structure kind the engine has is on some layer, and no layer names a kind it lacks
         kinds = set(re.findall(r'^    ([a-z_]+): \{ n: \d+', read("seedmap", "engine.js"), re.M))
-        used = set(re.findall(r'"([a-z_]+)"', " ".join(re.findall(r"kinds: \{([^}]*)\}", js))))
+        used = set(re.findall(r'"([a-z_]+)"', " ".join(re.findall(r"kinds: \{([^}]*)\}", pred))))
         self.assertEqual(used, kinds)
         self.assertIn('text: "friendly-llama", seed: null, version: "1.20.1", dim: "over"', js)
         self.assertIn('const GROUPS = [["pred", "Predicted from this seed"], ["ocean", "Ocean"], ["under", "Underground"], ["tool", "Tools"]];', js)

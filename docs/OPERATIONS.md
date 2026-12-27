@@ -38,10 +38,14 @@ itself shows no setting.
     everyone this world's seed?"), because a seed that has been given out cannot be taken back.
     Each world has its own switch. While it is on, the server reads that world's seed at the
     next map update and anyone with the link can ask the page for it; the line under the switch
-    says "Predictions appear after the next map update." until the seed has arrived. (The map
-    does not draw anything from it yet.) While it is off the seed is not read at all. Switching
-    it off deletes the stored seed at once and stops it being given out; it cannot take back a
-    seed someone already has.
+    says "Predictions appear after the next map update." until the seed has arrived. From then
+    on everyone's World map has a **Predicted** group for that world (biomes, structures,
+    strongholds, slime chunks; nothing ticked until they tick it), and **Show this world's
+    seed** in it. Predictions follow vanilla rules: a mod that changes world generation makes
+    them wrong. While the setting is off the seed is not read at all and the group does not
+    exist. Switching it off deletes the stored seed at once, stops it being given out and takes
+    the group away (within a minute for a map that is open); it cannot take back a seed someone
+    already has.
   - **WAYPOINT PRESETS...** opens that world's presets (see [Waypoints](#waypoints)).
 - **All worlds.** **Show player positions to friends**: whether friends see where online players
   are. The owner and moderators always do. It also needs `show_online_names_to_friends`; with that

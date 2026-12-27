@@ -27,6 +27,14 @@
 <script src="/static/mapview.js" defer></script>
 <script src="/static/mapdetail.js" defer></script>
 <script src="/static/map.js" defer></script>
+<!-- Predictions from the world's seed. Nothing here is loaded with the page: map.js reads these
+     addresses (each carries its version) and loads them only for a world whose owner allows
+     spoilers, and starts the engine only when someone ticks a Predicted layer. -->
+<link rel="mc-predicted" id="mmPredScript" href="/static/mappred.js">
+<link rel="mc-predicted" id="mmPredEngine" href="/static/seedmap/engine.js">
+<link rel="mc-predicted" id="mmPredClient" href="/static/seedmap/client.js">
+<link rel="mc-predicted" id="mmPredWorker" href="/static/seedmap/worker.js">
+<link rel="mc-predicted" id="mmPredWasm" href="/static/seedmap/cubiomes.wasm">
 <script src="/static/character.js" defer></script>
 </head>
 <body class="boot">

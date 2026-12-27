@@ -15,6 +15,11 @@ too, once that screen exists).
   only for a world whose owner allows spoilers; see [ARCHITECTURE.md](ARCHITECTURE.md#the-seed))
   is never called from this page, and it takes nothing in. A seed typed into the box stays in the
   tab: it is not stored, not put in the address and not sent to the server.
+- **The World map uses the same engine**, for its Predicted group
+  ([ARCHITECTURE.md](ARCHITECTURE.md#predicted)). What the two share is
+  `functions/static/mappred.js` (the layers, their icons, what the engine has worked out) and
+  the engine itself; that file asks no server for anything and does not know where a seed came
+  from. The seed viewer is handed the seed typed into it, the World map the one the server gave.
 - **A seed can be shared in a link, after the `#`.** `/seed#seed=<seed>&v=<version>` opens the
   viewer on that seed. Browsers never send the part after `#` to a server, so the server and its
   request log do not see it. The screen reads it once and takes it out of the address again; the

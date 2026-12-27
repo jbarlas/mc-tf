@@ -233,8 +233,14 @@ class SeedEndpoint(SeedBase):
         self.assertEqual(sorted(p for _, p in self.main.ROUTES if "seed" in p), ["/api/map/seed"])
         with open(os.path.join(ROOT, "functions", "main.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertEqual(src.count("maps.seed_object("), 2)                       # map_seed reads it, forget_seed deletes it
-        self.assertEqual(src.count("maps.clean_seed("), 1)
+        # map_seed reads it and forget_seed deletes it; seed_version reads it too, and keeps only the game's version
+        self.assertEqual(src.count("maps.seed_object("), 3)
+        self.assertEqual(src.count("maps.clean_seed("), 2)
+        told = src.split("def seed_version(world):")[1].split("\ndef ")[0]
+        self.assertIn('version = seed["version"] if seed else None', told)
+        self.assertIn("_seed_there[world] = (time.time(), version)", told)
+        self.assertEqual(told.count("_seed_there[world] ="), 1)
+        self.assertNotRegex(told.split('version = seed["version"] if seed else None')[1], r"\bseed\b(?!_)")       # after that line the seed is not named again
         self.assertIn("_gcs_bytes(maps.seed_object(world), maps.MAX_SEED_BYTES)", src.split("def map_seed(role):")[1].split("\ndef ")[0])
         self.assertIn("_gcs_delete(maps.seed_object(world))", src.split("def forget_seed(world):")[1].split("\ndef ")[0])
 

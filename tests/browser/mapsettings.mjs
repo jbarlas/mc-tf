@@ -3,7 +3,7 @@
 // its own value, the positions switch reaching a friend, the presets editor as a panel of the tab,
 // and that a moderator, a friend and the map itself see nothing of it. And the seed: nobody is given
 // it while spoilers are off, everybody the same one once the server has read it, nobody again after
-// it is switched off; the map never asks for it. Each part runs at 1280x800 and at 390x844 (a phone,
+// it is switched off; the map does not ask for it by itself (tests/browser/predicted.mjs: only on a tick). Each part runs at 1280x800 and at 390x844 (a phone,
 // touch).
 //
 //   python3 scripts/preview.py 8807 &                  # the page with the cloud faked; nothing leaves this machine
@@ -116,7 +116,7 @@ for (const size of SIZES) {
   ok(got.every((g) => g[0] === 200 && /^-?[0-9]{1,19}$/.test(g[1]) && g[1] === got[0][1] && g[2] === "26.4.1" && /no-store/.test(g[3])), at + ": after a map update the owner, a moderator and a friend get the same seed and version, never stored", got);
   const theSeed = got[0][1];
   await page.pick(worlds.find((w) => w[0] !== st0.world)[0]); await page.pick(st0.world); await sleep(700);     // (looked at again: the tab asks again)
-  ok(await page.q("#msSpoilSay") === "Allowed. Everyone with the link can get this world's seed. Predicted layers are not on the map yet.", at + ": the line says the seed can now be had", await page.q("#msSpoilSay"));
+  ok(await page.q("#msSpoilSay") === "Allowed. Everyone with the link has a Predicted group on the map, and can get this world's seed.", at + ": the line says what everyone now has", await page.q("#msSpoilSay"));
   ok(await page.eval("!document.documentElement.innerHTML.includes(" + J(theSeed) + ") && !JSON.stringify(Object.assign({}, localStorage, sessionStorage)).includes(" + J(theSeed) + ") && !location.href.includes(" + J(theSeed) + ")"), at + ": the settings tab asked whether there is one, and kept or showed nothing of it");
   await page.snap("3b-seed-there");
   // each world has its own
