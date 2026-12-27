@@ -18,6 +18,10 @@ const safeStore = (pick) => ({
   set: (k, v) => { try { pick().setItem(k, v); } catch (e) { /* not kept */ } },
   del: (k) => { try { pick().removeItem(k); } catch (e) { /* nothing there */ } },
 });
+// The Seed map's "World map" button comes here as /#map (no key and no seed in it): the map is
+// opened once the first status says this visitor may see it. Read before the key takes the fragment.
+let wantMap = location.hash === "#map";
+if (wantMap) { try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* the address just keeps it */ } }
 const KEYS = keyKeeper({
   link: new URLSearchParams(location.hash.slice(1)).get("k") || "",
   tab: safeStore(() => sessionStorage), device: safeStore(() => localStorage),
@@ -356,6 +360,7 @@ function render() {
   setCls(document.querySelector(".tabs"), "hide", tabs.length < 2);
   syncDrafts(); renderQueue(); renderOnline(); renderWorlds(); renderMapSet(); renderPlayers(); renderBudget(); renderActivity(); renderRoles(); renderSignin(); chatRender(); paintZip(); followZip();
   layoutScene();
+  if (wantMap && st) { wantMap = false; const b = $("mapBtn"); if (!b.classList.contains("hide") && !b.disabled && !$("mapScreen").classList.contains("on")) b.click(); }
   document.dispatchEvent(new Event("mcstatus"));   // map.js: players move, the map may have been redrawn
 }
 // Roles (owner): the moderators, from terraform.tfvars (TFVARS, removed only there) or added
@@ -1087,10 +1092,11 @@ function msSwitch(btn, on, off) { setAttr(btn, "aria-checked", on ? "true" : "fa
 function renderMapSet() {
   if (!st || !can("map.spoilers.set")) return;
   const list = msWorlds(), w = msWorld(), sel = $("msWorld");
-  const have = list.map((x) => x.name + "\n" + worldTitle(st, x.name) + (x.name === st.world ? " (current)" : "")).join("\n\n");
+  const said = list.map((x) => worldTitle(st, x.name) + (x.name === st.world ? " (current)" : ""));
+  const have = list.map((x, i) => x.name + "\n" + said[i]).join("\n\n");
   if (sel.dataset.have !== have) {
     sel.textContent = "";
-    list.forEach((x) => { const o = document.createElement("option"); o.value = x.name; o.textContent = worldTitle(st, x.name) + (x.name === st.world ? " (current)" : ""); sel.append(o); });
+    list.forEach((x, i) => { const o = document.createElement("option"); o.value = x.name; o.textContent = said[i]; sel.append(o); });
     sel.dataset.have = have;
   }
   if (w && sel.value !== w.name) sel.value = w.name;

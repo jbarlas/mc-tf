@@ -35,7 +35,7 @@
 
   // ---------- state ----------
   const S = {
-    text: "friendly-llama", seed: null, version: "1.20.1", dim: "over",
+    text: "", seed: null, version: "1.20.1", dim: "over",
     cx: 0, cz: 0, s: PHONE.matches ? 0.25 : 0.5, W: 0, H: 0,
     on: new Set(["biomes", "spawn", "village", "stronghold", "temple", "monument", "outpost", "rportal", "fortress", "bastion", "endcity", "ship"]),
     open: { pred: true, ocean: false, under: false, tool: true }, menu: !PHONE.matches,
@@ -99,6 +99,8 @@
     P.setWorld(S.seed, S.version);
     const asNumber = S.seed !== null && String(S.seed) !== S.text.trim();
     $("seedNumber").hidden = !asNumber; $("seedNumberText").textContent = asNumber ? String(S.seed) : "";
+    // The stamp names the seed as it was typed: nobody can take this map for the server's world.
+    $("stamp").textContent = S.seed === null ? "Seed map \u00b7 not your world" : "Seed map \u00b7 " + S.text.trim() + " \u00b7 not your world";
     buildGroups(); buildFinders();
     if (S.engine === "ready") P.loadTable();
     invalidate();
@@ -449,7 +451,9 @@
     E.VERSIONS.forEach(function (v) { const o = el("option", "", v.id); o.value = v.id; $("verSel").appendChild(o); });
     $("verSel").value = S.version; $("seedIn").value = S.text; $("fromSel").value = S.origin;
     if (typeof themeControls === "function") themeControls(document);   // controls.js: the page's own dropdown, not the browser's
-    readLink(); bind(); syncChrome(); newWorld();
+    readLink();
+    if (PHONE.matches && E.parseSeed(S.text) === null) S.menu = true;      // a phone keeps the seed box in the menu: with no seed yet, the menu is where to begin
+    bind(); syncChrome(); newWorld();
     try {
       map = window.SeedMap.connect({ worker: $("seedmapWorker").href, engine: $("seedmapEngine").href, wasm: $("seedmapWasm").href });
       P.connect(map);

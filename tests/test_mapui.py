@@ -947,7 +947,10 @@ class Screen(unittest.TestCase):
         # The screen as it is sent has no seed box and no line about one. The code names a seed
         # only where the Predicted group is made (a world whose owner allows spoilers): one
         # request, GET /api/map/seed, whose answer stays in a variable. tests/test_mappred.py.
-        self.assertIsNone(re.search(r"(?i)seed|predict|spoiler", self.screen))
+        # The one thing that names a seed is the door to the Seed map: a plain link to /seed, with nothing after it.
+        door = '<p class="mm-door"><a class="btn mm-btn" id="mmSeedMap" href="/seed">Seed map</a><span>Any seed you type. Not this world.</span></p>'
+        self.assertEqual(self.screen.count(door), 1)
+        self.assertIsNone(re.search(r"(?i)seed|predict|spoiler", self.screen.replace(door, "")))
         self.assertEqual((self.js.count("/api/map/seed"), self.js.count('await call("GET", "/api/map/seed")')), (1, 1))
         before = self.js[:self.js.index("  let predInfo = null")]
         self.assertEqual(sorted(set(re.findall(r"\w*[sS]eed\w*", before))), [])

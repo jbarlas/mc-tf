@@ -5,8 +5,9 @@
 // asked for and the engine's worker started only when a layer is ticked or Find nearest is asked
 // for a predicted kind; ticks survive a reload and the seed does not (it is asked for again); the
 // seed is in no address, nothing kept on the device and no request but GET /api/map/seed; there
-// is no seed box; the terrain's stamp is as it was. Each part runs at 1280x800 and at 390x844
-// (a phone, touch).
+// is no seed box; the terrain's stamp is as it was. And the two doors: the menu's Seed map button
+// and the Seed map's World map button, neither with a seed in it; the Seed map shows nothing of the
+// world. Each part runs at 1280x800 and at 390x844 (a phone, touch).
 //
 //   python3 scripts/preview.py 8809 &                  # the page with the cloud faked; nothing leaves this machine
 //   node tests/browser/predicted.mjs [port] [folder for screenshots]
@@ -40,6 +41,8 @@ const FOUND = /^(.+) \(predicted\): ([\d,]+) blocks (N|NE|E|SE|S|SW|W|NW) of (.+
 // What a request is, for the checks: the prediction code, the engine's worker and module, the seed.
 const CODE = /\/static\/(mappred\.js|seedmap\/engine\.js|seedmap\/client\.js)(\?|$)/, WORKER = /\/static\/seedmap\/worker\.js(\?|$)/, WASM = /\/static\/seedmap\/cubiomes\.wasm(\?|$)/;
 const SEED_URL = /\/api\/map\/seed(\?|$)/;
+// The one place the map names a seed: its button to the Seed map (any seed, not this world).
+const undoored = (text) => (text || "").replace(/Seed map\s*Any seed you type\. Not this world\./, "");
 
 // As the owner would in Server settings > Map (tests/browser/mapsettings.mjs presses the real switch).
 async function spoilers(on, world = "world") {
@@ -123,7 +126,7 @@ async function absent(size, how) {
     ok(J(await page.groups()) === J(["Explored", "Tools"]), what + ": the menu has Explored and Tools only", await page.groups());
     ok((await page.rows()).length === 0, what + ": no predicted row");
     ok(!(await page.kinds()).some((k) => /predict/i.test(k)), what + ": Find nearest lists no predicted kind", await page.kinds());
-    ok(!/predict|seed|spoiler/i.test(await page.q("#mapScreen", "innerText")), what + ": no line about predictions, a seed or a setting", await page.q("#mmPanel", "innerText"));
+    ok(!/predict|seed|spoiler/i.test(undoored(await page.q("#mapScreen", "innerText"))), what + ": no line about predictions, this world's seed or a setting", undoored(await page.q("#mmPanel", "innerText")).slice(-300));
     ok(await page.eval("typeof mapPredicted + typeof SeedEngine + typeof SeedMap") === "undefinedundefinedundefined", what + ": the prediction code is not on the page");
     // Using the map (a move, a search for a real thing, a reload of the details) asks for nothing either.
     await page.go("300", "-200"); await page.find("World spawn"); await sleep(600);
@@ -310,10 +313,56 @@ async function switchedOff(size) {
   await page.press("#mmDone"); await sleep(300); await page.press("#mapBtn"); await sleep(2500); await page.sheet(true);
   ok(J(await page.groups()) === J(["Explored", "Tools"]), what + ": the Predicted group is gone", await page.groups());
   ok(!(await page.kinds()).some((k) => /predict/.test(k)), what + ": and the predicted kinds");
-  ok(!/predict|seed/i.test(await page.q("#mapScreen", "innerText")), what + ": no line is left about them");
+  ok(!/predict|seed/i.test(undoored(await page.q("#mapScreen", "innerText"))), what + ": no line is left about them", undoored(await page.q("#mapScreen", "innerText")).slice(-300));
   const kept = JSON.parse(JSON.parse((await page.stored()).split("}{")[0] + "}")["mc-map"]);
   ok(J(kept.pred) === J(["village"]), what + ": the device still remembers its tick, for when they are allowed again", kept.pred);
   clean(page, what, REFUSED);
+  await page.close();
+}
+
+// ---- 7. The two doors. World map -> Seed map -> World map, in one tab (so one device's storage):
+// neither carries a seed, and the Seed map shows nothing of a world whose predictions are open.
+async function doors(size, seed) {
+  const page = await open(size, "friend"), what = size.name + ", doors";
+  await page.waitFor("document.querySelector('#mmGroups [data-group=\"pred\"]')", 10000);
+  await page.tick("village"); await page.ready();                      // this tab now holds the world's seed, in memory
+  ok(page.asked(SEED_URL) === 1, what + ": the map has the world's seed");
+  const door = await page.eval("(() => { const a = document.getElementById('mmSeedMap'), r = a.getBoundingClientRect(); return [a.tagName, a.getAttribute('href'), a.textContent, a.parentNode.textContent, r.width > 40 && r.height >= 20]; })()");
+  ok(J(door) === J(["A", "/seed", "Seed map", "Seed mapAny seed you type. Not this world.", true]), what + ": the menu has a Seed map button, a plain link to /seed", door);
+  await page.eval("document.getElementById('mmSeedMap').scrollIntoView({ block: 'center' })"); await sleep(200);
+  await page.snap("door-to-seed-map");
+  const from = page.urls.length;
+  await page.eval("document.getElementById('mmSeedMap').click()");
+  await page.waitFor("location.pathname === '/seed' && document.getElementById('seedView') && !!document.getElementById('seedView').dataset.engine", 20000);
+  await sleep(1200);
+  ok(await page.eval("location.pathname + location.search + location.hash") === "/seed", what + ": it goes to /seed and nothing more", await page.eval("location.href"));
+  ok(await page.q("#seedIn", "value") === "" && await page.q("#stamp") === "Seed map \u00b7 not your world", what + ": the Seed map opens on an empty box", [await page.q("#seedIn", "value"), await page.q("#stamp")]);
+  ok(await page.q("#measure") === "Type a seed to see its map.", what + ": with nothing drawn", await page.q("#measure"));
+  ok(!(await page.eval("document.documentElement.outerHTML")).includes(seed), what + ": nothing of the world's seed is on it");
+  const since = page.urls.slice(from);
+  ok(since.length > 3 && !since.some((u) => /\/api\//.test(u)), what + ": the Seed map called no API", since.filter((u) => /\/api\//.test(u)));
+  ok(!since.some((u) => u.includes(seed)) && !(await page.stored()).includes(seed), what + ": the seed went along in no request and is kept nowhere");
+  // A seed typed there stays there: it is sent nowhere, and the way back carries none.
+  const typed = "424242424242";
+  await page.put("#seedIn", typed); await sleep(1500);
+  ok(await page.q("#stamp") === "Seed map \u00b7 " + typed + " \u00b7 not your world", what + ": a typed seed is named in the stamp", await page.q("#stamp"));
+  const back = await page.eval("(() => { const a = document.getElementById('backLink'); return [a.getAttribute('href'), a.textContent]; })()");
+  ok(J(back) === J(["/#map", "World map"]), what + ": the Seed map has a World map button", back);
+  await page.snap("seed-map");
+  const mark = page.urls.length;
+  await page.eval("document.getElementById('backLink').click()");
+  await page.waitFor("location.pathname === '/' && document.getElementById('mapScreen') && document.getElementById('mapScreen').classList.contains('on')", 20000).catch(() => {});
+  ok(await page.eval("document.getElementById('mapScreen').classList.contains('on')"), what + ": it lands on the World map, open");
+  await sleep(1500); await page.ready();
+  ok(!(await page.eval("location.href")).includes(typed) && !/#map/.test(await page.eval("location.href")), what + ": with no seed in the address", await page.eval("location.href"));
+  const after = page.urls.slice(mark);
+  ok(!after.some((u) => u.includes(typed)) && !page.urls.some((u) => u.includes(typed)), what + ": the typed seed was sent nowhere", page.urls.filter((u) => u.includes(typed)));
+  ok(!(await page.stored()).includes(typed) && !(await page.eval("document.documentElement.outerHTML")).includes(typed), what + ": and the World map knows nothing of it");
+  await page.sheet(true);
+  ok(J((await page.rows()).filter((r) => r[1]).map((r) => r[0])) === J(["village"]), what + ": the World map is as it was left (its tick, the world's own predictions)", await page.rows());
+  const boxes = await page.eval("Array.from(document.querySelectorAll('#mapScreen input, #mapScreen select')).map((e) => e.id)");
+  ok(J(boxes.sort()) === J(["mmFindSel", "mmFrom", "mmGoX", "mmGoZ"]), what + ": and still has no seed box: a typed seed has nowhere to be drawn over explored land", boxes);
+  clean(page, what);
   await page.close();
 }
 
@@ -331,6 +380,7 @@ for (const size of SIZES) {
   await set("reset=1"); await spoilers(true); await set("mapupdate=1");
   await finding(size, seed);
   await showing(size, seed);
+  await doors(size, seed);
   await switchedOff(size);
 }
 await set("reset=1");

@@ -34,6 +34,17 @@ async function open(opts) {
   page.text = (id) => page.eval("document.getElementById(" + JSON.stringify(id) + ").textContent");
   page.pixel = (x, y) => page.eval("(() => { const c = document.getElementById('map'), k = c.width / c.clientWidth; return Array.from(c.getContext('2d').getImageData(Math.round(" + x + " * k), Math.round(" + y + " * k), 1, 1).data).slice(0, 3); })()");
   page.box = () => page.eval("(() => { const r = document.getElementById('map').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()");
+  // The screen opens on an empty box. Most of these tests are about a map, so going to the bare
+  // /seed types the example seed (and, on a phone, puts the menu away again), unless page.bare.
+  const go = page.goto;
+  page.goto = async (url, ...rest) => {
+    const r = await go(url, ...rest);
+    if (url !== BASE + "/seed" || page.bare) return r;
+    await page.type("friendly-llama");
+    await page.eval("(() => { if (document.getElementById('seedView').classList.contains('menu-open') && innerWidth <= 640) document.getElementById('menuBtn').click(); })()");
+    await sleep(250);
+    return r;
+  };
   page.type = async (text) => { await page.eval("(() => { const i = document.getElementById('seedIn'); i.value = " + JSON.stringify(text) + "; i.dispatchEvent(new Event('input', { bubbles: true })); })()"); await sleep(260); };
   return page;
 }
@@ -61,7 +72,7 @@ async function open(opts) {
   ok(JSON.stringify(await page.pixel(mid[0], mid[1])) === "[63,122,92]", "its colour is drawn at the centre", await page.pixel(mid[0], mid[1]));
   const colours = await page.eval("(() => { const c = document.getElementById('map'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, s = new Set(); for (let i = 0; i < d.length; i += 4 * 97) s.add(d[i] << 16 | d[i + 1] << 8 | d[i + 2]); return s.size; })()");
   ok(colours > 8, "several biomes on screen", colours);
-  ok(await page.text("stamp") === "Seed viewer · not your world", "labelled as not the server's world");
+  ok(await page.text("stamp") === "Seed map · friendly-llama · not your world", "labelled with the seed as typed, and as not the server's world", await page.text("stamp"));
   ok(await page.text("seedNumberText") === "601361555", "the seed as a number", await page.text("seedNumberText"));
   ok(await page.text("measure") === "Click a marker to name it. Press Measure to measure.", "the sign's first line", await page.text("measure"));
   if (SHOTS) await page.shot(join(SHOTS, "seed-desktop.png"));
@@ -196,7 +207,7 @@ async function open(opts) {
   ok(JSON.stringify(await page.pixel(mid[0], mid[1])) === "[18,20,29]", "and draws nothing", await page.pixel(mid[0], mid[1]));
   const nasty = '<img src=x onerror="document.title=1">';
   await page.type(nasty); await page.idle();
-  ok(await page.eval("document.title === 'Seed viewer' && !document.querySelector('img') && document.getElementById('seedNumberText').children.length === 0"), "typed text never becomes markup");
+  ok(await page.eval("document.title === 'Seed map' && !document.querySelector('img') && document.getElementById('seedNumberText').children.length === 0"), "typed text never becomes markup");
   ok(/^-?\d+$/.test(await page.text("seedNumberText")), "it is just another seed", await page.text("seedNumberText"));
   await page.type("12345"); await page.idle();
   ok(JSON.stringify(await page.pixel(mid[0], mid[1])) === JSON.stringify(numberMap) && otherMap.length > 0, "the same seed gives the same map again");
@@ -211,7 +222,7 @@ async function open(opts) {
   ok(page.errors.length === 0, "no errors at any point", page.errors);
 
   // the way back, and the policy stays tight everywhere else
-  ok(await page.eval("document.getElementById('backLink').getAttribute('href') === '/'"), "Back goes to the title page");
+  ok(await page.eval("document.getElementById('backLink').getAttribute('href') === '/#map' && document.getElementById('backLink').textContent === 'World map'"), "the World map button goes to the main page, with no seed in its address");
   await page.goto(BASE + "/", "!!document.querySelector('.seedlink')");
   ok(await page.eval("document.querySelector('a.seedlink').getAttribute('href') === '/seed' && document.querySelector('a.seedlink').getBoundingClientRect().width > 40"), "the title page links to the seed viewer");
   const elsewhere = await page.eval("WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => 'compiled', () => 'refused')");
@@ -258,6 +269,33 @@ async function open(opts) {
   await there("ArrowRight"); await settle(); await there("ArrowLeft"); await settle();
   ok(typed === await state(), "slow device: and after a seed typed mid-flight", typed);
   ok(page.errors.length === 0 && page.outside.length === 0, "slow device: no errors", [page.errors, page.outside]);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- the empty box it opens on, at both widths
+for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 780, dpr: 2, mobile: true, touch: true }]) {
+  const page = await open(size), at = size.mobile ? "phone" : "desktop";
+  page.bare = true;
+  await page.goto(BASE + "/seed", "!!document.getElementById('seedView').dataset.engine");
+  await page.idle(); await sleep(300);
+  ok(await page.eval("document.getElementById('seedIn').value === '' && document.title === 'Seed map'"), at + ": the Seed map opens on an empty box");
+  ok(await page.text("stamp") === "Seed map · not your world", at + ": the stamp names no seed", await page.text("stamp"));
+  ok(await page.text("measure") === "Type a seed to see its map.", at + ": and it says what to do", await page.text("measure"));
+  ok(await page.eval("Array.from(document.querySelectorAll('[data-count]')).every((e) => e.textContent === '' || e.textContent === '0')"), at + ": nothing is counted, because nothing is drawn");
+  // the seed and its version are the first thing in the menu, and reachable at once
+  const place = await page.eval("(() => { const s = document.getElementById('seedIn').getBoundingClientRect(), v = (document.querySelector('.mm-seedform .tsel') || document.getElementById('verSel')).getBoundingClientRect(), h = document.querySelector('.mm-ph').getBoundingClientRect(), p = document.getElementById('panel'), b = document.querySelector('.mm-bar'); return { inMenu: p.contains(document.getElementById('seedIn')) && p.contains(document.getElementById('verSel')) && !b.querySelector('input, select'), order: s.top < v.top && v.bottom <= h.top + 1, seen: getComputedStyle(p).visibility === 'visible' && s.width > 100 && s.top >= 0 && s.bottom <= innerHeight && s.right <= innerWidth, open: document.getElementById('menuBtn').getAttribute('aria-expanded') }; })()");
+  ok(place.inMenu && place.order && place.seen, at + ": the seed box and the version are at the top of the menu, on screen", place);
+  if (size.mobile) ok(place.open === "true", "phone: with no seed yet the menu (where the seed box is) is open", place);
+  await page.type("  12345  "); await page.idle();
+  ok(await page.text("stamp") === "Seed map · 12345 · not your world", at + ": typed, the stamp names the seed", await page.text("stamp"));
+  await page.type("<b>x</b>"); await page.idle();
+  ok(await page.text("stamp") === "Seed map · <b>x</b> · not your world" && await page.eval("document.getElementById('stamp').children.length === 0"), at + ": as text, never as markup");
+  await page.type("a".repeat(32)); await page.idle();
+  ok(await page.eval("(() => { const r = document.getElementById('stamp').getBoundingClientRect(), m = document.getElementById('map').getBoundingClientRect(); return r.left >= m.left && r.right <= m.right && r.height < 40; })()"), at + ": a long seed keeps the stamp on one line inside the map");
+  await page.type(""); await page.idle();
+  ok(await page.text("stamp") === "Seed map · not your world", at + ": emptied, it names none again");
+  ok(!(await seen()).some((r) => r.path.startsWith("/api/")) && page.outside.length === 0 && page.errors.length === 0, at + ": none of that called an API, left the machine or logged an error", [page.outside, page.errors]);
+  if (SHOTS) { await page.type("friendly-llama"); await page.idle(); await page.shot(join(SHOTS, "seedmap-menu-" + at + ".png")); }
   await page.close();
 }
 
@@ -339,7 +377,7 @@ async function open(opts) {
 
   // the small print: at the foot of the menu, smaller than the layers, detail folded away
   const foot = await page.eval("(() => { const f = document.querySelector('.mm-foot').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect(), g = document.getElementById('groups').getBoundingClientRect(), d = document.querySelector('.mm-about'); return { below: f.top >= g.bottom, pinned: document.querySelector('.mm-panel-in').lastElementChild === document.querySelector('.mm-foot') && p.width > 0, gap: f.top - g.bottom, open: d.open, size: parseFloat(getComputedStyle(document.querySelector('.mm-foot')).fontSize), row: parseFloat(getComputedStyle(document.querySelector('[data-layer]')).fontSize), tall: f.height, stamp: document.getElementById('stamp').textContent }; })()");
-  ok(foot.below && foot.pinned && foot.gap >= 4 && !foot.open && foot.size < foot.row && foot.tall < 130 && foot.stamp === "Seed viewer · not your world", "the small print is small, folded, and at the foot of the menu", foot);
+  ok(foot.below && foot.pinned && foot.gap >= 4 && !foot.open && foot.size < foot.row && foot.tall < 130 && foot.stamp === "Seed map · friendly-llama · not your world", "the small print is small, folded, and at the foot of the menu", foot);
   if (SHOTS) await page.shot(join(SHOTS, "seed-desktop.png"));
   await page.eval("document.querySelector('.mm-about summary').click(); document.querySelector('.mm-foot').scrollIntoView({ block: 'end' })"); await sleep(150);
   ok(await page.eval("document.querySelector('.mm-about').open && document.querySelector('.mm-about p').getBoundingClientRect().height > 20 && document.querySelector('.mm-foot').getBoundingClientRect().bottom <= innerHeight + 1"), "the i opens how accurate it is");
@@ -370,13 +408,13 @@ async function open(opts) {
   await other.eval("location.hash = 'seed=12345&v=1.21.4'"); await sleep(300); await other.idle();
   ok(await other.eval("document.getElementById('seedIn').value === '12345' && document.getElementById('verSel').value === '1.21.4' && location.hash === '' && document.getElementById('seedNumber').hidden"), "a link pasted into the open tab is read too");
   await other.eval("location.hash = 'seed=%E0%A4%A&v=9.9.9&x=<img src=x onerror=document.title=1>'"); await sleep(300); await other.idle();
-  ok(await other.eval("document.getElementById('seedIn').value === '12345' && document.getElementById('verSel').value === '1.21.4' && document.title === 'Seed viewer' && !document.querySelector('img')"), "a broken or hostile link changes nothing");
+  ok(await other.eval("document.getElementById('seedIn').value === '12345' && document.getElementById('verSel').value === '1.21.4' && document.title === 'Seed map' && !document.querySelector('img')"), "a broken or hostile link changes nothing");
 
   // a seed in the path, as people will try
   await other.goto(BASE + "/seed/-3758564597907581668", "!!document.getElementById('seedView') && !!document.getElementById('seedView').dataset.engine");
   await other.idle();
   ok(await other.eval("location.pathname === '/seed' && location.hash === '' && document.getElementById('seedIn').value === '-3758564597907581668' && document.getElementById('seedNumber').hidden"), "/seed/<seed> opens the viewer on that seed", await other.eval("location.href + ' ' + document.getElementById('seedIn').value"));
-  ok(await other.text("stamp") === "Seed viewer · not your world" && (await other.text("coords")).length > 12, "and draws it", await other.text("coords"));
+  ok(await other.text("stamp") === "Seed map · -3758564597907581668 · not your world" && (await other.text("coords")).length > 12, "and draws it", [await other.text("stamp"), await other.text("coords")]);
   await other.goto(BASE + "/seed/" + encodeURIComponent("hello there/x") + "/", "!!document.getElementById('seedView') && !!document.getElementById('seedView').dataset.engine");
   await other.idle();
   ok(await other.eval("location.pathname === '/seed' && document.getElementById('seedIn').value === 'hello there/x'"), "words in the path work too", await other.eval("document.getElementById('seedIn').value"));
@@ -565,7 +603,7 @@ for (const width of [320, 390, 768, 1280]) {
   await sleep(300);
   for (const status of ["", "Nobody online · turns off after 30 min with nobody playing", "3 players online · turns off after 120 min with nobody playing · restarting soon for a backup"]) {
     const hit = await page.eval("(() => { document.getElementById('cornerStatus').textContent = " + JSON.stringify(status) + "; document.getElementById('versionText').textContent = 'Minecraft 1.21.4'; const r = (q) => document.querySelector(q).getBoundingClientRect(), words = document.createRange(); words.selectNodeContents(document.querySelector('a.seedlink')); const a = words.getBoundingClientRect(), box = r('a.seedlink'), out = []; for (const q of ['#cornerStatus', 'a.privacy', '#versionText']) { const b = r(q); if (b.width && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) out.push([q, Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)]); } return { out, a: [Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)], inside: a.left >= 0 && a.right <= innerWidth && a.bottom <= innerHeight, tall: box.height, top: document.elementFromPoint((a.left + a.right) / 2, (a.top + a.bottom) / 2) === document.querySelector('a.seedlink') }; })()");
-    ok(hit.out.length === 0 && hit.inside && hit.top && hit.tall >= 24, "title page " + width + " px: the Seed viewer link is clear of the status, Privacy and the version (" + (status.length || "no") + " chars of status)", hit);
+    ok(hit.out.length === 0 && hit.inside && hit.top && hit.tall >= 24, "title page " + width + " px: the Seed map link is clear of the status, Privacy and the version (" + (status.length || "no") + " chars of status)", hit);
   }
   if (width === 320) {   // the narrowest phones: a long version label (one line or two in the footer block under the buttons) never runs into the links or the hint
     const hit = await page.eval("(() => { document.getElementById('versionText').textContent = 'Minecraft 1.21.4 · Fabric 0.16.9'; document.getElementById('playHint').classList.remove('hide'); const r = (q) => document.querySelector(q).getBoundingClientRect(), v = r('#versionText'), h = r('#playHint'), out = []; for (const q of ['a.seedlink', 'a.privacy']) { const w = document.createRange(); w.selectNodeContents(document.querySelector(q)); const a = w.getBoundingClientRect(); for (const b of [v, h]) if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) out.push(q); } const res = { out, lines: Math.round(v.height / 9.8), hintClear: h.bottom <= r('a.privacy').top + 12 }; document.getElementById('versionText').textContent = 'Minecraft 1.21.4'; document.getElementById('playHint').classList.add('hide'); return res; })()");

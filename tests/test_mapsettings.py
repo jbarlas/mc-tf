@@ -146,6 +146,22 @@ class Spoilers(Base):
         self.call("POST", "/api/world/presets", {"name": "world", "presets": [["cabin", "home", "normal", "cabin"]]})
         self.assertIs(self.record()["worlds"]["world"]["map_spoilers"], True)
 
+    def test_a_rename_and_new_presets_keep_the_setting(self):
+        """Both write the whole world back: an allowed world stays allowed, and one that is off gains no key."""
+        self.assertEqual(self.call("POST", "/api/world/spoilers", {"name": "castle", "on": True})[0], 200)
+        for name, title in (("castle", "Keep"), ("world", "Old World")):
+            code, st = self.call("POST", "/api/world/rename", {"name": name, "title": title})
+            self.assertEqual(code, 200, st)
+            code, st = self.call("POST", "/api/world/presets", {"name": name, "presets": [["cabin", "home", "normal", "cabin"]]})
+            self.assertEqual(code, 200, st)
+        rec = self.record()["worlds"]
+        self.assertEqual((rec["castle"]["title"], rec["world"]["title"]), ("Keep", "Old World"))      # (they did change something)
+        self.assertEqual(len(rec["castle"]["presets"]), 1)
+        self.assertIs(rec["castle"]["map_spoilers"], True)
+        self.assertNotIn("map_spoilers", rec["world"])
+        st = self.status()
+        self.assertEqual((self.world(st, "castle")["map_spoilers"], self.world(st, "world")["map_spoilers"]), (True, False))
+
     def test_what_is_refused(self):
         for body, code in (({"name": "castle"}, 400), ({"name": "castle", "on": "true"}, 400), ({"name": "castle", "on": 1}, 400),
                            ({"name": "../x", "on": True}, 400), ({"on": True}, 400), ({"name": "nowhere", "on": True}, 404)):
@@ -319,7 +335,7 @@ class Page(unittest.TestCase):
         # Worlds of the settings (not a folder only found on disk); the current one first chosen and marked.
         self.assertIn("function msWorlds() { return ((st && st.worlds) || []).filter((w) => !w.found_on_disk); }", self.app)
         self.assertIn("return l.find((w) => w.name === msPick) || l.find((w) => w.name === st.world) || l[0] || null;", self.app)
-        self.assertIn('o.textContent = worldTitle(st, x.name) + (x.name === st.world ? " (current)" : "");', self.app)
+        self.assertIn('const said = list.map((x) => worldTitle(st, x.name) + (x.name === st.world ? " (current)" : ""));', self.app)
         block = self.app[self.app.index("// ---------------------------------------------------------------- Server settings > Map"):self.app.index("// Waypoint presets (owner)")]
         for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "localStorage", "sessionStorage"):
             self.assertNotIn(banned, block)

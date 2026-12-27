@@ -510,7 +510,30 @@ class Page(unittest.TestCase):
                                                               '<script src="/static/seed.js" defer>'])
         self.assertIn('<meta name="robots" content="noindex,nofollow">', html)
         self.assertIn('<meta name="referrer" content="no-referrer">', html)
-        self.assertIn('<a class="btn sm" id="backLink" href="/">Back</a>', html)
+        # The two doors: each is a plain link with a fixed address, so neither can carry a seed.
+        js = read("seed.js")
+        self.assertIn('<a class="btn sm" id="backLink" href="/#map">World map</a>', html)
+        self.assertEqual(re.findall(r'<a [^>]*href="([^"]*)"', html), ["/#map", "/static/seedmap/LICENSE-cubiomes.txt"])
+        self.assertNotIn("backLink", js)                                             # and no code touches it
+        # /#map: the main page opens its map once, after the first status, only if this visitor has the
+        # button; the word is taken out of the address before the key is read, and nothing else is read from it.
+        app = read("app.js")
+        self.assertIn('let wantMap = location.hash === "#map";', app)
+        self.assertLess(app.index('let wantMap = location.hash === "#map";'), app.index("const KEYS = keyKeeper({"))
+        self.assertIn('if (wantMap && st) { wantMap = false; const b = $("mapBtn"); if (!b.classList.contains("hide") && !b.disabled && !$("mapScreen").classList.contains("on")) b.click(); }', app)
+        self.assertEqual(app.count("wantMap"), 4)                                  # set, the address cleaned, used once
+        self.assertEqual(read("index.html").count('href="/seed"'), 2)                # the title screen's corner link, the map's menu
+        for made in ("/seed#", "/seed/", "seed="):                                    # nothing on the main page builds an address with a seed in it
+            self.assertNotIn(made, read("map.js") + read("maptools.js") + read("app.js") + read("mappred.js"), made)
+        self.assertEqual((html.count("<title>Seed map</title>"), html.count("Seed viewer"), html.count("seed viewer")), (1, 0, 0))
+        # The seed box and the version are the first thing in the menu, not in the bar.
+        bar, panel = html[html.index('<div class="mm-bar">'):html.index('<div class="mm-body">')], html[html.index('<aside class="mm-panel'):html.index("</aside>")]
+        self.assertNotRegex(bar, r"<input|<select|<label")
+        self.assertLess(panel.index('<div class="mm-seedform">'), panel.index('<div class="mm-ph">'))
+        self.assertLess(panel.index('id="seedIn"'), panel.index('id="verSel"'))
+        # The stamp names the seed as typed (as text), and says whose world this is not.
+        self.assertIn('<p class="mm-stamp" id="stamp">Seed map · not your world</p>', html)
+        self.assertIn('$("stamp").textContent = S.seed === null ? "Seed map \\u00b7 not your world" : "Seed map \\u00b7 " + S.text.trim() + " \\u00b7 not your world";', js)
         self.assertIn('<input class="inp" id="seedIn" maxlength="32" autocomplete="off"', html)
         self.assertIn("Not your server's world.", html)
         # the small print sits at the foot of the menu, after the layers, with the detail folded away
@@ -522,7 +545,7 @@ class Page(unittest.TestCase):
             self.assertIn("A seed you type there is not sent to the server", f.read())
         self.assertNotIn("<details open", html)
         self.assertIn("Mods that change world generation are not modelled.", html)
-        self.assertIn('<p class="mm-stamp" id="stamp">Seed viewer · not your world</p>', html)
+        self.assertIn('<p class="mm-stamp" id="stamp">Seed map · not your world</p>', html)
 
     def test_the_screen_asks_the_server_for_nothing(self):
         """No API call, no key, no storage, nothing written into the address: a seed typed here stays in the tab,
@@ -569,10 +592,14 @@ class Page(unittest.TestCase):
             self.assertIn("docs/ROADMAP.md", f.read())
         with open(os.path.join(ROOT, "PRIVACY.md"), encoding="utf-8") as f:
             note = f.read()
-        self.assertIn("## The seed viewer", note)
+        self.assertIn("## The Seed map and predictions on the World map", note)
+        self.assertNotIn("seed viewer", note.lower())
+        for said in ("carry no seed either way", "the Seed map is told nothing about this server's world", 'only for a world whose owner has switched on "Allow spoilers on the map"',
+                     "holds it only while the page is open", "keeps just the names of the layers you ticked"):
+            self.assertIn(said, note)
         self.assertIn("works out its maps in your browser", note)
         with open(os.path.join(ROOT, "functions", "privacy.html"), encoding="utf-8") as f:
-            self.assertIn(">The seed viewer</h", f.read())
+            self.assertIn(">The Seed map and predictions on the World map</h", f.read())
 
     def test_layers_and_toggles_match_the_design(self):
         js, css, pred = read("seed.js"), read("seed.css"), read("mappred.js")
@@ -596,7 +623,7 @@ class Page(unittest.TestCase):
         kinds = set(re.findall(r'^    ([a-z_]+): \{ n: \d+', read("seedmap", "engine.js"), re.M))
         used = set(re.findall(r'"([a-z_]+)"', " ".join(re.findall(r"kinds: \{([^}]*)\}", pred))))
         self.assertEqual(used, kinds)
-        self.assertIn('text: "friendly-llama", seed: null, version: "1.20.1", dim: "over"', js)
+        self.assertIn('text: "", seed: null, version: "1.20.1", dim: "over"', js)      # it opens on an empty box: no example to take for a world
         self.assertIn('const GROUPS = [["pred", "Predicted from this seed"], ["ocean", "Ocean"], ["under", "Underground"], ["tool", "Tools"]];', js)
         # a switched-on toggle reads as pressed: the bevel flips, the label lights
         self.assertIn('.btn[aria-pressed="true"], .mm-menubtn[aria-expanded="true"] { color: var(--sel); box-shadow: inset 0 0 0 2px var(--sel), '
@@ -610,7 +637,8 @@ class Page(unittest.TestCase):
 
     def test_the_title_screen_links_to_it(self):
         html, css = read("index.html"), read("app.css")
-        self.assertIn('<a class="corner seedlink" href="/seed">Seed viewer</a>', html)
+        self.assertIn('<a class="corner seedlink" href="/seed">Seed map</a>', html)
+        self.assertNotIn("Seed viewer", html)
         self.assertIn("pointer-events: auto", re.search(r"\.corner\.seedlink \{([^}]*)\}", css).group(1))
         nav = html[html.index('<nav class="menu-stack"'):html.index("</nav>")]
         self.assertNotIn("seed", nav.lower())                                        # HOW TO JOIN stays the one wide button

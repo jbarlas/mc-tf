@@ -116,8 +116,8 @@ IP. Those live only in `terraform.tfvars`, `backend.hcl`, state and Secret Manag
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Why it is built this way: choices, rejected alternatives, trade-offs |
 | [docs/UPGRADING.md](docs/UPGRADING.md) | Notes for moving an existing deployment to a newer version |
 | [docs/WEB-CHAT.md](docs/WEB-CHAT.md) | The optional game chat on the page: turning it on, who can read and send, how it works, the security trade-off, alternatives, cost |
-| [docs/SEED-VIEWER.md](docs/SEED-VIEWER.md) | The seed viewer at `/seed`: what it shows, how its engine (cubiomes, MIT) is built to WebAssembly, and how another screen reuses it |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | What is planned and not built yet, starting with what the seed viewer still lacks |
+| [docs/SEED-VIEWER.md](docs/SEED-VIEWER.md) | The Seed map at `/seed`: what it shows, how its engine (cubiomes, MIT) is built to WebAssembly, and how another screen reuses it |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What is planned and not built yet, starting with what the Seed map still lacks |
 | [PRIVACY.md](PRIVACY.md) | What the page stores and sends |
 
 Code comments and some messages say "README, *section*". Those sections have moved:
