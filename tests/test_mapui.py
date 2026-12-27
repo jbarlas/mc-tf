@@ -220,12 +220,13 @@ class Tools(unittest.TestCase):
 
     def test_remembered_choices_are_read_as_untrusted(self):
         first = ["terrain", "players", "spawn", "portals", "waypoints", "beds"]
-        groups = {"real": True, "tool": True, "icon": True, "maker": True}        # the two lists under Waypoints start open too
-        self.assertEqual(run("mapPrefs(null, false)"), {"menu": True, "on": first, "groups": groups, "prom": False, "icons": []})
+        groups = {"real": True, "pred": True, "tool": True, "icon": True, "maker": True}        # the two lists under Waypoints start open too
+        # No predicted layer is ticked until this device ticks one (tests/test_mappred.py has the rest).
+        self.assertEqual(run("mapPrefs(null, false)"), {"menu": True, "on": first, "groups": groups, "prom": False, "icons": [], "pred": [], "predOver": False})
         self.assertFalse(run("mapPrefs(null, true)")["menu"])                   # a phone starts with the sheet closed
         p = run("mapPrefs(%s, false)" % json.dumps(json.dumps({"menu": False, "on": ["grid", "seed", "<b>", "grid", 7], "groups": {"real": False, "x": 1}})))
         # Saved before waypoints existed: the new layer starts on, as its default says.
-        self.assertEqual(p, {"menu": False, "on": ["grid", "waypoints"], "groups": dict(groups, real=False), "prom": False, "icons": []})
+        self.assertEqual(p, {"menu": False, "on": ["grid", "waypoints"], "groups": dict(groups, real=False), "prom": False, "icons": [], "pred": [], "predOver": False})
         for junk in ('"{"', '"[1,2]"', '"7"', '"\\"x\\""'):
             self.assertEqual(run("mapPrefs(%s, false)" % junk)["on"], first, junk)
 
@@ -670,7 +671,7 @@ class IconsAndDisplay(unittest.TestCase):
     def test_remembered_filters_are_read_as_untrusted(self):
         prefs = lambda doc, phone=False: run("mapPrefs(%s, %s)" % (json.dumps(doc if isinstance(doc, str) else json.dumps(doc)), json.dumps(phone)))
         p = prefs({"prom": True, "icons": ["farm", "home"], "groups": {"icon": False, "maker": False}})
-        self.assertEqual((p["prom"], p["icons"], p["groups"]), (True, ["home", "farm"], {"real": True, "tool": True, "icon": False, "maker": False}))
+        self.assertEqual((p["prom"], p["icons"], p["groups"]), (True, ["home", "farm"], {"real": True, "pred": True, "tool": True, "icon": False, "maker": False}))
         for prom in ("true", 1, "yes", [True], {"a": 1}, None):               # only `true`
             self.assertFalse(prefs({"prom": prom})["prom"], prom)
         hostile = prefs({"icons": ["skull", "<b>", 7, None, "skull", "__proto__", "constructor", "Home", ["gem"], {"tree": 1}, "gem"]})
@@ -683,10 +684,10 @@ class IconsAndDisplay(unittest.TestCase):
         for junk in ('{', '[1,2]', '7', '"x"', 'null', '{"__proto__": {"prom": true, "icons": ["home"]}}'):
             got = prefs(junk)
             self.assertEqual((got["prom"], got["icons"], got["groups"]["icon"], got["groups"]["maker"]), (False, [], True, True), junk)
-        self.assertEqual(sorted(prefs({"x": 1, "makers": ["n:mossy_fox"], "icons": ["tree"]})), ["groups", "icons", "menu", "on", "prom"])   # nothing else is carried
+        self.assertEqual(sorted(prefs({"x": 1, "makers": ["n:mossy_fox"], "icons": ["tree"]})), ["groups", "icons", "menu", "on", "pred", "predOver", "prom"])   # nothing else is carried
         # What the screen saves is what this reads; no name of anyone is in it.
         js = code(read("map.js"))
-        self.assertIn('known: MAP_LAYERS.map((l) => l.id), prom: prefs.prom, icons: Array.from(iconsOff) }));', js)
+        self.assertIn('known: MAP_LAYERS.map((l) => l.id), prom: prefs.prom, icons: Array.from(iconsOff), pred: Array.from(pon), predOver: prefs.predOver }));', js)
         self.assertIn("const iconsOff = new Set(prefs.icons);", js)
 
 
@@ -778,7 +779,7 @@ class WaypointScreen(unittest.TestCase):
         self.assertIn('call("GET", "/api/map/height?dim=" + MAP_WP_SEND[dim] + "&x=" + mine.x + "&z=" + mine.z + "&world=" + encodeURIComponent(world))', self.js)
         self.assertIn("if (Number.isInteger(a.y)) y = a.y;", self.js)           # and its answer is read as untrusted
         self.assertIn("if (pin === mine) { pin.y = y; draw(); }", self.js)      # an answer for a pin since cancelled is dropped
-        self.assertEqual(len(re.findall(r'call\("(?:GET|POST)"', self.js)), 6)   # those five and GET /api/map
+        self.assertEqual(len(re.findall(r'call\("(?:GET|POST)"', self.js)), 7)   # those five, GET /api/map and (tests/test_mappred.py) the seed
         # A list for another world, or one asked for before a change, is never shown.
         self.assertIn("if (mine !== wpAsk || a.world !== world || forWorld !== world) return;", self.js)
         # What the server refuses is shown in its own words, in the form.
@@ -905,8 +906,10 @@ class Screen(unittest.TestCase):
     def test_tiles_fit_the_content_security_policy(self):
         # img-src is 'self' data: only, so no blob: or object URLs and no <img>: a tile is fetched
         # with the key in a header (never in the address) and drawn on the canvas.
-        for banned in ("createObjectURL", "blob:", "new Image", ".src", "http:", "https:"):
+        for banned in ("createObjectURL", "blob:", "new Image", "http:", "https:"):
             self.assertFalse(banned in self.js, banned)
+        # The one address set on an element: a script of the page's own, read from the page (the prediction code).
+        self.assertEqual(re.findall(r"[^;{]*\.src\b[^;]*;", self.js), [" sc.src = $(id).href;"])
         self.assertIn('fetch(t.url, { headers: { "X-Key": KEY } })', self.js)
         self.assertIn("createImageBitmap", self.js)
         url = re.search(r'url: "(/api/map/tile\?[^"]*)"', self.js).group(1)
@@ -940,9 +943,21 @@ class Screen(unittest.TestCase):
         # The version in the address is what makes a changed tile a new request (and an unchanged one none).
         self.assertEqual(self.js.count('"&v=" + ver'), 1)
 
-    def test_no_seed_anywhere(self):
-        for src in (self.js, self.tools, self.screen):
-            self.assertIsNone(re.search(r"(?i)seed", src))
+    def test_the_seed_is_asked_for_in_one_place_and_kept_nowhere(self):
+        # The screen as it is sent has no seed box and no line about one. The code names a seed
+        # only where the Predicted group is made (a world whose owner allows spoilers): one
+        # request, GET /api/map/seed, whose answer stays in a variable. tests/test_mappred.py.
+        self.assertIsNone(re.search(r"(?i)seed|predict|spoiler", self.screen))
+        self.assertEqual((self.js.count("/api/map/seed"), self.js.count('await call("GET", "/api/map/seed")')), (1, 1))
+        before = self.js[:self.js.index("  let predInfo = null")]
+        self.assertEqual(sorted(set(re.findall(r"\w*[sS]eed\w*", before))), [])
+        # What this device keeps names layers and nothing else: no seed, no world, no version.
+        save = re.search(r"  function savePrefs\(\) \{.*", self.js).group(0)
+        self.assertEqual(self.js.count("localStorage."), 2)
+        self.assertEqual(re.findall(r"(\w+):", save.split("JSON.stringify(")[1]), ["menu", "on", "groups", "known", "prom", "icons", "pred", "predOver"])
+        self.assertIn("pred: Array.from(pon), predOver: prefs.predOver", save)
+        for banned in ("sessionStorage", "indexedDB", "document.cookie", "location.", "history.", "pushState", "sendBeacon", "postMessage"):
+            self.assertNotIn(banned, self.js, banned)
 
     def test_layers_button_looks_pressed_while_the_menu_is_open(self):
         self.assertIn('id="mmMenuBtn" type="button" aria-expanded="false" aria-controls="mmPanel"', self.screen)
@@ -1058,8 +1073,8 @@ class Screen(unittest.TestCase):
         # Under it there is no locked group: nothing on the map stands for a setting.
         self.assertNotIn("MAP_LOCKED", self.js)
         # The details and the tiles, as before; the waypoints and their three changes; a pin's height.
-        self.assertEqual(self.js.count("/api/"), 7)
-        self.assertEqual(sorted(set(re.findall(r'"(/api/[a-z/]+)', self.js))), ["/api/map", "/api/map/height", "/api/map/tile", "/api/map/waypoints",
+        self.assertEqual(self.js.count("/api/"), 8)
+        self.assertEqual(sorted(set(re.findall(r'"(/api/[a-z/]+)', self.js))), ["/api/map", "/api/map/height", "/api/map/seed", "/api/map/tile", "/api/map/waypoints",
                          "/api/map/waypoints/add", "/api/map/waypoints/edit", "/api/map/waypoints/remove"])
         self.assertNotIn(".spoil", self.css)
 

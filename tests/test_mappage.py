@@ -3049,13 +3049,18 @@ class NoSeed(PageBase):
             self.assertIn(f"def {fn}(", maps_src)
             maps_src = maps_src.split(f"def {fn}(", 1)[0] + "def " + maps_src.split(f"def {fn}(", 1)[1].split("\ndef ", 1)[1]
         maps_src = re.sub(r"(?m)^(MAX_SEED_BYTES|SEED_TEXT_RE|GAME_VERSION_RE) = .*\n", "", maps_src)
-        for fn in ("forget_seed", "seed_world", "map_seed"):
+        for fn in ("forget_seed", "seed_world", "seed_version", "map_seed"):
             self.assertIn(f"def {fn}(", section)
             section = section.split(f"def {fn}(", 1)[0] + "def " + section.split(f"def {fn}(", 1)[1].split("\ndef ", 1)[1]
-        section = re.sub(r"(?m)^(SEED_SWEEP_SECONDS|_seed_swept) = .*\n", "", section)
+        section = re.sub(r"(?m)^(SEED_SWEEP_SECONDS|_seed_swept|_seed_there) = .*\n", "", section)
         sweep = section.split("def map_details(role):", 1)[1].split("    if not map_ready():", 1)[0]
         self.assertEqual(sorted(set(re.findall(r"\w*seed\w*", code_of(sweep), re.I))), ["SEED_SWEEP_SECONDS", "_seed_swept", "forget_seed"])
         section = section.replace(sweep, "\n")
+        # "predicted" in the answer: whether there is a seed to give, and the game's version. Never the seed.
+        said = section.split("def map_details(role):", 1)[1].split('        return 200, dict(out, why="off")\n', 1)[1].split("    index, markers = map_docs(world)", 1)[0]
+        self.assertEqual(sorted(set(re.findall(r"\w*seed\w*", code_of(said), re.I))), ["seed_version"])
+        self.assertIn('out["predicted"] = {"version": version}', said)
+        section = section.replace(said, "\n")
         for name, src in (("maps.py", maps_src), ("main.py World map", section)):
             code = code_of(src)
             self.assertNotRegex(code, r"(?i)seed", name)

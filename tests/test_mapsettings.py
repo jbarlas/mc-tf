@@ -180,7 +180,8 @@ class Spoilers(Base):
         self.assertNotIn("level.dat", code)
         self.assertNotIn("map_spoilers", open(os.path.join(ROOT, "functions", "maps.py"), encoding="utf-8").read())
         # clean_world (2), the owner's list of worlds (2), the write (2), map_seed's check (1), map_details' sweep (1)
-        self.assertEqual(len(re.findall(r'"map_spoilers"', src)), 8)
+        # and its "predicted" (1)
+        self.assertEqual(len(re.findall(r'"map_spoilers"', src)), 9)
 
 
 class Positions(Base):
@@ -335,10 +336,10 @@ class Page(unittest.TestCase):
     def test_the_lines(self):
         self.assertEqual(js("[mapSpoilSay(false), mapPosSay(true, true), mapPosSay(false, true)]"),
                          ["The map shows only what players have explored.", "Friends see where online players are.", "Friends see no players on the map."])
-        # On: what is true in this version. The seed can be had once the server has read it; nothing is drawn from it yet.
+        # On: once the server has read the seed, the map offers predictions and the seed can be had.
         self.assertEqual(js('[mapSpoilSay(true), mapSpoilSay(true, ""), mapSpoilSay(true, "no"), mapSpoilSay(true, "yes"), mapSpoilSay(false, "yes")]'),
                          ["Allowed.", "Allowed.", "Allowed. Predictions appear after the next map update.",
-                          "Allowed. Everyone with the link can get this world's seed. Predicted layers are not on the map yet.",
+                          "Allowed. Everyone with the link has a Predicted group on the map, and can get this world's seed.",
                           "The map shows only what players have explored."])
         self.assertEqual(js("[mapPosSay(true, false), mapPosSay(false, false)]"),
                          ["Friends are not shown who is online (show_online_names_to_friends is off), so they see no players on the map even with this on.",
@@ -347,7 +348,10 @@ class Page(unittest.TestCase):
     def test_the_map_shows_no_setting_lock_or_hint(self):
         screen = self.html[self.html.index('id="mapScreen"'):]
         screen = screen[:screen.index("</section>")]
-        for name, src in (("the map screen", screen), ("map.js", read("map.js")), ("maptools.js", read("maptools.js")), ("mapview.js", read("mapview.js"))):
+        # (Comments aside: they say when the Predicted group exists. Nothing a visitor reads, and no name in the code.)
+        bare = lambda src: "\n".join(l for l in (re.sub(r"\s//\s.*$", "", l) for l in src.splitlines()) if not l.lstrip().startswith("//"))
+        for name, src in (("the map screen", screen), ("map.js", bare(read("map.js"))), ("maptools.js", bare(read("maptools.js"))), ("mapview.js", read("mapview.js")),
+                          ("mappred.js", bare(read("mappred.js")))):
             self.assertNotRegex(src, r"(?i)spoiler|map_spoilers|friends_positions|positions_to_friends|map\.spoilers|map\.positions\.set|msSpoil|msPos|locked", name)
 
 

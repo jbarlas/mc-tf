@@ -18,7 +18,9 @@ const MAP_FOG = { over: ["#151826", "#1b1f30", "#262b40"], nether: ["#1a0c0c", "
 // "waypoints": places saved with !save in the game, and pins dropped on this page by the owner or
 // a moderator (GET /api/map/waypoints; the contract is at the top of functions/waypoints.py).
 // Each has an icon (MAP_WP_ICONS) and a display (prominent or normal) of its own.
-// Nothing on this map comes from a seed, and no group stands for something that is switched off.
+// Nothing in this list comes from a seed. For a world whose owner allows spoilers the screen adds
+// a Predicted group (MAP_GROUPS_PRED, the layers of mappred.js); for any other world that group is
+// not there at all: no group stands for something that is switched off.
 const MAP_LAYERS = [
   { id: "terrain", group: "real", label: "Terrain", col: "#6fa544", dims: MAP_DIMS },
   { id: "players", group: "real", label: "Players", col: "#ffd36b", dims: MAP_DIMS, live: true, perm: "map.positions" },
@@ -30,6 +32,7 @@ const MAP_LAYERS = [
   { id: "grid", group: "tool", label: "Chunk grid", col: "#cfcfcf", dims: MAP_DIMS },
 ];
 const MAP_GROUPS = [["real", "Explored"], ["tool", "Tools"]];
+const MAP_GROUPS_PRED = [["real", "Explored"], ["pred", "Predicted"], ["tool", "Tools"]];
 // "beds": where each player respawns, with their name. "allbeds": every other bed in the world
 // (villages, other structures, spares), small unnamed dots; off until someone ticks it.
 // What is on when the map opens: only what people have already seen for themselves, and the
@@ -142,8 +145,12 @@ function mapPrefs(raw, phone) {
   const g = ok && p.groups && typeof p.groups === "object" ? p.groups : {};
   // Waypoints: "Prominent only", and the icons switched off (names of icons, nothing about anyone).
   const off = ok && Array.isArray(p.icons) ? MAP_WP_ICON_IDS.filter((i) => p.icons.includes(i)) : [];
+  // Predicted layers ticked (names of layers; which of them exist is decided when they are used,
+  // mappred.js) and "Also over explored land". Nothing of a world or its seed is ever kept.
+  const pred = ok && Array.isArray(p.pred) ? p.pred.filter((id) => typeof id === "string" && /^[a-z]{1,16}$/.test(id)).slice(0, 40) : [];
   return { menu: ok && typeof p.menu === "boolean" ? p.menu : !phone, on: Array.from(new Set(on)),
-           groups: { real: g.real !== false, tool: g.tool !== false, icon: g.icon !== false, maker: g.maker !== false }, prom: !!(ok && p.prom === true), icons: off };
+           groups: { real: g.real !== false, pred: g.pred !== false, tool: g.tool !== false, icon: g.icon !== false, maker: g.maker !== false }, prom: !!(ok && p.prom === true), icons: off,
+           pred: Array.from(new Set(pred)), predOver: !!(ok && p.predOver === true) };
 }
 // Where the map looks first in a dimension: world spawn, else the middle of what has been drawn.
 function mapCenter(map, dim) {
@@ -190,8 +197,9 @@ function mapEmptyText(why, job, dim, hasDim, live) {
 // looks afterwards are mapview.js, shared with the seed viewer)
 // How far from 0 the map goes: just past the world border.
 const MAP_EDGE = 30000000;
-// What Find nearest can look for: real things only, each a layer this visitor is offered. Nothing
-// here is worked out from a seed.
+// What Find nearest can look for: real things, each a layer this visitor is offered. Nothing
+// here is worked out from a seed; where there is a Predicted group the screen adds its kinds
+// after these, each marked "(predicted)" (mapPredFindKinds).
 const MAP_FIND_KINDS = { players: "Player", spawn: "World spawn", portals: "Portal built", waypoints: "Waypoint", beds: "Player's bed", allbeds: "Other bed" };
 const MAP_FIND_HINT = "Measured from \u201cMeasure from\u201d above, or from the middle of the map.";
 const MAP_FIND_NONE = "None of those in this dimension.";
@@ -367,3 +375,27 @@ function mapPopPlace(px, pz, bw, bh, w, h, phone) {
   let top = pz - bh - 16; if (top < (phone ? 104 : 66)) top = pz + 34;
   return { left: Math.round(Math.max(4, Math.min(w - bw - 4, px - bw / 2))), top: Math.round(Math.max(4, Math.min(h - bh - 4, top))) };
 }
+
+// ---- predicted (only for a world whose owner allows spoilers: the server says so, map.js)
+// Everything predicted says so: a marker's name, a kind in Find nearest, what Find nearest answers.
+const MAP_PRED_TAG = " (predicted)";
+const MAP_PRED_NOTE = "Nobody has been to these. Dashed frames, not confirmed.";
+const MAP_PRED_FOUND = " Predicted, not confirmed.";
+const MAP_PRED_STATE = { loading: "Working out the predictions...", failed: "The predictions could not be worked out in this browser." };
+// The kinds of structure Find nearest can look for in `dim`, from the engine's own list (`kinds`:
+// SeedEngine.KINDS; `code`: the engine's number for the version, 121 for 1.21): [{id, kind, label}].
+function mapPredFindKinds(kinds, dim, code) {
+  const out = Object.keys(kinds).filter((k) => kinds[k].dim === dim && (!kinds[k].since || code >= kinds[k].since))
+    .map((k) => ({ id: "pk:" + k, kind: k, label: kinds[k].name + MAP_PRED_TAG }));
+  if (dim === "over") out.push({ id: "pk:stronghold", kind: "stronghold", label: "Stronghold" + MAP_PRED_TAG });
+  return out;
+}
+// A seed as the server sends it (text: a browser's numbers stop at 2^53): the same text if it is
+// a 64-bit whole number, else null.
+function mapPredSeed(text) {
+  if (typeof text !== "string" || !/^-?\d{1,19}$/.test(text)) return null;
+  const n = BigInt(text);
+  return n >= -(1n << 63n) && n < (1n << 63n) ? text : null;
+}
+// The line under the group when the rules used are not the game's own version's.
+function mapPredRules(game, rules) { return game === rules ? "" : "Worked out by the rules of " + rules + ", the nearest this page has to " + game + "."; }

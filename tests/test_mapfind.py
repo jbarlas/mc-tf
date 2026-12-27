@@ -65,11 +65,13 @@ class WhatCanBeLookedFor(unittest.TestCase):
         self.assertEqual(run("Object.keys(MAP_FIND_KINDS).map((id) => MAP_LAYERS.find((l) => l.id === id).group)"), ["real"] * 6)
         self.assertEqual(run("Object.keys(MAP_FIND_KINDS)"), ["players", "spawn", "portals", "waypoints", "beds", "allbeds"])
         self.assertNotIn("terrain", run("Object.keys(MAP_FIND_KINDS)"))
-        for name in ("map.js", "maptools.js"):
-            src = code(read(name))
-            self.assertNotRegex(src, r"(?i)seed|predict|biome|stronghold|SeedMap|SeedEngine|cubiomes|\.wasm", name)   # nothing here reads a seed
-        self.assertNotIn("seedmap", read("index.html"))
-        self.assertEqual(code(read("map.js")).count("/api/"), 7)       # and no new address is asked: the search is over what is already on the page
+        # Predicted kinds are not in this table. Where a world has a Predicted group the screen adds
+        # them after these, each marked "(predicted)" (tests/test_mappred.py); that search asks the
+        # server for one thing more, the seed. The search for a real thing asks for nothing.
+        self.assertEqual([k for k in run("mapFindKinds(MAP_LAYERS).map((k) => k.label)") if "predict" in k.lower()], [])
+        real = code(read("map.js")).split("  function findNearest() {")[1].split("\n  }\n")[0]
+        self.assertNotRegex(real.split("finding++;")[1], r"(?i)seed|pred|/api/|call\(")
+        self.assertEqual(code(read("map.js")).count("/api/"), 8)       # the seven there were, and the seed's
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -213,7 +215,7 @@ class MeasureMode(unittest.TestCase):
         click = self.js[self.js.index("  function click(q) {"):self.js.index("  function clearMeasure()")]
         off = click[click.index("if (!measuring) {"):click.index("draw(); return;\n    }") + 20]
         # Off: the marker under the press is picked (a waypoint's card opens); no start point, no clicked point.
-        self.assertIn("target = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id } : null;", off)
+        self.assertIn("target = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id, pred: !!near.m.pred } : null;", off)
         self.assertIn('pop = near && near.m.layer === "waypoints" ? near.m.id : null;', off)
         self.assertNotRegex(off, r"\bpoint\b")
         self.assertLess(click.index("if (!measuring) {"), click.index('if (origin === "point" && hits(point))'))

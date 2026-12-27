@@ -338,10 +338,12 @@ says how far that is through the Nether (or, from the Nether, in the Overworld).
 - **What is on it.** Only what a player could already know by having been there. Terrain is
   drawn from the chunks that exist in the save; land nobody has been to is shown as a dark
   fog ("Unexplored" in the menu), never guessed at. Portals come
-  from the game's own record of portal blocks, merged to one marker a portal. Nothing on the map
+  from the game's own record of portal blocks, merged to one marker a portal. None of that
   is worked out from the world's seed. The seed itself is read only for a world whose owner has
   switched on **Allow spoilers on the map**, and leaves by one endpoint ([The seed](#the-seed)
-  below); for every other world it is not read, stored or sent.
+  below); for every other world it is not read, stored or sent. For a world that allows them the
+  menu has one more group, **Predicted** ([below](#predicted)), drawn so that it cannot pass for
+  what has been seen.
 - **Which saves it reads.** Both ways a world is kept on disk, picked for each dimension by
   itself: Minecraft 26.x keeps every dimension in `<world>/dimensions/minecraft/<name>/`
   (`overworld`, `the_nether`, `the_end`; there is no `<world>/region`), earlier versions keep
@@ -617,8 +619,8 @@ without a state bucket) and written like every other setting, so a change made f
 have moved on is refused (409) and changes nothing. *This world*: **Allow spoilers on the map**
 (`map_spoilers` with the world, there only while it is on; a new, adopted or migrated world is
 off), and the world's waypoint presets. *All worlds*: **Show player positions to friends**
-(`positions_to_friends`, above). Allowing spoilers draws nothing new on the map yet; what it
-does is let that world's seed out, as follows.
+(`positions_to_friends`, above). Allowing spoilers lets that world's seed out, as follows, and
+with it gives the map its [Predicted](#predicted) group.
 
 <a id="the-seed"></a>**The seed** has one way out, and only while the owner allows spoilers for
 the world.
@@ -649,12 +651,50 @@ the world.
   and version, the same for the owner, a moderator and a friend. It is a 404 while the setting is
   off, when there is no file yet, and when the file is not for this world. No argument picks a
   world, so another world's seed is never returned. The seed is in no other answer: not
-  `/api/map`, the markers, a tile, or the status.
+  `/api/map`, the markers, a tile, or the status. (`/api/map` says only *whether* there is one
+  to give: `"predicted": {"version"}`, the game's version, when the setting is on and the file
+  is there and good. The page looks at the file for that at most every half minute and keeps
+  the version from it, never the seed.)
 - **Taking it back.** Switching the setting off saves the setting first and then deletes
   `seed.json` from the bucket at once (also when a world is deleted). A file the VM sent in the
   moment it was being switched off is deleted when the map is next looked at; it is never served
   meanwhile, because the setting is read first. A seed someone already fetched cannot be taken
   back, which is why switching on asks first.
+
+<a id="predicted"></a>**Predicted** is a group of the World map's Layers menu, between Explored
+and Tools, for a world whose owner allows spoilers and whose seed the server has: biomes, the
+structures the [seed viewer](SEED-VIEWER.md) shows, strongholds and slime chunks, worked out in
+the visitor's browser by the same engine. It is the same for the owner, a moderator and a friend.
+
+- **When it is there.** Only when `/api/map` says `predicted`. Until then the page holds none of
+  it: `functions/static/mappred.js` and the engine's two scripts are loaded when that first
+  arrives, from addresses in the page's head (`<link rel="mc-predicted">`, which a browser does
+  not fetch by itself). For any other world there is no group, no greyed row and no line about a
+  setting.
+- **When the seed is asked for.** Every layer starts unticked; ticks are kept on the device
+  (names of layers, nothing else). `GET /api/map/seed` is called, and the engine's worker
+  started, only when a Predicted layer of the dimension being looked at is ticked, when Find
+  nearest is asked for a kind marked "(predicted)", or when **Show this world's seed** is
+  pressed (that one starts no engine). The seed is held in a variable of the map's script: not
+  in the address, not in storage, and in no request but that one. It is asked for again after a
+  reload and each time the map is opened. If the server refuses it (spoilers were switched off
+  meanwhile) everything predicted is dropped and the engine stopped; otherwise that happens
+  with the next `/api/map`, at most a minute later.
+- **The version.** There is no version picker and no seed box: the rules are those of the
+  server's game version, or the newest the engine has when the game is newer than that (a
+  26.x server is predicted by the rules of 1.21.4, and the group says so). A game older than
+  1.18, or a version that cannot be read, has no group.
+- **How it is drawn.** A predicted place has a dashed, open frame (a real one is solid) and its
+  name ends in "(predicted)"; Find nearest's answer ends in "Predicted, not confirmed."
+  Predicted biomes are flat, dimmed and hatched, and drawn only where nobody has been: the
+  explored land of the frame is cut out of them. **Also over explored land**, under Biomes,
+  lays them over everything at half strength instead; **Highlight biome** dims all but one.
+  The terrain, the waypoints and the "Terrain as of" stamp are drawn as before.
+- **The engine and the page's policy.** The engine is WebAssembly, compiled in a worker. A
+  worker goes by the policy its own script arrived with, and `/static/seedmap/worker.js` has
+  carried `'wasm-unsafe-eval'` since the seed viewer; the main page's policy is unchanged.
+  Checked in Chrome (`tests/browser/predicted.mjs`); a browser that held a worker to the page's
+  policy instead would say "The predictions could not be worked out in this browser."
 
 ## Endpoints
 

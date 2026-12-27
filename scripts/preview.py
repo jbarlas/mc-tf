@@ -430,9 +430,11 @@ def flip(q):
     if "reset" in q:
         S.update(who="owner", rest=False, nomap=False, online=0, copied=False)
         SEEDS.clear()
+        main._seed_there.clear()
         reset()
     if "mapupdate" in q:
         map_update()
+        main._seed_there.clear()      # the page looks again at once (it would within half a minute)
     if "cold" in q or "unseen" in q:
         main._world_report[0] = None
         main._dropped.clear()

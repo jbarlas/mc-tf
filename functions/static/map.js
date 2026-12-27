@@ -19,8 +19,15 @@
 // The Layers panel, the icons' frames, the hit test and moving about are mapview.js, shared with
 // the seed viewer.
 //
-// Nothing here asks for, holds or draws from a seed, and no setting is shown or changed here:
-// the map's settings are in Server settings > Map (app.js), for the owner.
+// Predicted (the last part of this file): for a world whose owner allows spoilers, and only
+// then, GET /api/map says so and the menu gets a Predicted group, every layer unticked until this
+// device ticks one. The code that predicts (mappred.js, /static/seedmap) is loaded only then.
+// The world's seed is asked for (GET /api/map/seed, the one request that carries it) only when a
+// Predicted layer is ticked or Find nearest is asked for a predicted kind; it is held in memory
+// here and nowhere else: not in the address, not on the device, not in any other request. For
+// any other world none of this exists on the page: no group, no line about one, no request.
+// No setting is shown or changed here: the map's settings are in Server settings > Map (app.js),
+// for the owner.
 
 (() => {
   const mm = $("mm"), canvas = $("mmCanvas"), g = canvas.getContext("2d");
@@ -54,13 +61,16 @@
   const iconsOff = new Set(prefs.icons);
   const filt = () => ({ prom: prefs.prom, icons: iconsOff, makers: makersOff });
   const seen = (w) => mapWpSeen(w, filt());
+  // Predicted: the layers this device ticked (none at first), and everything else about them at
+  // the end of this file.
+  const pon = new Set(prefs.pred);
 
   function readPrefs() { let raw = null; try { raw = localStorage.getItem("mc-map"); } catch (e) { /* private mode */ } return mapPrefs(raw, PHONE_MAP.matches); }
-  function savePrefs() { try { localStorage.setItem("mc-map", JSON.stringify({ menu: prefs.menu, on: Array.from(on), groups: prefs.groups, known: MAP_LAYERS.map((l) => l.id), prom: prefs.prom, icons: Array.from(iconsOff) })); } catch (e) { /* private mode */ } }
+  function savePrefs() { try { localStorage.setItem("mc-map", JSON.stringify({ menu: prefs.menu, on: Array.from(on), groups: prefs.groups, known: MAP_LAYERS.map((l) => l.id), prom: prefs.prom, icons: Array.from(iconsOff), pred: Array.from(pon), predOver: prefs.predOver })); } catch (e) { /* private mode */ } }
   const isOpen = () => $("mapScreen").classList.contains("on");
   const players = () => (st && Array.isArray(st.positions) && can("map.positions") ? st.positions : []);
   const layers = () => mapLayersFor(dim, can);
-  const markers = () => mapMarkers(map, dim, new Set(layers().filter((l) => on.has(l.id)).map((l) => l.id)), players(), wps.filter(seen));
+  const markers = () => { const real = mapMarkers(map, dim, new Set(layers().filter((l) => on.has(l.id)).map((l) => l.id)), players(), wps.filter(seen)); return predLive() ? real.concat(predMarks()) : real; };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
   // ---- icons: our own 7x7 bitmaps in a solid frame (solid = real, read from the world)
@@ -115,31 +125,36 @@
   let menuSig = null;
   function paintMenu() {
     const all = layers(), box = $("mmGroups");
-    $("mmCount").textContent = String(all.filter((l) => on.has(l.id)).length);
+    const pl = predLayers();
+    $("mmCount").textContent = String(all.filter((l) => on.has(l.id)).length + pl.filter((l) => pon.has(l.id)).length);
     paintFrom(); paintTools();
     const sig = JSON.stringify([dim, MAP_GROUPS.map(([gid]) => prefs.groups[gid] !== false), all.map((l) => [l.id, on.has(l.id), count(l)]),
                                 mapMakers(wps, dim).map((m) => [m.key, m.n, makersOff.has(m.key)]),
                                 prefs.prom, prefs.groups.icon, prefs.groups.maker, wps.filter((w) => w.dim === dim && w.display === "prominent").length,
-                                mapIconsInUse(wps, dim, iconsOff).map((r) => [r.icon, r.n, iconsOff.has(r.icon)])]);
+                                mapIconsInUse(wps, dim, iconsOff).map((r) => [r.icon, r.n, iconsOff.has(r.icon)]),
+                                pl.length ? predMenuSig(pl) : 0]);
     if (sig === menuSig) return;
     menuSig = sig;
     const had = box.contains(document.activeElement) ? document.activeElement : null;
-    const again = had && (had.dataset.maker ? '[data-maker="' + had.dataset.maker + '"]' : had.dataset.wicon ? '[data-wicon="' + had.dataset.wicon + '"]' : had.dataset.prom ? "[data-prom]" : had.dataset.sub ? '[data-sub="' + had.dataset.sub + '"]' : had.dataset.layer ? '[data-layer="' + had.dataset.layer + '"]' : '[data-group="' + had.dataset.group + '"]');
-    build(all, box);
+    const again = had && (had.dataset.maker ? '[data-maker="' + had.dataset.maker + '"]' : had.dataset.wicon ? '[data-wicon="' + had.dataset.wicon + '"]' : had.dataset.prom ? "[data-prom]" : had.dataset.pred ? '[data-pred="' + had.dataset.pred + '"]' : had.dataset.sub ? '[data-sub="' + had.dataset.sub + '"]' : had.dataset.layer ? '[data-layer="' + had.dataset.layer + '"]' : '[data-group="' + had.dataset.group + '"]');
+    build(all, box, pl);
     const back = again && box.querySelector(again); if (back) back.focus({ preventScroll: true });
   }
   // The groups and rows are the shared panel (mapview.js, mapMenuBuild); what is said in them and
   // what a press does is this screen's.
-  function build(all, box) {
+  function build(all, box, pl) {
     mapMenuBuild(box, {
-      groups: MAP_GROUPS, layers: all, wrap: true, icon: iconCanvas,
-      open: (gid) => prefs.groups[gid] !== false, on: (id) => on.has(id), tally: (n) => n + " on",
+      // The Predicted group is there only when there are predicted layers to offer (predLayers).
+      groups: pl.length ? MAP_GROUPS_PRED : MAP_GROUPS, layers: all.concat(pl.map((l) => ({ id: "p-" + l.id, group: "pred", label: l.label, pred: l }))), wrap: true,
+      icon: (l) => (l.pred ? predIcon(l.pred) : iconCanvas(l)),
+      open: (gid) => prefs.groups[gid] !== false, on: (id) => (id.startsWith("p-") ? pon.has(id.slice(2)) : on.has(id)), tally: (n) => n + " on",
       head(head, gid, open) {
         head.setAttribute("aria-expanded", open ? "true" : "false");
         head.onclick = () => { prefs.groups[gid] = !open; savePrefs(); paintMenu(); };
       },
       row(row, l, label, num, rows) {
         row.setAttribute("role", "switch");
+        if (l.pred) { predRow(row, l.pred, rows); return; }
         row.setAttribute("aria-checked", on.has(l.id) ? "true" : "false");
         if (l.live) label.append(el("small", "", "live"));
         if (l.perm === "map.beds") label.append(el("small", "", "owner and moderators only"));
@@ -149,6 +164,7 @@
         if (l.id === "waypoints" && on.has("waypoints")) paintMakers(rows);
       },
       after(gid) {
+        if (gid === "pred") predFoot(box);
         if (gid !== "real") return;         // the one thing on the map that is not a layer: what blank means
         const key = el("p", "mm-legend"); key.append(fogSwatch(), el("span", "", "Unexplored: nobody has been there"));
         box.append(key);
@@ -202,7 +218,7 @@
   // real things: what this visitor is already shown. The words and the search are maptools.js.
   function paintTools() {
     setCls($("mmTools"), "hide", !map || prefs.groups.tool === false);
-    const sel = $("mmFindSel"), list = mapFindKinds(layers()), sig = list.map((k) => k.id).join(" ");
+    const sel = $("mmFindSel"), list = mapFindKinds(layers()).concat(predKinds()), sig = list.map((k) => k.id).join(" ");
     if (sel.dataset.sig !== sig) {
       const was = sel.value; sel.textContent = "";
       list.forEach((k) => { const opt = el("option", "", k.label); opt.value = k.id; sel.append(opt); });
@@ -233,6 +249,8 @@
   }
   function findNearest() {
     const kind = $("mmFindSel").value;
+    if (map && kind.startsWith("pk:")) { predFind(kind.slice(3)); return; }
+    finding++;                                                  // a predicted search still under way is no longer wanted
     if (!map || !mapFindKinds(layers()).some((k) => k.id === kind)) return;
     const o = mapOriginPos(origin, dim, players(), map.spawn, point) || { x: Math.round(cx), z: Math.round(cz), name: MAP_MIDDLE };
     const hit = mapNearestOf(mapMarkers(map, dim, new Set([kind]), players(), wps.filter(seen)), o);
@@ -262,7 +280,7 @@
     toldText = ""; went = null; measuring = false;           // another dimension ends a measurement
     if (!placed[d]) { const c = mapCenter(map, d); cx = c.x; cz = c.z; s = 1; remember(); }
     else { cx = placed[d].cx; cz = placed[d].cz; s = placed[d].s; }
-    paintDims(); paintMenu(); chrome(); draw();
+    finding++; paintDims(); paintMenu(); predWant(); chrome(); draw();
   }
   const remember = () => { placed[dim] = { cx, cz, s }; };
 
@@ -317,7 +335,12 @@
     const has = !!(map && map.dims[dim]);
     const empty = mapEmptyText(map ? "" : why, st && st.map && st.map.job, dim, has, st && st.map && st.map.live);
     setText($("mmEmpty"), empty); setCls($("mmEmpty"), "hide", !empty);
-    if (has && on.has("terrain")) {
+    // Predicted biomes go where nobody has been: under the explored land, cut to its shape (so
+    // the land's tiles are needed even with Terrain unticked), or, if this device asked for it,
+    // at half strength over everything.
+    const pb = predLive() && pon.has("biomes"), terrain = has && on.has("terrain");
+    predPlanFor();
+    if (terrain || (has && pb && !prefs.predOver)) {
       const level = mapLevel(s, map.levels);
       // Coarser tiles first, so there is something under a tile that is still loading.
       for (let l = map.levels; l >= level; l--) {
@@ -337,11 +360,16 @@
       }
       // Zoomed right in: the blocks' textures over the colour map, for what is on screen.
       const fade = mapDetailFade(s), blocks = map.dims[dim].blocks;
-      if (fade > 0 && detail && blocks) detail.paint(lg, { world, dim, blocks, cx, cz, s, W, H, fade, sx, sz });
+      if (terrain && fade > 0 && detail && blocks) detail.paint(lg, { world, dim, blocks, cx, cz, s, W, H, fade, sx, sz });
+      if (pb && !prefs.predOver) paintPred(land, 0.85);
       // One picture of the land, with a soft dark edge where it meets the fog.
-      g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.shadowColor = "rgba(0,0,0,.85)"; g.shadowBlur = 14 * dpr;
-      g.drawImage(land, 0, 0); g.restore();
-    }
+      if (terrain) {
+        g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.shadowColor = "rgba(0,0,0,.85)"; g.shadowBlur = 14 * dpr;
+        g.drawImage(land, 0, 0); g.restore();
+      }
+    } else if (pb && !prefs.predOver) paintPred(null, 0.85);
+    if (pb && prefs.predOver) paintPred(null, 0.5);
+    if (predLive() && pon.has("slime") && dim === "over" && s >= 1) P.drawSlime(g);
     if (on.has("grid")) paintGrid();
     const o = mapOriginPos(origin, dim, players(), map && map.spawn, point);
     if (measuring && o && target) {
@@ -362,6 +390,10 @@
     spots = new Map(marks.map((q, i) => [q.m.id, { small: room[i].small, name: room[i].name < 0 ? null : q.box.names[room[i].name] }]));
     all.forEach((m) => { if (m !== top) paintMarker(m, target && target.id === m.id); });
     if (top) paintMarker(top, target && target.id === top.id);
+    if (target && target.pred && !all.some((m) => m.id === target.id)) {     // what Find nearest found, until its marker is worked out
+      const x = sx(target.x), z = sz(target.z);
+      g.strokeStyle = "#000"; g.lineWidth = 4; g.strokeRect(x - 9, z - 9, 18, 18); g.strokeStyle = "#ffffa0"; g.lineWidth = 2; g.strokeRect(x - 9, z - 9, 18, 18);
+    }
     if (went) mapCross(g, sx(went.x), sz(went.z), 7);                  // where Go to went
     [measuring && origin === "point" && point, measuring && target && target.id === "pt" && target].forEach((p) => {
       if (!p) return;
@@ -406,6 +438,12 @@
       g.font = "8px " + PIX; const w = Math.ceil(g.measureText(m.name).width) + 8, x0 = Math.round(x - w / 2);
       return { icon: [x - 11, z - 11, 22, 22], dot: null, names: [[x0, z + 14, w, 14], [x0, z - 28, w, 14], [x + 14, z - 7, w, 14], [x - 14 - w, z - 7, w, 14]] };
     }
+    if (m.pred) {                           // a predicted place: its dashed icon, and its name once it is picked
+      const h = Math.ceil(predPx() * 5.5), icon = [x - h, z - h, 2 * h, 2 * h];
+      if (!picked) return { icon, dot: null, names: [] };
+      g.font = "8px " + PIX; const w = Math.ceil(g.measureText(m.name).width) + 8, x0 = Math.round(x - w / 2);
+      return { icon, dot: null, names: [[x0, z + h + 4, w, 14], [x0, z - h - 18, w, 14], [x + h + 4, z - 7, w, 14], [x - h - 4 - w, z - 7, w, 14]] };
+    }
     if (m.layer === "allbeds") return { icon: [x - 4, z - 4, 8, 8], dot: null, names: [] };
     if (m.layer === "beds") {               // a player's bed: its icon and "<name>'s bed"
       g.font = "8px " + PIX; const w = Math.ceil(g.measureText(m.name).width) + 8, x0 = Math.round(x - w / 2);
@@ -429,6 +467,16 @@
       if (!at.name) return;
       g.font = "8px " + PIX; g.textAlign = "left"; g.textBaseline = "top";
       g.fillStyle = "rgba(0,0,0,.72)"; g.fillRect(at.name[0], at.name[1], at.name[2], 14); g.fillStyle = "#fff"; g.fillText(m.name, at.name[0] + 4, at.name[1] + 3);
+      return;
+    }
+    if (m.pred) {                          // predicted, not seen: a dashed, open frame (mapview.js), never a solid one
+      const h = Math.ceil(predPx() * 5.5);
+      mapIconDashed(g, MAP_PRED_ICON[m.pl], x, z, predPx(), m.col);
+      if (picked) { g.strokeStyle = "#ffffa0"; g.lineWidth = 2; g.strokeRect(x - h - 2, z - h - 2, 2 * h + 4, 2 * h + 4); }
+      if (at.name) {
+        g.font = "8px " + PIX; g.textAlign = "left"; g.textBaseline = "top";
+        g.fillStyle = "rgba(0,0,0,.72)"; g.fillRect(at.name[0], at.name[1], at.name[2], 14); g.fillStyle = "#fff"; g.fillText(m.name, at.name[0] + 4, at.name[1] + 3);
+      }
       return;
     }
     const l = MAP_LAYERS.find((q) => q.id === m.layer);
@@ -749,7 +797,7 @@
     sure = null;
     const near = mapMarkHit(markers(), (m) => [sx(m.x), sz(m.z)], q.px, q.pz, 16);     // the marker under the press (mapview.js)
     if (!measuring) {                 // not measuring: a press picks the marker under it (a flag's card opens), or lets go of the one picked
-      target = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id } : null;
+      target = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id, pred: !!near.m.pred } : null;
       pop = near && near.m.layer === "waypoints" ? near.m.id : null;
       draw(); return;
     }
@@ -757,7 +805,7 @@
     // The start point again takes the measurement away; the clicked end point again, just the end.
     if (origin === "point" && hits(point)) { clearMeasure(); return; }
     if (target && target.id === "pt" && hits(target)) { target = null; draw(); return; }
-    const b = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id } : Object.assign(blockAt(q), { name: "Clicked point", id: "pt" });
+    const b = near ? { x: near.m.x, z: near.m.z, name: near.m.name, id: near.m.id, pred: !!near.m.pred } : Object.assign(blockAt(q), { name: "Clicked point", id: "pt" });
     const flag = !!near && near.m.layer === "waypoints";               // a flag always opens its card
     if (origin === "point" && !point && !flag) { point = { x: b.x, z: b.z }; draw(); return; }
     if (target && target.id === b.id && b.id !== "pt" && !(flag && pop !== b.id)) target = null;   // the same marker again: put the sign away (a flag whose card was closed opens it again)
@@ -785,7 +833,7 @@
   }, true);
   // A marker being measured to is followed: a player who has walked on, or gone (then the sign goes too).
   function follow() {
-    if (!target || target.id === "pt") return;
+    if (!target || target.id === "pt" || target.pred) return;     // a predicted place does not move, and its marker may not be worked out yet
     const m = markers().find((k) => k.id === target.id);
     if (m) { target.x = m.x; target.z = m.z; } else target = null;
   }
@@ -799,14 +847,217 @@
   $("mmMenuBtn").onclick = () => setMenu(!prefs.menu);
   $("mmDone").onclick = closeScreen;
 
+  // ---- predicted: the Predicted group (see the top of this file). mappred.js keeps what the
+  // engine has worked out and is shared with the seed viewer; asking the server for the seed,
+  // what this device remembers and what is drawn over the real map are here.
+  // predInfo: what GET /api/map last said of this world, {version}, or null (then there is no
+  //   group). predVer: the engine's version that stands for that game version.
+  // P: this world's predictions (mapPredicted), there as soon as the group is; conn: the engine,
+  //   started with the first tick. predSeed: the seed, as text. predState: "" (not asked for),
+  //   "loading", "ready" or "failed". predNo: when the server last refused the seed.
+  let predInfo = null, predVer = null, predCode = 0, P = null, conn = null, predSeed = null, predState = "", predNo = 0;
+  let predScripts = null, predStarting = null, predPlan = 0, predSig = "", predShown = "", finding = 0, hatch = null;
+  const predCv = document.createElement("canvas"), pg = predCv.getContext("2d");
+  const PV = { get dim() { return dim; }, get cx() { return cx; }, get cz() { return cz; }, get s() { return s; }, get W() { return W; }, get H() { return H; } };
+  const predOn = () => !!(P && map && predInfo && Date.now() - predNo > 60000);
+  const predLive = () => predOn() && predState === "ready";
+  function predLayers() { return predOn() ? P.layers() : []; }
+  const predPx = () => (PHONE_MAP.matches || s < 0.5 ? 1 : 2);
+  function predKinds() { return predOn() ? mapPredFindKinds(SeedEngine.KINDS, dim, predCode) : []; }
+  function predMarks() {
+    return P.markers().map((m) => ({ layer: "pred", pl: m.layer, col: MAP_PRED_LAYERS.find((l) => l.id === m.layer).col, x: m.x, z: m.z, name: m.name + MAP_PRED_TAG, id: "P:" + m.id, pred: true }));
+  }
+  // The three scripts, loaded once, when the server first says a world has predictions to offer.
+  function predLoad() {
+    if (predScripts) return;
+    const one = (id) => new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = $(id).href; sc.onload = ok; sc.onerror = no; document.head.append(sc); });
+    predScripts = Promise.all([one("mmPredScript"), one("mmPredEngine"), one("mmPredClient")]);
+    predScripts.then(() => predTake(predInfo), () => { predScripts = null; });      // not loaded: the next answer tries again
+  }
+  // Everything predicted goes: the engine is stopped and the seed forgotten.
+  function predDrop() {
+    if (conn) conn.close();
+    conn = null; P = null; predSeed = null; predState = ""; predShown = ""; predStarting = null; predSig = ""; finding++;
+    if (target && target.pred) target = null;
+  }
+  // What GET /api/map said: {version} for a world that has predictions to offer, else nothing.
+  function predTake(info) {
+    predInfo = info && typeof info === "object" && typeof info.version === "string" && info.version.length <= 32 ? { version: info.version } : null;
+    if (!predInfo) { predDrop(); predVer = null; return; }
+    if (typeof mapPredicted !== "function" || !window.SeedEngine || !window.SeedMap) { predLoad(); return; }
+    const ver = mapPredVersion(predInfo.version, SeedEngine.VERSIONS);
+    if (!ver) { predDrop(); predVer = null; return; }          // a game the engine has no rules for: no group
+    if (!P || ver !== predVer) {
+      predDrop(); predVer = ver; predCode = SeedEngine.VERSIONS.find((x) => x.id === ver).code;
+      P = mapPredicted({ engine: SeedEngine, v: PV, on: (id) => pon.has(id), without: ["spawn"],     // the real spawn is on the map already
+                         changed: () => draw(),
+                         failed: () => { predState = "failed"; paintMenu(); draw(); },
+                         table: () => { predSig = ""; paintMenu(); draw(); } });
+      P.setWorld(null, ver);
+    }
+    paintMenu(); predWant(); draw();
+  }
+  // The seed: GET /api/map/seed, the only request that carries it. null: the server will not give
+  // it (spoilers were switched off, or the world changed); the group then goes for a minute, until
+  // GET /api/map has had time to say the same.
+  async function predAskSeed() {
+    const forWorld = world;
+    try {
+      const a = await call("GET", "/api/map/seed"), text = mapPredSeed(a && a.seed);
+      return forWorld === world && text ? text : null;
+    } catch (e) {
+      if (e.status !== 404 && e.status !== 403) throw e;
+      predNo = Date.now(); predDrop(); paintMenu(); draw();
+      return null;
+    }
+  }
+  // The seed and the engine, asked for only here: when a Predicted layer is ticked, or Find
+  // nearest is asked for a predicted kind. True once the predictions can be worked out.
+  function predStart() {
+    if (!predOn()) return Promise.resolve(false);
+    if (predStarting) return predStarting;
+    const mine = P;
+    if (predState !== "ready") { predState = "loading"; paintMenu(); }
+    const run = (async () => {
+      try {
+        const text = await predAskSeed();
+        if (P !== mine || text === null) return false;
+        if (!conn) { conn = SeedMap.connect({ worker: $("mmPredWorker").href, engine: $("mmPredEngine").href, wasm: $("mmPredWasm").href }); P.connect(conn); }
+        await conn.ready;
+        if (P !== mine) return false;
+        if (text !== predSeed || predState !== "ready") { predSeed = text; P.setWorld(BigInt(text), predVer); P.loadTable(); }
+        predState = "ready";
+        return true;
+      } catch (e) {
+        if (P === mine) predState = "failed";
+        return false;
+      } finally {
+        if (predStarting === run) predStarting = null;
+        if (P === mine) { predSig = ""; paintMenu(); draw(); }
+      }
+    })();
+    predStarting = run;
+    return run;
+  }
+  // A Predicted layer of this dimension is ticked and nothing has been asked for yet: now it is.
+  function predWant() {
+    if (!isOpen() || !predOn()) return;
+    if (predState === "" && P.layers().some((l) => pon.has(l.id))) predStart();
+  }
+  // Ask the engine for what this view still lacks, once per view (not once per answer: asking
+  // again drops what is waiting).
+  function predPlanFor() {
+    if (!predLive()) return;
+    const sig = [dim, cx, cz, s, W, H, Array.from(pon).join(" ")].join("|");
+    if (sig === predSig) return;
+    predSig = sig;
+    if (!predPlan) predPlan = requestAnimationFrame(() => { predPlan = 0; if (predLive() && isOpen()) P.plan(); });
+  }
+  // Predicted biomes: flat, dimmed and hatched, so they never pass for land someone has seen.
+  // `mask`: the explored land of this frame, which is cut out of them (or null: over everything).
+  function paintPred(mask, strength) {
+    if (predCv.width !== canvas.width || predCv.height !== canvas.height) { predCv.width = canvas.width; predCv.height = canvas.height; }
+    pg.setTransform(dpr, 0, 0, dpr, 0, 0); pg.imageSmoothingEnabled = false; pg.globalCompositeOperation = "source-over"; pg.clearRect(0, 0, W, H);
+    P.drawBiomes(pg);
+    if (!hatch) {
+      const c = el("canvas"), h = c.getContext("2d"); c.width = c.height = 4;
+      h.fillStyle = "rgba(0,0,0,.34)"; h.fillRect(0, 0, 4, 4); h.fillStyle = "rgba(0,0,0,.4)"; for (let i = 0; i < 4; i++) h.fillRect(i, 3 - i, 1, 1);
+      hatch = pg.createPattern(c, "repeat");
+    }
+    pg.globalCompositeOperation = "source-atop"; pg.fillStyle = hatch; pg.fillRect(0, 0, W, H);
+    if (mask) { pg.globalCompositeOperation = "destination-out"; pg.setTransform(1, 0, 0, 1, 0, 0); pg.drawImage(mask, 0, 0); }
+    pg.globalCompositeOperation = "source-over";
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = strength; g.drawImage(predCv, 0, 0); g.restore();
+  }
+  // ---- predicted: the menu
+  function predIcon(l) { const c = el("canvas"); c.width = c.height = 22; mapIconDashed(c.getContext("2d"), MAP_PRED_ICON[l.id], 11, 11, 2, l.col); return c; }
+  const predFar = () => { const l = predLive() && P.layers().find((q) => pon.has(q.id) && !P.near(q)); return l ? "Zoom in to see " + l.label.toLowerCase() + "." : ""; };
+  function predMenuSig(pl) {
+    return [pl.map((l) => [l.id, pon.has(l.id)]), predState, predInfo.version, predVer, prefs.predOver, predShown, P.hi(), P.biomesHere().length, predFar()];
+  }
+  function predRow(row, l, rows) {
+    row.setAttribute("aria-checked", pon.has(l.id) ? "true" : "false");
+    row.onclick = () => {
+      if (pon.has(l.id)) pon.delete(l.id); else pon.add(l.id);
+      savePrefs(); if (predState === "failed") predState = "";       // a tick is also "try again"
+      paintMenu(); predWant(); draw();
+    };
+    if (l.id === "biomes" && pon.has("biomes")) predBiomeSubs(rows);
+  }
+  // Under Biomes while it is ticked: lay them over explored land too, and pick one biome out.
+  function predBiomeSubs(rows) {
+    const box = el("div", "mm-makers"); box.setAttribute("role", "group"); box.setAttribute("aria-label", "How predicted biomes are drawn");
+    const over = el("button", "mm-row mm-maker"); over.type = "button"; over.setAttribute("role", "switch"); over.dataset.pred = "over";
+    over.setAttribute("aria-checked", prefs.predOver ? "true" : "false");
+    over.append(el("span", "mm-box"), predIcon(MAP_PRED_LAYERS[0]), el("span", "mm-rl", "Also over explored land"), el("span", "mm-rn", ""));
+    over.onclick = () => { prefs.predOver = !prefs.predOver; savePrefs(); paintMenu(); draw(); };
+    box.append(over);
+    const list = predLive() ? P.biomesHere().slice().sort((a, b) => (a.name < b.name ? -1 : 1)) : [];
+    if (list.length) {
+      const wrap = el("div", "mm-findrow one"), lab = el("label", "", "Highlight biome"), sel = el("select", "inp"); lab.htmlFor = sel.id = "mmPredHi";
+      [{ id: "", name: "None" }].concat(list).forEach((b) => { const opt = el("option", "", b.name); opt.value = String(b.id); sel.append(opt); });
+      sel.value = P.hi() === null ? "" : String(P.hi());
+      sel.onchange = () => { const id = sel.value === "" ? null : parseInt(sel.value, 10); P.setHi(id !== null && list.some((b) => b.id === id) ? id : null); paintMenu(); draw(); };
+      wrap.append(lab, sel); box.append(wrap);
+      if (typeof themeSelect === "function") themeSelect(sel);
+    }
+    rows.append(box);
+  }
+  // Under the group's rows: what these are, how the engine is doing, and the seed on request.
+  function predFoot(box) {
+    box.append(el("p", "mm-note", MAP_PRED_NOTE));
+    const state = MAP_PRED_STATE[predState] || predFar(), rules = mapPredRules(predInfo.version, predVer);
+    if (state) { const line = el("p", "mm-note mm-found", state); line.id = "mmPredState"; line.setAttribute("role", "status"); box.append(line); }
+    if (rules) box.append(el("p", "mm-note", rules));
+    if (predShown) {
+      const line = el("p", "mm-note mm-predseed", "This world's seed: "); line.id = "mmPredSeed"; line.append(el("strong", "", predShown));
+      const hide = el("button", "btn mm-btn", "Hide"); hide.type = "button"; hide.dataset.pred = "hide"; hide.onclick = () => { predShown = ""; paintMenu(); };
+      box.append(line, hide);
+    } else {
+      const show = el("button", "btn mm-btn", "Show this world's seed"); show.type = "button"; show.dataset.pred = "seed";
+      show.onclick = async () => {
+        const mine = P; show.disabled = true;
+        try { const text = predSeed || await predAskSeed(); if (P === mine && text) predShown = text; } catch (e) { said(errText(e)); }
+        show.disabled = false; paintMenu();
+      };
+      box.append(show);
+    }
+    const credit = el("p", "mm-note", "Worked out in your browser by cubiomes (Cubitect, "), licence = el("a", "", "MIT licence");
+    licence.href = "/static/seedmap/LICENSE-cubiomes.txt"; licence.target = "_blank"; licence.rel = "noopener noreferrer"; credit.append(licence, ").");
+    box.append(credit);
+  }
+  // ---- predicted: Find nearest for a kind marked "(predicted)". The seed and the engine are
+  // asked for if they are not there yet; the answer says it is a prediction.
+  async function predFind(kind) {
+    const k = predKinds().find((q) => q.kind === kind); if (!k) return;
+    const what = k.label.slice(0, -MAP_PRED_TAG.length), me = ++finding, forDim = dim;
+    const o = mapOriginPos(origin, dim, players(), map.spawn, point) || { x: Math.round(cx), z: Math.round(cz), name: MAP_MIDDLE };
+    told(MAP_FIND.looking(what));
+    const ready = predState === "ready" || await predStart();
+    if (me !== finding) return;
+    if (!ready || !predLive()) { told(MAP_FIND.failed); return; }
+    const mine = P, live = () => me === finding && P === mine && dim === forDim && predLive();
+    mapSearch(() => P.ask("nearestStructure", { kind, x: Math.round(o.x), z: Math.round(o.z) }, -1), live, (xz) => {
+      if (!xz.length) { told(MAP_FIND.none(what)); return; }
+      const l = P.layerOf(kind), m = { x: xz[0], z: xz[1], name: k.label, id: "P:" + (kind === "stronghold" ? "sh" : kind) + xz[0] + "_" + xz[1] };
+      if (l && !pon.has(l.id)) { pon.add(l.id); savePrefs(); }     // its layer comes on: the answer never points at nothing
+      target = { x: m.x, z: m.z, name: m.name, id: m.id, pred: true }; pop = null; pin = null; sure = null;
+      if (view) view.stop();
+      if (l && l.minS && s < l.minS) s = l.minS;                    // close enough for that layer to be drawn
+      const c = mapFindCentre(o, m, s, W, H); cx = c.x; cz = c.z; remember();
+      told(mapFoundText(m, o, Math.hypot(m.x - o.x, m.z - o.z)) + MAP_PRED_FOUND, true); paintMenu(); chrome(); draw();
+    }, () => told(MAP_FIND.failed));
+  }
+
   // ---- loading
   let again = false;      // something changed while an answer was on its way: ask once more after it
   async function load() {
     if (loading) { again = true; return; } loading = true;
     try {
       const a = await call("GET", "/api/map");
-      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; if (detail) detail.clear(); placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff.clear(); over = null; wpAdd = false; world = a.world; toldText = ""; went = null; }
+      if (a.world !== world) { tiles.forEach((t) => t.bmp && t.bmp.close && t.bmp.close()); tiles.clear(); shown.clear(); waiting.length = 0; if (detail) detail.clear(); placed = {}; target = null; point = null; pop = null; pin = null; wps = []; makersOff.clear(); over = null; wpAdd = false; world = a.world; toldText = ""; went = null; predInfo = null; predDrop(); }
       map = a.map; why = a.why || ""; loadedAt = Date.now();
+      predTake(a.predicted);
       if (map && !map.dims[dim]) dim = MAP_DIMS.find((d) => map.dims[d]) || "over";
       if (!placed[dim]) setDim(dim); else { paintDims(); paintMenu(); draw(); }
       loadWaypoints();
@@ -820,6 +1071,7 @@
   $("mapBtn").onclick = () => {
     measuring = false; target = null; point = null;        // each visit to the map starts with Measure off
     openScreen("mapScreen"); phone(); setMenu(prefs.menu); paintMenu(); load();
+    if (predState === "ready") predStart();                // the seed is asked for again: a world made anew under the same name has another
     (PHONE_MAP.matches ? $("mmMenuBtn") : canvas).focus({ preventScroll: true });
   };
   // Each status poll: players have moved; a map job that just ended (or a world switch, or a

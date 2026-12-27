@@ -29,7 +29,7 @@ jobs:
         run: |
           bash -n scripts/build-seedmap-wasm.sh scripts/seedmap/make-golden.sh
           python3 -m py_compile tests/browser/seed_server.py
-          for f in functions/static/seed.js functions/static/mapview.js functions/static/seedmap/engine.js functions/static/seedmap/client.js functions/static/seedmap/worker.js tests/browser/seed.mjs; do node --check "$f"; done
+          for f in functions/static/seed.js functions/static/mapview.js functions/static/mappred.js functions/static/map.js functions/static/maptools.js functions/static/seedmap/engine.js functions/static/seedmap/client.js functions/static/seedmap/worker.js tests/browser/seed.mjs tests/browser/predicted.mjs; do node --check "$f"; done
       - name: Engine tests (the WebAssembly build against the native reference)
         run: python3 -m unittest discover -s tests -p 'test_seedmap.py' -v
       - name: Seed viewer in headless Chrome
@@ -57,4 +57,11 @@ jobs:
           SERVER=$!
           for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8808/__preview && break; sleep 0.2; done
           CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/mapsettings.mjs 8808
+          kill "$SERVER"
+      - name: World map, Predicted group (only for a world that allows spoilers) in headless Chrome
+        run: |
+          python3 scripts/preview.py 8809 &
+          SERVER=$!
+          for i in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:8809/__preview && break; sleep 0.2; done
+          CHROME_BIN="$RUNNER_TEMP/chrome" node tests/browser/predicted.mjs 8809
           kill "$SERVER"

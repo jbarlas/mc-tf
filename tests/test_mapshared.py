@@ -332,11 +332,13 @@ class BothScreensUseIt(unittest.TestCase):
         for banned in (r"MAP_LAYERS", r"MAP_ICON", r"MAP_WP", r"MAP_DIM", r"mapPrefs", r"\bKEY\b", r"\bcall\(", r"\bcan\(", r"\$\("):
             self.assertIsNone(re.search(banned, self.view), banned)
         self.assertNotRegex(read("mapview.js"), r"Storage|/api/|cookie")
-        # The pages load it where they did. The one map script added since is the world map's own
-        # (mapdetail.js, the textured zoom): the seed viewer does not load it.
-        self.assertEqual(sorted(n for n in os.listdir(STATIC) if n.startswith("map") and n.endswith(".js")), ["map.js", "mapdetail.js", "maptools.js", "mapview.js"])
+        # The pages load it where they did. Two map scripts were added since. mapdetail.js (the
+        # textured zoom) is the world map's own: the seed viewer does not load it. mappred.js (what a
+        # seed predicts) is the seed viewer's and, for a world that allows spoilers, the world map's:
+        # it is held to the same rules as this file (tests/test_mappred.py, tests/test_seedmap.py).
+        self.assertEqual(sorted(n for n in os.listdir(STATIC) if n.startswith("map") and n.endswith(".js")), ["map.js", "mapdetail.js", "mappred.js", "maptools.js", "mapview.js"])
         self.assertNotIn("mapdetail", read("seed.html") + read("seed.js"))
-        self.assertEqual(read("seed.html").count("<script"), 5)
+        self.assertEqual(read("seed.html").count("<script"), 6)
 
 
 if __name__ == "__main__":
