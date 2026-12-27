@@ -61,6 +61,34 @@ function chatMerge(have, sid, incoming, whole) {
   return { sid, lines: chatCleanLines(have.lines.concat(fresh)) };
 }
 
+// ---------------------------------------------------------------- who is online, as the feed says it
+// The page's count of players is the status answer's, and that is behind the game: the page asks
+// every 10 s, the page function keeps the server's answer 4 s, and the game refreshes its own
+// every 5 s. So somebody could be in the game, their join already in the feed, under "ONLINE · 0".
+// A join or a leave that arrives in the feed is therefore taken at once, on top of any status
+// answer asked for less than CHAT_MOVE_SETTLE after it; an answer asked for later than that has
+// seen it, and rules again.
+const CHAT_MOVE_SETTLE = 10000, CHAT_MOVE_KEEP = 60000, CHAT_MOVE_MOST = 100;
+// The joins and leaves among `lines` that are new: numbered above `top`, the newest known before.
+function chatMoves(lines, top, now) {
+  return lines.filter((l) => l.n > top && (l.k === "join" || l.k === "leave") && CHAT_NAME_RE.test(l.who))
+    .map((l) => ({ name: l.who, here: l.k === "join", at: now }));
+}
+// `s`: online (the status's count, or null), names (the status's, when this visitor may see
+// them), asked (when that status was asked for, ms). The same two, with `moves` applied.
+function chatOnlineNow(s, moves) {
+  const names = (Array.isArray(s.names) ? s.names : []).filter((n) => typeof n === "string" && CHAT_NAME_RE.test(n));
+  let n = Number.isSafeInteger(s.online) && s.online >= 0 ? s.online : null;
+  const last = new Map();   // one answer a player: the newest
+  (moves || []).forEach((m) => { if (!(s.asked >= m.at + CHAT_MOVE_SETTLE)) last.set(m.name.toLowerCase(), m); });
+  last.forEach((m, key) => {
+    const i = names.findIndex((x) => x.toLowerCase() === key);
+    if (m.here) { if (i < 0) names.push(m.name); }
+    else if (i >= 0) { names.splice(i, 1); if (n) n -= 1; }
+  });
+  return { online: n === null ? null : Math.max(n, names.length), names };
+}
+
 // ---------------------------------------------------------------- unread
 // What this browser remembers having read: the session and the number of the newest line seen
 // while the panel was open. Kept in localStorage, so it is checked like any input.
@@ -352,6 +380,7 @@ const CHAT = {
   stale: false,          // back from the background without push: the feed isn't caught up yet (see chatSettle)
   lastAt: 0, until: 0, hold: "",  // pacing: when the server last took a message, its "wait" (ms), and its words about it
   err: "", jump: false, shown: "", store: null,
+  fed: "", moves: [], moveTimer: 0,   // the session the feed has answered for; joins and leaves seen arriving since (chatOnlineNow)
   retryTimer: 0, steadyTimer: 0, watchTimer: 0, pollTimer: 0, sendTimer: 0, pollBusy: false, loading: null,
 };
 const CHAT_POLL_MS = 2000, CHAT_PUSH_GRACE_MS = 4000, CHAT_STALE_MS = 10000, CHAT_CONNECT_MS = 60000;
@@ -401,10 +430,10 @@ function chatStop(all) {
   if (!CHAT.on && !CHAT.conn) { if (all) CHAT.pending = []; return; }
   CHAT.on = false; CHAT.run++; CHAT.gen++;
   chatClose();
-  [CHAT.retryTimer, CHAT.steadyTimer, CHAT.watchTimer, CHAT.pollTimer, CHAT.sendTimer].forEach(clearTimeout);
+  [CHAT.retryTimer, CHAT.steadyTimer, CHAT.watchTimer, CHAT.pollTimer, CHAT.sendTimer, CHAT.moveTimer].forEach(clearTimeout);
   const kept = all ? [] : chatQueueFail(CHAT.pending.filter((p) => p.state !== "sent"), "The server stopped before this went out. Players haven't seen it.");
   Object.assign(CHAT, { push: "idle", wasDown: false, retryDue: false, backoff: CHAT_TIMES.reconnect,
-    sid: "", lines: [], pending: kept, err: "", hold: "", jump: false, lastAt: 0, until: 0, stale: false });
+    sid: "", lines: [], pending: kept, err: "", hold: "", jump: false, lastAt: 0, until: 0, stale: false, fed: "", moves: [] });
 }
 // Not (or no longer) signed in as somebody who may read: the connection is closed, the asking
 // stops, and nothing of the chat stays, in memory, on the page or in what this browser
@@ -515,6 +544,18 @@ function chatSeenLoad() { if (!CHAT.seen) CHAT.seen = chatSeen(chatStore().get("
 function chatSeenSave(seen) { CHAT.seen = seen; chatStore().set("mc-chat-seen", JSON.stringify(seen)); }
 function chatTake(sid, raw, whole) {
   const next = chatMerge({ sid: CHAT.sid, lines: CHAT.lines }, sid, raw, whole);
+  // Who came and went, from the lines that are new since the feed's last answer (the first
+  // answer of a session is its history: as old as the status may be, or older).
+  const now = Date.now(), top = CHAT.lines.reduce((m, l) => Math.max(m, l.n), 0);
+  const moved = next.sid && next.sid === CHAT.fed && next.sid === CHAT.sid ? chatMoves(next.lines, top, now) : [];
+  if (next.sid !== CHAT.fed) CHAT.moves = [];
+  CHAT.fed = next.sid;
+  if (moved.length) {
+    CHAT.moves = CHAT.moves.filter((m) => now - m.at < CHAT_MOVE_KEEP).concat(moved).slice(-CHAT_MOVE_MOST);
+    // ...and the status is asked again once it can have seen them: from then on it rules.
+    clearTimeout(CHAT.moveTimer);
+    CHAT.moveTimer = setTimeout(() => { if (typeof refresh === "function") refresh(); }, CHAT_MOVE_SETTLE + 250);
+  }
   CHAT.sid = next.sid; CHAT.lines = next.lines;
   if (CHAT.sid) {
     const start = chatSeenStart(chatSeenLoad(), CHAT.sid, CHAT.lines, CHAT.first);
@@ -654,8 +695,13 @@ function chatFoot(line) {
 }
 // ONLINE, beside the feed (above it on a phone): who is playing. With the bar on the page, the
 // corner text that said this is hidden.
+// The status's count and names, with the joins and leaves the feed has shown since.
+function chatNow() {
+  return chatOnlineNow({ online: st.online, names: st.online_players, asked: typeof stAsked === "number" ? stAsked : 0 }, CHAT.moves);
+}
 function chatPaintOnline() {
-  const o = chatOnline({ ready: chatVm() === "RUNNING" && !!st.ready, online: st.online, names: st.online_players });
+  const now = chatNow();
+  const o = chatOnline({ ready: chatVm() === "RUNNING" && !!st.ready, online: now.online, names: now.names });
   setCls(chatEl("chatOn"), "hide", !o.show);
   if (!o.show) return;
   setText(chatEl("chatOnHd"), o.head);
@@ -708,7 +754,7 @@ function chatPaintGuest() {
   const open = chatIsOpen(), running = chatVm() === "RUNNING", ready = running && !!st.ready;
   const g = chatGuest({ running, ready, signin: !!(st.signin && st.signin.state !== "ok") });
   chatPaintBar(true, open, "dot" + (ready ? " on" : ""),
-    chatWho({ status: chatVm(), ready: !!st.ready, open, newest: null, stale: 0, online: st.online, world: shownTitle(st), minutes: st.autostop_minutes }), false, 0,
+    chatWho({ status: chatVm(), ready: !!st.ready, open, newest: null, stale: 0, online: chatNow().online, world: shownTitle(st), minutes: st.autostop_minutes }), false, 0,
     chatFootLine({ note: g.note }), null, g.signin);
   if (open) chatPaintOnline();
   setCls(chatEl("chatFeed"), "hide", true); setCls(chatEl("chatNew"), "hide", true);
@@ -739,7 +785,7 @@ function chatPaint(toEnd) {
   const stale = quiet > CHAT_STALE_MS ? Math.floor(quiet / 1000) : 0;
   const failed = CHAT.pending.filter((p) => p.state === "failed");
   chatPaintBar(false, open, "dot" + (!on ? "" : stale || !(CHAT.push === "live" || CHAT.lastOk) ? " wait" : " on"),
-    chatWho({ status: chatVm(), ready: !!st.ready, open, newest, stale, online: st.online, world: shownTitle(st), minutes: st.autostop_minutes }),
+    chatWho({ status: chatVm(), ready: !!st.ready, open, newest, stale, online: chatNow().online, world: shownTitle(st), minutes: st.autostop_minutes }),
     !open && !!newest && on && !stale, unread,
     chatFootLine({ err: CHAT.err, full: box.full, failed: failed.length ? failed[failed.length - 1].why || CHAT_NO_ECHO : "", foot: view.foot,
       hold: CHAT.hold, stale, note: view.note, name: view.form ? view.name : "" }),

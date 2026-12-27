@@ -35,6 +35,12 @@ always has (that part follows `show_online_names_to_friends`), with the line
 - **System lines are capped at 20 a minute.** The rest are dropped (the agent's journal says how
   many, never their text), so a command block in a loop can't push the chat out of the window.
   System lines count as unread like any other line, and never count anybody as online.
+- **Who is online follows the feed.** The count and names come from the page's status, which is
+  up to about 20 seconds behind the game (the page asks every 10 s, the page function keeps the
+  server's answer 4 s, the game refreshes its own every 5 s). For those who read the chat, a
+  join or leave line that arrives in the feed is applied at once on top of it, and the status is
+  asked again 10 seconds later; from then on the status rules. Friends, who get no feed, see the
+  status only.
 - **Before Minecraft 26 only `/say` and `/me` are recognised** as System lines. From 26 on the
   server marks its own messages in the log (`System chat: …`), and the agent goes by that mark.
   Older versions write command feedback like any other log line, so it can't be told from the

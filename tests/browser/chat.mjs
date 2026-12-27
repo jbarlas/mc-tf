@@ -282,6 +282,50 @@ async function start(who, server = "on") {
   await page.close();
 }
 
+// ---------------------------------------------------------------- who is online follows the feed
+{
+  // The status says nobody is playing (as it does for some seconds after a join: the page's poll,
+  // the page function's and the game's own caches), and the join arrives in the feed.
+  await start("owner");
+  await flip("online=0");
+  await flip("say=1"); await flip("say=1");   // a join and a line from before the page was opened
+  const page = await open({ width: 1280, height: 800 });
+  await page.load();
+  await page.waitFor("CHAT.push === 'live' && CHAT.lines.length >= 2 && st.online === 0", 12000);
+  if (!(await page.eval(el("chatToggle") + ".getAttribute('aria-expanded') === 'true'"))) { await page.press("chatToggle"); await sleep(300); }
+  const HEAD = el("chatOnHd") + ".textContent", NAMES = "Array.from(" + el("chatOnNames") + ".querySelectorAll('li')).map((li) => li.textContent)";
+  ok(await page.eval(HEAD) === "ONLINE \u00b7 0" && (await page.eval("CHAT.moves.length")) === 0, "status says nobody, and the lines already there are history: ONLINE · 0", await page.eval(HEAD));
+  // the made-up players talk until one of them joins
+  let joined = "";
+  for (let i = 0; i < 30 && !joined; i++) {
+    await flip("say=1");
+    await page.waitFor("CHAT.lines.length && CHAT.lines[CHAT.lines.length - 1].n >= " + ((await page.eval("CHAT.lines[CHAT.lines.length - 1].n")) + 1), 4000).catch(() => {});
+    joined = await page.eval("(() => { const m = CHAT.moves.filter((x) => x.here).pop(); return m ? m.name : ''; })()");
+  }
+  await sleep(200);
+  ok(joined && await page.eval(HEAD) === "ONLINE \u00b7 1", "a join in the feed: ONLINE · 1 at once, before any new status", [joined, await page.eval(HEAD)]);
+  ok(JSON.stringify(await page.eval(NAMES)) === JSON.stringify([joined]) && await page.eval("st.online === 0"), "with the name, while the status still says 0", await page.eval(NAMES));
+  await page.snap("online-follows-feed");
+  // they leave again (a line of the same shape, given to the page as the feed gives them)
+  await page.eval("chatTake(CHAT.sid, [{ n: CHAT.lines[CHAT.lines.length - 1].n + 1, t: Date.now(), k: 'leave', who: " + JSON.stringify(joined) + ", text: '' }], false)");
+  ok(await page.eval(HEAD) === "ONLINE \u00b7 0" && (await page.eval(NAMES)).length === 0, "a leave in the feed: ONLINE · 0 at once", await page.eval(HEAD));
+  // ...and with the status saying two, a leave takes one off and a join is not counted twice
+  await flip("online=2"); await page.eval("refresh()"); await page.waitFor("st.online === 2", 5000);
+  const two = await page.eval("st.online_players.slice()");
+  await page.eval("chatTake(CHAT.sid, [{ n: CHAT.lines[CHAT.lines.length - 1].n + 1, t: Date.now(), k: 'leave', who: " + JSON.stringify(two[1]) + ", text: '' }], false)");
+  ok(await page.eval(HEAD) === "ONLINE \u00b7 1" && JSON.stringify(await page.eval(NAMES)) === JSON.stringify([two[0]]), "status says 2, one leaves: ONLINE · 1", [await page.eval(HEAD), await page.eval(NAMES)]);
+  await page.eval("chatTake(CHAT.sid, [{ n: CHAT.lines[CHAT.lines.length - 1].n + 1, t: Date.now(), k: 'join', who: " + JSON.stringify(two[1]) + ", text: '' }], false)");
+  ok(await page.eval(HEAD) === "ONLINE \u00b7 2", "back in: ONLINE · 2, not 3", await page.eval(HEAD));
+  // the status is asked again once it can have seen the lines, and from then on it rules
+  const asked0 = await page.eval("stAsked");
+  await flip("online=0");
+  await page.waitFor("stAsked > " + asked0 + " && stAsked >= Math.max(...CHAT.moves.map((m) => m.at)) + 10000", 16000).catch(() => {});
+  await sleep(200);
+  ok(await page.eval(HEAD) === "ONLINE \u00b7 0", "a status asked for 10 s after the last line rules again", [await page.eval(HEAD), await page.eval("st.online")]);
+  ok(real(page.errors).length === 0 && page.outside.length === 0, "clean (online follows the feed)", [page.errors, page.outside]);
+  await page.close();
+}
+
 // ---------------------------------------------------------------- a phone: the scene ends above the closed bar
 {
   await start("owner");

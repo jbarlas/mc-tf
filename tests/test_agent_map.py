@@ -1810,7 +1810,7 @@ class Lagging(MapCase):
         self.assertEqual(self.logs, ['live map: 1 "Can\'t keep up!" from the server\'s start not counted (before "Done" or within 60 s of it)'])
         self.assertIs(self.answer(out=self.DONE26 + self.LIVE), False)           # said once for that start
         self.assertEqual(len(self.logs), 1)
-        # before "Done" (the world still loading), on the other stream, and 1.20's line with its logger tag
+        # before "Done" (the world still loading), on the other stream, and Forge's line with its logger tag
         self.assertIs(self.answer(out=self.DONE26, err=self.LIVE.replace("16:40:54", "16:40:31")), False)
         forge = '[16:40:52] [Server thread/INFO] [minecraft/DedicatedServer]: Done (21.508s)! For help, type "help"\n'
         self.assertIs(self.answer(out=self.LIVE + forge + self.LIVE.replace(":54", ":59")), False)
